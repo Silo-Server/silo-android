@@ -218,9 +218,11 @@ class DownloadEnqueuer(
         val records = created.downloads
         if (records.isEmpty()) return batchOutcome(created.skipped)
 
+        val started = takeFromMonitors(records, authority)
         val series = (catalogRepository.getItemDetail(seriesContentId) as? ApiResult.Success)?.data
         val skipped = created.skipped.toMutableList()
         for (registered in records) {
+            if (registered.id in started) continue
             // Same duplicate guard as start/startEpisode: a second worker for
             // an already-active fileId would wipe the first one's partial.
             if (activeDownloadExists(registered.mediaFileId) || completedLocalExists(registered, authority)) {
@@ -324,6 +326,35 @@ class DownloadEnqueuer(
         val local = metadataStore.readSidecar(owner.scope.serverId, account, profile, record.mediaFileId) ?: return false
         return local.record.id == record.id && local.record.statusEnum() == DownloadStatus.Completed &&
             storage.exists(owner.scope.serverId, account, profile, record.mediaFileId)
+    }
+
+    /**
+     * Makes the saved episodes of a batch the viewer's own, before the batch reads a
+     * page for each: stopping the monitor or Delete after watching leaves them alone,
+     * also when the app is closed meanwhile. One the monitor holds back has no job, and
+     * without its monitor nothing would start it, so it is started here. Returns those.
+     */
+    private suspend fun takeFromMonitors(
+        records: List<DownloadRecord>,
+        authority: org.siloserver.silo.network.DurableLoginAuthority?,
+    ): Set<String> {
+        val scope = authority?.scope ?: return emptySet()
+        val profileId = scope.profileId ?: return emptySet()
+        val accountId = scope.accountId.orEmpty()
+        val asked = records.associateBy { it.mediaFileId }
+        val monitored = metadataStore.listSidecars(scope.serverId, accountId, profileId)
+            .filter { it.record.batchId != null && it.record.mediaFileId in asked }
+        if (monitored.isEmpty()) return emptySet()
+        val withJob = idsWithJob()
+        // Of an entry the server replaced or gave up on, the batch starts the new one.
+        val (waiting, others) = monitored.partition {
+            val record = asked.getValue(it.record.mediaFileId)
+            withJob != null && it.record.id !in withJob && !it.record.statusEnum().hasEnded() &&
+                record.id == it.record.id && !record.statusEnum().hasEnded()
+        }
+        whileOwner(authority) { metadataStore.clearBatches(scope.serverId, accountId, profileId, others.map { it.record.mediaFileId }) }
+        waiting.forEach { startSaved(it.copy(record = it.record.copy(batchId = null)), authority) }
+        return waiting.mapTo(mutableSetOf()) { it.record.id }
     }
 
     /**
@@ -680,6 +711,7 @@ class DownloadEnqueuer(
                 localUri = saved.localUri.takeIf { continues },
                 resumeValidator = saved.resumeValidator.takeIf { continues },
                 failureCode = null,
+                savedAtMs = null,
                 updatedAtMs = System.currentTimeMillis(),
             ),
             authority,

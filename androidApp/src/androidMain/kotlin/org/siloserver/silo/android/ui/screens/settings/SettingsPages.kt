@@ -770,6 +770,7 @@ private fun SettingsDownloadsHost(
 ) {
     val state by viewModel.uiState.collectAsState()
     val downloadsState by downloadsViewModel.uiState.collectAsState()
+    val canMonitorSeries by koinInject<org.siloserver.silo.common.downloads.SeriesMonitors>().canMonitor.collectAsState(initial = false)
     var showRemoveAllDownloadsConfirm by rememberSaveable { mutableStateOf(false) }
     val storage: DownloadStorage = koinInject()
     // The space shown beside the limit includes other profiles. Deletion stays scoped.
@@ -804,6 +805,14 @@ private fun SettingsDownloadsHost(
                     checked = !state.keepWatchedDownloads,
                     onCheckedChange = { suggestRemoving -> viewModel.setKeepWatchedDownloads(!suggestRemoving) },
                 )
+                if (canMonitorSeries) {
+                    SettingsSwitchRow(
+                        label = stringResource(CommonR.string.downloads_settings_deleteWatched),
+                        description = stringResource(CommonR.string.settings_downloads_autoDeleteNewSubscriptionsCaption),
+                        checked = state.deleteWatchedForNewMonitors,
+                        onCheckedChange = viewModel::setDeleteWatchedForNewMonitors,
+                    )
+                }
             }
         }
         item(key = "storage") {

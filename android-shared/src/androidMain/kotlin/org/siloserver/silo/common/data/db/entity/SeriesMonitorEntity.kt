@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.data.db.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 
 /** The device's copy of one of its server series monitors, so the list shows offline. */
@@ -16,6 +17,8 @@ data class SeriesMonitorEntity(
     val targetSeason: Int?,
     /** Comma-separated; only a monitor for specific seasons has any. */
     val seasonNumbers: String,
+    @ColumnInfo(defaultValue = "0")
+    val deleteWatched: Boolean,
     val maxStorageBytes: Long,
     val quality: String?,
     val active: Boolean,

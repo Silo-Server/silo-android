@@ -94,4 +94,6 @@ data class DownloadSidecar(
     /** Wall-clock millis when the sidecar was last written. Diagnostic only;
      *  helps debug stale-file scenarios via `ls -la`. */
     val updatedAtMs: Long,
+    /** When this copy was complete, by the server's clock. Null on older downloads, when the server didn't say the time, and when it was already watched by then. */
+    val savedAtMs: Long? = null,
 )

@@ -54,4 +54,6 @@ data class UserItemStateEntity(
     val serverUpdatedAtMs: Long?,
     /** Timestamp of the watch/progress mutation, excluding ratings and track choices. */
     val positionUpdatedAtMs: Long? = null,
+    /** The device's time since boot when the position was saved, which a changed clock doesn't touch. Null when it isn't known. */
+    val positionElapsedMs: Long? = null,
 )

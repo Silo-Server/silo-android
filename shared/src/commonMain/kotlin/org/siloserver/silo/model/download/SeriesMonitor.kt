@@ -11,6 +11,8 @@ data class SeriesMonitor(
     val mode: String,
     val targetSeason: Int?,
     val seasonNumbers: List<Int>,
+    /** Whether the device deletes its episodes once they are watched. The server only stores the choice. */
+    val deleteWatched: Boolean,
     /** 0 means no limit. Enforced on the device. */
     val maxStorageBytes: Long,
     /** Null from a server whose monitors download originals only. */
@@ -37,6 +39,7 @@ enum class SeriesMonitorMode(val wire: String) {
 /** What a new monitor starts with. [quality] is null for a server without `monitor_quality`. */
 data class SeriesMonitorOptions(
     val mode: String,
+    val deleteWatched: Boolean,
     val maxStorageBytes: Long,
     val quality: String?,
 )
@@ -44,6 +47,7 @@ data class SeriesMonitorOptions(
 /** The fields an edit changes. A null field stays as the server has it. */
 data class SeriesMonitorEdit(
     val mode: String? = null,
+    val deleteWatched: Boolean? = null,
     val maxStorageBytes: Long? = null,
     val quality: String? = null,
     val active: Boolean? = null,
@@ -56,6 +60,7 @@ data class SeriesMonitorEdit(
  */
 fun SeriesMonitor.editTo(wanted: SeriesMonitorOptions): SeriesMonitorEdit? = SeriesMonitorEdit(
     mode = wanted.mode.takeIf { it != mode },
+    deleteWatched = wanted.deleteWatched.takeIf { it != deleteWatched },
     maxStorageBytes = wanted.maxStorageBytes.takeIf { it != maxStorageBytes },
     quality = wanted.quality?.takeIf { it != (quality ?: DownloadQuality.Original.wire) },
     active = true.takeIf { !active },

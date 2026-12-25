@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import org.siloserver.silo.common.diagnostics.DiagnosticsDownloadLogger
 import org.siloserver.silo.common.i18n.AppLocales
@@ -46,6 +47,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.date
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.jvm.javaio.toInputStream
 import kotlinx.coroutines.CancellationException
@@ -322,6 +324,8 @@ class DownloadWorker(
             val canResume = existing?.record?.let { it.id == downloadId && it.revision == revision } == true &&
                 resumeFrom > 0 && resumeUri != null && !resumeValidator.isNullOrBlank()
 
+            // What the server's clock showed when this device had been up for so long.
+            var serverClock: Pair<Long, Long>? = null
             requireOwner()
             httpClient.prepareGet("/api/v2/downloads/${downloadId.encodeURLPathPart()}/file") {
                 transferAuthority?.let { managedDownloadAuth(it.scope) }
@@ -346,6 +350,7 @@ class DownloadWorker(
                 }
             }.execute { response ->
                 requireOwner()
+                serverClock = runCatching { response.date() }.getOrNull()?.let { it.time to SystemClock.elapsedRealtime() }
                 // 416 = the server's file has nothing after our last byte.
                 if (canResume && response.status == HttpStatusCode.RequestedRangeNotSatisfiable) {
                     // If it has the size of ours, ours is complete and only has to be
@@ -486,6 +491,8 @@ class DownloadWorker(
                     localUri = finalUri,
                     resumeValidator = "",
                     revision = revision,
+                    // The header has whole seconds: a second more, so it is never too early.
+                    savedAtMs = serverClock?.let { (serverMs, upMs) -> serverMs + 1_000 + SystemClock.elapsedRealtime() - upMs },
                 )
                 true
             } }
@@ -855,6 +862,7 @@ class DownloadWorker(
         resumeValidator: String? = null,
         revision: Int? = null,
         failure: DownloadFailure? = null,
+        savedAtMs: Long? = null,
     ) {
         val existing = metadataStore.readSidecar(serverId, accountId, profileId, fileId) ?: return
         // A pause saved while this job was starting stands: the job is about to be stopped.
@@ -874,8 +882,11 @@ class DownloadWorker(
                     resumeValidator.isBlank() -> null
                     else -> resumeValidator
                 },
-                // Any other status is a new attempt, which clears the old reason.
+                // Any other status is a new attempt, which clears the old reason and time.
                 failureCode = failure?.code,
+                // One already watched before it was complete is here to be watched again. The server can't
+                // tell when that happened, so Delete after watching never takes it.
+                savedAtMs = savedAtMs.takeUnless { existing.episodeUserData?.played == true },
                 updatedAtMs = System.currentTimeMillis(),
             ),
         )

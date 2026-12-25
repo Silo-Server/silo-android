@@ -103,4 +103,6 @@ data class DownloadEntity(
     val failureCode: String? = null,
     /** What created the server entry: a series monitor's id, or one batch request. Null for a single download. */
     val batchId: String? = null,
+    /** When this copy was complete, by the server's clock; null on rows completed before v20. */
+    val savedAtMs: Long? = null,
 )

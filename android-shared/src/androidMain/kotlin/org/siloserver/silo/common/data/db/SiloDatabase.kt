@@ -58,7 +58,7 @@ import org.siloserver.silo.common.data.db.entity.UserItemStateEntity
         MembershipProjectionEntity::class,
         LegacyMembershipQuarantineEntity::class,
     ],
-    version = 19,
+    version = 20,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -76,6 +76,7 @@ import org.siloserver.silo.common.data.db.entity.UserItemStateEntity
         AutoMigration(from = 14, to = 15),
         AutoMigration(from = 17, to = 18),
         AutoMigration(from = 18, to = 19, spec = ReplaceDownloadSubscriptions::class),
+        AutoMigration(from = 19, to = 20),
     ],
 )
 abstract class SiloDatabase : RoomDatabase() {

@@ -6,14 +6,17 @@ import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.date
 import io.ktor.http.encodeURLPathPart
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
@@ -29,6 +32,7 @@ import org.siloserver.silo.network.authScope
 import org.siloserver.silo.network.localroute.stayOnSavedAddress
 import org.siloserver.silo.network.requireSiloAuth
 import org.siloserver.silo.network.singleAttempt
+import kotlin.time.Instant
 
 @Serializable
 private data class SeriesMonitorV2(
@@ -37,6 +41,7 @@ private data class SeriesMonitorV2(
     val mode: String,
     @SerialName("season_numbers") val seasonNumbers: List<Int> = emptyList(),
     @SerialName("target_season") val targetSeason: Int? = null,
+    @SerialName("delete_watched") val deleteWatched: Boolean = false,
     @SerialName("max_storage_bytes") val maxStorageBytes: Long,
     /** Absent from servers without `monitor_quality`, whose monitors download originals. */
     val quality: String? = null,
@@ -45,7 +50,7 @@ private data class SeriesMonitorV2(
 ) {
     fun project(): SeriesMonitor {
         require(id.isNotBlank() && seriesId.isNotBlank() && etag.isNotBlank()) { "Incomplete series monitor." }
-        return SeriesMonitor(id, seriesId, mode, targetSeason, seasonNumbers, maxStorageBytes, quality, active, etag)
+        return SeriesMonitor(id, seriesId, mode, targetSeason, seasonNumbers, deleteWatched, maxStorageBytes, quality, active, etag)
     }
 }
 
@@ -57,6 +62,24 @@ private data class SeriesMonitorSyncV2(
     val registered: Int,
     val page: PageInfo,
 )
+
+@Serializable
+private data class ProgressEntryV2(
+    @SerialName("media_item_id") val mediaItemId: String,
+    @SerialName("position_seconds") val positionSeconds: Double,
+    val completed: Boolean,
+    @SerialName("updated_at") private val updatedAt: String,
+) {
+    @Transient val changedAt: Instant = Instant.parse(updatedAt)
+}
+
+@Serializable private data class ProgressPageV2(val items: List<ProgressEntryV2>, val page: PageInfo)
+
+/**
+ * What a profile finished, and when, by the server's clock. [answeredAtMs] is what
+ * that clock said for the answer, up to a second later but never earlier.
+ */
+data class FinishedItems(val finishedAt: Map<String, Instant>, val answeredAtMs: Long)
 
 /** What one [DownloadMonitorV2Api.sync] did. */
 data class SeriesMonitorSync(
@@ -118,8 +141,7 @@ class DownloadMonitorV2Api(
                 buildJsonObject {
                     put("series_id", seriesId)
                     put("mode", options.mode)
-                    // Required; this app has no choice for it yet.
-                    put("delete_watched", false)
+                    put("delete_watched", options.deleteWatched)
                     put("max_storage_bytes", options.maxStorageBytes)
                     options.quality?.let { put("quality", it) }
                 },
@@ -138,6 +160,7 @@ class DownloadMonitorV2Api(
                     buildJsonObject {
                         // An absent field stays as stored; the server refuses null.
                         edit.mode?.let { put("mode", it) }
+                        edit.deleteWatched?.let { put("delete_watched", it) }
                         edit.maxStorageBytes?.let { put("max_storage_bytes", it) }
                         edit.quality?.let { put("quality", it) }
                         edit.active?.let { put("active", it) }
@@ -203,6 +226,40 @@ class DownloadMonitorV2Api(
         return ApiResult.Error(0, SYNC_TOO_LONG, "The series has more episodes than one sync looks through.")
     }
 
+    /**
+     * When this profile finished each item it finished after [since]. A watched
+     * item stays `completed` while it is watched again and has a position then,
+     * so one of those is not finished.
+     */
+    suspend fun finishedSince(since: Instant, scope: AuthScopeSnapshot): ApiResult<FinishedItems> {
+        val finished = mutableMapOf<String, Instant>()
+        var answeredAtMs: Long? = null
+        val cursors = mutableSetOf<String>()
+        var cursor: String? = null
+        repeat(MAX_PAGES) {
+            val (entries, page) = when (val result = call<ProgressPageV2, ProgressPageV2>(scope, HttpMethod.Get, "/api/v2/progress", {
+                parameter("status", "completed"); parameter("limit", PAGE_LIMIT); cursor?.let { parameter("cursor", it) }
+            }, onAnswer = { answer ->
+                // The header has whole seconds: a second more, so it is never too early.
+                runCatching { answer.date() }.getOrNull()?.let { answeredAtMs = it.time + 1_000 }
+            }) { it }) {
+                is ApiResult.Success -> result.data
+                is ApiResult.Error -> return result
+                is ApiResult.NetworkError -> return result
+            }
+            // Newest change first, so the first older entry ends the search.
+            val recent = entries.takeWhile { it.changedAt > since }
+            recent.filter { it.completed && it.positionSeconds == 0.0 }.forEach { finished[it.mediaItemId] = it.changedAt }
+            if (recent.size < entries.size || !page.hasMore) {
+                return answeredAtMs?.let { ApiResult.Success(FinishedItems(finished, it)) } ?: incomplete()
+            }
+            val next = page.nextCursor
+            if (next.isNullOrBlank() || !cursors.add(next)) return incomplete()
+            cursor = next
+        }
+        return incomplete()
+    }
+
     private suspend fun syncPage(monitor: SeriesMonitor, cursor: String?, scope: AuthScopeSnapshot): ApiResult<SeriesMonitorSyncV2> =
         call<SeriesMonitorSyncV2, SeriesMonitorSyncV2>(scope, HttpMethod.Post, "$PATH/sync", {
             parameter("limit", PAGE_LIMIT); cursor?.let { parameter("cursor", it) }
@@ -240,6 +297,7 @@ class DownloadMonitorV2Api(
         path: String,
         noinline configure: HttpRequestBuilder.() -> Unit = {},
         expected: HttpStatusCode = HttpStatusCode.OK,
+        noinline onAnswer: (HttpResponse) -> Unit = {},
         crossinline project: (T) -> R,
     ): ApiResult<R> {
         // Monitors belong to this installation; the auth plugin names it on the request.
@@ -250,7 +308,7 @@ class DownloadMonitorV2Api(
                 // Downloads stay on the saved address, end to end.
                 stayOnSavedAddress()
                 configure()
-            }
+            }.also(onAnswer)
         }, project)
         return if (devices.current()?.id == device) result else identityChanged()
     }
