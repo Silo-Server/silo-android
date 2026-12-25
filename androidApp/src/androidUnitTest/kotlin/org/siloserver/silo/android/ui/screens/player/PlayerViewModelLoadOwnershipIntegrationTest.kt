@@ -640,11 +640,15 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             assertTrue(viewModel.uiState.value.isNextUpTransitioning)
 
             // This fixture has no allocated manager session, so a real recovery
-            // request fails and must expose error UI instead of leaving the card stuck.
+            // request fails. Up Next comes back over the finished episode and waits.
             viewModel.onUnsupportedPlayback(failure, viewModel.uiState.value.mediaMountGeneration)
-            viewModel.awaitState { it.error != null }
-            assertFalse(viewModel.uiState.value.isNextUpTransitioning)
-            assertFalse(viewModel.uiState.value.showUpNext)
+            viewModel.awaitState { it.upNextStartFailure != null }
+            val state = viewModel.uiState.value
+            assertNull(state.error)
+            assertTrue(state.showUpNext)
+            assertFalse(state.isNextUpTransitioning)
+            assertNull(state.upNextCountdownSeconds)
+            assertEquals("episode-a" to "episode-b", state.contentId to state.nextEpisode?.contentId)
         } finally {
             store.clear()
         }
@@ -1164,9 +1168,9 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 starter.awaitRequestCount(2)
                 assertEquals("episode-b", starter.request(1).contentId)
                 starter.complete(1, VideoPlaybackStartResult.Error("episode-b", "No"))
-                viewModel.awaitState { it.error != null }
-                // Its group follows the session, so a second try needs one too.
-                viewModel.playIgnoringServerReachability()
+                viewModel.awaitState { it.upNextStartFailure != null }
+                // Its group follows the session, so a second try needs one too, also from a headset.
+                viewModel.onOutsidePlayPause(paused = false, byViewer = true)
                 starter.awaitRequestCount(3)
             } finally {
                 store.clear()

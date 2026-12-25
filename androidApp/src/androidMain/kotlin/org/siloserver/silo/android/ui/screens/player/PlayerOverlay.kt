@@ -784,6 +784,7 @@ fun PlayerOverlay(
                 onBack = handleBack,
                 compactTabletop = tabletopMode,
                 shuffle = state.shuffle,
+                startFailure = state.upNextStartFailure,
                 onPickAnother = viewModel::pickAnotherShuffle,
                 onStopShuffling = {
                     // Stop shuffling leaves the player, back to where the shuffle started.

@@ -1389,7 +1389,8 @@ fun TvPlayerScreen(
                 bufferingPillVisible = bufferingPill.isVisible,
                 qualityOffered = lowerQuality != null,
                 showNextUp = state.showNextUp,
-                nextUpKeepsWatching = !state.nextUpVideoEnded && !state.isNextUpTransitioning,
+                nextUpKeepsWatching = !state.nextUpVideoEnded && !state.isNextUpTransitioning &&
+                    state.nextUpStartFailure == null,
                 hudOpen = state.hudOpen,
                 partyPanelOpen = showPartyPanel,
                 showControls = state.showControls,
@@ -2126,6 +2127,13 @@ fun TvPlayerScreen(
                     }
                 }
 
+                fun restoreCommittedPlayState() {
+                    val committed = remoteEngine.plays()
+                    if (controller.playWhenReady != committed &&
+                        playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
+                    ) controller.playWhenReady = committed
+                }
+
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (!playWhenReady) {
                         currentMountKey()?.let(postResumeStallDetector::onPauseOrSuppression)
@@ -2139,10 +2147,7 @@ fun TvPlayerScreen(
                     ) {
                         // A headset or lock-screen button asks the group. Keep the committed
                         // state until its scheduled play or pause arrives.
-                        val committed = remoteEngine.plays()
-                        if (controller.playWhenReady != committed &&
-                            playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
-                        ) controller.playWhenReady = committed
+                        restoreCommittedPlayState()
                         return
                     }
                     val party = watchParty
@@ -2165,6 +2170,8 @@ fun TvPlayerScreen(
                                 paused = !playWhenReady,
                                 byViewer = provenance.shouldReconcile,
                             )
+                            // Play over a finished item moves on instead.
+                            if (playWhenReady && viewModel.uiState.value.isPaused) restoreCommittedPlayState()
                         }
                         return
                     }
@@ -3251,6 +3258,7 @@ fun TvPlayerScreen(
             finishedIsEpisode = state.contentType == "episode",
             shuffle = state.shuffle,
             nextUpVideoEnded = state.nextUpVideoEnded,
+            nextUpStartFailure = state.nextUpStartFailure,
             nextUpCountdownSeconds = state.nextUpCountdownSeconds,
             nextUpCountdownTotalSeconds = state.nextUpCountdownTotalSeconds,
             autoPlayNextEnabled = autoPlayNextEnabled,
@@ -4033,6 +4041,8 @@ private fun TvPlayerNextUpOverlay(
     finishedTitle: String?,
     finishedIsEpisode: Boolean,
     videoEnded: Boolean,
+    /** Why [nextEpisode] did not start when playback moved on to it. */
+    startFailure: TvNextUpStartFailure?,
     countdownSeconds: Int?,
     countdownTotalSeconds: Int,
     autoPlayEnabled: Boolean,
@@ -4189,7 +4199,7 @@ private fun TvPlayerNextUpOverlay(
                                     CommonR.string.upNext_headingNothing
                                 }
                                 shuffle != null -> CommonR.string.upNext_headingShuffle
-                                videoEnded -> CommonR.string.upNext_headingEnded
+                                videoEnded && startFailure == null -> CommonR.string.upNext_headingEnded
                                 else -> CommonR.string.upNext_heading
                             },
                         )
@@ -4288,7 +4298,8 @@ private fun TvPlayerNextUpOverlay(
                                 }
                             }
 
-                            if (shuffle != null) {
+                            // A pick that failed is the shuffle's current one already: Play tries it again.
+                            if (shuffle != null && startFailure == null) {
                                 TvDialogActionRow(
                                     title = stringResource(CommonR.string.upNext_pickAnother),
                                     onClick = onPickAnother,
@@ -4303,7 +4314,8 @@ private fun TvPlayerNextUpOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                if (!videoEnded) {
+                                // Moving on ended the stream behind this card.
+                                if (!videoEnded && startFailure == null) {
                                     TvDialogActionRow(
                                         title = stringResource(CommonR.string.upNext_keepWatching),
                                         onClick = onKeepWatching,
@@ -4319,6 +4331,13 @@ private fun TvPlayerNextUpOverlay(
                             shuffle?.message?.let { message ->
                                 androidx.tv.material3.Text(
                                     text = tvPlayerMessageText(message),
+                                    color = Color(0xFFFFB4AB),
+                                    style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                            startFailure?.let { failure ->
+                                androidx.tv.material3.Text(
+                                    text = tvStartFailureText(failure, shuffling = shuffle != null, hasOnDeck = onDeckItems.isNotEmpty()),
                                     color = Color(0xFFFFB4AB),
                                     style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
                                 )
@@ -4985,6 +5004,7 @@ private fun TvPlayerOverlays(
     finishedTitle: String?,
     finishedIsEpisode: Boolean,
     nextUpVideoEnded: Boolean,
+    nextUpStartFailure: TvNextUpStartFailure?,
     nextUpCountdownSeconds: Int?,
     nextUpCountdownTotalSeconds: Int,
     shuffle: TvShuffleUiState?,
@@ -5189,6 +5209,7 @@ private fun TvPlayerOverlays(
                     finishedTitle = finishedTitle,
                     finishedIsEpisode = finishedIsEpisode,
                     videoEnded = nextUpVideoEnded,
+                    startFailure = nextUpStartFailure,
                     countdownSeconds = nextUpCountdownSeconds,
                     countdownTotalSeconds = nextUpCountdownTotalSeconds,
                     autoPlayEnabled = autoPlayNextEnabled,
@@ -5340,6 +5361,19 @@ internal fun android.content.res.Resources.tvPlayerMessage(message: String): Str
 @Composable
 private fun tvPlayerErrorText(error: String, errorRes: TvPlayerErrorRes?): String =
     if (errorRes != null && errorRes.message == error) stringResource(errorRes.res) else tvPlayerMessageText(error)
+
+/** Why the next item did not start and what the viewer can do now, worded as on Apple TV. */
+@Composable
+private fun tvStartFailureText(failure: TvNextUpStartFailure, shuffling: Boolean, hasOnDeck: Boolean): String {
+    if (shuffling) return stringResource(CommonR.string.upNext_nextPickFailed)
+    // This reason says no more than the sentence around it.
+    if (failure.message == TvPlayerErrors.PLAYBACK_FAILED) return stringResource(CommonR.string.upNext_startFailed)
+    val reason = failure.res?.let { stringResource(it) } ?: tvPlayerMessageText(failure.message)
+    return stringResource(
+        if (hasOnDeck) CommonR.string.upNext_startFailedWithErrorOnDeck else CommonR.string.upNext_startFailedWithError,
+        reason,
+    )
+}
 
 /** An On Deck card's second line: "S2·E5 — Title" for an episode, else the year. */
 @Composable
