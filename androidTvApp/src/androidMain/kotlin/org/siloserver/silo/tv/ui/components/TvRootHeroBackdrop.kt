@@ -6,9 +6,11 @@ import android.graphics.ComposeShader
 import android.graphics.Matrix
 import android.graphics.PorterDuff
 import android.os.Build
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -20,6 +22,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,6 +34,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.LinearGradientShader
@@ -38,6 +43,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
@@ -194,6 +200,8 @@ fun TvRootHeroBackdrop(
             animate = animateTransition,
             snap = snapInitialArtwork,
             label = "tvRootHeroBackdropCover",
+            // The cover, its glow and its shadow overlap; without one the slot is empty.
+            singleImage = { it?.coverAspect == null },
         ) { art ->
             val url = art.heroBackdropUrl
             val aspect = art.coverAspect
@@ -224,6 +232,7 @@ private fun HeroArtCrossfade(
     animate: Boolean,
     snap: Boolean,
     label: String,
+    singleImage: (TvMarqueeContent?) -> Boolean = { true },
     layer: @Composable (TvMarqueeContent) -> Unit,
 ) {
     if (!animate) {
@@ -231,10 +240,11 @@ private fun HeroArtCrossfade(
         return
     }
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
-    Crossfade(
+    LayerlessCrossfade(
         targetState = content,
         animationSpec = tween(if (snap) 0 else TvMarqueeCrossfadeMs, easing = TvMarqueeEasing),
         label = label,
+        singleImage = singleImage,
     ) { value ->
         val art = when {
             value == null -> null
@@ -246,6 +256,47 @@ private fun HeroArtCrossfade(
             else -> value.underPrefs(spoilerPrefs)
         }
         if (art != null) layer(art) else Box(modifier = Modifier.fillMaxSize())
+    }
+}
+
+/**
+ * A crossfade that draws a [singleImage] slot straight to the screen. Compose's
+ * own fades every slot through an offscreen layer, here two the size of the
+ * screen in every frame; a single image looks the same faded as it is drawn.
+ */
+@Composable
+private fun <T> LayerlessCrossfade(
+    targetState: T,
+    animationSpec: FiniteAnimationSpec<Float>,
+    label: String,
+    singleImage: (T) -> Boolean,
+    content: @Composable (T) -> Unit,
+) {
+    val transition = updateTransition(targetState, label)
+    val shown = remember { mutableStateListOf(transition.currentState) }
+    if (transition.currentState == transition.targetState) {
+        if (shown.size != 1 || shown[0] != targetState) {
+            shown.clear()
+            shown.add(targetState)
+        }
+    } else if (targetState !in shown) {
+        shown.add(targetState)
+    }
+    Box {
+        shown.forEach { state ->
+            key(state) {
+                val alpha = transition.animateFloat(transitionSpec = { animationSpec }, label = label) {
+                    if (it == state) 1f else 0f
+                }
+                Box(
+                    Modifier.graphicsLayer {
+                        this.alpha = alpha.value
+                        compositingStrategy =
+                            if (singleImage(state)) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
+                    },
+                ) { content(state) }
+            }
+        }
     }
 }
 
@@ -397,12 +448,13 @@ private fun CornerFade(washStops: () -> Array<WashStop>) {
  *
  * So on Android 9 and later the ramp is worked out here ([washRamp]) and drawn
  * from two 8-bit strips the GPU interpolates in floating point: whole levels,
- * and the fraction of a level scaled up by 255. The fraction and
- * [WashDitherNoise] are scaled back down in the shader and added before the
- * result is rounded to 8 bits, so every level is dithered. 8-bit strips sample
- * the same on every GPU and need no colour conversion; half-float textures
- * don't (Android 9 reads them as linear light, and GLES 2 TVs may not filter
- * them at all).
+ * and the fraction of a level scaled up by 127. The fraction and
+ * [WashDitherNoise] are added, which fits 8 bits because each is at most half
+ * of them, then scaled back down together and added to the whole levels before
+ * the result is rounded to 8 bits, so every level is dithered. 8-bit
+ * strips sample the same on every GPU and need no colour conversion; half-float
+ * textures don't (Android 9 reads them as linear light, and GLES 2 TVs may not
+ * filter them at all).
  *
  * Where the GPU dithers too (Android 14), the two add up to about one level of
  * grain. The noise is anchored at [from], the page's top-right corner for both
@@ -444,20 +496,21 @@ private fun washShader(
     val noise = ImageShader(WashDitherNoise, TileMode.Repeated, TileMode.Repeated).apply {
         setLocalMatrix(Matrix().apply { setTranslate(from.x, from.y) })
     }
-    val oneLevel = LinearGradientShader(
+    val twoLevels = LinearGradientShader(
         from = Offset.Zero,
         to = Offset(1f, 0f),
-        colors = listOf(OneLevelGrey, OneLevelGrey),
+        colors = listOf(TwoLevelsGrey, TwoLevelsGrey),
     )
+    // Scaled once, after the sum: this runs for every pixel of the screen.
     val belowOneLevel = ComposeShader(
-        ComposeShader(fraction, oneLevel, PorterDuff.Mode.MULTIPLY),
-        ComposeShader(noise, oneLevel, PorterDuff.Mode.MULTIPLY),
-        PorterDuff.Mode.ADD,
+        ComposeShader(fraction, noise, PorterDuff.Mode.ADD),
+        twoLevels,
+        PorterDuff.Mode.MULTIPLY,
     )
     return ComposeShader(whole, belowOneLevel, PorterDuff.Mode.ADD)
 }
 
-/** The wash's ramp, split for [washShader]: whole 8-bit levels and the fraction of a level × 255. */
+/** The wash's ramp, split for [washShader]: whole 8-bit levels and the fraction of a level × 127. */
 private class WashRamp(val stops: Array<WashStop>, val whole: ImageBitmap, val fraction: ImageBitmap)
 
 /**
@@ -483,7 +536,7 @@ private fun washRamp(stops: Array<WashStop>): WashRamp {
         val g = level(start.green, end.green)
         val b = level(start.blue, end.blue)
         whole[i] = opaqueGrey(floor(r), floor(g), floor(b))
-        fraction[i] = opaqueGrey((r - floor(r)) * 255f, (g - floor(g)) * 255f, (b - floor(b)) * 255f)
+        fraction[i] = opaqueGrey((r - floor(r)) * 127f, (g - floor(g)) * 127f, (b - floor(b)) * 127f)
     }
     return WashRamp(stops, opaqueStrip(whole), opaqueStrip(fraction)).also { cachedWashRamp = it }
 }
@@ -495,12 +548,12 @@ private var cachedWashRamp: WashRamp? = null
 // 8-bit textures coarsely can't widen a whole-level step past a pixel.
 private const val WashRampSize = 2048
 
-/** One 8-bit level, opaque: multiplies a strip's 0..1 down to 0..1 level. */
-private val OneLevelGrey = Color(red = 1f / 255f, green = 1f / 255f, blue = 1f / 255f)
+/** Two 8-bit levels, opaque: multiplies a value stored × 127 down to 0..1 level. */
+private val TwoLevelsGrey = Color(red = 2f / 255f, green = 2f / 255f, blue = 2f / 255f)
 
 /**
- * Noise from 0 up to just under one level, stored × 255 like the ramp's
- * fraction (0..254, so it never adds a whole level). Interleaved gradient
+ * Noise from 0 up to just under one level, stored × 127 like the ramp's
+ * fraction (at most 254/255, so it never adds a whole level). Interleaved gradient
  * noise, so neighbouring pixels differ evenly instead of clumping.
  */
 private val WashDitherNoise: ImageBitmap by lazy {
@@ -508,7 +561,7 @@ private val WashDitherNoise: ImageBitmap by lazy {
     val pixels = IntArray(dimension * dimension) { index ->
         val x = index % dimension
         val y = index / dimension
-        val n = (fract(52.982918f * fract(0.06711056f * x + 0.00583715f * y)) * 255f).toInt().toFloat()
+        val n = (fract(52.982918f * fract(0.06711056f * x + 0.00583715f * y)) * 128f).toInt().toFloat()
         opaqueGrey(n, n, n)
     }
     Bitmap.createBitmap(pixels, dimension, dimension, Bitmap.Config.ARGB_8888).asImageBitmap()
