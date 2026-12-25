@@ -2626,6 +2626,7 @@ fun PlayerScreen(
         val serverRegistry: ServerRegistry = koinInject()
         val handoff: WatchPartyHandoff = koinInject()
         val activeServer by serverRegistry.activeEntry.collectAsState()
+        val titleFinished by party.titleFinished.collectAsState()
         // Actions are not hidden while another request finishes; the room
         // owner runs them one at a time.
         val eligibility = watchPartyEligibility(
@@ -2640,6 +2641,7 @@ fun PlayerScreen(
             inviteUrl = roomSnapshot
                 ?.takeIf { it.selfRole == MemberRole.Host }
                 ?.let { room -> activeServer?.url?.let { watchPartyInviteUrl(it, room.invitePath) } },
+            playbackEnded = titleFinished,
             onReturnToLobby = {
                 partyPanelVisible = false
                 roomScope.launch {

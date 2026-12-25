@@ -94,6 +94,9 @@ sealed interface WatchPartyPrimaryAction {
     /** The room is playing; this device can go back to the player. */
     data object ReturnToPlayback : WatchPartyPrimaryAction
 
+    /** Host whose player reached the end of the title: bring everyone back to pick again. */
+    data object ReturnToLobby : WatchPartyPrimaryAction
+
     data object None : WatchPartyPrimaryAction
 }
 
@@ -115,14 +118,20 @@ fun watchPartyCanStart(room: RoomSnapshot?, features: WatchPartyFeatures?, sugge
     }
 }
 
+/** [playbackEnded] is this device's player sitting at the end of the title. */
 fun watchPartyPrimaryAction(
     room: RoomSnapshot,
     features: WatchPartyFeatures?,
     suggestions: List<Suggestion>,
     selectionUnavailable: Boolean = false,
+    playbackEnded: Boolean = false,
 ): WatchPartyPrimaryAction {
     val manages = room.managedBySelf
     if (room.phase == RoomPhase.Playing) {
+        // A finished player has nothing to return to.
+        if (playbackEnded) {
+            return if (manages && features?.stopPlayback == true) WatchPartyPrimaryAction.ReturnToLobby else WatchPartyPrimaryAction.None
+        }
         return if (selectionUnavailable && !manages) WatchPartyPrimaryAction.None else WatchPartyPrimaryAction.ReturnToPlayback
     }
     if (!room.confirmedLobby) return WatchPartyPrimaryAction.None

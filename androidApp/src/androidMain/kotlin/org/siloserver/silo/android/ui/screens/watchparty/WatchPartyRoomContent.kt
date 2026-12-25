@@ -267,6 +267,8 @@ internal fun WatchPartyRoomContent(
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
     extraBanner: (@Composable () -> Unit)? = null,
+    /** The player under this panel reached the end of the title. */
+    playbackEnded: Boolean = false,
 ) {
     val lobby = room.confirmedLobby
     val voteLobby = lobby && room.selectionMode == RoomSelectionMode.Vote
@@ -288,7 +290,7 @@ internal fun WatchPartyRoomContent(
         leader?.let { WatchPartySpoilers.of(it).hidesPoster(spoilerPrefs) } ?: false
     }
 
-    val primary = watchPartyPrimaryAction(room, features, suggestions, unavailable)
+    val primary = watchPartyPrimaryAction(room, features, suggestions, unavailable, playbackEnded)
     val secondary = watchPartySecondaryAction(room, primary)
     val hint = watchPartyLobbyHint(room, suggestions)?.text()
     val lobbyBanner = watchPartyLobbyBanner(room, unavailable, reconnecting = showReconnect)
@@ -627,6 +629,13 @@ private fun PrimaryButton(
             text = stringResource(CommonR.string.watchParty_button_returnToPlayback),
             icon = Icons.Filled.PlayArrow,
             onClick = actions::returnToPlayback,
+            modifier = full,
+        )
+        WatchPartyPrimaryAction.ReturnToLobby -> WatchPartyButton(
+            text = stringResource(CommonR.string.watchParty_button_returnToLobby),
+            icon = Icons.AutoMirrored.Filled.Undo,
+            enabled = eligibility.canStop,
+            onClick = actions::returnEveryoneToLobby,
             modifier = full,
         )
         WatchPartyPrimaryAction.None -> Unit

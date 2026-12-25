@@ -43,6 +43,8 @@ internal fun WatchPartyPanelSheet(
     room: RoomSnapshot?,
     eligibility: WatchPartyEligibility,
     inviteUrl: String?,
+    /** The player under this panel reached the end of the title. */
+    playbackEnded: Boolean,
     onReturnToLobby: () -> Unit,
     /** The host picked another title for the party to play now. */
     onReplaceTitle: (WatchPartyItem, playing: WatchPartySelection) -> Unit,
@@ -134,6 +136,7 @@ internal fun WatchPartyPanelSheet(
             firstConnect = reconnectSince == null || reconnectSince == 0L,
             actions = actions,
             onBack = null,
+            playbackEnded = playbackEnded,
         )
     }
 

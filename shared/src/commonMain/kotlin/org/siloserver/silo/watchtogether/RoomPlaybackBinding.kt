@@ -97,7 +97,18 @@ data class RoomPlayerObservation(
     val mountGeneration: Long? = null,
     val bufferedAheadSeconds: Double? = null,
     val preparingParty: Boolean = false,
-)
+) {
+    /**
+     * Whether this player sits at the end of the title [room] is playing. A
+     * player that skips past the end while paused stops on the last frame and
+     * never reports [RoomPlayerState.Ended], so less than a second left counts.
+     */
+    fun finished(room: RoomSnapshot?): Boolean {
+        if (seekPending || room == null || selectionRevision != room.selectionRevision) return false
+        val pausedAtEnd = !playWhenReady && durationSeconds > 0 && sourcePositionSeconds > durationSeconds - 1
+        return state == RoomPlayerState.Ended || pausedAtEnd
+    }
+}
 
 /** The player side of the binding, implemented by each platform's player. */
 interface RoomPlayerPort {

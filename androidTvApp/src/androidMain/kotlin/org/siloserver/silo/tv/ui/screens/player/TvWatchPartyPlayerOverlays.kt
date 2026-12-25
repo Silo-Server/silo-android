@@ -102,8 +102,10 @@ internal fun TvWatchPartyPlayerOverlays(
         TvWatchPartyStatusOverlay(watchParty = watchParty, room = room, repository = repository)
     }
     if (!isInPictureInPictureMode && panelOpen) {
+        val titleFinished by watchParty.playback.titleFinished.collectAsState()
         TvWatchPartyPanel(
             room = room,
+            playbackEnded = titleFinished,
             repository = repository,
             onClose = { onPanelOpenChange(false) },
             onReturnToLobby = {
@@ -245,6 +247,7 @@ private fun TvWatchPartyStatusOverlay(
 @Composable
 private fun TvWatchPartyPanel(
     room: RoomSnapshot?,
+    playbackEnded: Boolean,
     repository: WatchTogetherRepository,
     onClose: () -> Unit,
     onReturnToLobby: () -> Unit,
@@ -292,7 +295,7 @@ private fun TvWatchPartyPanel(
         open()
     }
     val anchor = room
-        ?.let { tvPartyAnchorKey(it, features, suggestions, staged?.unavailable == true) }
+        ?.let { tvPartyAnchorKey(it, features, suggestions, staged?.unavailable == true, playbackEnded) }
         ?: PARTY_KEY_OPTIONS
     // The focusable popup hands focus to its first control (the code pill)
     // on its own, so put it on Return to playback once the room is laid out.
@@ -339,7 +342,9 @@ private fun TvWatchPartyPanel(
                         onOptions = { openModal { optionsOpen = true } },
                         onChooseTitle = { openModal { pickerOpen = true } },
                         onReturnToPlayback = onClose,
+                        onReturnToLobby = onReturnToLobby,
                     ),
+                    playbackEnded = playbackEnded,
                 )
             }
         }
