@@ -3,6 +3,7 @@ package org.siloserver.silo.common.startup
 import android.content.Context
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
+import coil3.size.Scale
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.common.ui.components.resolveProfileAvatar
 import org.siloserver.silo.model.profile.Profile
@@ -255,7 +256,7 @@ private suspend fun warmHomeArtwork(
     val seen = HashSet<String>()
     val requests = ArrayList<ImageRequest>(plan.maxUrls)
 
-    fun append(urlString: String?, widthPx: Int, heightPx: Int) {
+    fun append(urlString: String?, widthPx: Int, heightPx: Int, scale: Scale = Scale.FIT) {
         if (requests.size >= plan.maxUrls) return
         val url = urlString?.trim().orEmpty()
         if (url.isEmpty() || !seen.add(url)) return
@@ -263,10 +264,14 @@ private suspend fun warmHomeArtwork(
             ImageRequest.Builder(context)
                 .data(url)
                 .size(widthPx, heightPx)
+                .scale(scale)
                 .build(),
         )
     }
 
+    // The marquee crops its backdrop, and its memory-cache lookup rejects a FIT
+    // decode as too small.
+    val backdropScale = if (plan.warmFirstRowHeroArt) Scale.FILL else Scale.FIT
     val contentSections = sections.filter { it.items.isNotEmpty() }
     contentSections.firstOrNull()?.let { firstRow ->
         val episodeRow = firstRow.rendersEpisodeStills()
@@ -277,11 +282,11 @@ private suspend fun warmHomeArtwork(
             if (episodeRow) {
                 // Episode stills already render the backdrop, so the card art
                 // and the marquee art are one fetch.
-                append(item.backdropUrl ?: item.posterUrl, plan.backdropWidthPx, plan.backdropHeightPx)
+                append(item.backdropUrl ?: item.posterUrl, plan.backdropWidthPx, plan.backdropHeightPx, backdropScale)
             } else {
                 append(item.posterUrl, plan.posterWidthPx, plan.posterHeightPx)
                 if (plan.warmFirstRowHeroArt) {
-                    append(item.backdropUrl, plan.backdropWidthPx, plan.backdropHeightPx)
+                    append(item.backdropUrl, plan.backdropWidthPx, plan.backdropHeightPx, backdropScale)
                 }
             }
             if (requests.size >= plan.maxUrls) break
@@ -291,7 +296,7 @@ private suspend fun warmHomeArtwork(
         val episodeRow = section.rendersEpisodeStills()
         for (item in section.items) {
             if (episodeRow) {
-                append(item.backdropUrl ?: item.posterUrl, plan.backdropWidthPx, plan.backdropHeightPx)
+                append(item.backdropUrl ?: item.posterUrl, plan.backdropWidthPx, plan.backdropHeightPx, backdropScale)
             } else {
                 append(item.posterUrl, plan.posterWidthPx, plan.posterHeightPx)
             }
