@@ -76,6 +76,35 @@ class ProfileAccessLimitsTest {
         assertFalse("max_playback_quality" in patch(capped.withChild(true).withChild(false), capped))
     }
 
+    @Test fun theAdvisoryAgeIsSentOnlyWhenItChangesAndTheServerTakesIt() {
+        fun agePatch(
+            limits: ProfileAccessLimits,
+            loaded: ProfileAccessLimits,
+            support: AdvisoryAgeSupport = AdvisoryAgeSupport.LimitAndRequire,
+        ) = UpdateProfileRequest(name = "Kid").withAccessLimits(limits, loaded, advisoryAgeSupport = support)
+            .toProfileUpdate().toJsonObject().filterKeys { "advisory" in it }
+
+        val open = ProfileAccessLimits()
+        val limited = ProfileAccessLimits(maxAdvisoryAge = 12, requireAdvisoryAge = true)
+        assertEquals(
+            mapOf("max_advisory_age" to JsonPrimitive(12), "require_advisory_age" to JsonPrimitive(true)),
+            agePatch(limited, open),
+        )
+        // Removing the limit turns the switch off too, or it would come back with the next limit.
+        assertEquals(
+            mapOf("max_advisory_age" to JsonNull, "require_advisory_age" to JsonPrimitive(false)),
+            agePatch(limited.withMaxAdvisoryAge(null), limited),
+        )
+        // Switching Child on and off again is no change to the limit.
+        assertEquals(emptyMap(), agePatch(limited.withChild(true).withChild(false), limited))
+
+        assertEquals(mapOf("max_advisory_age" to JsonPrimitive(12)), agePatch(limited, open, AdvisoryAgeSupport.LimitOnly))
+        assertEquals(emptyMap(), agePatch(limited, open, AdvisoryAgeSupport.None))
+
+        val created = CreateProfileRequest("Kid").withAccessLimits(limited, advisoryAgeSupport = AdvisoryAgeSupport.LimitOnly)
+        assertEquals(12 to null, created.maxAdvisoryAge to created.requireAdvisoryAge)
+    }
+
     @Test fun turningChildOffClearsTheLimits() {
         val body = patch(restrictedChild.withChild(false), restrictedChild)
         assertEquals(JsonPrimitive(false), body["is_child"])

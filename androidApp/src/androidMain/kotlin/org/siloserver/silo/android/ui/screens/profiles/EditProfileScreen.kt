@@ -196,8 +196,11 @@ fun EditProfileScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 ProfileAccessControls(
                     access = state.access,
+                    advisoryAgeSupport = state.advisoryAgeSupport,
                     libraries = state.libraries,
                     onContentRatingSelected = viewModel::onContentRatingSelected,
+                    onMaxAdvisoryAgeSelected = viewModel::onMaxAdvisoryAgeSelected,
+                    onRequireAdvisoryAgeToggled = viewModel::onRequireAdvisoryAgeToggled,
                     onMaxPlaybackQualitySelected = viewModel::onMaxPlaybackQualitySelected,
                     onLibraryRestrictionsToggled = viewModel::onLibraryRestrictionsToggled,
                     onLibraryToggled = viewModel::onLibraryToggled,

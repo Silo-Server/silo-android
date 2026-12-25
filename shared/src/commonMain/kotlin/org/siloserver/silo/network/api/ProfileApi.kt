@@ -240,6 +240,12 @@ internal fun UpdateProfileRequest.toProfileUpdate(): ProfileUpdate = ProfileUpda
     pin = clearable(pin),
     isChild = Patch.ofOptional(isChild),
     maxContentRating = clearable(maxContentRating),
+    maxAdvisoryAge = when (maxAdvisoryAge) {
+        null -> Patch.Omit
+        0 -> Patch.Clear
+        else -> Patch.Set(maxAdvisoryAge)
+    },
+    requireAdvisoryAge = Patch.ofOptional(requireAdvisoryAge),
     qualityPreference = Patch.ofOptional(qualityPreference?.let(::QualityPreference)),
     language = clearable(language),
     subtitleLanguage = clearable(subtitleLanguage),
@@ -275,6 +281,8 @@ internal fun ProfileV2.toProfile(): Profile = Profile(
     hasPin = hasPin,
     isChild = isChild,
     maxContentRating = maxContentRating.ifEmpty { null },
+    maxAdvisoryAge = maxAdvisoryAge,
+    requireAdvisoryAge = requireAdvisoryAge,
     qualityPreference = qualityPreference.wire,
     language = language.ifEmpty { null },
     subtitleLanguage = subtitleLanguage.ifEmpty { null },
@@ -309,6 +317,8 @@ private data class ProfileCollectionV2(
     @SerialName("farm_avatars_supported") val farmAvatarsSupported: Boolean = false,
     @SerialName("avatar_upload_enabled") val avatarUploadEnabled: Boolean = false,
     @SerialName("requests_allowed_supported") val requestsAllowedSupported: Boolean = false,
+    @SerialName("max_advisory_age_supported") val maxAdvisoryAgeSupported: Boolean = false,
+    @SerialName("require_advisory_age_supported") val requireAdvisoryAgeSupported: Boolean = false,
 ) {
     fun toResponse() = ProfilesResponse(
         profiles = items.map { it.toProfile() },
@@ -316,5 +326,10 @@ private data class ProfileCollectionV2(
         farmAvatarsSupported = farmAvatarsSupported,
         avatarUploadEnabled = avatarUploadEnabled,
         requestsAllowedSupported = requestsAllowedSupported,
+        advisoryAgeSupport = when {
+            !maxAdvisoryAgeSupported -> AdvisoryAgeSupport.None
+            !requireAdvisoryAgeSupported -> AdvisoryAgeSupport.LimitOnly
+            else -> AdvisoryAgeSupport.LimitAndRequire
+        },
     )
 }

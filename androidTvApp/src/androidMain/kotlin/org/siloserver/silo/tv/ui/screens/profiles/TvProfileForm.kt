@@ -73,6 +73,7 @@ import coil3.request.ImageRequest
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.model.profile.AdvisoryAgeSupport
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.common.ui.components.ThumbhashImage
@@ -125,6 +126,7 @@ data class TvProfileFormState(
      */
     val selectedAvatarUrl: String? = null,
     val access: ProfileAccessLimits,
+    val advisoryAgeSupport: AdvisoryAgeSupport,
     val libraries: AssignableLibraries,
     val pinEnabled: Boolean,
     val pin: String,
@@ -143,6 +145,8 @@ data class TvProfileFormCallbacks(
     val onAvatarSelected: (FarmAvatar?) -> Unit,
     val onChildToggled: (Boolean) -> Unit,
     val onContentRatingSelected: (String?) -> Unit,
+    val onMaxAdvisoryAgeSelected: (Int?) -> Unit,
+    val onRequireAdvisoryAgeToggled: (Boolean) -> Unit,
     val onMaxPlaybackQualitySelected: (String?) -> Unit,
     val onLibraryRestrictionsToggled: (Boolean) -> Unit,
     val onLibraryToggled: (Int, Boolean) -> Unit,
@@ -172,6 +176,7 @@ fun TvProfileForm(
     val access = state.access
     val accessFocus = rememberTvProfileAccessFocus(
         access = access,
+        advisoryAgeSupport = state.advisoryAgeSupport,
         libraries = state.libraries,
         childFocusRequester = childFocusRequester,
         // The Allow requests switch, when shown, sits between the limits and submit.
@@ -440,6 +445,7 @@ fun TvProfileForm(
 
                         TvProfileAccessControls(
                             access = access,
+                            advisoryAgeSupport = state.advisoryAgeSupport,
                             libraries = state.libraries,
                             focus = accessFocus,
                             callbacks = callbacks,
