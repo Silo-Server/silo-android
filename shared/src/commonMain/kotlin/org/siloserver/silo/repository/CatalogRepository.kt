@@ -406,6 +406,10 @@ class CatalogRepository(
         return getItemDetail(contentId)
     }
 
+    /** [getItemDetail] for one profile only: it fails once another is active, and never answers from the cache. */
+    suspend fun getItemDetail(contentId: String, owner: AuthScopeSnapshot): ApiResult<ItemDetail> =
+        getTrailerDetail(contentId, libraryId = null, owner)
+
     suspend fun canRefreshTrailers(type: String, owner: AuthScopeSnapshot) =
         catalogApi.canRefreshTrailers(type, owner)
 

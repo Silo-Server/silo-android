@@ -668,15 +668,15 @@ class RoomUserItemStateRepository(
 
     // The queue says it, not the stored position: that stays after the server has the play, moves back
     // on a rewatch, and can belong to one part of a book.
-    override fun finishedPlaysWaiting(): Flow<Set<String>> = flow {
+    override fun finishedPlaysWaiting(): Flow<Map<String, Boolean>> = flow {
         val snapshot = snapshotProvider()
-        val profileId = snapshot?.profileId ?: return@flow emit(emptySet())
+        val profileId = snapshot?.profileId ?: return@flow emit(emptyMap())
         emitAll(
             outboxDao.queuedPositionsSinceMark(snapshot.serverId, snapshot.accountId.orEmpty(), profileId).map { queued ->
-                queued.filter {
+                queued.sortedBy { it.createdAtMs }.groupBy({ it.targetContentId }) {
                     val (position, duration) = OutboxOperation.decodePositionPayload(it.payloadJson)
                     duration != null && position > duration * FINISHED_FRACTION
-                }.mapTo(mutableSetOf()) { it.targetContentId }
+                }.filterValues { finished -> finished.any { it } }.mapValues { (_, finished) -> !finished.last() }
             },
         )
     }.distinctUntilChanged()

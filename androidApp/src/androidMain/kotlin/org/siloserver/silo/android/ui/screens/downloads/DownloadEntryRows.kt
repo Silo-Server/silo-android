@@ -716,7 +716,7 @@ private fun downloadEntrySize(entry: DownloadEntry): String {
  * data, so they stay English there and show as the catalog's words here.
  */
 @Composable
-private fun storedDownloadTitle(stored: String, mediaType: DownloadMediaType): String =
+internal fun storedDownloadTitle(stored: String, mediaType: DownloadMediaType): String =
     if (mediaType == DownloadMediaType.TvShow && stored == DownloadEnqueuer.UNKNOWN_SERIES_TITLE) {
         stringResource(CommonR.string.downloads_entry_seriesFallback)
     } else {
@@ -728,7 +728,7 @@ private fun storedDownloadTitle(stored: String, mediaType: DownloadMediaType): S
  * movie's, which is its year as digits (D44), in the app's digits (D77).
  */
 @Composable
-private fun storedDownloadSubtitle(stored: String?, mediaType: DownloadMediaType): String? = when {
+internal fun storedDownloadSubtitle(stored: String?, mediaType: DownloadMediaType): String? = when {
     stored == DownloadEnqueuer.UNKNOWN_EPISODE_SUBTITLE -> stringResource(CommonR.string.downloads_entry_episodeFallback)
     mediaType == DownloadMediaType.Movie -> stored?.toIntOrNull()?.let { LocaleFormat.integer(it, currentNumberLocale()) } ?: stored
     else -> stored

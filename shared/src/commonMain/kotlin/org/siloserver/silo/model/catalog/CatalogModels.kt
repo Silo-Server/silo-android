@@ -422,6 +422,9 @@ data class FileVersion(
     @SerialName("presentation_group_key") val presentationGroupKey: String? = null,
     @SerialName("presentation_part_index") val presentationPartIndex: Int? = null,
     @SerialName("presentation_part_total") val presentationPartTotal: Int? = null,
+    /** The first and last episode a file named S01E02-E03 plays ([EpisodeRange.isMultiEpisode]); 0 for a single one. */
+    @SerialName("multi_episode_start") val multiEpisodeStart: Int = 0,
+    @SerialName("multi_episode_end") val multiEpisodeEnd: Int = 0,
     @SerialName("edition_raw") val editionRaw: String? = null,
     @SerialName("edition_key") val editionKey: String? = null,
     val intro: TimeRange? = null,
