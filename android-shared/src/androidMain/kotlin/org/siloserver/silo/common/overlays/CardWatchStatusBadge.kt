@@ -16,23 +16,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.CacheDrawScope
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,7 +40,6 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.overlays.CardWatchStatus
-import kotlin.math.max
 
 object CardWatchedCheckColors {
     /** The disc: Tailwind `emerald-500`. */
@@ -59,7 +54,7 @@ private val CountFill = Color.Black.copy(alpha = 0.65f)
 private val CountBorder = Color.White.copy(alpha = 0.2f)
 
 /** Tailwind `shadow-sm`: `0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)`. */
-private val ShadowColor = Color.Black.copy(alpha = 0.1f).toArgb()
+private val ShadowColor = Color.Black.copy(alpha = 0.1f)
 
 /** The check's share of the disc. */
 private const val CHECK_SHARE = 0.70f
@@ -118,9 +113,9 @@ private fun WatchedCheck(modifier: Modifier) {
                 )
                 val radius = diameter / 2f
                 val center = Offset(radius, radius)
-                val shadows = shadowPaints()
+                val shadow = statusShadow(radius)
                 onDrawBehind {
-                    drawShadows(shadows, Offset.Zero, size, radius)
+                    shadow?.draw(this)
                     drawCircle(CardWatchedCheckColors.Disc, radius, center)
                     drawCircle(WatchedBorder, radius - border / 2f, center, style = Stroke(border))
                     translate(center.x - box / 2f, center.y - box / 2f) {
@@ -144,9 +139,9 @@ private fun EpisodesLeftCount(count: Int, metrics: WatchStatusMetrics, modifier:
             .drawWithCache {
                 val border = density
                 val radius = size.height / 2f
-                val shadows = shadowPaints()
+                val shadow = statusShadow(radius)
                 onDrawBehind {
-                    drawShadows(shadows, Offset.Zero, size, radius)
+                    shadow?.draw(this)
                     drawRoundRect(CountFill, cornerRadius = CornerRadius(radius))
                     drawRoundRect(
                         CountBorder,
@@ -177,36 +172,16 @@ private fun EpisodesLeftCount(count: Int, metrics: WatchStatusMetrics, modifier:
     }
 }
 
-private fun androidx.compose.ui.draw.CacheDrawScope.shadowPaints(): Array<android.graphics.Paint> {
-    val one = density
-    return arrayOf(
-        shadowPaint(radius = cssBlurToShadowRadius(3f * one), dy = one),
-        // The second layer's -1px spread is left out.
-        shadowPaint(radius = cssBlurToShadowRadius(2f * one), dy = one),
+/** The `shadow-sm` layers around a rounded box, outside the box only, as CSS draws them. */
+private fun CacheDrawScope.statusShadow(radius: Float): BoxShadowImage? {
+    val outline = Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(radius))) }
+    return BoxShadowImage.of(
+        outline,
+        size,
+        listOf(
+            BoxShadow(ShadowColor, dx = 0f, dy = density, radius = cssBlurToShadowRadius(3f * density)),
+            // The second layer's -1px spread is left out.
+            BoxShadow(ShadowColor, dx = 0f, dy = density, radius = cssBlurToShadowRadius(2f * density)),
+        ),
     )
-}
-
-private fun shadowPaint(radius: Float, dy: Float) =
-    android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.BLACK
-        setShadowLayer(max(radius, Float.MIN_VALUE), 0f, dy, ShadowColor)
-    }
-
-/**
- * The `shadow-sm` layers around a rounded box, outside the box only, as CSS
- * draws them. A hardware canvas draws a shadow layer under shapes only from
- * API 28, so on API 24-27 the status corner draws no shadow; the black shape
- * the layer hangs off is clipped away, so nothing else shows.
- */
-private fun DrawScope.drawShadows(paints: Array<android.graphics.Paint>, topLeft: Offset, size: Size, radius: Float) {
-    val box = RoundRect(Rect(topLeft, size), CornerRadius(radius))
-    val clip = Path().apply { addRoundRect(box) }
-    drawIntoCanvas { canvas ->
-        canvas.save()
-        canvas.clipPath(clip, ClipOp.Difference)
-        for (paint in paints) {
-            canvas.nativeCanvas.drawRoundRect(box.left, box.top, box.right, box.bottom, radius, radius, paint)
-        }
-        canvas.restore()
-    }
 }
