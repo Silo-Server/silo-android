@@ -49,6 +49,8 @@ data class CollectionCapabilities(
     val artwork: Boolean = false,
     @SerialName("item_reorder") val itemReorder: Boolean = false,
     @SerialName("contains_item") val containsItem: Boolean = false,
+    /** Sharing shows a collection to every profile on the login, and only its creator changes it. */
+    @SerialName("login_sharing") val loginSharing: Boolean = false,
     val state: String = "available",
     val allowed: Boolean = true,
 )

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.siloserver.silo.android.ui.navigation.Route
+import org.siloserver.silo.common.player.ActivePlaybackFile
 import org.siloserver.silo.common.player.AudiobookPlayerViewModel
 
 /**
@@ -150,6 +151,7 @@ class AudiobookSessionViewModel(
         store = newStore
         sessionIdentity = currentIdentity
         _active.value = ActiveAudiobook(request, player, openedBy = entryId)
+        ActivePlaybackFile.setAudiobook(request.contentId)
         return player
     }
 
@@ -162,6 +164,7 @@ class AudiobookSessionViewModel(
         current.player.flushPosition()
         val stopping = current.player.stopPlaybackSession()
         store?.clear()
+        ActivePlaybackFile.setAudiobook(null)
         store = null
         return stopping
     }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -112,6 +113,9 @@ class PlaybackSessionLifecycle(
         DiagnosticsPlaybackSessionRecording.None
 
     private var reporterJob: Job? = null
+
+    /** Cuts the reporter's wait short; see [reportNow]. */
+    private val reportNowRequests = Channel<Unit>(Channel.CONFLATED)
     private val recoveryJobLock = Any()
     private var recoveryJob: Job? = null
     private var outageJob: Job? = null
@@ -570,6 +574,15 @@ class PlaybackSessionLifecycle(
     }
 
     /**
+     * Sends the latest [reportPosition] sample now instead of at the next
+     * tick, for an app that may not get to run then. The reporter itself sends
+     * it, so progress samples stay in order.
+     */
+    fun reportNow() {
+        reportNowRequests.trySend(Unit)
+    }
+
+    /**
      * Stops the session this caller believes is playing.
      *
      * This lifecycle is a process-scoped singleton, and teardown is deferred
@@ -826,10 +839,12 @@ class PlaybackSessionLifecycle(
 
     private fun startProgressReporter() {
         reporterJob?.cancel()
+        // One left from a session that is gone has nothing to send.
+        reportNowRequests.tryReceive()
         reporterJob = scope.launch {
             var sequencedFailures = 0
             while (isActive) {
-                delay(PROGRESS_REPORT_INTERVAL_MS)
+                withTimeoutOrNull(PROGRESS_REPORT_INTERVAL_MS) { reportNowRequests.receive() }
                 val sess = (_state.value as? SessionState.Active)?.session ?: continue
                 // The server lost it, and its replacement is on the way.
                 if (recoveringFromMissingSession == sess.sessionId) continue

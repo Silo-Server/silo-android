@@ -82,6 +82,7 @@ val networkModule = module {
     single { org.siloserver.silo.network.apiv2.ThemeMusicV2Api(get(), get(), get()) }
     single { PersonRefreshV2Api(get(), get(), get()) }
     single { WatchDetailV2Api(get(), get(), get()) }
+    single { WatchProgressV2Api(get(), get(), get()) }
     single<org.siloserver.silo.playback.trickplay.TrickplayManifestSource> {
         org.siloserver.silo.network.apiv2.TrickplayV2Api(get(), get(), get())
     }
@@ -143,6 +144,7 @@ val networkModule = module {
     single { LibraryPlaybackPrefsApi(get()) }
     single { DownloadRegistryV2Api(get(), get(), get(), get()) }
     single { DownloadCreationV2Api(get(), get(), get(), get(), get()) }
+    single { org.siloserver.silo.network.apiv2.DownloadMonitorV2Api(get(), get(), get(), get()) }
     single { DownloadsApi(get(), get(), get()) }
     single { EbookReaderV2Api(get(), get(), get()) }
     single { EbookReaderApi(get()) }

@@ -16,6 +16,7 @@ enum class SharedString(val key: String) {
     NetworkErrorDetail("catalog.error.networkDetail"),
     NetworkErrorUnknown("catalog.error.networkUnknown"),
     RequestTimeout("catalog.error.timeout"),
+    ServerErrorTryAgain("error.internal_error"),
     ServerUpdateRequired("update.body"),
 
     // Choose a new password (temporary passwords).
@@ -37,6 +38,16 @@ enum class SharedString(val key: String) {
     // Profile forms and the household PIN.
     ProfileChooseLibrary("profiles.access.error.chooseLibrary"),
     ProfileAnyRating("profiles.access.anyRating"),
+    ProfileRatingG("newProfile.rating.g"),
+    ProfileRatingPg("newProfile.rating.pg"),
+    ProfileRatingPg13("newProfile.rating.pg13"),
+    ProfileRatingR("newProfile.rating.r"),
+    ProfileNoLimit("profiles.edit.noLimit"),
+    AllowedTitlesFailed("web.profiles.allowedTitles.titlesFailed"),
+    AllowedCollectionsFailed("web.profiles.allowedTitles.collectionsFailed"),
+    AllowedTitlesSearchFailed("web.profiles.allowedTitles.searchFailed"),
+    AllowTitleFailed("web.profiles.allowances.setTitleFailed"),
+    AllowCollectionFailed("web.profiles.allowances.setCollectionFailed"),
     ProfileCeilingAny("profiles.access.ceilingAny"),
     ProfileCeiling("profiles.access.ceiling"),
     ProfileLibrariesFailed("newProfile.librariesFailed"),
@@ -45,6 +56,10 @@ enum class SharedString(val key: String) {
     PinWrong("pin.wrong"),
     PinIncorrect("pin.error.incorrect"),
     PinNetworkError("pin.error.network"),
+
+    // Card captions.
+    CardYearRange("shell.card.yearRange"),
+    CardYearsToPresent("shell.card.yearsToPresent"),
 
     // Load errors.
     HomeLoadFailed("home.error.loadFailed"),
@@ -56,6 +71,8 @@ enum class SharedString(val key: String) {
     CalendarSignedOut("calendar.error.signedOut"),
     BoxSetLoadFailed("boxSets.error.loadFailed"),
     CollectionsLoadFailed("collections.error.loadCollections"),
+    CollectionChangeUnconfirmed("collections.error.unconfirmedChange"),
+    CollectionPinUpdateFailed("collections.pin.updateFailed"),
     RecommendationsLoadFailed("home.forYou.loadFailed"),
     RecommendationsSignedOut("home.forYou.signedOut"),
     RowLoadFailed("rowPage.loadFailed"),

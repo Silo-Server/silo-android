@@ -149,6 +149,29 @@ class SessionPlayerScreenExitTest {
     }
 
     @Test
+    fun `a screen reads the shared player only while its own stream is on it`() {
+        fun Media3VideoPlaybackBackend.reads(contentId: String) =
+            sessionPlayer.holdsOwnStream(activeMountInstanceId, contentId)
+        val first = screen()
+        first.mountTitle("x")
+        assertTrue(first.reads("x"))
+        // Rotating recreates the screen around the player it left playing.
+        assertTrue(screen().reads("x"))
+
+        // The first screen stays composed behind a second one, whose title plays on.
+        val second = screen()
+        second.mountTitle("y")
+        assertFalse(first.reads("x"))
+        assertFalse(screen().reads("x"))
+        assertTrue(second.reads("y"))
+
+        // Swiping the app away empties the player.
+        sessionPlayer.clearMediaItems()
+        assertFalse(second.reads("y"))
+        assertFalse(screen().reads("y"))
+    }
+
+    @Test
     fun `an item no video screen mounted is left to its owner`() {
         val replaced = screen()
         replaced.mountTitle("x")

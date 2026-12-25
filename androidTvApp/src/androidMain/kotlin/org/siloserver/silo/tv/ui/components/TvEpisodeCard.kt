@@ -29,7 +29,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -43,8 +42,6 @@ import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.tv.ui.theme.RowDimens
 import org.siloserver.silo.tv.ui.theme.cardScaled
 import org.siloserver.silo.tv.ui.theme.siloCardDefaults
-import org.siloserver.silo.common.i18n.LocaleFormat
-import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.common.ui.components.WatchProgressBar
 import org.siloserver.silo.common.ui.components.WatchProgressBarDefaults
 
@@ -67,7 +64,8 @@ fun TvEpisodeCard(
     hideStill: Boolean = false,
     modifier: Modifier = Modifier,
     seriesTitle: String? = null,
-    year: Int? = null,
+    /** The line under a title that isn't an episode, such as "2019 – 2023". */
+    years: String? = null,
     seasonNumber: Int? = null,
     episodeNumber: Int? = null,
     /** The series' `episode_labels`; "air_date" (sports) shows [airDate] in place of the numbers. */
@@ -181,7 +179,7 @@ fun TvEpisodeCard(
             val secondaryLine = when {
                 seriesTitle != null -> tvEpisodeTitleLine(seasonNumber, episodeNumber, title, episodeLabels, airDate)
                 episodeTag != null -> episodeTag
-                else -> year?.let { LocaleFormat.integer(it, currentNumberLocale()) }
+                else -> years
             }
             if (secondaryLine != null) {
                 Text(
@@ -193,7 +191,6 @@ fun TvEpisodeCard(
                     color = Color.White.copy(alpha = 0.75f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Start,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

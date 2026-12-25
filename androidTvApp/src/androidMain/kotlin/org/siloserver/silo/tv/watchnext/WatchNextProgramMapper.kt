@@ -26,8 +26,9 @@ data class WatchNextProgramFields(
     val programType: Int,
     val posterArtUri: String,
     val posterArtAspectRatio: Int,
-    // Null when the item has no usable engagement timestamp — the repository
-    // then omits the column so the provider keeps whatever it had (see below).
+    // Null when the item has no usable engagement timestamp and nothing newer
+    // comes before it (withEngagementTimes): the repository then keeps the
+    // time the row has, or stamps a new row once.
     val lastEngagementTimeMs: Long?,
     val intentUri: String,
 )
@@ -53,7 +54,11 @@ object WatchNextProgramMapper {
             ?: fetchedSeries?.posterUrl?.takeIf { it.isNotBlank() }
         val poster = backdrop ?: seriesBackdrop ?: portrait ?: seriesPoster ?: return null
         val watchNextType = when (sectionType) {
-            "continue_watching" -> WATCH_NEXT_TYPE_CONTINUE
+            // The server lists next-up episodes in this row too. The launcher
+            // says "Resume watching" under a CONTINUE card, so an episode
+            // nobody has started is a NEXT one.
+            "continue_watching" ->
+                if (isEpisode && (item.positionSeconds ?: 0.0) <= 0.0) WATCH_NEXT_TYPE_NEXT else WATCH_NEXT_TYPE_CONTINUE
             "next_up" -> WATCH_NEXT_TYPE_NEXT
             else -> return null
         }
@@ -71,11 +76,11 @@ object WatchNextProgramMapper {
             protect && backdrop == null && seriesBackdrop == null -> ASPECT_RATIO_2_3
             else -> ASPECT_RATIO_16_9
         }
-        val intentUri = when (watchNextType) {
+        val intentUri = when (sectionType) {
             // Contract with the deep-link handler: tag the play intent with the
             // item type (URL-encoded) so it can route audiobooks to the audio
             // player instead of the video player.
-            WATCH_NEXT_TYPE_CONTINUE ->
+            "continue_watching" ->
                 "silo://play/${item.contentId}?type=" + URLEncoder.encode(item.type, Charsets.UTF_8.name())
             else -> "silo://item/${item.contentId}"
         }

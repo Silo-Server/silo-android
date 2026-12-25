@@ -27,8 +27,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -79,7 +79,9 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -392,21 +394,22 @@ fun TvMainShell(
     val activeLibrary: (TvLibraryTabType) -> UserLibrary? = { type -> resolvedLibraries[type] }
 
     val currentRoute = currentEntry?.destination?.route ?: firstTvRoute()
-    var calendarFocusHandoffPending by remember(currentRoute) {
-        mutableStateOf(currentRoute == TvMainRoute.Calendar.route)
-    }
-
+    // Calendar and Requests own their entry focus: the page claims a control or
+    // card and the bar stays out of focus search until it has. These say whether
+    // that claim is still owed, and count only while their page is the route.
+    // One object each for the life of the shell, renewed when the page is left:
+    // after a title the page can compose, and even land its claim, before the
+    // shell knows the route. An object made per route missed that report and
+    // kept the bar unreachable.
+    var calendarFocusHandoffPending by remember { mutableStateOf(true) }
+    var requestsFocusHandoffPending by remember { mutableStateOf(true) }
     LaunchedEffect(currentRoute) {
-        if (currentRoute != TvMainRoute.Calendar.route) {
-            calendarFocusHandoffPending = false
-        }
+        if (currentRoute != TvMainRoute.Calendar.route) calendarFocusHandoffPending = true
+        if (currentRoute != TvMainRoute.Requests.route) requestsFocusHandoffPending = true
     }
-    // Requests owns its entry focus the way Calendar does: the page claims its
-    // first card (or the card it opened a detail from) and the bar stays out of
-    // focus search until it has.
-    var requestsFocusHandoffPending by remember(currentRoute) {
-        mutableStateOf(currentRoute == TvMainRoute.Requests.route)
-    }
+    // A page that is fading out can still report. That must not settle its next
+    // entry, so this reads the route when the report comes.
+    val isShowing: (TvMainRoute) -> Boolean = { nestedNav.currentDestination?.route == it.route }
 
     LaunchedEffect(activeServerEntry?.id, activeServerEntry?.accountId, activeServerEntry?.profileId) {
         // First, in its own coroutine: sort lists need it, and it should not
@@ -425,6 +428,7 @@ fun TvMainShell(
     val contentFocusRequester = remember { FocusRequester() }
     val homeFirstItemFocusRequester = remember { FocusRequester() }
     val homeFirstRowContainerFocusRequester = remember { FocusRequester() }
+    var homeFirstRowHasFocus by remember { mutableStateOf(false) }
     // For You renders the same Skyline feed as Home, so it needs its own pair:
     // one feed's requesters cannot be attached in two compositions at once.
     val forYouFirstItemFocusRequester = remember { FocusRequester() }
@@ -859,7 +863,8 @@ fun TvMainShell(
             route == TvMainRoute.Home.route || route == TvMainRoute.Video.route -> {
                 val content =
                     runCatching { contentFocusRequester.requestFocus() }.getOrDefault(false)
-                val firstRow = runCatching {
+                // A row that has focus must not be asked again: see the feed's rowWithFocus.
+                val firstRow = homeFirstRowHasFocus || runCatching {
                     homeFirstRowContainerFocusRequester.requestFocus()
                 }.getOrDefault(false)
                 content || firstRow
@@ -1397,6 +1402,7 @@ fun TvMainShell(
                         detailReturnCardFocusRequester = homeDetailReturnCardFocusRequester,
                         firstRowFocusRequester = homeFirstItemFocusRequester,
                         firstRowContainerFocusRequester = homeFirstRowContainerFocusRequester,
+                        onFirstRowFocusChanged = { homeFirstRowHasFocus = it },
                         shouldRefreshOnResume = { !suppressFeedRefreshAfterDetail },
                         onContentUpFallbackChanged = onContentUpFallback,
                     )
@@ -1427,6 +1433,7 @@ fun TvMainShell(
                         detailReturnCardFocusRequester = homeDetailReturnCardFocusRequester,
                         firstRowFocusRequester = homeFirstItemFocusRequester,
                         firstRowContainerFocusRequester = homeFirstRowContainerFocusRequester,
+                        onFirstRowFocusChanged = { homeFirstRowHasFocus = it },
                         shouldRefreshOnResume = { !suppressFeedRefreshAfterDetail },
                         onContentUpFallbackChanged = onContentUpFallback,
                     )
@@ -1581,14 +1588,16 @@ fun TvMainShell(
                         onOpenRequestDetail = openRequestDetail,
                         onInitialContentFocus = {
                             focusState.closeProfileMenuForContent()
-                            requestsFocusHandoffPending = false
+                            if (isShowing(TvMainRoute.Requests)) requestsFocusHandoffPending = false
                         },
                         onFocusHandoffFailed = {
-                            requestsFocusHandoffPending = false
-                            focusState.requestMenuFocus(
-                                target = selectedMenuFocusTarget,
-                                suppressDwellPreview = true,
-                            )
+                            if (isShowing(TvMainRoute.Requests)) {
+                                requestsFocusHandoffPending = false
+                                focusState.requestMenuFocus(
+                                    target = selectedMenuFocusTarget,
+                                    suppressDwellPreview = true,
+                                )
+                            }
                         },
                         focusRequest = requestsEntryRequest,
                     )
@@ -1657,7 +1666,7 @@ fun TvMainShell(
                         },
                         onInitialContentFocus = {
                             focusState.closeProfileMenuForContent()
-                            calendarFocusHandoffPending = false
+                            if (isShowing(TvMainRoute.Calendar)) calendarFocusHandoffPending = false
                         },
                         onMoveUpToMenu = {
                             focusState.requestMenuFocus(
@@ -1752,8 +1761,8 @@ fun TvMainShell(
             // rail simply holds instead of focusing an invisible menu. Back
             // still pops the route via DelegateToNav.
             isFocusSuppressed = focusState.isMenuFocusSuppressed ||
-                calendarFocusHandoffPending ||
-                requestsFocusHandoffPending ||
+                (calendarFocusHandoffPending && currentRoute == TvMainRoute.Calendar.route) ||
+                (requestsFocusHandoffPending && currentRoute == TvMainRoute.Requests.route) ||
                 currentRoute == TvMainRoute.Settings.route ||
                 currentRoute == TvMainRoute.RequestDetail.ROUTE,
             focusRequest = focusState.menuFocusRequest,
@@ -1796,10 +1805,11 @@ fun TvMainShell(
         // alpha-0 and focus-blocked; the active one fades in and accepts focus.
         // Positioned under their tab anchor, clamped to the safe-area X.
         val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
         // The panel wraps its content (library column, plus the sections flyout
-        // once revealed) up to this cap, and is left-anchored under its tab — so
-        // a collapsed panel is just the library list and it grows rightward when
-        // the flyout opens, instead of a fixed slab with dead space.
+        // once revealed) up to this cap, and hangs from its start edge under its
+        // tab, so a collapsed panel is just the library list and it grows toward
+        // the end when the flyout opens, instead of a fixed slab with dead space.
         val maxPanelWidthDp = TvCascadeSelectorMaxPanelWidth
         visibleRoots.forEach { dest ->
             if (dest is TvRootDestination.ForYou) {
@@ -1813,9 +1823,10 @@ fun TvMainShell(
                 )
                 Box(
                     modifier = Modifier
-                        .absoluteOffset {
+                        .offset {
                             cascadePanelOffset(
                                 anchor = anchor,
+                                layoutDirection = layoutDirection,
                                 level1WidthPx = with(density) { CascadeLibraryColumnWidth.toPx() },
                                 totalPanelWidthPx = with(density) { CascadeLibraryColumnWidth.toPx() },
                                 safeAreaXPx = with(density) { TvSkyline.safeAreaX.toPx() },
@@ -1852,9 +1863,10 @@ fun TvMainShell(
                 )
                 Box(
                     modifier = Modifier
-                        .absoluteOffset {
+                        .offset {
                             cascadePanelOffset(
                                 anchor = anchor,
+                                layoutDirection = layoutDirection,
                                 level1WidthPx = with(density) { CascadeLibraryColumnWidth.toPx() },
                                 totalPanelWidthPx = with(density) { TvCascadeSelectorMaxPanelWidth.toPx() },
                                 safeAreaXPx = with(density) { TvSkyline.safeAreaX.toPx() },
@@ -2116,13 +2128,15 @@ private fun TvLibraryPill.toLibraryTab(): TvLibraryTab = when (this) {
 }
 
 /**
- * Top-left offset (in px) for a cascade panel: centered horizontally under its
- * tab [anchor] and clamped so neither edge crosses the safe-area X; vertically
- * just below the bar. Returns an offscreen offset when the anchor hasn't been
- * measured yet (the panel is alpha-0 in that case anyway).
+ * Offset (in px) from the layout's top start corner for a cascade panel:
+ * centered horizontally under its tab [anchor] and clamped so neither edge
+ * crosses the safe-area X; vertically just below the bar. Returns an offscreen
+ * offset when the anchor hasn't been measured yet (the panel is alpha-0 in that
+ * case anyway).
  */
 private fun cascadePanelOffset(
     anchor: LayoutCoordinates?,
+    layoutDirection: LayoutDirection,
     level1WidthPx: Float,
     totalPanelWidthPx: Float,
     safeAreaXPx: Float,
@@ -2134,7 +2148,9 @@ private fun cascadePanelOffset(
     val rootWidthPx = anchor.findRootCoordinates().size.width.toFloat()
     // Center the level-1 library column under the tab, then clamp the entire
     // two-level cascade so the flyout stays inside the safe area.
-    val anchorCenterX = anchor.positionInRoot().x + anchor.size.width / 2f
+    val anchorCenterFromLeft = anchor.positionInRoot().x + anchor.size.width / 2f
+    val anchorCenterX =
+        if (layoutDirection == LayoutDirection.Rtl) rootWidthPx - anchorCenterFromLeft else anchorCenterFromLeft
     val centeredX = anchorCenterX - level1WidthPx / 2f
     val maxX = (rootWidthPx - safeAreaXPx - totalPanelWidthPx).coerceAtLeast(safeAreaXPx)
     val clampedX = centeredX.coerceIn(safeAreaXPx, maxX)

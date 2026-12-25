@@ -21,6 +21,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.PlaybackStatsContext
 import org.siloserver.silo.common.player.PlaybackStatsSection
 import org.siloserver.silo.common.player.sections
+import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.player.trackLanguageDisplayName
 
 @Composable
@@ -95,8 +96,14 @@ private fun StatsRow(label: String, value: String, separator: Boolean) {
 
 /** The stats as this phone knows them now; [PlaybackStatsSection]s only, so the sheet just draws. */
 @Composable
-internal fun PlayerViewModel.PlayerUiState.statsSections(speed: Double): List<PlaybackStatsSection> {
+internal fun PlayerViewModel.PlayerUiState.statsSections(
+    speed: Double,
+    secondarySubtitle: PlayerSubtitleInfo?,
+): List<PlaybackStatsSection> {
     val strings = trackLabelStrings()
+    val subtitles = subtitleTrackShortLabel(subtitleTracks.getOrNull(selectedSubtitleIndex), selectedSubtitleIndex, strings)
+        ?: stringResource(CommonR.string.player_tracks_subtitlesOff)
+    val secondary = subtitleTrackShortLabel(secondarySubtitle, subtitleTracks.indexOf(secondarySubtitle), strings)
     return stats.sections(
         PlaybackStatsContext(
             plan = playbackPlan,
@@ -106,8 +113,9 @@ internal fun PlayerViewModel.PlayerUiState.statsSections(speed: Double): List<Pl
                 audioTracks.getOrNull(selectedAudioIndex)?.language,
                 strings.languageLocale,
             ),
-            subtitles = subtitleTrackShortLabel(subtitleTracks.getOrNull(selectedSubtitleIndex), selectedSubtitleIndex, strings)
-                ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
+            subtitles = secondary
+                ?.let { stringResource(CommonR.string.player_stats_subtitlesWithSecondary, subtitles, it) }
+                ?: subtitles,
             speed = speed,
             isPlaying = isPlaying,
             isPaused = isPaused,

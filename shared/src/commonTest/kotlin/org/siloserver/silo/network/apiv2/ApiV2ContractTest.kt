@@ -63,7 +63,7 @@ class ApiV2ContractTest {
                 when (entry.operationId) {
                     "getSetupStatus" -> ApiV2Fixtures.decode<SetupStatus>(body)
                     "getCurrentUser" -> ApiV2Fixtures.decode<Account>(body)
-                    "listProgress" -> Unit // Android does not read /api/v2/progress.
+                    "listProgress" -> ApiV2Fixtures.decode<WatchProgressPageV2>(body)
                     "updateProfile" -> ApiV2Fixtures.decode<ProfileV2>(body)
                     "getSystemInfo" -> ApiV2Fixtures.decode<SystemInfo>(body)
                     "startDeviceLogin" -> ApiV2Fixtures.decode<DeviceLoginStartResponse>(body)

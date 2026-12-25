@@ -10,7 +10,9 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.lazy.LazyListState
@@ -76,16 +78,29 @@ val TvSmoothBringIntoViewSpec: BringIntoViewSpec = object : BringIntoViewSpec {
  * of at 12% of the viewport — which on a 1080p canvas is ~65dp, under the
  * 94dp bar, leaving the first row's posters cut off at the top. Scrolling
  * down is unchanged (trailing gutter as before).
+ *
+ * A grid that opens with a row of controls passes [firstRowFromTop]: how far a
+ * focused card is from where it sits when the grid is at its top, or null when
+ * the card is not in the first row. That row then holds the grid at its top as
+ * long as the whole card fits on screen, so the controls stay clear of the bar.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun rememberTvGridBringIntoViewSpec(topInset: Dp): BringIntoViewSpec {
+fun rememberTvGridBringIntoViewSpec(
+    topInset: Dp,
+    firstRowFromTop: (offset: Float) -> Float? = { null },
+): BringIntoViewSpec {
     val topInsetPx = with(LocalDensity.current) { topInset.toPx() }
+    val currentFirstRowFromTop by rememberUpdatedState(firstRowFromTop)
     return remember(topInsetPx) {
         object : BringIntoViewSpec {
             override val scrollAnimationSpec: AnimationSpec<Float> = TvSmoothBringIntoViewSpec.scrollAnimationSpec
 
             override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                currentFirstRowFromTop(offset)?.let { fromTop ->
+                    val restingOffset = offset - fromTop
+                    if (restingOffset + size <= containerSize) return fromTop
+                }
                 val leadingGutter = maxOf(containerSize * 0.12f, topInsetPx)
                 val trailingGutter = containerSize * 0.22f
                 val visibleStart = leadingGutter

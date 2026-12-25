@@ -161,6 +161,8 @@ enum class DownloadStatus(val wire: String) {
     Completed("completed"),
     Failed("failed"),
     Cancelled("cancelled"),
+    /** This device only: the viewer paused the transfer. The server has no such status. */
+    Paused("paused"),
     Unknown("");
 
     companion object {
@@ -212,6 +214,8 @@ data class DownloadCapability(
     @SerialName("ordered_status") val orderedStatus: Boolean = false,
     val enabled: Boolean = false,
     @SerialName("download_allowed") val downloadAllowed: Boolean = false,
+    /** The server's whole answer for this viewer: [downloadAllowed], and not refused by demo mode. */
+    val allowed: Boolean? = null,
     @SerialName("quality_presets") val qualityPresets: List<String> = emptyList(),
     /** One entry per [qualityPresets] value: its bitrate cap and resolution ceiling. */
     @SerialName("quality_options") val qualityOptions: List<DownloadQualityOption> = emptyList(),
@@ -220,6 +224,11 @@ data class DownloadCapability(
     @SerialName("season_download") val seasonDownload: Boolean = false,
     @SerialName("series_monitoring") val seriesMonitoring: Boolean = false,
     @SerialName("monitoring_modes") val monitoringModes: List<String> = emptyList(),
+    /** Monitors store a quality; without it they download originals. */
+    @SerialName("monitor_quality") val monitorQuality: Boolean = false,
+    @SerialName("subscription_reads") val subscriptionReads: Boolean = false,
+    @SerialName("subscription_mutations") val subscriptionMutations: Boolean = false,
+    @SerialName("bounded_subscription_sync") val boundedSubscriptionSync: Boolean = false,
     /** A `revoked` entry was revoked by an administrator: delete the local copy, then the entry (§9.3). */
     @SerialName("revoked_removes_local") val revokedRemovesLocal: Boolean = false,
 ) {
@@ -227,8 +236,25 @@ data class DownloadCapability(
     fun label(quality: DownloadQuality): String =
         quality.label(qualityOptions.firstOrNull { it.preset == quality.wire }?.maxHeight)
 
+    /**
+     * What to offer this viewer. Demo mode refuses an account whose own policy
+     * allows downloads; that is [DownloadAccess.Hidden], because asking the
+     * admin for access would not help.
+     */
+    val access: DownloadAccess
+        get() = when {
+            !enabled || (revision != null && (revision.isBlank() || state != "available")) -> DownloadAccess.Hidden
+            !downloadAllowed -> DownloadAccess.Restricted
+            allowed == false -> DownloadAccess.Hidden
+            else -> DownloadAccess.Usable
+        }
+
     /** Downloads are usable only when the feature is on AND this user may download. */
-    val isUsable: Boolean get() = enabled && downloadAllowed && (revision == null || (revision.isNotBlank() && state == "available"))
+    val isUsable: Boolean get() = access == DownloadAccess.Usable
+
+    /** Every part of the monitor API this app uses, so an older server isn't offered half of it. */
+    val canMonitorSeries: Boolean
+        get() = isUsable && seriesMonitoring && subscriptionReads && subscriptionMutations && boundedSubscriptionSync
 
     /**
      * The [DownloadQuality] presets to offer this user, in ladder order.
@@ -247,6 +273,17 @@ data class DownloadCapability(
         }
         return gated.ifEmpty { listOf(DownloadQuality.Original) }
     }
+}
+
+enum class DownloadAccess {
+    /** Downloads work for this viewer. */
+    Usable,
+
+    /** The server offers downloads, but this account's policy denies them. */
+    Restricted,
+
+    /** Offer nothing: downloads are off, or refused for a reason the admin can't lift. */
+    Hidden,
 }
 
 /** [DownloadCapability.label], or the bitrate-only label before a capability has loaded. */

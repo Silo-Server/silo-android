@@ -166,8 +166,12 @@ fun CreateProfileScreen(
             Spacer(modifier = Modifier.height(16.dp))
             ProfileAccessControls(
                 access = state.access,
+                advisoryAgeSupport = state.advisoryAgeSupport,
                 libraries = state.libraries,
                 onContentRatingSelected = viewModel::onContentRatingSelected,
+                onMaxAdvisoryAgeSelected = viewModel::onMaxAdvisoryAgeSelected,
+                onRequireAdvisoryAgeToggled = viewModel::onRequireAdvisoryAgeToggled,
+                onMaxPlaybackQualitySelected = viewModel::onMaxPlaybackQualitySelected,
                 onLibraryRestrictionsToggled = viewModel::onLibraryRestrictionsToggled,
                 onLibraryToggled = viewModel::onLibraryToggled,
                 onRetryLibraries = viewModel::loadLibraries,
@@ -283,12 +287,12 @@ internal fun SwitchRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DropdownField(
+internal fun <T> DropdownField(
     label: String,
     selected: String,
-    options: List<String>,
-    onSelected: (String) -> Unit,
-    optionLabel: @Composable (String) -> String = { it },
+    options: List<T>,
+    onSelected: (T) -> Unit,
+    optionLabel: @Composable (T) -> String,
 ) {
     var expanded by remember { mutableStateOf(false) }
 

@@ -57,9 +57,11 @@ internal inline fun <T> savingFile(block: () -> T): T = try {
     throw DownloadSaveException(e)
 }
 
-/** True for a saved download that waits for nothing: it is finished, or it offers Retry. */
-internal fun DownloadStatus.hasEnded(): Boolean =
-    this == DownloadStatus.Completed || this == DownloadStatus.Failed || this == DownloadStatus.Cancelled
+/** True for a saved download that waits for nothing: it is finished or paused, or it offers Retry. */
+internal fun DownloadStatus.hasEnded(): Boolean = when (this) {
+    DownloadStatus.Completed, DownloadStatus.Failed, DownloadStatus.Cancelled, DownloadStatus.Paused -> true
+    else -> false
+}
 
 /** What the server's registry says about an entry whose file it will not serve. */
 internal sealed interface DownloadEntryState {

@@ -75,6 +75,7 @@ import org.siloserver.silo.common.downloads.OfflineMediaResolver
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.DirectGatewayRoutes
+import org.siloserver.silo.common.player.FinalPlaybackPosition
 import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
 import org.siloserver.silo.common.player.Playability
 import org.siloserver.silo.common.player.PlaybackAnalyticsListener
@@ -108,6 +109,7 @@ import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackSessionResponse
 import org.siloserver.silo.model.playback.PlaybackStreamProtocol
 import org.siloserver.silo.model.playback.PlaybackStreamV3
+import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.PlaybackTrackIdentityV3
 import org.siloserver.silo.model.playback.SelectedPlaybackTracksV3
 import org.siloserver.silo.model.profile.Profile
@@ -638,11 +640,15 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             assertTrue(viewModel.uiState.value.isNextUpTransitioning)
 
             // This fixture has no allocated manager session, so a real recovery
-            // request fails and must expose error UI instead of leaving the card stuck.
+            // request fails. Up Next comes back over the finished episode and waits.
             viewModel.onUnsupportedPlayback(failure, viewModel.uiState.value.mediaMountGeneration)
-            viewModel.awaitState { it.error != null }
-            assertFalse(viewModel.uiState.value.isNextUpTransitioning)
-            assertFalse(viewModel.uiState.value.showUpNext)
+            viewModel.awaitState { it.upNextStartFailure != null }
+            val state = viewModel.uiState.value
+            assertNull(state.error)
+            assertTrue(state.showUpNext)
+            assertFalse(state.isNextUpTransitioning)
+            assertNull(state.upNextCountdownSeconds)
+            assertEquals("episode-a" to "episode-b", state.contentId to state.nextEpisode?.contentId)
         } finally {
             store.clear()
         }
@@ -779,6 +785,52 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun aPauseFromTheLockScreenOutlastsASeekToAnotherStream() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val viewModel = fixture.viewModel
+        val store = ViewModelStore().also { it.put("player", viewModel) }
+        try {
+            viewModel.loadContent("movie", preferredFileId = 41)
+            starter.awaitRequestCount(1)
+            val allocated = allocatedReady("session")
+            fixture.lifecycle.adoptActiveSession(
+                params = StartParams(
+                    contentId = "movie", fileId = 41, capabilities = allocated.capabilities,
+                    clientPlaybackContext = allocated.clientPlaybackContext,
+                ),
+                session = allocated.session,
+                manageProgress = false,
+            )
+            // The stream begins at minute 40, so a seek to minute 10 needs another one.
+            starter.complete(0, ready(starter.request(0), "session").copy(
+                versions = listOf(FileVersion(fileId = 41)),
+                playbackPlan = executionPlan().copy(
+                    timeline = PlaybackTimeline(
+                        timelineOffsetSeconds = 2_400.0,
+                        seekWindowStartSeconds = 2_400.0,
+                        seekWindowEndSeconds = 7_200.0,
+                    ),
+                ),
+            ))
+            viewModel.awaitState { it.sessionId == "session" && !it.isLoading }
+            val mount = viewModel.uiState.value.mediaMountGeneration
+            viewModel.onMediaMountApplied(mount)
+            viewModel.onFirstVideoFrameRendered(mount)
+            viewModel.onPositionChanged(positionMs = 5_000L, durationMs = 4_800_000L)
+            fixture.manager.reanchorResult = ApiResult.Success(allocatedReady("session"))
+
+            viewModel.onOutsidePlayPause(paused = true, byViewer = true)
+            viewModel.onSeek(600.0)
+
+            viewModel.awaitState { it.mediaMountGeneration > mount }
+            assertTrue(viewModel.uiState.value.isPaused)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun outageEndReopenRemountsAndRecoversOnlyOnlineWithTheServerAnswering() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val network = MutableStateFlow(PlaybackNetworkSnapshot(connected = false))
@@ -885,6 +937,89 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             assertEquals(next, retry.room)
             assertEquals(42, retry.preferredFileId)
             assertTrue(retry.force)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun theRoomsNextTitleLoadsOnlyAfterTheOutgoingOneStoppedAndASkippedOneNeverStarts() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            fun title(name: String, revision: Long) =
+                WatchPartyPlaybackContext("room", revision, "movie-$name", 40 + revision.toInt(), null, 0.0, false)
+            viewModel.startRoomPlayback(title("a", 1))
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-a"))
+            viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+            fixture.lifecycle.adoptActiveSession(
+                params = StartParams(
+                    contentId = "movie-a", fileId = 41, capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                ),
+                session = allocatedReady("session-a").session,
+            )
+            fixture.lifecycle.reportPosition(75.0, 200.0, isPaused = false, expectedSessionId = "session-a")
+            fixture.manager.sequenced = true
+            val stopGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            fixture.manager.stopGate = stopGate
+
+            viewModel.startRoomPlayback(title("b", 2))
+            fixture.manager.awaitStopped("session-a")
+            assertEquals(75.0, fixture.manager.finalPositions["session-a"])
+            // The stop is still under way: with one stream allowed, a start now would be refused.
+            viewModel.startRoomPlayback(title("c", 3))
+            // The stopped session's media fails; that must not start anything either.
+            viewModel.onPlayerError(connectionFailed())
+            runCurrent()
+            assertEquals(1, starter.startedRequestCount)
+            assertTrue(viewModel.isRoomMediaMounting())
+
+            stopGate.complete(Unit)
+            starter.awaitRequestCount(2)
+            runCurrent()
+            assertEquals("movie-c", starter.request(1).contentId)
+            assertEquals(2, starter.startedRequestCount)
+            assertEquals(listOf("session-a"), fixture.manager.stoppedSessions)
+
+            // Another file of the title that is loading is a fallback: nothing plays, so nothing is stopped.
+            viewModel.startRoomPlayback(title("c", 3).copy(fileId = 50))
+            starter.awaitRequestCount(3)
+            assertEquals(50, starter.request(2).preferredFileId)
+            assertEquals(listOf("session-a"), fixture.manager.stoppedSessions)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun theOutgoingTitlesPlaceIsSavedForItAndNeverForTheRoomsNextOne() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            fixture.manager.sequenced = true
+            fun title(name: String, revision: Long) =
+                WatchPartyPlaybackContext("room", revision, "movie-$name", 40 + revision.toInt(), null, 0.0, false)
+            viewModel.startRoomPlayback(title("a", 1))
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-a").copy(sourceStartPositionSeconds = 75.0))
+            viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+
+            viewModel.startRoomPlayback(title("b", 2))
+            starter.awaitRequestCount(2)
+            // The next title has no session yet: nothing of it was watched.
+            viewModel.onExit()
+            runCurrent()
+
+            assertEquals(
+                listOf(Triple("movie-a", 41, 75.0)),
+                fixture.finalPositions.map { Triple(it.contentId, it.fileId, it.positionSeconds) },
+            )
         } finally {
             store.clear()
         }
@@ -1033,9 +1168,9 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 starter.awaitRequestCount(2)
                 assertEquals("episode-b", starter.request(1).contentId)
                 starter.complete(1, VideoPlaybackStartResult.Error("episode-b", "No"))
-                viewModel.awaitState { it.error != null }
-                // Its group follows the session, so a second try needs one too.
-                viewModel.playIgnoringServerReachability()
+                viewModel.awaitState { it.upNextStartFailure != null }
+                // Its group follows the session, so a second try needs one too, also from a headset.
+                viewModel.onOutsidePlayPause(paused = false, byViewer = true)
                 starter.awaitRequestCount(3)
             } finally {
                 store.clear()
@@ -1144,6 +1279,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             SiloClientBuildIdentity(buildNumber = "5", channel = "release"),
         )
         val lifecycle = PlaybackSessionLifecycle(manager, healthApi, personalDataRepository, scope)
+        val finalPositions = mutableListOf<FinalPlaybackPosition>()
         return PlayerFixture(
             viewModel = PlayerViewModel(
                 videoPlaybackCoordinator = VideoPlaybackSessionCoordinator(starter),
@@ -1180,8 +1316,8 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 userItemStatePort = NoOpUserItemStatePort,
                 finalPlaybackPositionWriter = FinalPlaybackPositionWriter(
                     scope = scope,
-                    scopeProvider = { null },
-                    write = {},
+                    scopeProvider = tokenManager::snapshotCurrentScope,
+                    write = { finalPositions += it },
                 ),
                 shuffleFeatureStore = shufflesApi?.let { org.siloserver.silo.model.feature.ShuffleFeatureStore(it) },
                 networkEvidenceProvider = network,
@@ -1189,6 +1325,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             ),
             manager = manager,
             lifecycle = lifecycle,
+            finalPositions = finalPositions,
         )
     }
 
@@ -1452,6 +1589,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         val viewModel: PlayerViewModel,
         val manager: RecordingPlaybackSessionManager,
         val lifecycle: PlaybackSessionLifecycle,
+        val finalPositions: List<FinalPlaybackPosition>,
     )
 }
 
@@ -1937,6 +2075,16 @@ private class RecordingPlaybackSessionManager(
     suspend fun awaitStopped(sessionId: String) {
         awaitRealTime { stoppedSignal.first { sessionId in it } }
     }
+
+    /** Answers a seek that needs another stream. */
+    var reanchorResult: ApiResult<VideoSessionStartV3>? = null
+
+    override suspend fun reanchorActiveVideoSession(
+        positionSeconds: Double,
+        diagnostics: Map<String, String>,
+        isCurrent: () -> Boolean,
+    ): ApiResult<VideoSessionStartV3> =
+        reanchorResult ?: super.reanchorActiveVideoSession(positionSeconds, diagnostics, isCurrent)
 }
 
 private class FakeProfileRepository(

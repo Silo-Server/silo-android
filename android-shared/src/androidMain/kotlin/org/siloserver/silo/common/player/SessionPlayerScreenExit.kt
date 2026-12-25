@@ -70,3 +70,13 @@ internal fun ownsSessionPlayerOnExit(
     sessionHoldsItem: Boolean,
     sessionMountInstanceId: Long?,
 ): Boolean = !sessionHoldsItem || (sessionMountInstanceId != null && sessionMountInstanceId == ownMountInstanceId)
+
+/**
+ * Whether the session player is on the stream this screen mounted, playing its
+ * title [contentId]. Only then does the player's clock tell the screen where its
+ * viewer is. The title counts because a recreated screen's backend starts from
+ * whichever mount it finds, which can be another screen's.
+ */
+fun Player.holdsOwnStream(ownMountInstanceId: Long?, contentId: String): Boolean =
+    ownMountInstanceId != null && currentSiloMountInstanceId() == ownMountInstanceId &&
+        currentMediaItem?.mediaId == contentId

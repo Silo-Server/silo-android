@@ -38,6 +38,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadRequest
 import org.siloserver.silo.model.download.DownloadSidecar
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
@@ -84,6 +85,9 @@ class DownloadRetryTest {
     private val login = FakeLogin()
     private val transitions = DefaultIdentityTransitionBarrier()
     private val repository = DownloadsRepository(server, authorities = login, devices = login, identityTransitions = transitions)
+    private val settings = object : PlayerSettingsStore by notFaked<PlayerSettingsStore>() {
+        override val downloadsWifiOnlyFlow = flowOf(true)
+    }
     private val config = Configuration.Builder().build()
     private val tasks = WorkManagerTaskExecutor(Runnable::run)
 
@@ -95,13 +99,12 @@ class DownloadRetryTest {
             serverRegistry = object : ServerRegistry by notFaked<ServerRegistry>() {
                 override val activeServerId = MutableStateFlow<String?>(SCOPE.serverId)
                 override val activeAccountId = MutableStateFlow<String?>(SCOPE.accountId)
+                override val accounts = MutableStateFlow(emptyList<AccountEntry>())
             },
             profileRepository = object : ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), TokenManagerImpl()) {
                 override suspend fun getActiveProfileId() = login.profile
             },
-            playerSettingsStore = object : PlayerSettingsStore by notFaked<PlayerSettingsStore>() {
-                override val downloadsWifiOnlyFlow = flowOf(true)
-            },
+            playerSettingsStore = settings,
             catalogRepository = CatalogRepository(CatalogApi(http)),
             storage = files,
             metadataStore = rows,
@@ -192,6 +195,24 @@ class DownloadRetryTest {
     }
 
     @Test
+    fun `a partial with no bytes left to fetch is published only at the size the server names`() = runBlocking {
+        for ((serverSize, complete) in listOf(100 to true, 90 to false)) {
+            val partial = partial(100)
+            save(record("old", "failed"), localUri = partial)
+            server.created = record("old", "ready")
+            assertIs<ApiResult.Success<Unit>>(enqueuer.retry("old", FILE, SCOPE))
+
+            val result = runJob("old") {
+                respond(ByteArray(0), HttpStatusCode.RequestedRangeNotSatisfiable, headersOf(HttpHeaders.ContentRange, "bytes */$serverSize"))
+            }
+
+            assertEquals(complete, result is ListenableWorker.Result.Success)
+            assertEquals(complete, saved().record.status == "completed")
+            assertEquals(if (complete) 100L else 0L, files.totalBytesUsed())
+        }
+    }
+
+    @Test
     fun `saved bytes are kept for the same entry and deleted for another`() = runBlocking {
         for ((created, kept) in listOf(record("old", "ready") to 100L, record("old", "ready", revision = 2) to 0L, record("new", "ready") to 0L)) {
             val partial = partial(100)
@@ -217,6 +238,19 @@ class DownloadRetryTest {
         assertEquals(emptyList(), server.deleted)
         assertEquals("old", saved().record.id)
         assertEquals("completed", saved().record.status)
+    }
+
+    @Test
+    fun `removing a failed download keeps the one that took its place`() = runBlocking {
+        save(record("old", "failed"))
+        val file = files.prepareWrite(SCOPE.serverId, SCOPE.accountId, SCOPE.profileId, FILE, fileName = "Movie.mkv")
+        file.openOutputStream().use { it.write(ByteArray(100)) }
+        save(record("new", "completed"), localUri = files.completeWrite(file.uriString), failure = null)
+
+        assertIs<ApiResult.Success<Unit>>(enqueuer.delete("old", FILE, SCOPE))
+
+        assertEquals("new", saved().record.id)
+        assertEquals(100, files.totalBytesUsed())
     }
 
     /** An unfinished file of [bytes], which take no room on the disk that runs this. */
@@ -251,6 +285,7 @@ class DownloadRetryTest {
             transitions = transitions,
             devices = login,
             gate = ApiV2Gate.Unrestricted,
+            settings = settings,
         ).doWork()
     }
 

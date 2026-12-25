@@ -160,8 +160,9 @@ data class SubtitleAiQuota(
  * audio from the playhead in short chunks, so progress moves with each chunk.
  * Without one, it extracts the whole file first and sends long chunks (ten
  * minutes by default). A job already running for the same source keeps its
- * mode. The server also streams live cues to that session; Android ignores
- * them and polls the job to completion (SubtitlesRepository.pollJob).
+ * mode. The server also streams the lines to that session as it makes them,
+ * which [org.siloserver.silo.playback.LiveSubtitleCoordinator] shows; polling
+ * (SubtitlesRepository.pollJob) still decides how the job ends.
  *
  * [sourceIndex] is the combined subtitle index for `translate`, and the audio
  * track index for the transcribe kinds. [targetLanguage] is optional only for

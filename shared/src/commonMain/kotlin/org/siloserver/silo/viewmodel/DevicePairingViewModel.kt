@@ -549,7 +549,8 @@ class DevicePairingViewModel(
         _uiState.update { it.copy(checkingAccount = true) }
         var problem: DevicePairingError? = null
         val name = try {
-            servers?.accountName(server, account)
+            // Approving needs a name to show, so a blank one is no name.
+            servers?.accountName(server, account)?.takeIf { it.isNotBlank() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: SiloAuthUnavailableException) {

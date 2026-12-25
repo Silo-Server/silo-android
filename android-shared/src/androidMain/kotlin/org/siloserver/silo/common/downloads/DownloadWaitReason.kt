@@ -30,6 +30,7 @@ import org.siloserver.silo.common.R
 /** Why a download isn't moving, when that is something the viewer can see and act on. */
 enum class DownloadWaitReason(@StringRes val message: Int) {
     StorageLimit(R.string.downloads_device_storageFull),
+    SeriesStorageLimit(R.string.downloads_wait_storageLimit),
     Connection(R.string.downloads_wait_connection),
     Wifi(R.string.downloads_wait_wifi),
 }
@@ -50,11 +51,13 @@ internal fun downloadWaitReason(rule: NetworkType, network: DownloadNetwork): Do
 /** Live [DownloadWaitReason]s by download id. Watches the network and WorkManager only while collected. */
 class DownloadWaitReasons private constructor(private val appContext: Context, defaultNetwork: Flow<DownloadNetwork>) {
     val byId: StateFlow<Map<String, DownloadWaitReason>> =
-        combine(waitingRules(), defaultNetwork, DownloadStorageLimit.waiting) { rules, network, overLimit ->
+        combine(waitingRules(), defaultNetwork, DownloadStorageLimit.waiting, DownloadStorageLimit.waitingForSeries) { rules, network, overLimit, overSeriesLimit ->
             buildMap {
                 rules.forEach { (id, rule) -> downloadWaitReason(rule, network)?.let { put(id, it) } }
-                // The limit holds a download back whatever the network is.
+                // A limit holds a download back whatever the network is.
                 overLimit.forEach { put(it, DownloadWaitReason.StorageLimit) }
+                // Last: without room in its series an episode has no job that could wait for the device's limit.
+                overSeriesLimit.forEach { put(it, DownloadWaitReason.SeriesStorageLimit) }
             }
         }.stateIn(
             CoroutineScope(SupervisorJob() + Dispatchers.Default),

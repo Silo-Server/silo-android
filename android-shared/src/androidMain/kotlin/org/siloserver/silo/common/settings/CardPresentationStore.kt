@@ -70,6 +70,9 @@ interface CardPresentationStore {
     val isLoading: StateFlow<Boolean>
     val lastError: StateFlow<String?>
 
+    /** The last [set] didn't save, so the size before it came back. Cleared by the next one. */
+    val saveFailed: StateFlow<Boolean> get() = NeverFailed
+
     /** Idempotent first-load. Safe to call from every provider mount. */
     suspend fun hydrateIfNeeded()
 
@@ -101,6 +104,8 @@ interface CardPresentationStore {
     fun clear()
 }
 
+private val NeverFailed = MutableStateFlow(false)
+
 class DefaultCardPresentationStore(
     context: Context,
     private val repository: SettingsRepository,
@@ -119,10 +124,12 @@ class DefaultCardPresentationStore(
     private val _state = MutableStateFlow(CardPresentationUiState())
     private val _isLoading = MutableStateFlow(false)
     private val _lastError = MutableStateFlow<String?>(null)
+    private val _saveFailed = MutableStateFlow(false)
 
     override val state: StateFlow<CardPresentationUiState> = _state.asStateFlow()
     override val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
     override val lastError: StateFlow<String?> = _lastError.asStateFlow()
+    override val saveFailed: StateFlow<Boolean> = _saveFailed.asStateFlow()
 
     @Volatile
     private var hasHydrated: Boolean = false
@@ -313,6 +320,7 @@ class DefaultCardPresentationStore(
             editSequence += 1
             edit = editSequence
             _state.value = optimistic
+            _saveFailed.value = false
             writeGeneration
         }
         scope.launch {
@@ -391,6 +399,7 @@ class DefaultCardPresentationStore(
             // only restore the confirmed state when this edit is the latest.
             if (editSequence == edit) {
                 _state.value = confirmedState
+                _saveFailed.value = true
             }
             _lastError.value = message
         }
@@ -489,6 +498,7 @@ class DefaultCardPresentationStore(
             // the previous session's loading flag and returning early.
             _isLoading.value = false
             _lastError.value = null
+            _saveFailed.value = false
         }
     }
 

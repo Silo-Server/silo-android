@@ -3,11 +3,16 @@ package org.siloserver.silo.common.downloads
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.data.db.dao.CompletedDownloadRow
 import org.siloserver.silo.common.data.db.dao.DownloadArtworkRow
 import org.siloserver.silo.common.data.db.entity.DownloadEntity
+import org.siloserver.silo.model.catalog.LeafItemUserData
+import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadSidecar
+import org.siloserver.silo.model.download.DownloadStatus
+import org.siloserver.silo.model.download.statusEnum
 
 /**
  * Room-backed download metadata (Track B) — replaces the on-disk `.record.json`
@@ -21,12 +26,47 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
 
     private val downloadDao = db.downloadDao()
 
+    /** The last [saveUserData] since the app started. Kept here so that it outlives the page. */
+    @Volatile var lastWatchRead: WatchRead? = null
+
+    /** [itemIds] are the titles whose answer nothing on this device was about to change. */
+    class WatchRead(val identityGeneration: Long, val elapsedAtMs: Long, val readAtMs: Long, val itemIds: Set<String>)
+
     suspend fun writeSidecar(serverId: String, accountId: String, profileId: String, sidecar: DownloadSidecar) {
         downloadDao.upsert(sidecar.toEntity(serverId, accountId, profileId))
     }
 
+    /**
+     * Saves what the server said about each file's title at [readAtMs]. Nothing
+     * else of a row changes, so a transfer writing to it meanwhile loses nothing.
+     */
+    suspend fun saveUserData(
+        serverId: String,
+        accountId: String,
+        profileId: String,
+        userDataByFileId: Map<Int, LeafItemUserData>,
+        readAtMs: Long,
+    ) = db.withTransaction {
+        userDataByFileId.forEach { (fileId, data) ->
+            downloadDao.updateUserData(serverId, accountId, profileId, fileId, encodeUserData(data, readAtMs))
+        }
+    }
+
+    /** Saves [sidecar] unless its slot or its record already has a row. False when it had one, which stays as it is. */
+    suspend fun addSidecar(serverId: String, accountId: String, profileId: String, sidecar: DownloadSidecar): Boolean =
+        downloadDao.insertIfAbsent(sidecar.toEntity(serverId, accountId, profileId)) != -1L
+
     suspend fun readSidecar(serverId: String, accountId: String, profileId: String, fileId: Int): DownloadSidecar? =
         downloadDao.get(serverId, accountId, profileId, fileId)?.toSidecar()
+
+    /** Takes the slot's download away from the series monitor that registered it. */
+    suspend fun clearBatch(serverId: String, accountId: String, profileId: String, fileId: Int) =
+        downloadDao.clearBatch(serverId, accountId, profileId, fileId)
+
+    /** [clearBatch] for several slots, all or none. */
+    suspend fun clearBatches(serverId: String, accountId: String, profileId: String, fileIds: List<Int>) = db.withTransaction {
+        fileIds.forEach { downloadDao.clearBatch(serverId, accountId, profileId, it) }
+    }
 
     suspend fun deleteSidecar(serverId: String, accountId: String, profileId: String, fileId: Int) {
         downloadDao.delete(serverId, accountId, profileId, fileId)
@@ -76,6 +116,19 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
         return downloadDao.getAll(serverId, accountId, profileId).map { it.toSidecar() }
     }
 
+    /** Whether [episode] fits under the storage limit of the series monitor that started it. One without a monitor always does. */
+    suspend fun fitsSeriesLimit(serverId: String, accountId: String, profileId: String, episode: DownloadSidecar): Boolean {
+        val monitor = db.seriesMonitorDao().all(serverId, accountId, profileId)
+            .firstOrNull { it.id == episode.record.batchId && it.active && !it.stopPending } ?: return true
+        if (monitor.maxStorageBytes <= 0 || episode.record.fileSize <= 0) return true
+        val heldBack = DownloadStorageLimit.waitingForSeries.value
+        val others = listSidecars(serverId, accountId, profileId).filter {
+            it.seriesContentId == monitor.seriesId && it.record.id != episode.record.id && it.record.id !in heldBack &&
+                it.record.statusEnum() != DownloadStatus.Failed && it.record.statusEnum() != DownloadStatus.Cancelled
+        }
+        return others.sumOf { it.record.fileSize } + episode.record.fileSize <= monitor.maxStorageBytes
+    }
+
     suspend fun listAllSidecars(): List<DownloadSidecar> =
         downloadDao.getAllAcrossScopes().map { it.toSidecar() }
 
@@ -89,8 +142,16 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
     suspend fun locateSidecarByFileId(fileId: Int): ScopedDownloadSidecar? =
         downloadDao.findByFileId(fileId)?.toScoped()
 
+    suspend fun locateSidecar(recordId: String): ScopedDownloadSidecar? = downloadDao.getByRecordId(recordId)?.toScoped()
+
     suspend fun locateSidecarByFileId(serverId: String, accountId: String, profileId: String, fileId: Int): ScopedDownloadSidecar? =
         downloadDao.get(serverId, accountId, profileId, fileId)?.toScoped()
+
+    /** The file this scope's download [recordId] is saved under, or null when it has no row here. */
+    suspend fun fileIdOf(serverId: String, accountId: String, profileId: String, recordId: String): Int? =
+        downloadDao.getByRecordId(recordId)
+            ?.takeIf { it.serverId == serverId && it.accountId == accountId && it.profileId == profileId }
+            ?.mediaFileId
 
     suspend fun deleteAllForProfile(serverId: String, accountId: String, profileId: String) =
         downloadDao.deleteAll(serverId, accountId, profileId)
@@ -134,6 +195,10 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
      */
     fun failedRecordIdChanges(): Flow<List<String>> =
         downloadDao.observeFailedRecordIds().distinctUntilChanged()
+
+    /** The downloads the viewer paused, with how much of each is saved. The server isn't told either. */
+    fun pausedRecords(): Flow<List<DownloadRecord>> =
+        downloadDao.observePaused().map { rows -> rows.map { it.toSidecar().record } }.distinctUntilChanged()
 }
 
 /** One download with the slot it is stored under. */

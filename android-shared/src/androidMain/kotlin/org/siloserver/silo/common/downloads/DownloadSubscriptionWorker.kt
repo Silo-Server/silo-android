@@ -4,93 +4,64 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
-import org.siloserver.silo.network.ServerRegistry
-import org.siloserver.silo.repository.DownloadSubscriptionRepository
-import org.siloserver.silo.repository.ProfileRepository
 
-// A one-shot enqueue pins the scope via input data; the periodic refresh
-// carries none and evaluates whatever scope is active when it fires, so a
-// server/account/profile switch never needs a reschedule. A lone input value
-// is stale data and must not mix scopes with the active session.
-internal fun downloadSubscriptionScope(
-    inputServerId: String?,
-    inputAccountId: String?,
-    inputProfileId: String?,
-    activeServerId: String?,
-    activeAccountId: String?,
-    activeProfileId: String?,
-): Triple<String, String, String> =
-    if (inputServerId != null && inputProfileId != null) {
-        Triple(inputServerId, inputAccountId.orEmpty(), inputProfileId)
-    } else {
-        Triple(
-            activeServerId ?: DownloadEnqueuer.DEFAULT_SERVER_ID,
-            activeAccountId.orEmpty(),
-            activeProfileId ?: DownloadEnqueuer.DEFAULT_PROFILE_ID,
-        )
-    }
-
+/**
+ * Keeps monitored series downloading while the app is closed. The request names
+ * no server or profile: a run syncs whichever is active when it fires, so a
+ * switch never needs a reschedule.
+ */
 class DownloadSubscriptionWorker(
     appContext: Context,
     params: WorkerParameters,
-    private val repository: DownloadSubscriptionRepository,
-    private val evaluatorFactory: DownloadSubscriptionEvaluatorFactory,
-    private val serverRegistry: ServerRegistry,
-    private val profileRepository: ProfileRepository,
+    private val monitors: SeriesMonitors,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        val (serverId, accountId, profileId) = downloadSubscriptionScope(
-            inputServerId = inputData.getString(KEY_SERVER_ID),
-            inputAccountId = inputData.getString(KEY_ACCOUNT_ID),
-            inputProfileId = inputData.getString(KEY_PROFILE_ID),
-            activeServerId = serverRegistry.activeServerId.value,
-            activeAccountId = serverRegistry.activeAccountId.value,
-            activeProfileId = profileRepository.getActiveProfileId(),
-        )
-        val now = System.currentTimeMillis()
-        val evaluator = evaluatorFactory.create()
-
-        repository.active(serverId, accountId, profileId).forEach { subscription ->
-            // A server/account/profile switch mid-run would make the enqueue tail
-            // file downloads under the NEW scope while the dedup snapshot belongs
-            // to the old one — stop; the next periodic fire covers the rest.
-            val liveServer = serverRegistry.activeServerId.value
-            val liveAccount = serverRegistry.activeAccountId.value.orEmpty()
-            val liveProfile = profileRepository.getActiveProfileId()
-            if (inputData.getString(KEY_SERVER_ID) == null &&
-                (liveServer != serverId || liveAccount != accountId || liveProfile != profileId)
-            ) {
-                return Result.success()
-            }
-            runCatching {
-                evaluator.evaluate(subscription)
-                repository.updateEvaluation(serverId, accountId, profileId, subscription.id, now, null, now)
-            }.onFailure { error ->
-                repository.updateEvaluation(
-                    serverId = serverId,
-                    accountId = accountId,
-                    profileId = profileId,
-                    id = subscription.id,
-                    evaluatedAt = now,
-                    error = error.message ?: error::class.simpleName,
-                    updatedAt = now,
-                )
-            }
-        }
-        return Result.success()
+        // Monitors made on another device are found when the app opens.
+        if (!monitors.hasAny()) return Result.success()
+        return if (monitors.sync() || runAttemptCount >= MAX_RETRIES) Result.success() else Result.retry()
     }
 
     companion object {
-        const val KEY_SERVER_ID = "server_id"
-        const val KEY_ACCOUNT_ID = "account_id"
-        const val KEY_PROFILE_ID = "profile_id"
         private const val PERIODIC_UNIQUE_NAME = "download-subscriptions-periodic"
-        private const val PERIODIC_INTERVAL_HOURS = 6L
+
+        /** The Apple apps' interval: episodes arrive on a release schedule, not minute by minute. */
+        private const val PERIODIC_INTERVAL_HOURS = 4L
+
+        /** After these the next period tries again. */
+        private const val MAX_RETRIES = 3
+
+        private const val NOW_UNIQUE_NAME = "download-subscriptions-now"
+        private const val WIFI_UNIQUE_NAME = "download-subscriptions-wifi"
+
+        /** Syncs once, as soon as there is a network, or Wi-Fi if [onWifi], also if the app is closed meanwhile. */
+        fun syncSoon(context: Context, onWifi: Boolean) {
+            val request = OneTimeWorkRequestBuilder<DownloadSubscriptionWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(DownloadWorker.networkRule(onWifi)).build())
+                .build()
+            val work = WorkManager.getInstance(context.applicationContext)
+            if (onWifi) {
+                work.enqueueUniqueWork(WIFI_UNIQUE_NAME, ExistingWorkPolicy.KEEP, request)
+            } else {
+                // Appended, so a change made while a sync runs gets one of its own.
+                work.enqueueUniqueWork(NOW_UNIQUE_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            }
+        }
+
+        /** Lets a sync that waits for Wi-Fi run on any network, once mobile data is allowed. Blocks; does nothing when none waits. */
+        fun stopWaitingForWifi(context: Context) {
+            val work = WorkManager.getInstance(context.applicationContext)
+            if (work.getWorkInfosForUniqueWork(WIFI_UNIQUE_NAME).get().none { it.state == WorkInfo.State.ENQUEUED }) return
+            syncSoon(context, onWifi = false)
+            work.cancelUniqueWork(WIFI_UNIQUE_NAME)
+        }
 
         fun enqueuePeriodic(context: Context) {
             val request = PeriodicWorkRequestBuilder<DownloadSubscriptionWorker>(
@@ -102,9 +73,10 @@ class DownloadSubscriptionWorker(
                         .build(),
                 )
                 .build()
+            // UPDATE moves installs from the earlier interval and keeps the time already waited.
             WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 PERIODIC_UNIQUE_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request,
             )
         }

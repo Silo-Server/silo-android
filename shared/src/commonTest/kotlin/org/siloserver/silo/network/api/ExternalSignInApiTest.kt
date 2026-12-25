@@ -201,6 +201,8 @@ class SignInOptionsTest {
         val options = SignInOptions.of(SignInProviders(listOf(ldap), passwordLogin = true), native)
         assertTrue(options.showPasswordForm)
         assertEquals(ldap, options.directoryProvider)
+        // The server can't reset a directory's password.
+        assertEquals(false, options.takesLocalPassword)
         // Even if a server said password_login=false, a listed credentials provider takes a password.
         assertTrue(SignInOptions.of(SignInProviders(listOf(ldap), passwordLogin = false), native).showPasswordForm)
     }

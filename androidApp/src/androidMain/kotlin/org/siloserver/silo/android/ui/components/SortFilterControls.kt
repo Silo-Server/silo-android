@@ -173,12 +173,12 @@ fun SortFilterControlsRow(
 }
 
 /**
- * Translucent capsule with light content for the sort and filter controls,
+ * Translucent capsule with light content for the controls above a grid,
  * standing in for iOS `controlChip`'s glass. Brightened when [active], but
  * never the solid light capsule that marks a chosen option.
  */
 @Composable
-private fun ControlPill(
+internal fun ControlPill(
     icon: ImageVector,
     label: String,
     active: Boolean,

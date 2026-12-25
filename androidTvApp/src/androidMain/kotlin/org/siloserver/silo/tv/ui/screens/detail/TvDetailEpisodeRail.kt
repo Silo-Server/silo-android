@@ -87,6 +87,7 @@ import org.siloserver.silo.tv.ui.components.tvEpisodeCardWidth
 import org.siloserver.silo.tv.ui.components.tvPlayKey
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.TvRailScrollBehavior
+import org.siloserver.silo.tv.ui.theme.fromLayoutStart
 import org.siloserver.silo.tv.ui.theme.tvRailPinOnFocus
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
@@ -174,15 +175,18 @@ internal fun TvSeriesEpisodeRailSkeleton() {
 internal fun TvDetailEpisodeRail(
     episodes: List<EpisodeListItem>,
     onEpisodeSelected: (EpisodeListItem) -> Unit,
-    favoriteStates: Map<String, Boolean>,
-    onSetWatched: (contentId: String, watched: Boolean) -> Unit,
-    onSetFavorite: (contentId: String, favorite: Boolean) -> Unit,
+    favoriteStates: Map<String, Boolean> = emptyMap(),
+    /** A card's long-press menu; leaving both out leaves out the menu. */
+    onSetWatched: ((contentId: String, watched: Boolean) -> Unit)? = null,
+    onSetFavorite: ((contentId: String, favorite: Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
     currentContentId: String? = null,
     onEpisodeFocused: ((EpisodeListItem) -> Unit)? = null,
     onDirectionUp: (() -> Boolean)? = null,
     usesSeriesGeometry: Boolean = false,
     carouselJump: TvEpisodeCarouselJump? = null,
+    /** Sits on the card focus enters the rail at, for the page to focus on a return. */
+    entryFocusRequester: FocusRequester? = null,
     hasPreviousEpisodes: Boolean = false,
     hasNextEpisodes: Boolean = false,
     carouselLoadError: Boolean = false,
@@ -223,7 +227,7 @@ internal fun TvDetailEpisodeRail(
     }
     // Default focus target: the remembered episode, falling back to current.
     // Mirrors tvOS's focusedEpisodeContentId plus its suggestedEpisode entry.
-    val defaultFocusRequester = remember { FocusRequester() }
+    val defaultFocusRequester = entryFocusRequester ?: remember { FocusRequester() }
     var observedFocusedContentId by remember { mutableStateOf<String?>(null) }
 
     // The jump can arrive before its season joins the continuous rail (the
@@ -471,8 +475,8 @@ internal fun TvDetailEpisodeRail(
                 isCurrent = isCurrent,
                 isFavorite = favoriteStates[episode.contentId] ?: false,
                 onClick = { onEpisodeSelected(episode) },
-                onSetWatched = { watched -> onSetWatched(episode.contentId, watched) },
-                onSetFavorite = { favorite -> onSetFavorite(episode.contentId, favorite) },
+                onSetWatched = onSetWatched?.let { set -> { watched -> set(episode.contentId, watched) } },
+                onSetFavorite = onSetFavorite?.let { set -> { favorite -> set(episode.contentId, favorite) } },
                 usesSeriesGeometry = usesSeriesGeometry,
                 episodeLabels = episodeLabels,
                 modifier = Modifier
@@ -549,8 +553,8 @@ private fun TvDetailEpisodeCard(
     isCurrent: Boolean,
     isFavorite: Boolean,
     onClick: () -> Unit,
-    onSetWatched: (Boolean) -> Unit,
-    onSetFavorite: (Boolean) -> Unit,
+    onSetWatched: ((Boolean) -> Unit)?,
+    onSetFavorite: ((Boolean) -> Unit)?,
     usesSeriesGeometry: Boolean,
     episodeLabels: String?,
     modifier: Modifier = Modifier,
@@ -597,7 +601,7 @@ private fun TvDetailEpisodeCard(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
-                onLongClick = { menuExpanded = true },
+                onLongClick = { menuExpanded = true }.takeUnless { actions.isEmpty },
             ),
         verticalArrangement = Arrangement.spacedBy(if (usesSeriesGeometry) SeriesStillToCaption else 9.dp),
     ) {
@@ -736,7 +740,7 @@ private fun TvDetailEpisodeCard(
                 // spoiler protection empties them, so the cards stay one height.
                 Text(
                     text = visibleOverview.orEmpty(),
-                    style = CaptionOverviewStyle,
+                    style = CaptionOverviewStyle.fromLayoutStart(),
                     color = SiloSecondaryText,
                     minLines = 3,
                     maxLines = 3,

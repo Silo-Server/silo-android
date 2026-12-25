@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.navigation
 
 import android.net.Uri
+import android.os.Bundle
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import org.siloserver.silo.android.ui.screens.player.PlaySource
@@ -10,6 +11,8 @@ import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.section.LibraryCollection
 import org.siloserver.silo.model.section.SectionCollectionCard
 import org.siloserver.silo.model.section.SectionItem
+import org.siloserver.silo.repository.SavedServerCheck
+import org.siloserver.silo.repository.ServerRecoveryReason
 
 /**
  * All navigation routes for the Silo app.
@@ -43,8 +46,33 @@ sealed class Route(val route: String) {
         }
     }
     data object Login : Route("login")
+
+    /** A saved server answers but can't be used as saved. */
+    data class ServerRecovery(val problem: SavedServerCheck.Recovery) :
+        Route("$PREFIX${problem.serverId}/${problem.reason.name}") {
+        companion object {
+            const val PREFIX = "server_recovery/"
+            const val ROUTE = "$PREFIX{server}/{reason}"
+
+            /** The page whose [ROUTE] arguments these are. */
+            fun of(arguments: Bundle?) = ServerRecovery(
+                SavedServerCheck.Recovery(
+                    serverId = arguments?.getString("server").orEmpty(),
+                    reason = ServerRecoveryReason.valueOf(arguments?.getString("reason").orEmpty()),
+                ),
+            )
+        }
+    }
     data object Setup : Route("setup")
     data object Signup : Route("signup")
+
+    /** "Forgot password?" from sign-in on [serverId], starting from what its username field held. */
+    data class ForgotPassword(val login: String, val serverId: String, val serverUrl: String) :
+        Route("forgot_password?login=${Uri.encode(login)}&serverId=${Uri.encode(serverId)}&serverUrl=${Uri.encode(serverUrl)}") {
+        companion object {
+            const val ROUTE = "forgot_password?login={login}&serverId={serverId}&serverUrl={serverUrl}"
+        }
+    }
 
     /**
      * Emailed-invitation claim. The deep link carries the server URL and the
@@ -169,6 +197,9 @@ sealed class Route(val route: String) {
     data object Libraries : Route("libraries")
     data object Recommendations : Route("recommendations")
     data object Inbox : Route("inbox")
+
+    /** Every series this device keeps downloaded, opened from Downloads. */
+    data object MonitoredSeries : Route("downloads/monitored")
 
     // --- Requests ---
     data object Requests : Route("requests")

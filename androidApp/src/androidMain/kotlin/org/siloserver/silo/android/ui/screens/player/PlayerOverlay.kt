@@ -68,6 +68,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.player.NoticeTone
 import org.siloserver.silo.common.player.PlayerNotice
+import org.siloserver.silo.common.player.menuLabel
+import org.siloserver.silo.common.player.playerNotice
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.domain.player.BufferingQualityNotice
 import org.siloserver.silo.domain.player.BufferingQualityPill
@@ -124,7 +126,8 @@ fun PlayerOverlay(
     onRotate: () -> Unit,
     touchesLocked: Boolean,
     onLockTouches: () -> Unit,
-    onControlsReachChanged: (Int) -> Unit,
+    /** How far the controls reach into the picture from the top and the bottom of the window, in pixels. */
+    onControlsReachChanged: (top: Int, bottom: Int) -> Unit,
     alwaysShowControls: Boolean = false,
     tabletopMode: Boolean = false,
     tabletopPaneHeight: Dp? = null,
@@ -299,6 +302,8 @@ fun PlayerOverlay(
     val playbackSpeed by viewModel.playbackSpeed.collectAsState()
     val notice by viewModel.notice.collectAsState()
     val subtitleTools by viewModel.subtitleTools.collectAsState()
+    val liveSubtitles by viewModel.liveSubtitleSummary.collectAsState()
+    val secondarySubtitles by viewModel.secondarySubtitleState.collectAsState()
     val subtitleSync by viewModel.subtitleSyncState.collectAsState()
     val subtitleSyncNotice by viewModel.subtitleSyncNotice.collectAsState()
     // Pinch-to-scale (iOS parity): pinch-out steps Fit -> Fill -> Stretch,
@@ -451,12 +456,18 @@ fun PlayerOverlay(
         // a redundant signal at that point).
         // While the buffering pill shows, the anchor rises above the controls so
         // the pill stays tappable, and drops below the top bar so it covers no
-        // control (the sleep timer chip's rule).
-        val noticeBelowTopBar = bufferingPillShown && controlsShown
+        // control (the sleep timer chip's rule). The live subtitle notice drops
+        // too: it stays while playback waits for the first lines.
+        val noticeBelowTopBar = controlsShown && (bufferingPillShown || liveSubtitles.notice != null)
+        val noticeInsets = if (noticeBelowTopBar && isCompactLandscape(maxWidth, maxHeight)) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+        } else {
+            WindowInsets.safeDrawing
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(noticeInsets)
                 .padding(top = if (noticeBelowTopBar) 72.dp else 16.dp, start = 16.dp)
                 .zIndex(if (bufferingPillShown) 9f else 0f),
             contentAlignment = Alignment.TopStart,
@@ -464,7 +475,7 @@ fun PlayerOverlay(
             // A session notice (reconnecting, suspended) outranks an AI failure,
             // and both outrank a buffering notice.
             PlayerNoticeOverlay(
-                notice = notice ?: aiFailureNotice ?: skipNotice ?: bufferingNotice,
+                notice = notice ?: aiFailureNotice ?: skipNotice ?: liveSubtitles.notice?.playerNotice() ?: bufferingNotice,
                 bufferingPill = if (bufferingPillShown) bufferingPill else BufferingQualityPill.Hidden,
                 bufferingCountdownRun = bufferingCountdownRun,
                 bufferingTimerRunning = bufferingTimerRunning,
@@ -593,11 +604,12 @@ fun PlayerOverlay(
         // Lift captions only when the controls and video share the same pane.
         var bottomReach by remember { mutableStateOf(0.dp) }
         var captionReach by remember { mutableStateOf(0.dp) }
-        val reachPx = with(LocalDensity.current) {
-            if (controlsShown && !tabletopMode) captionReach.roundToPx() else 0
-        }
-        LaunchedEffect(reachPx) { onControlsReachChanged(reachPx) }
-        DisposableEffect(Unit) { onDispose { onControlsReachChanged(0) } }
+        var topReach by remember { mutableStateOf(0.dp) }
+        val controlsOverVideo = controlsShown && !tabletopMode
+        val reachPx = with(LocalDensity.current) { if (controlsOverVideo) captionReach.roundToPx() else 0 }
+        val topReachPx = with(LocalDensity.current) { if (controlsOverVideo) topReach.roundToPx() else 0 }
+        LaunchedEffect(topReachPx, reachPx) { onControlsReachChanged(topReachPx, reachPx) }
+        DisposableEffect(Unit) { onDispose { onControlsReachChanged(0, 0) } }
 
         // Transport controls (shown/hidden with animation)
         AnimatedVisibility(
@@ -669,6 +681,7 @@ fun PlayerOverlay(
                     bottomReach = timeline
                     captionReach = captions
                 },
+                onTopReachChanged = { topReach = it },
             )
         }
 
@@ -784,6 +797,8 @@ fun PlayerOverlay(
                 onBack = handleBack,
                 compactTabletop = tabletopMode,
                 shuffle = state.shuffle,
+                startFailure = state.upNextStartFailure,
+                earlyEnd = state.upNextEarlyEnd,
                 onPickAnother = viewModel::pickAnotherShuffle,
                 onStopShuffling = {
                     // Stop shuffling leaves the player, back to where the shuffle started.
@@ -802,6 +817,7 @@ fun PlayerOverlay(
             selectedAudioIndex = state.selectedAudioIndex,
             subtitles = state.subtitleTracks,
             selectedSubtitleIndex = state.selectedSubtitleIndex,
+            preferredSubtitleLanguage = state.preferredTextLanguage ?: state.offlineSubtitleLanguage,
             onSelectAudio = onSelectAudio,
             onSelectSubtitle = onSelectSubtitle,
             onDismiss = { trackPicker = null },
@@ -817,11 +833,15 @@ fun PlayerOverlay(
             },
             subtitleStatus = subtitleSync::statusLabelFor,
             timingActions = subtitleSync.timingActionsFor(
-                state.subtitleTracks.getOrNull(state.selectedSubtitleIndex)?.syncKey,
+                state.subtitleTracks.getOrNull(state.selectedSubtitleIndex)?.syncKey
+                    .takeIf { liveSubtitles.track == null },
             ),
             onSyncSubtitle = viewModel::requestSubtitleSync,
             onResetTiming = viewModel::resetSubtitleTiming,
             tabletopPaneHeight = tabletopPaneHeight,
+            liveSubtitleLabel = liveSubtitles.track?.menuLabel(),
+            secondarySubtitles = secondarySubtitles,
+            onSelectSecondarySubtitle = viewModel::selectSecondarySubtitle,
         )
 
         if (subtitleSearchVisible) {
@@ -970,7 +990,11 @@ fun PlayerOverlay(
 
         PlaybackStatsSheet(
             isVisible = statsSheetVisible,
-            sections = if (statsSheetVisible) state.statsSections(if (speedEnabled) playbackSpeed else 1.0) else emptyList(),
+            sections = if (statsSheetVisible) {
+                state.statsSections(if (speedEnabled) playbackSpeed else 1.0, secondarySubtitles.selected)
+            } else {
+                emptyList()
+            },
             onDismiss = { statsSheetVisible = false },
             onBack = {
                 statsSheetVisible = false

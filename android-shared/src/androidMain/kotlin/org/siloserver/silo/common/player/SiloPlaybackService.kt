@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.core.content.IntentCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.BuildConfig
+import org.siloserver.silo.common.i18n.AppLocales
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.common.player.subtitle.SubtitleSyncReprepareCoordinator
@@ -32,7 +34,6 @@ import org.siloserver.silo.common.player.subtitle.shouldReprepareForSubtitleSync
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.libass.LibassBridge
-import org.siloserver.silo.model.settings.SeekIntervalPair
 import org.koin.android.ext.android.inject
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -69,11 +70,8 @@ class SiloPlaybackService : MediaSessionService() {
             ACTION_PIP_SKIP_FORWARD,
         )
 
-        internal fun dispatchPictureInPictureAction(
-            intent: Intent?,
-            player: Player?,
-            intervals: SeekIntervalPair = LEGACY_PLAYER_SEEK_INTERVALS,
-        ): Boolean {
+        /** [player] is the session's, whose skips add up and reach any part of the title. */
+        internal fun dispatchPictureInPictureAction(intent: Intent?, player: Player?): Boolean {
             val action = intent?.action
             if (intent == null || action !in PIP_ACTIONS) return false
             if (!PipActionCapability.isAuthorized(intent)) return true
@@ -85,15 +83,8 @@ class SiloPlaybackService : MediaSessionService() {
                     player.play()
                 }
                 ACTION_PIP_PAUSE -> player.pause()
-                ACTION_PIP_SKIP_BACK -> player.seekTo(
-                    (player.currentPosition - intervals.backMs).coerceAtLeast(0L),
-                )
-                ACTION_PIP_SKIP_FORWARD -> {
-                    val duration = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-                    player.seekTo(
-                        (player.currentPosition + intervals.forwardMs).coerceAtMost(duration),
-                    )
-                }
+                ACTION_PIP_SKIP_BACK -> player.seekBack()
+                ACTION_PIP_SKIP_FORWARD -> player.seekForward()
             }
             return true
         }
@@ -130,6 +121,7 @@ class SiloPlaybackService : MediaSessionService() {
     private val playerFactory: SiloPlayerFactory by inject()
     private val activePlayerHolder: ActivePlayerHolder by inject()
     private val audiobookSeekRouter: AudiobookSeekRouter by inject()
+    private val videoSeekRouter: VideoSeekRouter by inject()
     private val analyticsListener: PlaybackAnalyticsListener by inject()
     private val playerSettingsStore: PlayerSettingsStore by inject()
     private val delayProcessor: DelayAudioProcessor by inject()
@@ -196,17 +188,24 @@ class SiloPlaybackService : MediaSessionService() {
         mediaSessionBitmapLoader = bitmapLoader
         // Session controllers (lock screen, notification, headset, Bluetooth)
         // seek through the profile-wide intervals, read per call so a settings
-        // change applies without restarting playback. The UIs and PiP keep
-        // talking to the unwrapped player via [activePlayer].
+        // change applies without restarting playback. They see the title's own
+        // time and seek through the player screen. PiP skips do too; the UIs
+        // keep talking to the unwrapped player via [activePlayer].
         val sessionPlayer = SeekIntervalForwardingPlayer(
             player = player,
             audiobookSeek = audiobookSeekRouter::seek,
+            audiobookSkip = audiobookSeekRouter::skip,
+            audiobookSeekTo = audiobookSeekRouter::seekTo,
+            videoSeek = videoSeekRouter::seek,
+            videoSkip = videoSeekRouter::skip,
         ) { seekIntervalStore.state.value }
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setBitmapLoader(bitmapLoader)
             .apply { appLaunchIntent()?.let { setSessionActivity(it) } }
             .setCallback(ModeSwitchMediaButtonCallback)
             .build()
+
+        scope.launch { seekIntervalStore.state.collect { updateMediaButtons() } }
 
         positionJob = scope.launch {
             while (isActive) {
@@ -278,6 +277,7 @@ class SiloPlaybackService : MediaSessionService() {
         val syncListener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 syncCoordinator.onMediaItemTransition()
+                updateMediaButtons()
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -299,6 +299,20 @@ class SiloPlaybackService : MediaSessionService() {
                     syncCoordinator.onOffsetChanged(offsetMs)
                 }
         }
+    }
+
+    /** Skip buttons for a book, labeled with what they do; Media3's own buttons for video. */
+    private fun updateMediaButtons() {
+        val session = mediaSession ?: return
+        val player = session.player
+        val isBook = player.currentMediaItem?.mediaMetadata?.mediaType == MediaMetadata.MEDIA_TYPE_AUDIO_BOOK
+        session.setMediaButtonPreferences(
+            if (isBook) {
+                audiobookMediaButtons(AppLocales.wrap(this), player.seekBackIncrement, player.seekForwardIncrement)
+            } else {
+                emptyList()
+            },
+        )
     }
 
     private fun reparseCurrentMediaItemAtCurrentPosition(player: Player, offsetMs: Int) {
@@ -392,13 +406,7 @@ class SiloPlaybackService : MediaSessionService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (
-            dispatchPictureInPictureAction(
-                intent,
-                activePlayer ?: mediaSession?.player,
-                seekIntervalStore.state.value.video(LEGACY_PLAYER_SEEK_INTERVALS),
-            )
-        ) {
+        if (dispatchPictureInPictureAction(intent, mediaSession?.player ?: activePlayer)) {
             // PiP transport actions reach us through `PendingIntent.getService()`
             // (SiloPictureInPictureCoordinator), i.e. a plain startService(), so
             // unlike the media-button PendingIntent above this branch does not arm

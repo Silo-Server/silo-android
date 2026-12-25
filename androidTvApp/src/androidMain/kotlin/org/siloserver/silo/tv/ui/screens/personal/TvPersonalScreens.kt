@@ -21,7 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,10 +31,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import org.siloserver.silo.tv.ui.focus.rememberTvFlatReturnRestoration
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
@@ -42,7 +47,12 @@ import androidx.annotation.StringRes
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
+import org.koin.compose.koinInject
 import org.koin.core.parameter.parametersOf
+import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.PersonalDataRepository
+import org.siloserver.silo.tv.data.preferences.TvLibraryScopeStore
 import org.siloserver.silo.tv.ui.components.TvCatalogGrid
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvLoadingScreen
@@ -102,6 +112,7 @@ private enum class TvFavoriteMediaKind(
 ) {
     Movies(label = CommonR.string.personal_filter_movies, mediaType = "movie"),
     TvShows(label = CommonR.string.personal_filter_tvShows, mediaType = "series"),
+    Audiobooks(label = CommonR.string.personal_filter_audiobooks, mediaType = "audiobook"),
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -156,58 +167,97 @@ fun TvWatchlistScreen(
 @Composable
 fun TvFavoritesInline(
     onItemClick: (contentId: String) -> Unit,
+    /** Changes with each menu pick, which starts the list over at its first card. */
+    entrySequence: Int,
     modifier: Modifier = Modifier,
     firstItemFocusRequester: FocusRequester? = null,
+    onReturnFocusRestored: () -> Unit = {},
     viewModel: FavoritesViewModel = koinViewModel(),
+    libraryScopeStore: TvLibraryScopeStore = koinInject(),
+    personalDataRepository: PersonalDataRepository = koinInject(),
 ) {
-    var selectedMediaKind by rememberSaveable { mutableStateOf(TvFavoriteMediaKind.Movies) }
-    val state by viewModel.uiState.collectAsState()
+    var pickedMediaKind by rememberSaveable { mutableStateOf(TvFavoriteMediaKind.Movies) }
+    // Show Audiobooks has no flow, but changing it means leaving this page for
+    // Settings, so a read on each entry is enough. Nothing shows before it:
+    // cards of a kind that is about to go would take the page's focus with them.
+    val showAudiobooksSetting by produceState<Boolean?>(initialValue = null, libraryScopeStore) {
+        value = libraryScopeStore.getShowAudiobooksTab()
+    }
+    // The setting is on by default, so like the menu and Search, offer Audiobooks
+    // only to a profile with an audiobook library. Saved, so coming back from a
+    // book doesn't drop to Movies while the libraries are read again.
+    var hasAudiobookLibrary by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(personalDataRepository) {
+        val libraries = personalDataRepository.knownUserLibraries()
+        if (libraries is ApiResult.Success) {
+            hasAudiobookLibrary = libraries.data.any { isAudiobookLikeLibraryType(it.type) }
+        }
+    }
+    val showAudiobooks = (showAudiobooksSetting ?: return) && hasAudiobookLibrary
+    val mediaKinds = TvFavoriteMediaKind.entries.filter { showAudiobooks || it != TvFavoriteMediaKind.Audiobooks }
+    val selectedMediaKind = pickedMediaKind.takeIf { it in mediaKinds } ?: TvFavoriteMediaKind.Movies
+    val listState by viewModel.uiState.collectAsState()
+    // The view model still holds the last kind's list until the query below reaches it.
+    val state = listState.takeIf { it.query.mediaType == selectedMediaKind.mediaType } ?: PersonalListUiState()
     val controls = rememberPersonalListControls(
         source = FavoritesSource,
         listViewModel = viewModel,
         mediaType = selectedMediaKind.mediaType,
     )
     PersonalListResumeRefresh(viewModel.uiState, { viewModel.hasLoadedOnce }, viewModel::refresh)
-    PersonalInlineGrid(
-        state = state,
-        controls = controls,
-        emptyMessage = when (selectedMediaKind) {
-            TvFavoriteMediaKind.Movies -> stringResource(CommonR.string.personal_favorites_emptyMovies)
-            TvFavoriteMediaKind.TvShows -> stringResource(CommonR.string.personal_favorites_emptyTvShows)
-        },
-        emptyIcon = Icons.Filled.Favorite,
-        onItemClick = onItemClick,
-        onLoadMore = viewModel::loadMore,
-        onRetry = viewModel::retry,
-        firstItemFocusRequester = firstItemFocusRequester,
-        favoriteMediaKind = selectedMediaKind,
-        onFavoriteMediaKindSelected = { selectedMediaKind = it },
-        modifier = modifier,
-    )
+    key(entrySequence) {
+        PersonalInlineGrid(
+            state = state,
+            controls = controls,
+            emptyMessage = when (selectedMediaKind) {
+                TvFavoriteMediaKind.Movies -> stringResource(CommonR.string.personal_favorites_emptyMovies)
+                TvFavoriteMediaKind.TvShows -> stringResource(CommonR.string.personal_favorites_emptyTvShows)
+                TvFavoriteMediaKind.Audiobooks -> stringResource(CommonR.string.personal_favorites_emptyAudiobooks)
+            },
+            emptyIcon = Icons.Filled.Favorite,
+            onItemClick = onItemClick,
+            onLoadMore = viewModel::loadMore,
+            onRetry = viewModel::retry,
+            firstItemFocusRequester = firstItemFocusRequester,
+            surfaceKey = "for-you-favorites-${selectedMediaKind.name}",
+            onReturnFocusRestored = onReturnFocusRestored,
+            favoriteMediaKinds = mediaKinds,
+            favoriteMediaKind = selectedMediaKind,
+            onFavoriteMediaKindSelected = { pickedMediaKind = it },
+            modifier = modifier,
+        )
+    }
 }
 
 /** Saved-list content embedded in the For You page, without secondary-page chrome. */
 @Composable
 fun TvWatchlistInline(
     onItemClick: (contentId: String) -> Unit,
+    /** Changes with each menu pick, which starts the list over at its first card. */
+    entrySequence: Int,
     modifier: Modifier = Modifier,
     firstItemFocusRequester: FocusRequester? = null,
+    onReturnFocusRestored: () -> Unit = {},
     viewModel: WatchlistViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     val controls = rememberPersonalListControls(WatchlistSource, viewModel)
     PersonalListResumeRefresh(viewModel.uiState, { viewModel.hasLoadedOnce }, viewModel::refresh)
-    PersonalInlineGrid(
-        state = state,
-        controls = controls,
-        emptyMessage = stringResource(CommonR.string.personal_watchlist_emptyYours),
-        emptyIcon = Icons.Outlined.BookmarkBorder,
-        onItemClick = onItemClick,
-        onLoadMore = viewModel::loadMore,
-        onRetry = viewModel::retry,
-        firstItemFocusRequester = firstItemFocusRequester,
-        modifier = modifier,
-    )
+    key(entrySequence) {
+        PersonalInlineGrid(
+            state = state,
+            controls = controls,
+            emptyMessage = stringResource(CommonR.string.personal_watchlist_emptyYours),
+            emptyIcon = Icons.Outlined.BookmarkBorder,
+            onItemClick = onItemClick,
+            onLoadMore = viewModel::loadMore,
+            onRetry = viewModel::retry,
+            firstItemFocusRequester = firstItemFocusRequester,
+            surfaceKey = "for-you-watchlist",
+            onReturnFocusRestored = onReturnFocusRestored,
+            modifier = modifier,
+        )
+    }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -499,13 +549,59 @@ private fun PersonalInlineGrid(
     onItemClick: (contentId: String) -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
+    /** Owns the card to return to; switching between Movies and TV Shows starts over. */
+    surfaceKey: String,
+    onReturnFocusRestored: () -> Unit,
     modifier: Modifier = Modifier,
     firstItemFocusRequester: FocusRequester? = null,
+    favoriteMediaKinds: List<TvFavoriteMediaKind> = emptyList(),
     favoriteMediaKind: TvFavoriteMediaKind? = null,
     onFavoriteMediaKindSelected: ((TvFavoriteMediaKind) -> Unit)? = null,
 ) {
     val controlsState by controls.uiState.collectAsState()
     var openPanel by remember { mutableStateOf<TvPersonalPanel?>(null) }
+    val gridState = rememberLazyGridState()
+    val restoreItemFocusRequester = remember { FocusRequester() }
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+    val restoration = rememberTvFlatReturnRestoration(
+        itemIds = state.items.map { it.contentId },
+        hasMore = state.hasMore,
+        isLoadingMore = state.isLoadingMore,
+        // As in PersonalGrid: the resume refresh and a sort or filter change
+        // both replace the list, so wait for the new one. The refresh starts
+        // only once the page has resumed, after the transition from the title.
+        isReplacingContent = state.isRefreshing || state.isLoading || !isResumed,
+        errorMessage = state.error?.text(),
+        surfaceKey = surfaceKey,
+        onLoadMore = onLoadMore,
+        scrollToItem = { itemIndex ->
+            // The controls are the grid's first item, ahead of the cards. A card
+            // still in view stays where the viewer left it.
+            val gridIndex = itemIndex + 1
+            if (gridState.layoutInfo.visibleItemsInfo.none { it.index == gridIndex }) {
+                gridState.scrollToItem(gridIndex)
+            }
+        },
+        requestFocus = restoreItemFocusRequester::requestFocus,
+        onRestored = onReturnFocusRestored,
+        // For You moves focus into the list itself after a menu pick.
+        focusFirstItemWithoutTarget = false,
+    )
+    // Only while returning: on the first card this requester would take the
+    // place of [firstItemFocusRequester], which the next menu pick needs.
+    val isRestoring = restoration.isReturning && !restoration.completed
+    // The shell puts focus back on a card before the reload ends, so the viewer
+    // can already be browsing. Leaving a card that is still listed is their move;
+    // a card the reload dropped is not.
+    var heldItemId by remember(surfaceKey) { mutableStateOf<String?>(null) }
+    val onFocusEntered = { itemId: String? ->
+        val held = heldItemId
+        if (held != null && held != itemId && state.items.any { it.contentId == held }) {
+            restoration.onViewerMovedOn()
+        }
+        if (itemId != null) heldItemId = itemId
+    }
 
     Box(
         modifier = modifier
@@ -534,7 +630,13 @@ private fun PersonalInlineGrid(
             // grid (and its controls) mounted through a sort/filter reload.
             isLoading = state.isLoading || state.isLoadingMore || state.isRefreshing,
             hasMore = state.hasMore,
-            onItemClick = onItemClick,
+            onItemClick = { contentId ->
+                restoration.onItemClicked(
+                    itemId = contentId,
+                    index = state.items.indexOfFirst { it.contentId == contentId },
+                )
+                onItemClick(contentId)
+            },
             onLoadMore = onLoadMore,
             contentPadding = PaddingValues(
                 // For You's saved-list grid sits directly beneath its
@@ -545,12 +647,27 @@ private fun PersonalInlineGrid(
                 bottom = Spacing.xl,
             ),
             fixedColumnCount = tvPresetGridColumns(6),
+            gridState = gridState,
             firstItemFocusRequester = firstItemFocusRequester.takeIf { !listIsEmpty },
+            restoreItemIndex = if (isRestoring) restoration.requesterItemIndex else -1,
+            restoreItemFocusRequester = restoreItemFocusRequester,
+            onRestoreRequesterAttached = restoration::onRequesterAttached,
+            onItemFocusedAtIndex = { item, index, focused ->
+                if (focused) {
+                    onFocusEntered(item.contentId)
+                    restoration.onItemFocused(item.contentId, index)
+                } else {
+                    restoration.onItemFocusLost(item.contentId)
+                }
+            },
             header = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.onFocusChanged { if (it.hasFocus) onFocusEntered(null) },
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     if (favoriteMediaKind != null && onFavoriteMediaKindSelected != null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TvFavoriteMediaKind.entries.forEach { kind ->
+                            favoriteMediaKinds.forEach { kind ->
                                 TvFilterChip(
                                     text = stringResource(kind.label),
                                     selected = kind == favoriteMediaKind,

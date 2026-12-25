@@ -61,6 +61,16 @@ class HouseholdManagementSession internal constructor(
     /** Non-null while the primary's PIN is needed again; render the PIN prompt for it. */
     val reverify: StateFlow<Reverify?> = _reverify.asStateFlow()
 
+    /**
+     * Goes up each time a session begins or ends, and on [end] even when none
+     * ran. A PIN renewed during a session keeps it. Work that belongs to one
+     * session keeps the value it started with: the profile forms pass theirs
+     * to [run], and the picker compares it around the PIN check that comes
+     * before [begin].
+     */
+    var generation: Int = 0
+        private set
+
     /** The manager management calls act as, or null outside a session. */
     val manager: HouseholdManager? get() = held.value?.manager
 
@@ -70,6 +80,7 @@ class HouseholdManagementSession internal constructor(
      * verification ran under.
      */
     fun begin(primary: Profile, profileToken: String?, scope: AuthScopeSnapshot?) {
+        generation++
         setHeld(Held(primary, HouseholdManager(primary.id, profileToken, scope)))
     }
 
@@ -115,14 +126,32 @@ class HouseholdManagementSession internal constructor(
      * primary's token is no longer valid, asks for the PIN again and retries
      * the call once with the new token. Cancel there ends the session and
      * returns [cancelledError].
+     *
+     * Once the session of [startedIn] has ended, nothing is sent and the
+     * answer is [cancelledError] too: the call must go out neither as the
+     * selected profile nor under a session someone else started. With no
+     * session since [startedIn] (a profile form Android restored in a new
+     * process), [call] gets null and goes out as the selected profile.
+     * [startedIn] has no default, so that no form can leave out its own.
      */
-    suspend fun <T> run(call: suspend (HouseholdManager?) -> ApiResult<T>): ApiResult<T> {
+    suspend fun <T> run(
+        startedIn: Int,
+        call: suspend (HouseholdManager?) -> ApiResult<T>,
+    ): ApiResult<T> {
+        if (generation != startedIn) return cancelledError()
         val used = manager
         val first = call(used)
         if (used == null || !first.needsProfileVerification()) return first
-        val renewed = renew(used) ?: return cancelledError()
+        val renewed = renew(used).takeIf { generation == startedIn } ?: return cancelledError()
         return call(renewed)
     }
+
+    /** [run] for calls only the manager may make: with no session, nothing is sent. */
+    suspend fun <T> runAsManager(
+        startedIn: Int,
+        call: suspend (HouseholdManager) -> ApiResult<T>,
+    ): ApiResult<T> =
+        run(startedIn) { manager -> if (manager == null) cancelledError() else call(manager) }
 
     private suspend fun renew(failed: HouseholdManager): HouseholdManager? = renewLock.withLock {
         // Drain before the held check: an end() after this point leaves its
@@ -177,6 +206,7 @@ class HouseholdManagementSession internal constructor(
     }
 
     private fun setHeld(value: Held?) {
+        if (value == null) generation++
         held.value = value
         _isActive.value = value != null
     }

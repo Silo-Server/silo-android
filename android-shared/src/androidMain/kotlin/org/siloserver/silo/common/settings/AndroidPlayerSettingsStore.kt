@@ -398,6 +398,9 @@ class AndroidPlayerSettingsStore(
         directOnlyAccounts.update { if (value == CONNECTION_PATH_DIRECT_ONLY) it + accountId else it - accountId }
     }
 
+    override val deleteWatchedForNewMonitorsFlow: Flow<Boolean> =
+        profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.DeleteWatchedForNewMonitors, false) }
+
     override val keepWatchedDownloadsFlow: Flow<Boolean> =
         profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.KeepWatchedDownloads, false) }
 
@@ -701,6 +704,9 @@ class AndroidPlayerSettingsStore(
     override suspend fun setDownloadsWifiOnly(value: Boolean) =
         writeBoolLocal(PlaybackSettingsKeys.DownloadsWifiOnly, value)
 
+    override suspend fun setDeleteWatchedForNewMonitors(value: Boolean) =
+        writeBoolLocal(PlaybackSettingsKeys.DeleteWatchedForNewMonitors, value)
+
     override suspend fun setKeepWatchedDownloads(value: Boolean) =
         writeBoolLocal(PlaybackSettingsKeys.KeepWatchedDownloads, value)
 
@@ -985,13 +991,13 @@ class AndroidPlayerSettingsStore(
         val scope = currentScope() ?: return
         val key = "${scope.storeName}|${scope.keyPrefix}"
         val now = android.os.SystemClock.elapsedRealtime()
-        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.ownerKey).isNotEmpty()
         if (!hasPendingWrites && key == lastRefreshScopeKey && now - lastRefreshElapsedMs < maxAgeMs) {
             return
         }
         refreshMutex.withLock {
             val lockedNow = android.os.SystemClock.elapsedRealtime()
-            val lockedPending = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+            val lockedPending = serverSettingsFlusher.pendingKeys(scope.ownerKey).isNotEmpty()
             if (!lockedPending && key == lastRefreshScopeKey && lockedNow - lastRefreshElapsedMs < maxAgeMs) {
                 return
             }
@@ -1011,7 +1017,7 @@ class AndroidPlayerSettingsStore(
         // file holds defaults or another session's answer, and the start would
         // read them for the whole playback. Only a copy this process already
         // refreshed plays while a stale refresh runs in the background.
-        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.profileId).isNotEmpty()
+        val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.ownerKey).isNotEmpty()
         if (hasPendingWrites || key != lastRefreshScopeKey) {
             refreshFromServerIfStale(maxAgeMs)
             return
@@ -1095,7 +1101,7 @@ class AndroidPlayerSettingsStore(
             scope = scope,
             store = store,
             effective = result.data,
-            unlandedKeys = serverSettingsFlusher.pendingKeys(scope.profileId),
+            unlandedKeys = serverSettingsFlusher.pendingKeys(scope.ownerKey),
             isCurrent = isCurrent,
         )
     }
@@ -1286,7 +1292,7 @@ class AndroidPlayerSettingsStore(
             }
             if (settingsRepository == null) serverSettingsFlusher.flushNow()
             val confirmed = refreshFromServerConfirmed(pinned = scope)
-            val unsent = serverSettingsFlusher.pendingKeys(scope.profileId).any { it in resetting }
+            val unsent = serverSettingsFlusher.pendingKeys(scope.ownerKey).any { it in resetting }
             val remaining = store.data.first()[deviceOverridesKey(scope)].orEmpty()
             landed = !unsent && confirmed && remaining.none { it in resetting } && isStillCurrent(scope)
         }
@@ -1295,6 +1301,72 @@ class AndroidPlayerSettingsStore(
 
     override suspend fun flushPendingDeviceSettings() {
         serverSettingsFlusher.flushNow()
+    }
+
+    override val unsavedSettingsFlow: Flow<UnsavedSettings> = currentScopeFlow.flatMapLatest { scope ->
+        if (scope == null) return@flatMapLatest flowOf(UnsavedSettings())
+        scope.authority?.let(serverSettingsFlusher::restore)
+        serverSettingsFlusher.unsaved.map { it[scope.ownerKey] ?: UnsavedSettings() }
+    }.distinctUntilChanged()
+
+    private val Scope.ownerKey: String get() = settingsOwnerKey(profileId, serverUrl, authority)
+
+    override suspend fun retryUnsavedSettings(keys: Set<String>) {
+        withScope { scope, _ -> serverSettingsFlusher.releaseHeld(scope.ownerKey, keys, scope.authority) }
+        refreshFromServerConfirmed()
+    }
+
+    override suspend fun discardUnsavedSettings(keys: Set<String>): Map<String, EffectiveSettingValue>? {
+        val repo = settingsRepository ?: return null
+        withScope { scope, store ->
+            var values = emptyMap<String, EffectiveSettingValue>()
+            val discarded = serverSettingsFlusher.discardHeld(
+                scope.ownerKey,
+                keys,
+                readServer = {
+                    val read = serverValues(repo, scope, keys)
+                    values = read.orEmpty()
+                    read != null && isStillCurrent(scope)
+                },
+                show = { dropped ->
+                    store.edit { prefs ->
+                        prefs[unconfirmedKeysKey(scope)] = prefs[unconfirmedKeysKey(scope)].orEmpty() - dropped
+                        // The server doesn't store these, so the default is what is left to show.
+                        for (key in dropped - values.keys) {
+                            removeLocalValue(prefs, scope, key)
+                            clearDeviceOverride(prefs, scope, key)
+                        }
+                    }
+                    val changedAgain = serverSettingsFlusher.pendingKeys(scope.ownerKey)
+                    values = values.filterKeys { it in dropped && it !in changedAgain }
+                    applyEffectiveLocally(scope, store, values, changedAgain) { isStillCurrent(scope) }
+                },
+            )
+            return values.takeIf { discarded }
+        }
+        return null
+    }
+
+    /** The server's values for exactly [keys], less those it doesn't store. Null when any can't be read. */
+    private suspend fun serverValues(
+        repo: SettingsRepository,
+        scope: Scope,
+        keys: Set<String>,
+    ): Map<String, EffectiveSettingValue>? {
+        val stored = keys.filter { key ->
+            if (contractRevision == null) true else contractRevision.storesKey(scope.serverUrl, key) ?: return null
+        }
+        if (stored.isEmpty()) return emptyMap()
+        val result = repo.getEffectiveValues(stored, authority = scope.authority)
+        return (result as? ApiResult.Success)?.data?.takeIf { it.keys.containsAll(stored) }
+    }
+
+    override suspend fun dismissRefusedSettings(keys: Set<String>) {
+        withScope { scope, store ->
+            serverSettingsFlusher.dismissRefused(scope.ownerKey, keys)
+            store.edit { it[unconfirmedKeysKey(scope)] = it[unconfirmedKeysKey(scope)].orEmpty() - keys }
+        }
+        refreshFromServerConfirmed()
     }
 
     private suspend fun applyEffectiveLocally(

@@ -1,7 +1,6 @@
 package org.siloserver.silo.tv.auth
 
 import androidx.annotation.StringRes
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -71,14 +70,17 @@ class TvSignOut(
     private val playbackStopTimeoutMs: Long = PLAYBACK_STOP_TIMEOUT_MS,
     private val endBorrowedIdentityTimeoutMs: Long = END_BORROWED_IDENTITY_TIMEOUT_MS,
 ) {
-    private val running = AtomicBoolean(false)
+    private val _running = MutableStateFlow(false)
+
+    /** True while a sign-out runs; [result] then says where to go. */
+    val running: StateFlow<Boolean> = _running.asStateFlow()
 
     private val _result = MutableStateFlow<TvSignOutResult?>(null)
     val result: StateFlow<TvSignOutResult?> = _result.asStateFlow()
 
     /** Starts a sign-out; false when one is already running. */
     fun start(removeServer: Boolean): Boolean {
-        if (!running.compareAndSet(false, true)) return false
+        if (!_running.compareAndSet(expect = false, update = true)) return false
         scope.launch {
             try {
                 _result.value = try {
@@ -91,7 +93,7 @@ class TvSignOut(
                     TvSignOutResult.Refused(LOCAL_SIGN_OUT_FAILED)
                 }
             } finally {
-                running.set(false)
+                _running.value = false
             }
         }
         return true

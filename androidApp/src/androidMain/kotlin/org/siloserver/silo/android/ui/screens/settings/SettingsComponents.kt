@@ -706,6 +706,7 @@ fun SettingsSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    placeholder: String = stringResource(CommonR.string.settings_search_placeholder),
 ) {
     Row(
         modifier = modifier
@@ -727,7 +728,7 @@ fun SettingsSearchField(
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
                 Text(
-                    text = stringResource(CommonR.string.settings_search_placeholder),
+                    text = placeholder,
                     style = MaterialTheme.typography.bodyLarge,
                     color = TheatreGlassColors.SecondaryText,
                 )
@@ -972,9 +973,56 @@ fun SettingsBrightnessStepperRow(
     modifier: Modifier = Modifier,
     showDivider: Boolean = true,
 ) {
+    StepperRow(
+        label = label,
+        valueText = stringResource(CommonR.string.settings_subtitles_percent, percent),
+        enabled = enabled,
+        canDecrease = percent > minPercent,
+        canIncrease = percent < maxPercent,
+        onDecrease = { onPercentChanged(((percent - 1) / step * step).coerceIn(minPercent, maxPercent)) },
+        onIncrease = { onPercentChanged(((percent / step + 1) * step).coerceIn(minPercent, maxPercent)) },
+        modifier = modifier,
+        showDivider = showDivider,
+    )
+}
+
+/** A number the viewer steps through [range]. */
+@Composable
+fun SettingsStepperRow(
+    label: String,
+    value: Int,
+    range: IntRange,
+    step: Int,
+    valueText: String,
+    onValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    StepperRow(
+        label = label,
+        valueText = valueText,
+        enabled = true,
+        canDecrease = value > range.first,
+        canIncrease = value < range.last,
+        onDecrease = { onValueChange((value - step).coerceIn(range)) },
+        onIncrease = { onValueChange((value + step).coerceIn(range)) },
+        modifier = modifier,
+        showDivider = false,
+    )
+}
+
+@Composable
+private fun StepperRow(
+    label: String,
+    valueText: String,
+    enabled: Boolean,
+    canDecrease: Boolean,
+    canIncrease: Boolean,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    modifier: Modifier,
+    showDivider: Boolean,
+) {
     val contentAlpha = if (enabled) 1f else SettingsDimens.disabledAlpha
-    val canDecrease = enabled && percent > minPercent
-    val canIncrease = enabled && percent < maxPercent
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -998,14 +1046,11 @@ fun SettingsBrightnessStepperRow(
             StepperIconButton(
                 description = stringResource(CommonR.string.player_menu_decrease, label),
                 icon = Icons.Filled.Remove,
-                enabled = canDecrease,
-                onClick = {
-                    val next = ((percent - 1) / step * step).coerceIn(minPercent, maxPercent)
-                    onPercentChanged(next)
-                },
+                enabled = enabled && canDecrease,
+                onClick = onDecrease,
             )
             Text(
-                text = stringResource(CommonR.string.settings_subtitles_percent, percent),
+                text = valueText,
                 style = SettingsTextStyles.rowValue,
                 color = TheatreGlassColors.PrimaryText.copy(alpha = contentAlpha),
                 textAlign = TextAlign.Center,
@@ -1014,11 +1059,8 @@ fun SettingsBrightnessStepperRow(
             StepperIconButton(
                 description = stringResource(CommonR.string.player_menu_increase, label),
                 icon = Icons.Filled.Add,
-                enabled = canIncrease,
-                onClick = {
-                    val next = ((percent / step + 1) * step).coerceIn(minPercent, maxPercent)
-                    onPercentChanged(next)
-                },
+                enabled = enabled && canIncrease,
+                onClick = onIncrease,
             )
         }
     }

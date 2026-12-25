@@ -41,6 +41,8 @@ internal fun DetailLoadingSkeleton(
     artworkThumbhash: String? = null,
     /** Matches the loaded page's compact artwork height; see [DetailHeroArtwork]. */
     compactArtworkHeightFactor: Float = 1f,
+    /** For a movie or series page, which lays its hero out for landscape where [usesLandscapeDetail]. */
+    landscapeHero: Boolean = false,
 ) {
     val shimmer = rememberShimmerProgress()
     val tint by rememberDominantColor(artworkUrl, SiloBackground, artworkThumbhash)
@@ -49,7 +51,22 @@ internal fun DetailLoadingSkeleton(
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize().semantics { contentDescription = loadingDescription },
         ) {
-            if (maxWidth >= ExpandedDetailBreakpoint) {
+            if (landscapeHero && usesLandscapeDetail(maxWidth, maxHeight)) {
+                LandscapeDetailBackdrop(artworkUrl, artworkThumbhash, maxWidth, maxHeight)
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = SafePadding)
+                        .padding(top = landscapeHeroTop(maxHeight)),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Box(Modifier.width(400.dp).height(84.dp).skeleton(shimmer))
+                    Box(Modifier.width(400.dp).height(20.dp).skeleton(shimmer))
+                    Box(Modifier.width(LandscapeTextWidth)) { OverviewPlaceholder(shimmer) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.width(280.dp).height(52.dp).skeleton(shimmer, CircleShape))
+                        repeat(3) { Box(Modifier.width(120.dp).height(52.dp).skeleton(shimmer, CircleShape)) }
+                    }
+                }
+            } else if (maxWidth >= ExpandedDetailBreakpoint) {
                 val horizontalPadding = expandedDetailHorizontalPadding(maxWidth)
                 val posterWidth = expandedDetailPosterWidth(maxWidth)
                 val pageSurface = lerp(Color.Black, tint, 0.42f)
@@ -116,7 +133,9 @@ private fun MetadataPlaceholder(shimmer: Float) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(Modifier.fillMaxWidth(0.72f).height(22.dp).skeleton(shimmer))
-        Box(Modifier.fillMaxWidth(0.32f).height(20.dp).skeleton(shimmer))
+        Box(Modifier.fillMaxWidth(0.32f).height(TitleRatingLineHeight), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(20.dp).skeleton(shimmer))
+        }
     }
 }
 

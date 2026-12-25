@@ -45,10 +45,12 @@ import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.section.SectionItem
 import kotlin.math.floor
+import org.siloserver.silo.tv.ui.theme.mirrored
 
 /**
  * Page-level Skyline backdrop for tvOS-style root screens. Faithful Android
- * port of the reworked tvOS `TVRootHeroBackdrop` (§5.4): crisp (un-blurred)
+ * port of the reworked tvOS `TVRootHeroBackdrop` (§5.4), drawn flipped in a
+ * right-to-left layout ([mirrored]): crisp (un-blurred)
  * artwork anchored in the top-RIGHT corner at ~0.64w × 0.70h, faded out toward
  * the leading edge and the bottom by a two-axis corner mask into a color
  * sampled from the art itself, which is carried (dimmed) diagonally
@@ -140,15 +142,17 @@ fun TvRootHeroBackdrop(
         // Diagonal sampled-tint wash: richest in the top-right behind the art,
         // carried dimmed to the bottom-left (tvOS stops 1.0 / 0.5 / 0.18).
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                ShaderBrush(
-                    washShader(
-                        stops = washStops(),
-                        from = Offset(size.width, 0f),
-                        to = Offset(0f, size.height),
+            mirrored {
+                drawRect(
+                    ShaderBrush(
+                        washShader(
+                            stops = washStops(),
+                            from = Offset(size.width, 0f),
+                            to = Offset(0f, size.height),
+                        ),
                     ),
-                ),
-            )
+                )
+            }
         }
 
         HeroArtCrossfade(
@@ -377,7 +381,7 @@ private fun CornerFade(washStops: () -> Array<WashStop>) {
                             from = pageOrigin + Offset(pageWidth, 0f),
                             to = pageOrigin + Offset(0f, pageHeight),
                         )
-                        drawRect(ShaderBrush(ComposeShader(wash, mask, blend)))
+                        mirrored { drawRect(ShaderBrush(ComposeShader(wash, mask, blend))) }
                     }
                 },
         )

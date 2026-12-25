@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -28,12 +29,16 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -42,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import org.siloserver.silo.model.catalog.BrowseItem
@@ -50,6 +56,8 @@ import org.siloserver.silo.model.catalog.boxSetFilmCount
 import org.siloserver.silo.model.catalog.cardCaption
 import org.siloserver.silo.model.catalog.watchedFraction
 import org.siloserver.silo.overlays.OverlayDataExtractor
+import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
+import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.cardScaled
 import org.siloserver.silo.tv.ui.theme.rememberTvGridBringIntoViewSpec
@@ -119,6 +127,11 @@ fun TvCatalogGrid(
      * looks like the current position long after focus has moved on.
      */
     onItemFocusedAtIndex: (item: BrowseItem, index: Int, focused: Boolean) -> Unit = { _, _, _ -> },
+    /**
+     * Whether the next page failed. Null when the caller doesn't know; a page
+     * that adds nothing then counts as a failed one.
+     */
+    loadMoreFailed: Boolean? = null,
     artworkAspectRatioForItem: (BrowseItem) -> Float? = { item ->
         tvArtworkAspectRatioForMediaType(item.type)
     },
@@ -166,10 +179,10 @@ fun TvCatalogGrid(
     // Trigger pagination when the user is within 6 items of the end. The
     // `loadMoreRequestedSize` guard is read inside the derived state so a failed
     // page (size unchanged) stays gated until a retry or a successful growth.
-    val shouldLoadMore by remember(uniqueItems.size, hasMore, isLoading) {
+    val shouldLoadMore by remember(uniqueItems.size, hasMore, isLoading, loadMoreFailed) {
         derivedStateOf {
             if (!hasMore || isLoading || uniqueItems.isEmpty()) return@derivedStateOf false
-            if (uniqueItems.size == loadMoreRequestedSize) return@derivedStateOf false
+            if (loadMoreFailed ?: (uniqueItems.size == loadMoreRequestedSize)) return@derivedStateOf false
             val lastVisible = resolvedGridState.layoutInfo.visibleItemsInfo
                 .lastOrNull()?.index ?: return@derivedStateOf false
             lastVisible >= uniqueItems.size - loadMoreThreshold
@@ -216,7 +229,8 @@ fun TvCatalogGrid(
     val loadMoreStalled = hasMore &&
         !isLoading &&
         uniqueItems.isNotEmpty() &&
-        loadMoreRequestedSize == uniqueItems.size
+        (loadMoreFailed ?: (loadMoreRequestedSize == uniqueItems.size))
+    val retryFocus = remember { TvLoadMoreRetryFocus() }
 
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides rememberTvGridBringIntoViewSpec(
@@ -318,7 +332,6 @@ fun TvCatalogGrid(
                     title = caption.title,
                     posterUrl = item.posterUrl ?: boxSet?.posterUrl,
                     posterThumbhash = item.posterThumbhash ?: boxSet?.posterThumbhash,
-                    year = item.year.takeIf { it > 0 },
                     userState = userState.takeIf { boxSet == null },
                     progress = boxSet?.watchedFraction,
                     mediaType = if (boxSet != null) "movie" else item.type,
@@ -343,6 +356,7 @@ fun TvCatalogGrid(
                         .tvCardPlayKey(item.contentId, item.type, playLibraryId),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(retryFocus.cardModifier(index, uniqueItems.size))
                         // hasFocus, not isFocused: this modifier lands on the
                         // card's outer Column while the Material Card inside it
                         // owns focus, so isFocused is never true here and the
@@ -366,16 +380,14 @@ fun TvCatalogGrid(
             }
         }
 
-        if (loadMoreStalled) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+        if (retryFocus.showsFooter(loadMoreStalled, isLoading, uniqueItems.size)) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "load-more-failed") {
                 // Retrying clears the gate implicitly: onLoadMore re-arms the
                 // ViewModel, and a successful page grows the list so the derived
                 // trigger resumes automatic paging.
-                TvLoadMoreRetryFooter(onRetry = onLoadMore)
+                TvLoadMoreRetryFooter(retryFocus, loadMoreStalled, isLoading, uniqueItems.size, onRetry = onLoadMore)
             }
-        }
-
-        if (isLoading) {
+        } else if (isLoading) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Box(
                     modifier = Modifier
@@ -392,14 +404,53 @@ fun TvCatalogGrid(
 }
 
 /**
+ * Where focus goes when a failed page is retried. Retry keeps it while the page
+ * loads, since removing a focused button leaves the remote nowhere, and then
+ * the first new card takes it.
+ */
+@Stable
+internal class TvLoadMoreRetryFocus {
+    internal val card = FocusRequester()
+    internal var isOnFooter by mutableStateOf(false)
+
+    /** Where the retried page starts. */
+    internal var firstNewIndex by mutableIntStateOf(0)
+
+    fun showsFooter(failed: Boolean, isLoading: Boolean, itemCount: Int): Boolean =
+        failed || (isOnFooter && (isLoading || itemCount > 0))
+
+    /** Goes on every card. A retry that added none hands focus to the last one. */
+    fun cardModifier(index: Int, itemCount: Int): Modifier =
+        if (isOnFooter && index == minOf(firstNewIndex, itemCount - 1)) Modifier.focusRequester(card) else Modifier
+}
+
+/**
  * Focusable "load more failed, tap to retry" footer. Rendered full-span at the
- * tail of the grid when a load-more page stalls (see [loadMoreStalled] in
- * [TvCatalogGrid]) so the paging error is recoverable with the D-pad instead of
- * spinning forever or dead-ending the grid.
+ * tail of a grid when a load-more page fails, so the paging error is
+ * recoverable with the D-pad instead of spinning forever or dead-ending the
+ * grid. Its lazy item needs a key, to stay the same item when cards are added.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvLoadMoreRetryFooter(onRetry: () -> Unit) {
+internal fun TvLoadMoreRetryFooter(
+    focus: TvLoadMoreRetryFocus,
+    failed: Boolean,
+    isLoading: Boolean,
+    itemCount: Int,
+    onRetry: () -> Unit,
+) {
+    DisposableEffect(focus) { onDispose { focus.isOnFooter = false } }
+    val startsOver = itemCount == 0
+    LaunchedEffect(failed, isLoading, startsOver) {
+        if (startsOver) focus.firstNewIndex = 0
+        if (failed || isLoading || !focus.isOnFooter) return@LaunchedEffect
+        requestFocusUntilObserved(
+            maxAttempts = TvContentInitialFocusMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = focus.card::requestFocus,
+            isFocused = { !focus.isOnFooter },
+        )
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -414,11 +465,24 @@ private fun TvLoadMoreRetryFooter(onRetry: () -> Unit) {
                 text = stringResource(CommonR.string.shell_grid_loadMoreFailed),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // Keeps its place while the page loads, so the button doesn't move.
+                modifier = Modifier.alpha(if (failed) 1f else 0f),
             )
             Button(
-                onClick = onRetry,
+                onClick = { if (failed) onRetry() },
                 contentPadding = PaddingValues(horizontal = 32.dp, vertical = 12.dp),
+                modifier = Modifier.onFocusChanged {
+                    if (it.isFocused) focus.firstNewIndex = itemCount
+                    focus.isOnFooter = it.isFocused
+                },
             ) {
+                if (!failed) {
+                    CircularProgressIndicator(
+                        color = LocalContentColor.current,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.padding(end = 8.dp).size(16.dp),
+                    )
+                }
                 Text(stringResource(CommonR.string.common_retry), style = MaterialTheme.typography.labelLarge)
             }
         }

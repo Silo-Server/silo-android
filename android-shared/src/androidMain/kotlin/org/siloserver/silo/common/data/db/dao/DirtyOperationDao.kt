@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
 import org.siloserver.silo.common.data.db.entity.DirtyOperationEntity
 
 /**
@@ -22,6 +23,11 @@ interface DirtyOperationDao {
 
     // Personal-data v1 rows are held byte-for-byte, including crash-stranded rows.
     // Queued download progress is not one: it replays on its own, with its event time.
+    @Query("SELECT COUNT(*) FROM dirty_operations WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +
+        "AND targetContentId = :contentId AND opKind IN ('SET_WATCHED', 'SET_RATING')")
+    suspend fun legacyPersonalCount(serverId: String, accountId: String, profileId: String, contentId: String): Int
+
+    /** Watched marks and ratings of the item, of any app version, that the server may not have yet. */
     @Query("SELECT COUNT(*) FROM dirty_operations WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +
         "AND targetContentId = :contentId AND opKind IN ('SET_WATCHED', 'SET_RATING', 'PERSONAL_V2')")
     suspend fun unresolvedPersonalCount(serverId: String, accountId: String, profileId: String, contentId: String): Int
@@ -49,10 +55,22 @@ interface DirtyOperationDao {
         serverId: String, accountId: String, profileId: String, contentIds: List<String>,
     ): List<String>
 
-    /** A newer desired-state write supersedes any v2 personal row the previous attempt left behind. */
-    @Query("DELETE FROM dirty_operations WHERE opKind = 'PERSONAL_V2' AND serverId = :serverId " +
-        "AND accountId = :accountId AND profileId = :profileId AND targetContentId = :contentId")
-    suspend fun deletePersonalV2ForItem(serverId: String, accountId: String, profileId: String, contentId: String)
+    /** Download playback the server doesn't have yet, from after the item was last marked watched or unwatched here. */
+    @Query(
+        "SELECT o.* FROM dirty_operations o LEFT JOIN content_item_state c " +
+            "ON c.serverId = o.serverId AND c.accountId = o.accountId AND c.profileId = o.profileId AND c.contentId = o.targetContentId " +
+            "WHERE o.serverId = :serverId AND o.accountId = :accountId AND o.profileId = :profileId " +
+            "AND o.opKind = 'SET_POSITION' AND o.opVersion >= 2 AND o.createdAtMs > COALESCE(c.watchedUpdatedAtMs, 0)",
+    )
+    fun queuedPositionsSinceMark(serverId: String, accountId: String, profileId: String): Flow<List<DirtyOperationEntity>>
+
+    /**
+     * A newer desired-state write supersedes any v2 personal row the previous attempt of its kind left
+     * behind. The title's other kind keeps its row, whose answer may still be on the way. [kindlessKey]
+     * is how earlier app versions wrote both.
+     */
+    @Query("DELETE FROM dirty_operations WHERE opKind = 'PERSONAL_V2' AND coalesceKey IN (:coalesceKey, :kindlessKey)")
+    suspend fun deletePersonalV2(coalesceKey: String, kindlessKey: String)
 
     @Insert
     suspend fun insert(op: DirtyOperationEntity): Long

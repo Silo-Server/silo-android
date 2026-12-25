@@ -87,6 +87,7 @@ class CatalogRepository(
     )
     private val episodesInFlight =
         mutableMapOf<EpisodesRequestKey, Deferred<ApiResult<EpisodesResponse>>>()
+    private val knownRatings = KnownRatings()
 
     /**
      * Whether a library holds any item at all, whatever the viewer's filters:
@@ -371,8 +372,26 @@ class CatalogRepository(
     }
 
     /** Returns the last cached item detail without touching the network. */
-    suspend fun getCachedItemDetail(contentId: String, libraryId: Int? = null): ItemDetail? =
-        if (libraryId != null) null else readLocalizedCache { catalogCache.getCachedItemDetail(contentId) }
+    suspend fun getCachedItemDetail(contentId: String, libraryId: Int? = null): ItemDetail? {
+        if (libraryId != null) return null
+        val identityGeneration = identityTransitions.generation.value
+        return readLocalizedCache { catalogCache.getCachedItemDetail(contentId) }
+            ?.let { knownRatings.newest(contentId, it, identityGeneration) }
+    }
+
+    /**
+     * The server just saved a rating for [identityGeneration]. Every offline
+     * copy of the title gets it, and no answer already on its way can put the
+     * old one back.
+     */
+    suspend fun recordUserRating(contentId: String, rating: Int?, identityGeneration: Long) {
+        knownRatings.saved(contentId, rating, identityGeneration)
+        writeLocalizedCache(identityGeneration, currentLanguageRevision) { cacheWriteLease ->
+            catalogCache.updateItemDetail(contentId, cacheWriteLease) {
+                knownRatings.newest(contentId, it, identityGeneration)
+            }
+        }
+    }
 
     /**
      * Cache-first detail for speculative UI enrichment. Unlike a detail screen,
@@ -386,6 +405,10 @@ class CatalogRepository(
         getCachedItemDetail(contentId)?.let { return ApiResult.Success(it) }
         return getItemDetail(contentId)
     }
+
+    /** [getItemDetail] for one profile only: it fails once another is active, and never answers from the cache. */
+    suspend fun getItemDetail(contentId: String, owner: AuthScopeSnapshot): ApiResult<ItemDetail> =
+        getTrailerDetail(contentId, libraryId = null, owner)
 
     suspend fun canRefreshTrailers(type: String, owner: AuthScopeSnapshot) =
         catalogApi.canRefreshTrailers(type, owner)
@@ -584,14 +607,18 @@ class CatalogRepository(
     ): ApiResult<ItemDetail> {
         val sized = artwork.sizedRead(ArtworkSurface.DETAIL)
         val artworkFingerprint = artwork.cacheFingerprint(ArtworkSurface.DETAIL)
+        val askedAt = knownRatings.now()
         val result = catalogApi.getItemDetail(contentId, widths = sized.widths)
         if (result is ApiResult.Success) {
+            knownRatings.answered(contentId, result.data.userRating, askedAt, requestIdentityGeneration)
+            // Asked for again in the write's turn: a rating may be saved while it waits.
+            fun newest() = knownRatings.newest(contentId, result.data, requestIdentityGeneration)
             if (sized.cacheable) {
                 writeLocalizedCache(requestIdentityGeneration, requestLanguageRevision, artworkFingerprint) { cacheWriteLease ->
-                    catalogCache.cacheItemDetail(contentId, result.data, cacheWriteLease)
+                    catalogCache.cacheItemDetail(contentId, newest(), cacheWriteLease)
                 }
             }
-            return result
+            return ApiResult.Success(newest())
         }
         if (serveCacheOnFailure && result.canServeCache()) {
             getCachedItemDetail(contentId)?.let { return ApiResult.Success(it) }

@@ -25,6 +25,7 @@ import org.koin.core.parameter.parametersOf
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.getStringWithNames
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.watchparty.WatchPartyPreviews
 import org.siloserver.silo.model.feature.WatchPartyExposure
 import org.siloserver.silo.model.watchtogether.MemberRole
 import org.siloserver.silo.model.watchtogether.RoomPhase
@@ -175,6 +176,7 @@ private fun DetailHostRunner(
 ) {
     val context = LocalContext.current
     val availability: WatchPartyAvailabilityRepository = koinInject()
+    val previews: WatchPartyPreviews = koinInject()
     val hub: WatchPartyHubViewModel = koinViewModel(key = "tv-detail-watch-party-hub")
     val state by hub.uiState.collectAsState()
     val latestNavigate by rememberUpdatedState(onNavigate)
@@ -193,7 +195,7 @@ private fun DetailHostRunner(
             null -> Unit // The hub's first probe is still running.
             is WatchPartyAvailability.Available -> {
                 started = true
-                TvWatchPartyPreviews.put(request.item)
+                previews.put(request.item)
                 hub.clearError()
                 hub.hostWithItem(request.item)
             }
@@ -229,13 +231,14 @@ private fun DetailStageRunner(
 ) {
     val context = LocalContext.current
     val repository: WatchTogetherRepository = koinInject()
+    val previews: WatchPartyPreviews = koinInject()
     val lobby: WatchPartyLobbyViewModel = koinViewModel(
         key = "tv-detail-watch-party-lobby-${request.roomId}",
         parameters = { parametersOf(request.roomId) },
     )
     val latestNavigate by rememberUpdatedState(onNavigate)
     LaunchedEffect(request) {
-        TvWatchPartyPreviews.put(request.item)
+        previews.put(request.item)
         lobby.stage(request.item)
         val staged = withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
             repository.roomSnapshot.first { room ->

@@ -85,6 +85,7 @@ fun TvHomeScreen(
     detailReturnCardFocusRequester: FocusRequester? = null,
     firstRowFocusRequester: FocusRequester? = null,
     firstRowContainerFocusRequester: FocusRequester? = null,
+    onFirstRowFocusChanged: (Boolean) -> Unit = {},
     shouldRefreshOnResume: () -> Boolean = { true },
     onContentUpFallbackChanged: ((((Boolean) -> Boolean)?) -> Unit)? = null,
     /** Opens a card of a row of collections. */
@@ -157,6 +158,7 @@ fun TvHomeScreen(
             detailReturnCardFocusRequester = detailReturnCardFocusRequester,
             firstRowFocusRequester = firstRowFocusRequester,
             firstRowContainerFocusRequester = firstRowContainerFocusRequester,
+            onFirstRowFocusChanged = onFirstRowFocusChanged,
             onContentUpFallbackChanged = onContentUpFallbackChanged,
             onCollectionClick = onCollectionClick,
             onSetWatched = viewModel::setWatched,
@@ -251,6 +253,7 @@ private fun TvHomeContent(
     detailReturnCardFocusRequester: FocusRequester?,
     firstRowFocusRequester: FocusRequester?,
     firstRowContainerFocusRequester: FocusRequester?,
+    onFirstRowFocusChanged: (Boolean) -> Unit,
     onContentUpFallbackChanged: ((((Boolean) -> Boolean)?) -> Unit)?,
     onCollectionClick: ((SectionCollectionCard) -> Unit)? = null,
     onSetWatched: (String, Boolean) -> Unit = { _, _ -> },
@@ -275,6 +278,7 @@ private fun TvHomeContent(
         detailReturnCardFocusRequester = detailReturnCardFocusRequester,
         firstRowFocusRequester = firstRowFocusRequester,
         firstRowContainerRequester = firstRowContainerFocusRequester,
+        onFirstRowFocusChanged = onFirstRowFocusChanged,
         onInitialContentFocus = onInitialContentFocus,
         onContentUpFallbackChanged = onContentUpFallbackChanged,
         iconForSection = { section ->

@@ -104,6 +104,7 @@ class CalendarViewModel(
      * slow/stale response from overwriting a more-recent result.
      */
     private var loadGeneration = 0
+    private var hasBeenShown = false
 
     private val _uiState: MutableStateFlow<CalendarUiState>
     val uiState: StateFlow<CalendarUiState>
@@ -125,6 +126,16 @@ class CalendarViewModel(
     fun load() = startLoad(false)
     fun refresh() = startLoad(true)
 
+    /**
+     * Refreshes today and the visible week behind the rows on screen when the
+     * viewer comes back to Calendar. The first showing needs nothing: this
+     * view model has only just loaded, and that load may already be done.
+     */
+    fun onShown() {
+        if (hasBeenShown) load()
+        hasBeenShown = true
+    }
+
     private fun startLoad(refresh: Boolean) {
         val generation = ++loadGeneration
         val state = _uiState.value
@@ -140,7 +151,6 @@ class CalendarViewModel(
             }
             val sameOwner = cacheOwner == owner
             if (!sameOwner) { cache.clear(); cacheOwner = owner }
-            if (refresh) cache.remove(state.cacheKey)
             val cached = cache[state.cacheKey]
             _uiState.update { it.copy(days = if (refresh && sameOwner) it.days else cached.orEmpty(), isLoading = !refresh && cached == null,
                 isRefreshing = refresh, error = null, today = todayProvider()) }

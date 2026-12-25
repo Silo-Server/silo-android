@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.servers
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -67,12 +68,15 @@ import org.siloserver.silo.model.server.ServerEntry
 @Composable
 fun AccountsScreen(
     onAddServer: () -> Unit,
+    onAddAccount: () -> Unit,
     onOpenAccount: (accountId: String) -> Unit,
     onSwitched: (ServerSwitchDestination) -> Unit,
     onBack: () -> Unit,
     viewModel: ServerListViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    // As on Change Account: the pages below belong to the account being replaced.
+    BackHandler(enabled = state.isWorking) {}
     if (state.failedSwitch != null) {
         AccountSwitchFailureDialog(viewModel::retrySwitch, viewModel::dismissSwitchFailure)
     }
@@ -84,8 +88,13 @@ fun AccountsScreen(
         viewModel.onSwitchConsumed()
         onSwitched(destination)
     }
+    LaunchedEffect(state.addsAccount) {
+        if (!state.addsAccount) return@LaunchedEffect
+        viewModel.onAddAccountConsumed()
+        onAddAccount()
+    }
 
-    SettingsPageScaffold(title = stringResource(CommonR.string.accounts_title), onBackClick = onBack) {
+    SettingsPageScaffold(title = stringResource(CommonR.string.accounts_title), onBackClick = { if (!state.isWorking) onBack() }) {
         state.servers.forEach { server ->
             item(key = "server-${server.id}") {
                 Column {
@@ -142,10 +151,7 @@ fun AccountsScreen(
     }
 
     removeTarget?.let { target ->
-        val accounts = state.accountsOn(target.id)
-        val total = accounts.mapNotNull { state.downloads[it.localAccountId] }
-            .fold(DownloadSummary(0, 0L)) { sum, next -> DownloadSummary(sum.count + next.count, sum.totalBytes + next.totalBytes) }
-        val downloads = downloadsSentence(CommonR.string.accounts_remove_downloads, total)
+        val downloads = downloadsSentence(CommonR.string.accounts_remove_downloads, state.downloadsOn(target.id))
         val body = boldFormat(stringResource(CommonR.string.accounts_remove_body), target.displayName)
         SiloDialog(
             title = stringResource(CommonR.string.accounts_remove_title, target.displayName),

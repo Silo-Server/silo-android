@@ -64,6 +64,51 @@ feature token has the same name.
   HDMI/eARC chain, and AVR. A decoded frame alone does not prove correct HDR or
   passthrough output.
 
+## The title's time in system controls
+
+A server remux, or a transcode whose playlist is still growing, starts part way
+through the title and its player counts from there. The plan's
+`timeline_offset_seconds` travels in the media item's metadata, and the session
+player (`SeekIntervalForwardingPlayer`) adds it, so the lock screen,
+notification, headset and Assistant see the title's own position and length.
+Media3 calls a playlist without an end tag live and publishes no position or seek
+bar for it, so the session player also reports that its item is not live. If the
+plan gives no length either, the length of such a stream stays unknown.
+
+Only the session player's getters are in the title's time. Media3 passes the
+positions in `onPositionDiscontinuity` on as the player gave them, so those are
+the stream's.
+
+Their seeks, and picture-in-picture skips, go through `VideoSeekRouter` to the
+player screen, whose view model can ask the server for a new stream. In a Watch
+Party the screen asks the room. With no screen registered, the seek stays within
+the playing stream.
+Skips travel as skips, not positions, so quick ones add up while a new stream
+loads. A pause from these controls reaches the view model too, so the new stream
+starts paused.
+
+The phone goes on playing while it is locked or another app is in front, but its
+composition stops. `mountStreams` therefore mounts from the view model's state
+directly, so a seek from the lock screen, a recovery and the next episode get
+their stream then too. A Watch Party is suspended in the background and mounts
+when its screen returns.
+
+The position is sampled there as well, so the ten-second progress report, a
+download's saved position, Up Next and automatic skips follow the sound. Leaving
+the app also sends one report right away, since its process may end there.
+
+An audiobook can be in several files, played one at a time. Each file's media
+item carries where it starts in the book and the book's length
+(`AudiobookPlayerUiState.mediaMetadata`), so the same offset gives the system
+the whole book, and its seeks go through `AudiobookSeekRouter` to the audiobook
+view model, which loads another file when needed. When the chapter changes, only
+the item's metadata is replaced; the engine keeps its stream.
+
+The player screens, audiobooks included, connect to the same session. They read position and buffer
+from the in-process player (`ActivePlayerHolder`), or remove the offset, and
+never seek through their MediaController: that seek would come back to them as
+one from outside.
+
 ## Native embedded subtitles
 
 Android advertises `embedded_subtitles_v1` only when the original-HTTP delivery
@@ -143,6 +188,16 @@ an `index` is how the client knows the stream lists every track.
 Sidecar cues use absolute source timestamps. Android subtracts the plan's
 `timeline_offset_seconds` once, alongside the user's subtitle delay. Embedded
 cues already follow the extractor timeline and receive only the user delay.
+
+An ASS sidecar whose inventory row carries `font_bundle_url` loads those fonts
+into libass before its script is parsed, because libass keeps a fallback font
+once it has drawn a style with it. Both are requested at once. The video plays
+meanwhile, so the script waits at most 10 seconds from then; if the fonts fail or
+take longer, that mount draws in fallback fonts. The bundle takes the script's
+own data source, so it follows the same credentials and Silo Direct or Local
+route. It has its own 32 MiB allowance, because the fonts read from the video
+can use up their 64 MiB first. Its fonts go only to the media they were
+requested for.
 
 Cast uses the default receiver, which renders VTT in the transport clock. At a nonzero video timeline offset, the VTT URL adds `timestamp_offset=-timeline_offset_seconds`, preserving the file/provider identity and stream authorization query parameters. The server shifts the canonical source-time cues for that response; native Android renderers continue applying their local subtitle offset.
 

@@ -48,7 +48,9 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsKeyCollection
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
 import org.siloserver.silo.common.i18n.isRightToLeftText
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.platform.LocalConfiguration
+import org.siloserver.silo.model.catalog.cardYears
 
 /** Visual style of cards inside a [TvMediaRow]. */
 enum class TvRowStyle { Poster, Backdrop }
@@ -482,7 +484,7 @@ fun TvMediaRow(
                             airDate = item.airDate,
                             mediaType = item.type,
                             progress = rowItem.progress,
-                            year = item.year.takeIf { it > 0 },
+                            years = item.cardYears()?.text(),
                             onClick = openItem,
                             focusRequester = itemFocusRequester,
                             cardModifier = appliedCardModifier,
@@ -497,12 +499,11 @@ fun TvMediaRow(
                             title = rowItem.episodeLabel?.seriesTitle ?: item.title,
                             caption = rowItem.episodeLabel?.let {
                                 tvEpisodeTitleLine(item.seasonNumber, item.episodeNumber, it.episodeTitle.orEmpty(), item.episodeLabels, item.airDate)
-                            },
-                            // An episode caption stays on one line, so a long title cannot make its card taller than the row.
+                            } ?: item.cardYears()?.text(),
+                            // A caption stays on one line, so a long title cannot make its card taller than the row.
                             captionMaxLines = 1,
                             posterUrl = item.posterUrl,
                             posterThumbhash = item.posterThumbhash,
-                            year = item.year.takeIf { it > 0 },
                             userState = item.userState,
                             progress = rowItem.progress,
                             mediaType = item.type,

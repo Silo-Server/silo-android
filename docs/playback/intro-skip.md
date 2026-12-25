@@ -77,6 +77,17 @@ counts as a skip pill for the buffering pill. Callers tell the two forms apart
 with `isTimed`: only the timed pill takes root Select and Back, so with
 `Returned` up Back does what it does without a pill.
 
+**Skip Recap and Skip Credits.** With `playback.auto_skip_recap` or
+`playback.auto_skip_credits` on, the segment controller skips each range of that
+kind once per file, with no undo pill; going back plays it. Both are off in a
+Watch Party. Credits that run to the end of the file (within 0.5 s) leave
+nothing to seek to, so the view model opens Up Next over them with the 10-second
+clock countdown, which a pause holds. A viewer's seek closes that card, which
+returns at the end of the file. If the viewer closes an Up Next card that was
+already open when the credits began, the credits play with their usual pill.
+Without a next episode, in a shuffle, or with Next episode set to Off,
+it seeks to the end and the usual end of playback follows.
+
 **Recap and credits.** Back resolves the timed pill on phone and TV (TV: Back,
 not Menu, which still opens the menu). Back is not claimed while the TV menu or
 Up Next is open, where the pills are not drawn. On TV, OK with the controls

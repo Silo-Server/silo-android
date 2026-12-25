@@ -595,7 +595,7 @@ private fun CodeActions(
                 modifier = Modifier
                     .then(usePasswordTracking)
                     .focusProperties {
-                        right = changeServerFocus
+                        end = changeServerFocus
                         upTo?.let { up = it }
                     },
             )
@@ -610,7 +610,7 @@ private fun CodeActions(
                 .then(changeServerTracking)
                 .focusProperties {
                     if (changeServerWrapped) return@focusProperties
-                    if (offersPassword) left = usePasswordFocus
+                    if (offersPassword) start = usePasswordFocus
                     upTo?.let { up = it }
                 },
         )

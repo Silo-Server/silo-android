@@ -45,7 +45,7 @@ class TvEditProfileRecoveryTest {
         }))
         try {
             val repo = object : ProfileRepository(ProfileApi(client, ApiV2Gate.Unrestricted), TokenManagerImpl()) {
-                override suspend fun updateProfile(id: String, request: UpdateProfileRequest): ApiResult<Profile> {
+                override suspend fun updateProfile(id: String, request: UpdateProfileRequest, openedIn: Int): ApiResult<Profile> {
                     writes += request.requestsAllowed
                     request.requestsAllowed?.let { allowed = it }
                     return if (writes.size == 1) ApiResult.NetworkError(IOException("reply lost"))

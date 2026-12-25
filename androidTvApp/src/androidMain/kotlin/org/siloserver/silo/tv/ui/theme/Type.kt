@@ -6,6 +6,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Typography
 import org.siloserver.silo.tv.R
@@ -25,11 +26,11 @@ val InterFamily = FontFamily(
 val OutfitFamily: FontFamily = InterFamily
 
 // Content direction: each paragraph takes its direction from its own text, so
-// Arabic or Hebrew metadata reads right to left in the left-to-right TV layout.
-// Unspecified would force the layout direction onto every paragraph. Left
-// alignment: Start would follow that direction and push right-to-left text to
-// the far end of its box, away from the icon or label beside it.
-val SiloTvTypography = Typography(
+// Arabic metadata reads right to left in an English layout, and an English title
+// left to right in an Arabic one. Unspecified would force the layout direction
+// onto every paragraph. The alignment follows the layout instead; see
+// [startTextAlign].
+private fun siloTvTypography(startAlign: TextAlign) = Typography(
     displayLarge = TextStyle(
         fontFamily = InterFamily,
         fontWeight = FontWeight.Black,
@@ -37,7 +38,7 @@ val SiloTvTypography = Typography(
         lineHeight = 48.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     displayMedium = TextStyle(
         fontFamily = InterFamily,
@@ -46,7 +47,7 @@ val SiloTvTypography = Typography(
         lineHeight = 40.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     displaySmall = TextStyle(
         fontFamily = InterFamily,
@@ -55,7 +56,7 @@ val SiloTvTypography = Typography(
         lineHeight = 32.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     headlineLarge = TextStyle(
         fontFamily = InterFamily,
@@ -64,7 +65,7 @@ val SiloTvTypography = Typography(
         lineHeight = 34.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     headlineMedium = TextStyle(
         fontFamily = InterFamily,
@@ -73,7 +74,7 @@ val SiloTvTypography = Typography(
         lineHeight = 30.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     headlineSmall = TextStyle(
         fontFamily = InterFamily,
@@ -82,7 +83,7 @@ val SiloTvTypography = Typography(
         lineHeight = 28.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     titleLarge = TextStyle(
         fontFamily = InterFamily,
@@ -91,7 +92,7 @@ val SiloTvTypography = Typography(
         lineHeight = 28.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     titleMedium = TextStyle(
         fontFamily = InterFamily,
@@ -100,7 +101,7 @@ val SiloTvTypography = Typography(
         lineHeight = 26.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     titleSmall = TextStyle(
         fontFamily = InterFamily,
@@ -109,7 +110,7 @@ val SiloTvTypography = Typography(
         lineHeight = 24.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     bodyLarge = TextStyle(
         fontFamily = InterFamily,
@@ -118,7 +119,7 @@ val SiloTvTypography = Typography(
         lineHeight = 28.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     bodyMedium = TextStyle(
         fontFamily = InterFamily,
@@ -127,7 +128,7 @@ val SiloTvTypography = Typography(
         lineHeight = 24.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     bodySmall = TextStyle(
         fontFamily = InterFamily,
@@ -136,7 +137,7 @@ val SiloTvTypography = Typography(
         lineHeight = 22.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     labelLarge = TextStyle(
         fontFamily = InterFamily,
@@ -145,7 +146,7 @@ val SiloTvTypography = Typography(
         lineHeight = 22.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     labelMedium = TextStyle(
         fontFamily = InterFamily,
@@ -154,7 +155,7 @@ val SiloTvTypography = Typography(
         lineHeight = 20.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
     labelSmall = TextStyle(
         fontFamily = InterFamily,
@@ -163,9 +164,14 @@ val SiloTvTypography = Typography(
         lineHeight = 20.sp,
         letterSpacing = 0.sp,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     ),
 )
+
+val SiloTvTypography = siloTvTypography(LayoutDirection.Ltr.startTextAlign)
+
+/** [SiloTvTypography] for the mirrored layout of a right-to-left language. */
+val SiloTvMirroredTypography = siloTvTypography(LayoutDirection.Rtl.startTextAlign)
 
 // Hero fallback title when no logo image is available — the tvOS detail hero
 // caps at 92pt for series titles.

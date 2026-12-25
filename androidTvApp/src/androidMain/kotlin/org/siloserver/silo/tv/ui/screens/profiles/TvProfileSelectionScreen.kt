@@ -36,6 +36,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -150,7 +151,10 @@ fun TvProfileSelectionScreen(
 
     // One requester per profile ID; see the anchoring effect below.
     val tileFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
-    var focusedProfileId by remember { mutableStateOf<String?>(null) }
+    var focusedTile by remember { mutableStateOf<String?>(null) }
+    // The tile that opened the edit or new-profile page. Saved: this screen
+    // leaves the composition while that page shows.
+    var pageOpenedBy by rememberSaveable { mutableStateOf<String?>(null) }
     // Closing a PIN prompt puts focus back on the profile that opened it,
     // not the first one.
     var pinOpenedBy by remember { mutableStateOf<String?>(null) }
@@ -181,7 +185,7 @@ fun TvProfileSelectionScreen(
             maxAttempts = TvFrameRelocationMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
             requestFocus = { tileFocusRequesters[returnTo]?.requestFocus() ?: false },
-            isFocused = { focusedProfileId == returnTo },
+            isFocused = { focusedTile == returnTo },
         )
     }
 
@@ -193,6 +197,7 @@ fun TvProfileSelectionScreen(
 
     LaunchedEffect(state.openAddProfile) {
         if (state.openAddProfile) {
+            pageOpenedBy = AddTileKey
             viewModel.onAddProfileConsumed()
             onAddProfile()
         }
@@ -273,14 +278,24 @@ fun TvProfileSelectionScreen(
                     var previousProfileIds by remember { mutableStateOf(emptyList<String>()) }
                     var hasAnchored by remember { mutableStateOf(false) }
                     val profileIds = state.profiles.map { it.id }
+                    // A new profile takes the Add tile's place, which drops
+                    // Add's focus. Read here, before that happens.
+                    val addHadFocus = remember(profileIds) { focusedTile == AddTileKey }
 
                     LaunchedEffect(profileIds) {
-                        val target = tvProfileFocusTarget(
-                            previousIds = previousProfileIds,
-                            currentIds = profileIds,
-                            focusedId = focusedProfileId,
-                            hasMaterialized = hasAnchored,
-                        )
+                        // Where focus fell when Add lost it; not the viewer's move.
+                        val fellTo = if (addHadFocus) focusedTile else null
+                        val target = if (addHadFocus || (!hasAnchored && pageOpenedBy == AddTileKey)) {
+                            AddTileKey
+                        } else {
+                            tvProfileFocusTarget(
+                                previousIds = previousProfileIds,
+                                currentIds = profileIds,
+                                focusedId = focusedTile?.takeUnless { it == AddTileKey },
+                                hasMaterialized = hasAnchored,
+                                initialIds = listOfNotNull(pageOpenedBy, state.lastUsedProfileId),
+                            )
+                        }
                         previousProfileIds = profileIds
                         // Requesters are keyed by ID, so a deleted profile's
                         // would otherwise be retained for the screen's lifetime.
@@ -293,13 +308,13 @@ fun TvProfileSelectionScreen(
                             requestFocus = {
                                 tileFocusRequesters[target]?.requestFocus() ?: false
                             },
-                            isFocused = { focusedProfileId == target },
+                            isFocused = { focusedTile == target },
                             targetState = {
                                 // The viewer moved to another tile themselves
                                 // while we were retrying. Stop chasing rather
                                 // than fight them for the rest of the budget.
-                                val focused = focusedProfileId
-                                if (focused != null && focused != target) {
+                                val focused = focusedTile
+                                if (focused != null && focused != target && focused != fellTo) {
                                     TvFocusTargetState.Disposed
                                 } else {
                                     TvFocusTargetState.Ready
@@ -310,16 +325,23 @@ fun TvProfileSelectionScreen(
                         // meant a second list arriving mid-retry cancelled the
                         // first pass and left the replacement believing the
                         // screen was already anchored, so it never anchored.
-                        if (result == TvObservedFocusResult.Focused) hasAnchored = true
+                        if (result == TvObservedFocusResult.Focused) {
+                            hasAnchored = true
+                            pageOpenedBy = null
+                        }
                     }
                     ProfileTileGrid(
                         modifier = if (multipleRows) Modifier.weight(1f) else Modifier,
                         profiles = state.profiles,
+                        lastUsedId = state.lastUsedProfileId,
                         isManageMode = state.isManageMode,
                         focusRequesterFor = { id -> tileFocusRequesters.getOrPut(id) { FocusRequester() } },
-                        onProfileFocused = { focusedProfileId = it },
+                        onTileFocused = { focusedTile = it },
                         onProfileSelected = viewModel::onProfileSelected,
-                        onEditProfile = { onEditProfile(it.id) },
+                        onEditProfile = {
+                            pageOpenedBy = it.id
+                            onEditProfile(it.id)
+                        },
                         onDeleteProfile = viewModel::requestDelete,
                         onDeleteFocusChanged = { index, focused ->
                             when {
@@ -536,11 +558,12 @@ private fun PickerFooter(
 private fun ProfileTileGrid(
     modifier: Modifier,
     profiles: List<Profile>,
+    lastUsedId: String?,
     isManageMode: Boolean,
     focusRequesterFor: (String) -> FocusRequester,
-    // Null means no profile tile owns focus — the Add tile has it, or focus
-    // left the grid entirely. Restoration must not re-request a tile then.
-    onProfileFocused: (String?) -> Unit,
+    // A profile ID or AddTileKey; null once focus left the grid. Restoration
+    // must not re-request a profile's tile unless one owns focus.
+    onTileFocused: (String?) -> Unit,
     onProfileSelected: (Profile) -> Unit,
     onEditProfile: (Profile) -> Unit,
     onDeleteProfile: (Profile) -> Unit,
@@ -558,7 +581,7 @@ private fun ProfileTileGrid(
         modifier = modifier
             .then(scrolling)
             .focusGroup()
-            .onFocusChanged { if (!it.hasFocus) onProfileFocused(null) },
+            .onFocusChanged { if (!it.hasFocus) onTileFocused(null) },
         verticalArrangement = Arrangement.spacedBy(30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -576,6 +599,7 @@ private fun ProfileTileGrid(
                             val profile = profiles[itemIndex]
                             TvProfileTile(
                                 profile = profile,
+                                isLastUsed = profile.id == lastUsedId,
                                 manageMode = isManageMode,
                                 onClick = {
                                     if (isManageMode) onEditProfile(profile) else onProfileSelected(profile)
@@ -584,7 +608,7 @@ private fun ProfileTileGrid(
                                 onDeleteFocusChanged = { onDeleteFocusChanged(itemIndex, it) },
                                 modifier = Modifier
                                     .focusRequester(focusRequesterFor(profile.id))
-                                    .onFocusChanged { if (it.isFocused) onProfileFocused(profile.id) },
+                                    .onFocusChanged { if (it.isFocused) onTileFocused(profile.id) },
                             )
                         } else {
                             TvAddTile(
@@ -593,7 +617,7 @@ private fun ProfileTileGrid(
                                 onClick = onAdd,
                                 modifier = Modifier
                                     .focusRequester(focusRequesterFor(AddTileKey))
-                                    .onFocusChanged { if (it.isFocused) onProfileFocused(null) },
+                                    .onFocusChanged { if (it.isFocused) onTileFocused(AddTileKey) },
                             )
                         }
                     }
@@ -619,6 +643,7 @@ private fun Modifier.focusRing(focused: Boolean): Modifier = drawBehind {
 @Composable
 private fun TvProfileTile(
     profile: Profile,
+    isLastUsed: Boolean,
     manageMode: Boolean,
     onClick: () -> Unit,
     onDelete: () -> Unit,
@@ -628,6 +653,7 @@ private fun TvProfileTile(
     var focused by remember { mutableStateOf(false) }
     val reduceMotion = rememberReduceMotion()
     val scale by animateFloatAsState(if (focused && !reduceMotion) 1.12f else 1f, label = "tvProfileTileScale")
+    val lastUsed = stringResource(CommonR.string.profiles_tile_lastUsed)
     val pinProtected = stringResource(CommonR.string.profiles_pinProtected)
     val kidsProfile = stringResource(CommonR.string.profiles_kidsProfile)
     val editing = stringResource(CommonR.string.profiles_tile_edit)
@@ -644,6 +670,7 @@ private fun TvProfileTile(
                 .semantics {
                     contentDescription = profile.name
                     stateDescription = listOfNotNull(
+                        lastUsed.takeIf { isLastUsed },
                         pinProtected.takeIf { profile.hasPin },
                         kidsProfile.takeIf { profile.isChild },
                         editing.takeIf { manageMode },
@@ -680,6 +707,16 @@ private fun TvProfileTile(
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = if (focused) 22.dp else 13.dp),
         )
+        // Not in manage mode, where the Delete buttons need the room.
+        if (isLastUsed && !manageMode) {
+            Text(
+                text = lastUsed,
+                fontSize = 12.sp,
+                color = MarqueeColors.InkTertiary,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
         // The server never deletes the primary profile (409
         // primary_profile_protected), so don't offer it.
         if (manageMode && !profile.isPrimary) {

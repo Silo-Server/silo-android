@@ -137,6 +137,21 @@ internal class TvFlatReturnRestoration internal constructor(
     }
 
     /**
+     * End a restoration that is still waiting for its list, because the viewer
+     * has moved on from the card focus came back to. Requesting the target
+     * afterwards would pull them back to it.
+     *
+     * Does nothing once a destination is published: focus changes from then on
+     * are the restoration's own.
+     */
+    fun onViewerMovedOn() {
+        if (!inFlight || destination != null) return
+        completed = true
+        // Browsing records the return target again.
+        inFlight = false
+    }
+
+    /**
      * Report which item the restore requester is currently bound to.
      *
      * The card has to say this, because nothing else can. A card can be laid
@@ -336,7 +351,7 @@ internal fun rememberTvFlatReturnRestoration(
 
             withTimeoutOrNull(TvFlatReturnHuntBudgetMillis) {
                 var requests = 0
-                while (resolve(final = false) is TvReturnResolution.Pending) {
+                while (!restoration.completed && resolve(final = false) is TvReturnResolution.Pending) {
                     val loadedBefore = currentItemIds.size
                     // A refresh in flight is a load too — asking for the next
                     // page on top of it appends at an offset the refresh is
@@ -375,6 +390,9 @@ internal fun rememberTvFlatReturnRestoration(
                     }
                 }
             }
+
+            // The viewer moved on while the list was loading.
+            if (restoration.completed) return@LaunchedEffect
 
             val located = resolve(final = true) as? TvReturnResolution.Located
             // Published as one value so the requester's position and the

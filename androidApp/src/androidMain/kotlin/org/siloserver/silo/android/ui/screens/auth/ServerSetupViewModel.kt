@@ -7,6 +7,7 @@ import org.siloserver.silo.common.discovery.DiscoveredServer
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.common.network.CleartextConsentStore
+import org.siloserver.silo.common.network.SecureOriginResolver
 import org.siloserver.silo.common.network.ServerSetupScheme
 import org.siloserver.silo.common.network.ServerSetupValidationException
 import org.siloserver.silo.common.network.buildServerSetupCandidateUrls
@@ -20,11 +21,17 @@ import org.siloserver.silo.network.apiv2.ApiV2ProbeResult
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.AuthRepository
 import org.siloserver.silo.repository.CONTRACT_PROVEN_BY_V2_RESPONSE
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ServerSetupUiState(
     val serverUrl: String = "",
@@ -34,7 +41,7 @@ data class ServerSetupUiState(
     val error: UiText? = null,
     /** Destination after successful server validation. */
     val navigateTo: ServerSetupDestination? = null,
-    /** The server is becoming the active one, so what is below this screen no longer applies: Back waits. */
+    /** The server is becoming the active one, so what is below this screen no longer applies: Back waits, and it is too late to cancel. */
     val isActivating: Boolean = false,
     val pendingCleartextUrl: String? = null,
     /** The found server being connected to, so its row can show progress while [isLoading]. */
@@ -77,11 +84,14 @@ class ServerSetupViewModel(
     },
     /** Whether the now-active server already has a signed-in session, as when a saved server is picked from Recent. */
     private val hasSession: suspend () -> Boolean = { false },
+    /** The HTTPS address a plain-HTTP one redirects to, if any ([SecureOriginResolver.secureOrigin]). */
+    private val secureOrigin: suspend (String) -> String? = { null },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ServerSetupUiState())
     val uiState: StateFlow<ServerSetupUiState> = _uiState.asStateFlow()
     private var pendingCleartextConnection: PendingCleartextConnection? = null
+    private var connectJob: Job? = null
 
     /** Set by [prefill]: the saved URL must not replace an address the caller supplied. */
     private var prefilled = false
@@ -154,7 +164,7 @@ class ServerSetupViewModel(
     }
 
     private fun connect(candidates: List<String>, found: DiscoveredServer?) {
-        viewModelScope.launch {
+        connectJob = viewModelScope.launch {
             pendingCleartextConnection = null
             _uiState.update {
                 it.copy(
@@ -167,7 +177,9 @@ class ServerSetupViewModel(
             }
 
             var lastError: String? = null
-            for (candidate in candidates) {
+            val remaining = ArrayDeque(candidates)
+            while (remaining.isNotEmpty()) {
+                val candidate = remaining.removeFirst()
                 // One contract probe per established connection: a v1-only
                 // server is reported as update-server, never retried on v1,
                 // and Silo's Jellyfin compatibility listener tells the viewer
@@ -188,6 +200,15 @@ class ServerSetupViewModel(
                 val contract = CONTRACT_PROVEN_BY_V2_RESPONSE
                 when (val setupResult = getSetupStatus(candidate)) {
                     is ApiResult.Success -> {
+                        // Reads follow a proxy's redirect to HTTPS, but sign-in
+                        // stops at it: the address the redirect leads to is the
+                        // one to save, so what comes next is asked there.
+                        val secure = secureOrigin(candidate)
+                        if (secure != null) {
+                            remaining.clear()
+                            remaining += secure
+                            continue
+                        }
                         if (setupResult.data.needsSetup) {
                             handleSuccessfulConnection(candidate, ServerSetupDestination.Setup, contract)
                             return@launch
@@ -229,7 +250,20 @@ class ServerSetupViewModel(
                     ?: uiText(CommonR.string.setup_error_unreachable),
                 found,
             )
+        }.apply {
+            invokeOnCompletion { cause ->
+                if (cause is CancellationException) _uiState.update { it.copy(isLoading = false) }
+            }
         }
+    }
+
+    /**
+     * Stops the running attempt without an error; what was typed stays. The
+     * screen keeps its connecting state until the attempt has ended. Not
+     * offered once the server is being saved: the app goes on to it.
+     */
+    fun cancelConnect() {
+        connectJob?.cancel()
     }
 
     private fun fail(message: UiText, found: DiscoveredServer?) {
@@ -311,7 +345,17 @@ class ServerSetupViewModel(
         destination: ServerSetupDestination,
         contract: ServerContract?,
     ) {
+        currentCoroutineContext().ensureActive()
         _uiState.update { it.copy(isActivating = true) }
+        // Stopping partway would leave the server saved but not active.
+        withContext(NonCancellable) { saveAndNavigate(serverUrl, destination, contract) }
+    }
+
+    private suspend fun saveAndNavigate(
+        serverUrl: String,
+        destination: ServerSetupDestination,
+        contract: ServerContract?,
+    ) {
         try {
             authRepository.setServerUrl(serverUrl, contract)
         } catch (e: Throwable) {

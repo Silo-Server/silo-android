@@ -49,6 +49,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +62,7 @@ import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.ui.seasonLabel
+import org.siloserver.silo.common.player.EarlyEndReason
 import org.siloserver.silo.common.player.videoViewportBounds
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
@@ -98,6 +102,10 @@ fun PlayerNextUpScreen(
     // Set while a shuffle plays: the next item is a random pick, and the
     // viewer can pick another or stop shuffling.
     shuffle: PlayerViewModel.ShuffleUiState? = null,
+    // Why [nextEpisode] did not start when playback moved on to it.
+    startFailure: PlayerMessage? = null,
+    // Why this item stopped before its end.
+    earlyEnd: EarlyEndReason? = null,
     onPickAnother: () -> Unit = {},
     onStopShuffling: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -141,9 +149,10 @@ fun PlayerNextUpScreen(
                     // The heading is shown in capitals, as before.
                     text = stringResource(
                         when {
+                            nextEpisode == null && !lookingUp && earlyEnd != null -> CommonR.string.upNext_headingNothing
                             nextEpisode == null && !lookingUp -> CommonR.string.upNext_headingFinished
                             shuffle != null -> CommonR.string.upNext_headingShuffle
-                            videoEnded -> CommonR.string.upNext_headingEnded
+                            videoEnded && startFailure == null -> CommonR.string.upNext_headingEnded
                             else -> CommonR.string.upNext_heading
                         },
                     ).displayUppercase(),
@@ -207,7 +216,7 @@ fun PlayerNextUpScreen(
                             fontSize = 17.sp,
                         )
                     }
-                } else {
+                } else if (earlyEnd == null) {
                     Text(
                         text = finishedTitle?.let { stringResourceWithNames(CommonR.string.upNext_finishedTitle, it) }
                             ?: stringResource(CommonR.string.upNext_endOfPlayback),
@@ -220,6 +229,21 @@ fun PlayerNextUpScreen(
                         Text(stringResource(message), color = Color.White.copy(alpha = 0.62f), fontSize = 13.sp)
                     }
                 }
+                // A failed start is the newer news, and it says what to do now.
+                earlyEnd?.takeIf { startFailure == null }?.let { reason ->
+                    Column(
+                        modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                        horizontalAlignment = panelAlignment,
+                    ) {
+                        Text(
+                            text = stringResource(reason.titleRes),
+                            color = Color(0xFFFFB4AB),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(stringResource(reason.textRes), color = Color(0xFFFFB4AB), fontSize = 13.sp)
+                    }
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, panelAlignment),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -227,11 +251,13 @@ fun PlayerNextUpScreen(
                     NextUpActionButtons(
                         hasNextEpisode = nextEpisode != null,
                         starting = starting,
-                        videoEnded = videoEnded,
+                        // Moving on ended the stream behind this card; only an early end leaves more to watch.
+                        videoEnded = videoEnded || (startFailure != null && earlyEnd == null),
                         onPlayNow = onPlayNow,
                         onKeepWatching = onKeepWatching,
                         onBack = onBack,
-                        pickAnother = if (shuffle != null && nextEpisode != null) {
+                        // A pick that failed is the shuffle's current one already: Play tries it again.
+                        pickAnother = if (shuffle != null && nextEpisode != null && startFailure == null) {
                             PickAnotherAction(enabled = !shuffle.pickingAnother, onClick = onPickAnother)
                         } else {
                             null
@@ -243,6 +269,14 @@ fun PlayerNextUpScreen(
                 }
                 shuffle?.message?.let { message ->
                     Text(stringResource(message), color = Color(0xFFFFB4AB), fontSize = 13.sp)
+                }
+                startFailure?.let { reason ->
+                    Text(
+                        text = startFailureText(reason, shuffling = shuffle != null, hasOnDeck = !compactTabletop && onDeckItems.isNotEmpty()),
+                        color = Color(0xFFFFB4AB),
+                        fontSize = 13.sp,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     // Nothing will play next, so Auto-play has nothing to say.
@@ -335,6 +369,20 @@ private fun nothingFollowsMessage(
     lookup == PlayerViewModel.NextUpLookup.Failed -> CommonR.string.upNext_lookupFailedAlone
     lookup == PlayerViewModel.NextUpLookup.Nothing && finishedItemIsEpisode -> CommonR.string.upNext_noNext
     else -> null
+}
+
+/** Why the next item did not start and what the viewer can do now, worded as on Apple TV. */
+@Composable
+private fun startFailureText(reason: PlayerMessage, shuffling: Boolean, hasOnDeck: Boolean): String = when {
+    shuffling -> stringResource(CommonR.string.upNext_nextPickFailed)
+    // This reason says no more than the sentence around it.
+    reason == PlayerMessage.Res(CommonR.string.player_error_playbackFailed) -> stringResource(CommonR.string.upNext_startFailed)
+    else -> stringResource(
+        if (hasOnDeck) CommonR.string.upNext_startFailedWithErrorOnDeck else CommonR.string.upNext_startFailedWithError,
+        // "Failed to start playback: " would say the same twice.
+        (reason as? PlayerMessage.Res)?.takeIf { it.id == CommonR.string.player_error_startFailed }?.args?.singleOrNull()
+            ?: reason.text(),
+    )
 }
 
 private class PickAnotherAction(val enabled: Boolean, val onClick: () -> Unit)

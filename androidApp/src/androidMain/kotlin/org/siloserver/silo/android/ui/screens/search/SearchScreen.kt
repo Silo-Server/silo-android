@@ -2,9 +2,13 @@ package org.siloserver.silo.android.ui.screens.search
 
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.CatalogBoxSet
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,9 +24,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,10 +39,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.ui.components.SiloTopBar
+import org.siloserver.silo.android.ui.screens.browse.filterSheetChipColors
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.model.navigation.MediaMode
-import org.siloserver.silo.model.navigation.MediaModeCapabilities
-import org.siloserver.silo.model.navigation.mobileMediaModeCapabilities
+import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBar
+import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBarInset
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.PersonalDataRepository
@@ -78,35 +80,29 @@ fun SearchScreen(
     val requestsFeatureStore: RequestsFeatureStore = koinInject()
     val requestsEnabled by requestsFeatureStore.isEnabled.collectAsState()
     // An access change can add or remove libraries and titles: re-derive the
-    // media modes and re-run the current query under the new policy.
+    // filters and re-run the current query under the new policy.
     val accessChangeSignals: AccessChangeSignals = koinInject()
     val viewerAccessKey = rememberViewerAccessKey(accessChangeSignals)
     OnViewerAccessChanged(accessChangeSignals, viewModel.accessChanges) { viewModel.retry() }
-    val availableModes by produceState(
-        initialValue = MediaModeCapabilities(
-            listOf(
-                MediaMode.Video,
-                MediaMode.Audio,
-                MediaMode.Reading,
-            ),
-        ).mobileModes(),
+    val availableMediaTypes by produceState(
+        initialValue = MobileSearchMediaType.entries.toList(),
         personalDataRepository,
         viewerAccessKey,
     ) {
         value = when (val result = personalDataRepository.listUserLibraries()) {
             is ApiResult.Success -> {
                 viewModel.setBoxSetsAvailable(result.data.any { it.boxSetsEnabled })
-                result.data.mobileMediaModeCapabilities().mobileModes()
+                MobileSearchMediaType.availableIn(result.data)
             }
             else -> value
         }
     }
 
-    LaunchedEffect(availableModes) {
-        viewModel.setAvailableModes(availableModes)
+    LaunchedEffect(availableMediaTypes) {
+        viewModel.setAvailableMediaTypes(availableMediaTypes)
     }
 
-    LaunchedEffect(initialMediaType, state.availableMediaTypes) {
+    LaunchedEffect(initialMediaType, state.offeredMediaTypes) {
         viewModel.selectInitialMediaType(initialMediaType)
     }
 
@@ -142,25 +138,27 @@ fun SearchScreen(
                 )
             }
 
-            if (state.query.isNotBlank() && state.availableMediaTypes.size > 1) {
-                SingleChoiceSegmentedButtonRow(
+            if (state.query.isNotBlank() && state.offeredMediaTypes.size > 1) {
+                // Scrolls sideways when the filters don't fit, as at large text sizes.
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .selectableGroup()
                         .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    state.availableMediaTypes.forEachIndexed { index, type ->
-                        SegmentedButton(
-                            selected = state.mediaType == type,
+                    state.offeredMediaTypes.forEach { type ->
+                        val selected = state.mediaType == type
+                        FilterChip(
+                            selected = selected,
                             onClick = { viewModel.onMediaTypeChanged(type) },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = state.availableMediaTypes.size,
-                            ),
                             label = { Text(stringResource(type.label)) },
+                            colors = filterSheetChipColors(selected),
+                            border = null,
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
             }
 
             @Composable
@@ -205,7 +203,6 @@ fun SearchScreen(
             fun RequestSearchFooter() {
                 RequestSearchSection(
                     query = state.query,
-                    selectedMediaType = state.mediaType,
                     requestsEnabled = requestsEnabled,
                     onRequestMediaClick = onRequestMediaClick,
                     onRequestLibraryItemClick = onRequestLibraryItemClick,
@@ -240,11 +237,14 @@ fun SearchScreen(
                 !state.hasSearched && state.query.isBlank() -> {
                     SearchEmptyState(
                         text = stringResource(CommonR.string.search_initial),
-                        subtitle = if (voiceAvailable) {
-                            stringResource(CommonR.string.search_initialBodyVoice)
-                        } else {
-                            stringResource(CommonR.string.search_initialBodyPhone)
-                        },
+                        subtitle = stringResource(
+                            when {
+                                state.showAudiobooks && voiceAvailable -> CommonR.string.search_initialBodyVoice
+                                state.showAudiobooks -> CommonR.string.search_initialBodyPhone
+                                voiceAvailable -> CommonR.string.search_initialBodyPeopleVoice
+                                else -> CommonR.string.search_initialBodyPeople
+                            },
+                        ),
                     )
                 }
                 state.error != null -> {
@@ -288,21 +288,31 @@ fun SearchScreen(
                     }
                 }
                 else -> {
-                    SearchResults(
-                        results = state.results,
-                        boxSets = state.boxSets,
-                        people = state.people,
-                        total = state.total,
-                        totalExact = state.totalExact,
-                        isSearching = state.isSearching,
-                        hasMore = state.hasMore,
-                        onItemClick = onItemClick,
-                        onBoxSetClick = onBoxSetClick,
-                        onPersonClick = onPersonClick,
-                        onLoadMore = { viewModel.loadMore() },
-                        modifier = Modifier.fillMaxSize(),
-                        footer = { RequestSearchFooter() },
-                    )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        SearchResults(
+                            results = state.results,
+                            boxSets = state.boxSets,
+                            people = state.people,
+                            total = state.total,
+                            totalExact = state.totalExact,
+                            isSearching = state.isSearching,
+                            // A failed page waits for Retry instead of re-firing as the grid settles.
+                            hasMore = state.hasMore && state.loadMoreError == null,
+                            onItemClick = onItemClick,
+                            onBoxSetClick = onBoxSetClick,
+                            onPersonClick = onPersonClick,
+                            onLoadMore = { viewModel.loadMore() },
+                            bottomContentInset = if (state.loadMoreError != null) LoadMoreRetryBarInset else 0.dp,
+                            modifier = Modifier.fillMaxSize(),
+                            footer = { RequestSearchFooter() },
+                        )
+                        if (state.loadMoreError != null) {
+                            LoadMoreRetryBar(
+                                onRetry = viewModel::loadMore,
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

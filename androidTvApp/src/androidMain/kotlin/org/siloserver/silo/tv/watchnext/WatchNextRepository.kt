@@ -39,6 +39,9 @@ class WatchNextRepository(private val context: Context) {
                 var inserted = 0
                 var updated = 0
                 var deleted = 0
+                // For cards nothing dates (next-up ones leading their row):
+                // one millisecond apart, so they keep the server's order.
+                var undatedTime = System.currentTimeMillis()
 
                 for (fields in remote) {
                     // Cooperative cancellation: a cancelled worker (profile switch /
@@ -46,30 +49,37 @@ class WatchNextRepository(private val context: Context) {
                     // previous profile's tiles into the shared launcher provider.
                     coroutineContext.ensureActive()
                     if (!writeGate.allowed(run, authority)) return@write null
-                    val existingId = existing[fields.externalId]
-                    if (existingId == null) {
+                    val row = existing[fields.externalId]
+                    val values = fields.toContentValues()
+                    // Launchers leave out a card without this time. Stamped
+                    // once: a card dated anew on every sync would keep
+                    // jumping ahead of what was really watched last.
+                    if (fields.lastEngagementTimeMs == null && row?.hasEngagementTime != true) {
+                        values.put(TvContractCompat.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS, undatedTime--)
+                    }
+                    if (row == null) {
                         val uri = resolver.insert(
                             TvContractCompat.WatchNextPrograms.CONTENT_URI,
-                            fields.toContentValues(),
+                            values,
                         )
                         if (uri != null) inserted++
                     } else {
                         val rowUri = ContentUris.withAppendedId(
                             TvContractCompat.WatchNextPrograms.CONTENT_URI,
-                            existingId,
+                            row.id,
                         )
-                        val rows = resolver.update(rowUri, fields.toContentValues(), null, null)
+                        val rows = resolver.update(rowUri, values, null, null)
                         if (rows > 0) updated++
                     }
                 }
 
-                for ((externalId, rowId) in existing) {
+                for ((externalId, row) in existing) {
                     coroutineContext.ensureActive()
                     if (!writeGate.allowed(run, authority)) return@write null
                     if (externalId !in remoteByExternalId) {
                         val rowUri = ContentUris.withAppendedId(
                             TvContractCompat.WatchNextPrograms.CONTENT_URI,
-                            rowId,
+                            row.id,
                         )
                         if (resolver.delete(rowUri, null, null) > 0) deleted++
                     }
@@ -82,23 +92,24 @@ class WatchNextRepository(private val context: Context) {
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         writeGate.clear {
             val resolver = context.contentResolver
-            for ((_, rowId) in readOurExistingPrograms()) {
+            for (row in readOurExistingPrograms().values) {
                 val rowUri = ContentUris.withAppendedId(
                     TvContractCompat.WatchNextPrograms.CONTENT_URI,
-                    rowId,
+                    row.id,
                 )
                 resolver.delete(rowUri, null, null)
             }
         }
     }
 
-    private fun readOurExistingPrograms(): Map<String, Long> {
+    private fun readOurExistingPrograms(): Map<String, ExistingRow> {
         val resolver = context.contentResolver
         val projection = arrayOf(
             TvContractCompat.WatchNextPrograms._ID,
             TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID,
+            TvContractCompat.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS,
         )
-        val result = mutableMapOf<String, Long>()
+        val result = mutableMapOf<String, ExistingRow>()
         resolver.query(
             TvContractCompat.WatchNextPrograms.CONTENT_URI,
             projection,
@@ -110,10 +121,13 @@ class WatchNextRepository(private val context: Context) {
             val extIdx = cursor.getColumnIndexOrThrow(
                 TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID
             )
+            val timeIdx = cursor.getColumnIndexOrThrow(
+                TvContractCompat.WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS
+            )
             while (cursor.moveToNext()) {
                 val rowId = cursor.getLong(idIdx)
                 val externalId = cursor.getString(extIdx) ?: continue
-                result[externalId] = rowId
+                result[externalId] = ExistingRow(rowId, hasEngagementTime = cursor.getLong(timeIdx) > 0)
             }
         }
         return result
@@ -134,8 +148,7 @@ class WatchNextRepository(private val context: Context) {
             }
             .setPosterArtUri(Uri.parse(posterArtUri))
             .setPosterArtAspectRatio(posterArtAspectRatio)
-            // Only stamp when we have a real engagement time; omitting the
-            // column leaves any existing provider value untouched on update.
+            // Omitting the column leaves the row's own time untouched on update.
             .apply { lastEngagementTimeMs?.let { setLastEngagementTimeUtcMillis(it) } }
             .setIntentUri(Uri.parse(intentUri))
             .setInternalProviderId(externalId)
@@ -145,6 +158,8 @@ class WatchNextRepository(private val context: Context) {
             // progress was cleared would keep its old progress bar.
             .apply { CLEARED_WHEN_UNSET.filterNot(::containsKey).forEach(::putNull) }
     }
+
+    private data class ExistingRow(val id: Long, val hasEngagementTime: Boolean)
 
     data class DiffResult(val inserted: Int, val updated: Int, val deleted: Int)
 

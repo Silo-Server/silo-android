@@ -163,8 +163,8 @@ class TvChangeAccountViewModel(
     /**
      * Makes [accountId] on [serverId] the active one (null: the server with no
      * account, where a new sign-in starts). The departing profile's caches,
-     * Watch Next included, go first; the arriving account's remembered
-     * profile is cleared, so its picker asks rather than reopening it.
+     * Watch Next included, go first; the arriving account opens with no
+     * profile, so its picker asks.
      */
     private suspend fun activate(serverId: String, accountId: String?): Boolean {
         if (isActive(serverId, accountId)) return true
@@ -181,15 +181,8 @@ class TvChangeAccountViewModel(
             _uiState.update { it.copy(changeFailed = true) }
             return false
         }
-        if (accountId != null) {
-            try {
-                profileReset.clearActiveProfile()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // The picker's choice replaces it anyway.
-            }
-        }
+        // Again: the screens still open may have read some back meanwhile.
+        if (accountId != null) profileReset.clearProfileCaches()
         return true
     }
 }

@@ -16,6 +16,7 @@ import org.siloserver.silo.model.auth.NetworkSignInFailure
 import org.siloserver.silo.model.auth.PasswordLoginFailure
 import org.siloserver.silo.model.auth.SignInOptions
 import org.siloserver.silo.model.auth.SignInProvider
+import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
@@ -24,6 +25,7 @@ import org.siloserver.silo.repository.ExternalSignInRepository
 import org.siloserver.silo.repository.ServerIdentityRepository
 import java.net.URI
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +51,8 @@ data class LoginUiState(
      * fallback, with a retry for the server's other ways to sign in.
      */
     val optionsUnavailable: Boolean = false,
+    /** The server, when it emails reset links on request: "Forgot password?" shows, and asks this one. */
+    val passwordResetServer: ServerEntry? = null,
     /** The provider whose browser sign-in is starting or finishing. */
     val providerBusy: String? = null,
     /**
@@ -57,6 +61,10 @@ data class LoginUiState(
      * can't free them while the request is still out.
      */
     val networkSignInBusy: Boolean = false,
+    /** Back was pressed: the form takes nothing more while the screen closes. */
+    val leaving: Boolean = false,
+    /** Nothing started here can sign in any more, so the screen may close. */
+    val left: Boolean = false,
     /** A start URL for the screen to open in a Custom Tab, once. */
     val browserLaunch: String? = null,
     /** "Use a different account" with several providers: which one to sign in with. */
@@ -68,6 +76,10 @@ data class LoginUiState(
     val replacePrompt: ReplaceExpiredPrompt? = null,
 ) {
     val showPasswordForm: Boolean get() = options?.showPasswordForm == true
+
+    /** The server "Forgot password?" asks: null where it is not offered, or the form takes only a directory's password. */
+    val forgotPasswordServer: ServerEntry? get() = passwordResetServer?.takeIf { options?.takesLocalPassword == true }
+
     val providers: List<SignInProvider> get() = options?.oauthProviders.orEmpty()
 
     /** "Continue as <owner>": the network provider the server listed for this device, above everything else. */
@@ -76,8 +88,8 @@ data class LoginUiState(
     /** "Use a different account" under the provider buttons, when the server takes `prompt=select_account`. */
     val offersAccountChoice: Boolean get() = options?.selectAccount == true && providers.isNotEmpty()
 
-    /** A sign-in on this screen is under way, so no other may start. */
-    val signInBusy: Boolean get() = isLoading || providerBusy != null || networkSignInBusy
+    /** A sign-in on this screen is under way, or the screen is closing, so no other may start. */
+    val signInBusy: Boolean get() = isLoading || providerBusy != null || networkSignInBusy || leaving
 }
 
 /**
@@ -105,13 +117,21 @@ class LoginViewModel(
     /** Signs out of the expired account when the person replaces it. */
     private val signOutAccount: suspend (serverId: String, accountId: String) -> Boolean = { _, _ -> false },
     private val downloadSummary: suspend (serverId: String, accountId: String) -> DownloadSummary? = { _, _ -> null },
+    /** "Add an account": for someone new, never for the account that is still open. */
+    addsAccount: Boolean = false,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LoginUiState())
     val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
 
-    /** The saved server this screen signs in to; results of flows started for another saved server are ignored. */
+    /**
+     * The saved server this screen signs in to: nothing typed here goes to
+     * another one, and results of flows started for another are ignored.
+     */
     private val screenServerId: String? = serverRegistry.activeServerId.value
+
+    /** The account that was open, if any, when this screen opened. */
+    private val openAccountId: String? = serverRegistry.activeAccountId.value
 
     /**
      * The saved account this sign-in is for when its credentials expired (its
@@ -120,13 +140,15 @@ class LoginViewModel(
      * is filled in, and signing in as someone else asks before replacing it.
      */
     private val expiredAccount = serverRegistry.activeAccount.value
-        ?.takeIf { it.needsSignIn && it.serverId == screenServerId }
+        ?.takeIf { !addsAccount && it.needsSignIn && it.serverId == screenServerId }
 
     /**
      * This screen took the auto-start "Not you? Switch account" asked for and
      * the browser hasn't opened yet; handed back if the screen goes away first.
      */
     private var autoStartInFlight = false
+
+    private var passwordResetRead: Job? = null
 
     init {
         expiredAccount?.let { expired ->
@@ -153,6 +175,21 @@ class LoginViewModel(
     }
 
     /**
+     * Reads whether the server emails password reset links. Apart from the
+     * sign-in options, so a slow answer holds nothing up, and each time this
+     * screen shows, because the server can stop offering it. A read that fails
+     * keeps what the last one said.
+     */
+    fun loadPasswordReset() {
+        val server = serverRegistry.activeEntry.value?.takeIf { it.id == screenServerId } ?: return
+        passwordResetRead?.cancel()
+        passwordResetRead = viewModelScope.launch {
+            val available = authRepository.passwordResetAvailable(server.url) ?: return@launch
+            _uiState.update { it.copy(passwordResetServer = server.takeIf { available }) }
+        }
+    }
+
+    /**
      * "Not you? Switch account" sent the person here to pick another account:
      * start the provider sign-in by itself when the server lists exactly one
      * provider and passes `select_account` on (silo-apple
@@ -172,12 +209,40 @@ class LoginViewModel(
         _uiState.update { it.copy(signupEnabled = enabled) }
     }
 
+    /**
+     * Fills in the username of [accountId], which the server turned down while
+     * its credentials looked fine. Only the caller knows that: an account that
+     * is merely open may not be who signs in here, as after an invitation.
+     */
+    fun signInAgainAs(accountId: String) {
+        val account = serverRegistry.activeAccount.value
+            ?.takeIf { it.localAccountId == accountId && it.serverId == screenServerId }
+        val name = account?.username?.takeIf { it.isNotBlank() } ?: return
+        _uiState.update { if (it.username.isBlank()) it.copy(username = name) else it }
+    }
+
     fun onUsernameChanged(username: String) {
         _uiState.update { it.copy(username = username, error = null) }
     }
 
     fun onPasswordChanged(password: String) {
         _uiState.update { it.copy(password = password, error = null) }
+    }
+
+    /**
+     * Back, or "Use a different server". A provider sign-in still open in the
+     * browser ends first: finished later, it would open its account behind
+     * the screens gone back to. One that has already come back keeps this
+     * screen, which goes on with its outcome.
+     */
+    fun onLeave() {
+        if (_uiState.value.signInBusy) return
+        _uiState.update { it.copy(leaving = true) }
+        viewModelScope.launch {
+            val ended = screenServerId == null || nativeSignIn.endSignIn(screenServerId)
+            val leaves = ended && serverRegistry.activeAccountId.value == openAccountId
+            _uiState.update { it.copy(leaving = leaves, left = leaves) }
+        }
     }
 
     fun onLoginClick() {
@@ -195,7 +260,7 @@ class LoginViewModel(
         _uiState.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
 
-            when (val result = authRepository.login(current.username, current.password)) {
+            when (val result = authRepository.login(current.username, current.password, screenServerId)) {
                 is ApiResult.Success -> {
                     onSignedIn()
                     finishSignIn { it.copy(isLoading = false) }
@@ -243,7 +308,9 @@ class LoginViewModel(
         if (state.signInBusy) return
         _uiState.update { it.copy(networkSignInBusy = true, error = null) }
         viewModelScope.launch {
-            val result = authRepository.signInWith { serverUrl -> externalSignIn.signInWithNetworkIdentity(serverUrl, path) }
+            val result = authRepository.signInWith(screenServerId) { serverUrl ->
+                externalSignIn.signInWithNetworkIdentity(serverUrl, path)
+            }
             when (result) {
                 is ApiResult.Success -> {
                     onSignedIn()

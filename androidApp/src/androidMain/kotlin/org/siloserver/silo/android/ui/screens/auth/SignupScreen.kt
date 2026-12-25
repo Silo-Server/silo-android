@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -27,6 +28,8 @@ import org.siloserver.silo.android.ui.components.marquee.MarqueeIconButton
 import org.siloserver.silo.android.ui.components.marquee.MarqueeSeparator
 import org.siloserver.silo.android.ui.components.marquee.MarqueeStage
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTextField
+import org.siloserver.silo.android.ui.components.marquee.discardingAutofill
+import org.siloserver.silo.android.ui.components.marquee.settlingAutofill
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.marquee.MarqueeScrimStyle
 
@@ -42,10 +45,13 @@ fun SignupScreen(
     viewModel: SignupViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val leave = discardingAutofill(onNavigateToLogin)
+    val settleAutofill = settlingAutofill()
 
     LaunchedEffect(state.signupSuccess) {
         if (state.signupSuccess) {
             viewModel.onSignupSuccessConsumed()
+            settleAutofill(true)
             onNavigateToProfiles()
         }
     }
@@ -54,10 +60,10 @@ fun SignupScreen(
     MarqueeStage(
         scrim = MarqueeScrimStyle.BottomDeep,
         frostStart = 0.40f,
-        onBack = onNavigateToLogin,
+        onBack = leave,
         blockBack = state.isLoading,
         topBar = {
-            MarqueeIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(CommonR.string.account_backToSignIn), onNavigateToLogin, enabled = !state.isLoading)
+            MarqueeIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(CommonR.string.account_backToSignIn), leave, enabled = !state.isLoading)
         },
     ) {
         MarqueeHeadline(title = stringResource(CommonR.string.account_create_headline), lead = stringResource(CommonR.string.account_create_lead))
@@ -67,6 +73,8 @@ fun SignupScreen(
                 onValueChange = viewModel::onUsernameChanged,
                 icon = Icons.Outlined.Person,
                 placeholder = stringResource(CommonR.string.tvSignIn_form_usernamePlaceholder),
+                contentType = ContentType.NewUsername,
+                enabled = !state.isLoading,
             )
             MarqueeSeparator()
             MarqueeTextField(
@@ -74,7 +82,9 @@ fun SignupScreen(
                 onValueChange = viewModel::onEmailChanged,
                 icon = Icons.Outlined.Email,
                 placeholder = stringResource(CommonR.string.account_create_email),
+                contentType = ContentType.EmailAddress,
                 keyboardType = KeyboardType.Email,
+                enabled = !state.isLoading,
             )
             MarqueeSeparator()
             MarqueeTextField(
@@ -82,7 +92,9 @@ fun SignupScreen(
                 onValueChange = viewModel::onPasswordChanged,
                 icon = Icons.Outlined.Lock,
                 placeholder = stringResource(CommonR.string.tvSignIn_form_passwordPlaceholder),
+                contentType = ContentType.NewPassword,
                 isSecure = true,
+                enabled = !state.isLoading,
             )
             MarqueeSeparator()
             MarqueeTextField(
@@ -92,6 +104,7 @@ fun SignupScreen(
                 placeholder = stringResource(CommonR.string.account_create_inviteCode),
                 imeAction = ImeAction.Go,
                 onImeAction = viewModel::onSignupClick,
+                enabled = !state.isLoading,
             )
         }
         state.error?.let { MarqueeErrorText(it.text(), Modifier.padding(top = 10.dp)) }

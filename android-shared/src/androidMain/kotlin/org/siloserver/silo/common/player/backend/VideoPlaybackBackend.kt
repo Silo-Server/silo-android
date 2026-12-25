@@ -53,6 +53,10 @@ interface VideoPlaybackBackend {
     val connectionPath: kotlinx.coroutines.flow.Flow<org.siloserver.silo.common.player.ConnectionPathLabel?>
         get() = kotlinx.coroutines.flow.flowOf(null)
 
+    /** Whether the mounted subtitle is waiting for the fonts attached to its video. */
+    val loadingSubtitleFonts: kotlinx.coroutines.flow.Flow<Boolean>
+        get() = kotlinx.coroutines.flow.flowOf(false)
+
     fun selectSubtitle(track: VideoPlayerTrackEntry?): Boolean
 
     fun selectMountedSubtitle(
