@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.navigation
 
+import org.siloserver.silo.tv.ui.util.tvMediaScope
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.whileRemoteAppVisible
 import org.siloserver.silo.common.remote.IncomingRemotePlayback
@@ -2386,7 +2387,7 @@ fun TvAppNavigation(
                 ?.getString(TvRoute.LibraryCollectionDetail.ARG_LIBRARY_TYPE)
                 .orEmpty()
             TvLibraryCollectionDetailScreen(
-                mediaScope = backStack.arguments?.getString(TvRoute.LibraryCollectionDetail.ARG_MEDIA_SCOPE)?.takeIf { it in setOf("movie", "series") },
+                mediaScope = tvMediaScope(backStack.arguments?.getString(TvRoute.LibraryCollectionDetail.ARG_MEDIA_SCOPE)),
                 collectionSource = backStack.arguments?.getString(TvRoute.LibraryCollectionDetail.ARG_SOURCE) ?: "library_collection",
                 libraryId = libraryId,
                 collectionId = collectionId,
@@ -2433,8 +2434,7 @@ fun TvAppNavigation(
                     sectionId = sectionId,
                     title = backStack.arguments?.getString(TvRoute.SectionBrowse.ARG_TITLE).orEmpty(),
                     libraryId = libraryId,
-                    mediaScope = backStack.arguments?.getString(TvRoute.SectionBrowse.ARG_MEDIA_SCOPE)
-                        ?.takeIf { it in setOf("movie", "series") },
+                    mediaScope = tvMediaScope(backStack.arguments?.getString(TvRoute.SectionBrowse.ARG_MEDIA_SCOPE)),
                 ),
                 // An episode opens its series at that episode, as Home's rows do.
                 onItemClick = { item ->

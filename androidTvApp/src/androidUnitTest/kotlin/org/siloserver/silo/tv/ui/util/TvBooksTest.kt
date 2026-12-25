@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.util
 
+import org.siloserver.silo.model.book.BookCardAudiobook
 import org.siloserver.silo.model.book.BookCard
 import org.siloserver.silo.model.book.BookDetail
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -15,7 +16,6 @@ import org.siloserver.silo.tv.ui.shell.TvLibraryTabType
 import org.siloserver.silo.tv.watchnext.WatchNextProgramMapper
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /** TV has no reader: it shows the audiobooks of a book and nothing else of it. */
@@ -45,7 +45,12 @@ class TvBooksTest {
         fun play(card: SectionItem) = card.tvPlayTarget.let { tvPlayDestinationFor(it.type, it.contentId, fileId = null) }
 
         assertEquals(TvRoute.AudiobookPlayer("edition-of-audiobook").route, play(book("audiobook", "ebook")))
-        assertEquals(TvRoute.ItemDetail("book-1").route, play(book("audiobook", "ebook", opens = "ebook")))
+        // Last open as an ebook: the card names its audiobook beside that, with its own length and progress.
+        val read = book("audiobook", "ebook", opens = "ebook")
+        val beside = read.copy(book = read.book?.copy(progressRatio = 0.4, audiobook = BookCardAudiobook("recording-1", 28_800, 0.1)))
+        assertEquals(TvRoute.AudiobookPlayer("recording-1").route, play(beside))
+        assertEquals(28_800 to 0.1, beside.audiobookCard?.let { it.durationSeconds to it.progressRatio })
+        assertEquals(TvRoute.ItemDetail("book-1").route, play(read))
         assertEquals(TvRoute.ItemDetail("book-1").route, play(book("audiobook").copy(playContentId = null)))
     }
 
@@ -95,7 +100,7 @@ class TvBooksTest {
             posterUrl = "https://example.com/cover.jpg", positionSeconds = 60.0, durationSeconds = 3600.0,
         )
 
-        assertNotNull(WatchNextProgramMapper.map(audiobook, "continue_watching"))
+        assertEquals("silo://play/edition-1?type=audiobook", WatchNextProgramMapper.map(audiobook, "continue_watching")?.intentUri)
         assertNull(WatchNextProgramMapper.map(audiobook.copy(type = "ebook"), "continue_watching"))
         assertNull(WatchNextProgramMapper.map(book("audiobook"), "next_up"))
     }

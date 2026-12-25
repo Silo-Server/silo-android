@@ -72,6 +72,7 @@ fun ItemDetail.asEdition(edition: BookEdition): ItemDetail {
             isInProgress = edition.progressRatio != null,
             positionSeconds = edition.positionSeconds,
             durationSeconds = edition.durationSeconds?.toDouble().takeIf { edition.isAudiobook },
+            lastFileId = edition.lastReadFileId,
         ),
         audiobook = AudiobookMetadata(
             authors = book?.authors.orEmpty(),
@@ -133,6 +134,9 @@ fun ItemDetail.withEdition(id: String, change: (BookEdition) -> BookEdition): It
     val details = book ?: return this
     return copy(book = details.copy(editions = details.editions.map { if (it.contentId == id) change(it) else it }))
 }
+
+/** This edition marked finished, or not: either way nobody is part way through it. */
+fun BookEdition.withFinished(finished: Boolean): BookEdition = copy(played = finished, positionSeconds = null, progressRatio = null)
 
 /** An ebook read to [progress], 0 to 1. */
 fun BookEdition.withReadProgress(progress: Double): BookEdition =

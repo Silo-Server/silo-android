@@ -776,9 +776,9 @@ val androidTvModule = module {
     }
 
     // Personal data grids.
-    viewModel { FavoritesViewModel(get(), get()) }
-    viewModel { WatchlistViewModel(get(), get()) }
-    viewModel { HistoryViewModel(get(), get()) }
+    viewModel { FavoritesViewModel(get(), get(), withoutReader = true) }
+    viewModel { WatchlistViewModel(get(), get(), withoutReader = true) }
+    viewModel { HistoryViewModel(get(), get(), withoutReader = true) }
     // Sort/filter state for the favorites and watchlist grids, keyed by source.
     viewModel { params ->
         TvPersonalListControlsViewModel(

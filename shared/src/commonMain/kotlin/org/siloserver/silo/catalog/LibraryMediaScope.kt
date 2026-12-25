@@ -1,5 +1,7 @@
 package org.siloserver.silo.catalog
 
+import org.siloserver.silo.model.book.asAudiobook
+import org.siloserver.silo.model.book.BookFormats
 import kotlinx.serialization.encodeToString
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogResponse
@@ -55,7 +57,8 @@ suspend fun scopeLibrarySection(
     // rather than claim its own cards are the whole list (which would drop a playback row's "Explore all").
     fun result(items: List<SectionItem>, incomplete: Boolean = false): ScopedLibrarySection {
         val count = if (incomplete) section.totalCount else items.size.coerceAtMost(target)
-        return ScopedLibrarySection(section.copy(items = items.take(target), totalCount = count), incomplete)
+        val cards = items.take(target).let { if (mediaScope == BookFormats.AUDIOBOOK) it.map(SectionItem::asAudiobook) else it }
+        return ScopedLibrarySection(section.copy(items = cards, totalCount = count), incomplete)
     }
     if (initial.size >= target) return result(initial)
     // Recently Added/Released report total_count = len(items) after LIMIT item_limit, so the count only

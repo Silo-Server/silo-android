@@ -1,5 +1,6 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.model.book.withoutProgress
 import kotlinx.coroutines.flow.stateIn
 
 import androidx.lifecycle.ViewModel
@@ -400,17 +401,18 @@ class HomeViewModel(
 
     /**
      * Overlay local optimistic watched/favorite plus queued playback progress onto
-     * cards. Local progress wins only when it is ahead of the server snapshot, so
-     * an offline replay never makes the visible resume point move backwards.
+     * cards. Local progress wins unless the card's own is newer.
      */
     private suspend fun overlayLocalState(sections: List<ResolvedSection>, readAtMs: Long): List<ResolvedSection> {
         val ids = sections.flatMap { section -> section.items.flatMap { it.localStateIds() } }.distinct()
         if (ids.isEmpty()) return sections
+        userItemState.noteEbookPlacesOnServer(sections.ebookPlaceTimes())
         return applyLocalStateOverlay(
             sections = sections,
             contentStates = userItemState.localContentStates(ids),
             progressStates = userItemState.localPlaybackProgressForContent(ids),
             readAtMs = readAtMs,
+            readingStates = userItemState.pendingEbookProgressForContent(ids),
         )
     }
 
@@ -744,4 +746,4 @@ private fun List<ResolvedSection>.mapItems(
 
 /** Watched and unwatched both reset resume progress, as the server does. */
 private fun SectionItem.withPlayed(played: Boolean): SectionItem =
-    copy(userState = (userState ?: MediaItemUserState()).withPlayed(played), positionSeconds = 0.0, book = book?.copy(progressRatio = null))
+    copy(userState = (userState ?: MediaItemUserState()).withPlayed(played), positionSeconds = 0.0, book = book?.withoutProgress())

@@ -23,6 +23,30 @@ val BrowseItem.bookCard: BookCard? get() = book ?: editionCard(type, workId, pos
 val SectionItem.artworkType: String get() = if (bookCard != null) "book" else type
 val BrowseItem.artworkType: String get() = if (bookCard != null) "book" else type
 
+/**
+ * This card for a device without a reader, or a list of audiobooks: that of a
+ * book last open as an ebook plays and describes its audiobook instead.
+ */
+fun BrowseItem.asAudiobook(): BrowseItem =
+    book?.audiobook?.let { copy(playContentId = it.contentId, book = book.describing(it)) } ?: this
+fun SectionItem.asAudiobook(): SectionItem =
+    book?.audiobook?.let { copy(playContentId = it.contentId, book = book.describing(it)) } ?: this
+
+/** These cards in a list of one [mediaType]: among audiobooks a book is its audiobook. */
+fun List<BrowseItem>.inListOf(mediaType: String?): List<BrowseItem> =
+    if (mediaType == BookFormats.AUDIOBOOK) map { it.asAudiobook() } else this
+
+private fun BookCard.describing(audiobook: BookCardAudiobook): BookCard = copy(
+    format = BookFormats.AUDIOBOOK,
+    durationSeconds = audiobook.durationSeconds,
+    pageCount = null,
+    progressRatio = audiobook.progressRatio,
+    audiobook = null,
+)
+
+/** The card without anyone's place in the book: it was marked finished, or not. */
+fun BookCard.withoutProgress(): BookCard = copy(progressRatio = null, audiobook = audiobook?.copy(progressRatio = null))
+
 /** On a Continue Reading card the position is a share of a duration of 1. */
 private fun editionCard(type: String, workId: String?, position: Double?, duration: Double?): BookCard? {
     if (workId.isNullOrBlank()) return null

@@ -1,5 +1,6 @@
 package org.siloserver.silo.model.catalog
 
+import org.siloserver.silo.model.book.withoutProgress
 import kotlinx.serialization.Transient
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.network.apiv2.CatalogSearchDiagnosticsV2
@@ -61,7 +62,7 @@ data class OverlaySummary(
 fun BrowseItem.withWatched(watched: Boolean): BrowseItem = copy(
     userState = (userState ?: MediaItemUserState()).withPlayed(watched),
     positionSeconds = 0.0,
-    book = book?.copy(progressRatio = null),
+    book = book?.withoutProgress(),
 )
 
 @Serializable

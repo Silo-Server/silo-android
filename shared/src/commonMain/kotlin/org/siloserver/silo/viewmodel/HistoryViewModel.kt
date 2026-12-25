@@ -1,5 +1,8 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.network.map
+import org.siloserver.silo.catalog.readPastEmptyPages
+import org.siloserver.silo.catalog.needsReader
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineStart
@@ -23,6 +26,8 @@ import org.siloserver.silo.repository.PersonalDataRepository
 class HistoryViewModel(
     private val repository: PersonalDataRepository,
     private val identityTransitions: IdentityTransitionBarrier = DefaultIdentityTransitionBarrier(),
+    /** On a device without a reader: leaves out what only one could open. */
+    private val withoutReader: Boolean = false,
 ) : ViewModel() {
     private val state = MutableStateFlow(PersonalListUiState())
     val uiState = state.asStateFlow()
@@ -72,7 +77,11 @@ class HistoryViewModel(
         state.update { it.copy(isLoading = reset && !refreshing, isRefreshing = refreshing,
             isLoadingMore = !reset, error = null) }
         loadJob = viewModelScope.launch {
-            val result = repository.listHistory(continuation = cursor)
+            val result = readPastEmptyPages(cursor, isEmpty = { withoutReader && it.items.isEmpty() }, next = { it.continuation }) { from ->
+                repository.listHistory(continuation = from).map { page ->
+                    if (withoutReader) page.copy(items = page.items.filterNot { it.item.needsReader }) else page
+                }
+            }
             currentCoroutineContext().ensureActive()
             if (requestGeneration != generation || requestIdentity != identityTransitions.generation.value) return@launch
             when (result) {

@@ -1,5 +1,6 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.model.book.inListOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -115,7 +116,7 @@ class SectionBrowseViewModel(
                 when (result) {
                     is ApiResult.Success -> {
                         val page = result.data
-                        val added = page.items.filter(::keep)
+                        val added = page.items.filter(::keep).inListOf(args.mediaScope)
                         cursor = page.continuation
                         // A refresh that fails later must still page on from the old titles.
                         if (!keepTitles) continuation = cursor

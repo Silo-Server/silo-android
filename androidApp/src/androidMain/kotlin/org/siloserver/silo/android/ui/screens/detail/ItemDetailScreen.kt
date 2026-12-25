@@ -756,9 +756,9 @@ fun ItemDetailScreen(
                             onOpenOtherFormat = { other ->
                                 if (other.isEbook) {
                                     // A file the reader can't open is saved and opened from its own page.
-                                    val file = chooseEbookVersion(book.asEdition(other).versions, requestedFileId = null)
-                                    if (file == null) viewModel.selectBookEdition(other.contentId)
-                                    else if (viewModel.stillThere(other.contentId)) onBookReadClick(other.contentId, file.fileId)
+                                    val canRead = chooseEbookVersion(book.asEdition(other).versions, requestedFileId = null) != null
+                                    if (!canRead) viewModel.selectBookEdition(other.contentId)
+                                    else if (viewModel.stillThere(other.contentId)) onBookReadClick(other.contentId, null)
                                 } else {
                                     guardedAudiobookPlay(other.contentId, null, false, null)
                                 }
@@ -766,8 +766,11 @@ fun ItemDetailScreen(
                         )
                     }
                 }
-                /** What a download on this page saves: a book's open edition, else the page's own title. */
-                val downloadItem = detail.takeIf { bookEditions != null }
+                val edition = EditionActions(
+                    page = detail,
+                    onPlay = { contentId, fromStart, startPosition -> guardedAudiobookPlay(contentId, null, fromStart, startPosition) },
+                    onRead = { contentId, fileId -> if (viewModel.stillThere(contentId)) onBookReadClick(contentId, fileId) },
+                )
                 val toggleFinished = {
                     if (bookEditions?.editions.isNullOrEmpty()) viewModel.toggleWatched() else viewModel.toggleEditionFinished(detail.contentId)
                 }
@@ -815,15 +818,13 @@ fun ItemDetailScreen(
                             downloadState = downloadState,
                             downloadActions = audiobookVersion?.let { version ->
                                 downloadActions(
-                                    downloadState, version, detail.title, episode = downloadItem,
+                                    downloadState, version, detail.title, episode = edition.download,
                                     allowedQualities = listOf(DownloadQuality.Original),
                                 )
                             },
                             // Resume/Play: no fileId — the player VM resolves
                             // the part from the stored whole-book position.
-                            onPlayClick = {
-                                guardedAudiobookPlay(detail.contentId, null, false, null)
-                            },
+                            onPlayClick = { edition.play() },
                             // Inside the guard, so the book stays paused if the
                             // listener chooses to stay in their Watch Party.
                             onResumeActiveClick = { player ->
@@ -832,17 +833,11 @@ fun ItemDetailScreen(
                                     onAudiobookPlayClick(detail.contentId, null, false, null)
                                 }
                             },
-                            onPlayFromStartClick = {
-                                guardedAudiobookPlay(detail.contentId, null, true, null)
-                            },
+                            onPlayFromStartClick = { edition.play(fromStart = true) },
                             // Parts play from a whole-book (global) offset.
-                            onPlayFromPositionClick = { startPosition ->
-                                guardedAudiobookPlay(detail.contentId, null, false, startPosition)
-                            },
+                            onPlayFromPositionClick = { edition.play(startPosition = it) },
                             // Chapters jump to their global start offset.
-                            onChapterClick = { chapter ->
-                                guardedAudiobookPlay(detail.contentId, null, false, chapter.startSeconds)
-                            },
+                            onChapterClick = { edition.play(startPosition = it.startSeconds) },
                             onFavoriteClick = { viewModel.toggleFavorite() },
                             onWatchlistClick = { viewModel.toggleWatchlist() },
                             onToggleFinished = { toggleFinished() },
@@ -860,7 +855,7 @@ fun ItemDetailScreen(
                                                 version,
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
-                                                episode = downloadItem,
+                                                episode = edition.download,
                                             )
                                         },
                                         qualityAction = { quality ->
@@ -869,7 +864,7 @@ fun ItemDetailScreen(
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                                 downloadQuality = quality,
-                                                episode = downloadItem,
+                                                episode = edition.download,
                                                 startOnly = true,
                                             )
                                         },
@@ -918,7 +913,7 @@ fun ItemDetailScreen(
                                             version,
                                             detail.title,
                                             forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
-                                            episode = downloadItem,
+                                            episode = edition.download,
                                         )
                                     },
                                     qualityAction = { quality ->
@@ -927,7 +922,7 @@ fun ItemDetailScreen(
                                             detail.title,
                                             forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                             downloadQuality = quality,
-                                            episode = downloadItem,
+                                            episode = edition.download,
                                             startOnly = true,
                                         )
                                     },
@@ -940,9 +935,7 @@ fun ItemDetailScreen(
                         val openExternally: (() -> Unit)? = selectedBookVersion
                             ?.takeIf { !canRead && downloadState.isDownloaded && selectedBookLocalDownload != null }
                             ?.let { version -> { openExternalDownload(version, detail.title) } }
-                        val read: (Int?) -> Unit = { fileId ->
-                            if (viewModel.stillThere(detail.contentId)) onBookReadClick(detail.contentId, fileId)
-                        }
+                        val read: (Int?) -> Unit = { edition.read(it, picked = state.hasExplicitVersionSelection) }
 
                         if (bookEditions?.hasChoice == true) EbookEditionContent(
                             detail = detail,
@@ -956,7 +949,7 @@ fun ItemDetailScreen(
                             downloadState = downloadState,
                             downloadActions = selectedBookVersion?.let { version ->
                                 downloadActions(
-                                    downloadState, version, detail.title, episode = downloadItem,
+                                    downloadState, version, detail.title, episode = edition.download,
                                     allowedQualities = listOf(DownloadQuality.Original),
                                 )
                             },

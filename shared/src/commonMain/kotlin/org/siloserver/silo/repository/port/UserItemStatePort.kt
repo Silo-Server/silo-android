@@ -1,5 +1,6 @@
 package org.siloserver.silo.repository.port
 
+import org.siloserver.silo.model.ebook.EbookReaderProgress
 import kotlin.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -235,6 +236,19 @@ interface UserItemStatePort {
     /** Locally-recorded ebook resume point for a file, or null. No-op (null) by default. */
     suspend fun localEbookProgress(contentId: String, fileId: Int): EbookLocalProgress? = null
 
+    /** Ebook places still waiting to reach the server, by content ID, for cards. Read back per file by [localEbookProgress]. */
+    suspend fun pendingEbookProgressForContent(contentIds: List<String>): Map<String, EbookLocalProgress> = emptyMap()
+
+    /**
+     * The server named these times for its places in these ebooks. Whatever is
+     * read here from now on is newer, so it is stamped later than them, also by
+     * a clock that is slow.
+     */
+    suspend fun noteEbookPlacesOnServer(readAtMsByContentId: Map<String, Long>) {}
+
+    /** Keeps the server's [place] in an ebook, unless a newer one is stored here: without the server it opens there too. */
+    suspend fun keepEbookPlaceFromServer(contentId: String, place: EbookReaderProgress) {}
+
     /**
      * Local optimistic content-level state (watched/favorite) for the given content
      * ids, for overlaying onto displayed cards so a mutation — especially one made
@@ -283,13 +297,36 @@ data class LocalContentState(
 /** Local per-file track choices; null fields mean "no local override". */
 data class LocalTrackSelection(val audioFingerprint: String?, val subtitleFingerprint: String?)
 
-/** Local ebook resume point: CFI [location] + [progress] fraction (0..1), read at [readAtMs] by this device's clock. */
-data class EbookLocalProgress(val location: String, val progress: Double, val readAtMs: Long = 0L) {
-    /** Newer than what the server has from [serverReadAt], an ISO time; also when the server has nothing. */
-    fun isNewerThan(serverReadAt: String?): Boolean {
-        val server = serverReadAt?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() } ?: return true
-        return readAtMs > server
-    }
+/**
+ * Local ebook resume point: CFI [location] + [progress] fraction (0..1), read at
+ * [readAtMs]: this device's time, or just after the server's place it follows,
+ * whichever is later. [onServer] once the server has shown this place or a newer one.
+ */
+data class EbookLocalProgress(val location: String, val progress: Double, val readAtMs: Long = 0L, val onServer: Boolean = false) {
+    /**
+     * Newer than what the server has from [serverReadAt], an ISO time. When the
+     * server has nothing: unless it had this place, which was then cleared.
+     */
+    fun isNewerThan(serverReadAt: String?): Boolean = if (serverReadAt == null) !onServer else isNewerPlace(readAtMs, serverReadAt)
+}
+
+/** Whether a place taken here at [takenAtMs] is newer than the server's from [serverTime], an ISO time. Without one, it is. */
+internal fun isNewerPlace(takenAtMs: Long, serverTime: String?): Boolean = takenAtMs > (serverTime.toEpochMsOrNull() ?: return true)
+
+/** An ISO time from the server, or null when it sent none. */
+fun String?.toEpochMsOrNull(): Long? = this?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() }
+
+/** The places this device saved in an ebook's files, by file ID. */
+suspend fun UserItemStatePort.localEbookPlaces(contentId: String, fileIds: List<Int>): Map<Int, EbookLocalProgress> =
+    fileIds.mapNotNull { fileId -> localEbookProgress(contentId, fileId)?.let { fileId to it } }.toMap()
+
+/**
+ * The file of an ebook that was read last: the newest of the places this device
+ * saved, by file ID, unless [server]'s is newer. Null when nobody has read it.
+ */
+fun lastReadEbookFile(local: Map<Int, EbookLocalProgress>, server: EbookReaderProgress?): Int? {
+    val (fileId, place) = local.maxByOrNull { it.value.readAtMs } ?: return server?.fileId
+    return if (server == null || place.isNewerThan(server.updatedAt)) fileId else server.fileId
 }
 
 /** Local video/audio resume point that has not necessarily synced to the server yet. */

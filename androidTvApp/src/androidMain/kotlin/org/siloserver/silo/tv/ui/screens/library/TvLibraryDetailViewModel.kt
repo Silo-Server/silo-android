@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.library
 
+import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.book.BookFormats
 import org.siloserver.silo.viewmodel.localStateIds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
@@ -319,7 +321,7 @@ class TvLibraryDetailViewModel(
             state.copy(sections = state.sections.mapCards { item ->
                 val pending = watched[item.contentId]?.takeIf { coordinator.isCurrent(it.intent) }
                 val updated = pending?.let { item.withWatched(it.watched) } ?: item
-                changes[item.contentId].orEmpty().fold(updated) { card, change ->
+                changes[item.stateId].orEmpty().fold(updated) { card, change ->
                     val userState = card.userState ?: MediaItemUserState()
                     when (change.key.kind) {
                         MembershipPort.Kind.FAVORITE -> card.copy(userState = userState.copy(isFavorite = change.present))
@@ -538,12 +540,13 @@ class TvLibraryDetailViewModel(
         hasShownRecommended = true
     }
 
-    private fun cardOwner(itemId: String): AuthScopeSnapshot? {
+    /** The profile whose cards are shown, while one of them has [itemId] as its [id]. */
+    private fun cardOwner(itemId: String, id: (SectionItem) -> String = SectionItem::contentId): AuthScopeSnapshot? {
         val owner = recommendedOwner ?: return null
         val state = _uiState.value
         if (state.selectedTab != TvLibraryTab.Recommended ||
             owner.identityGeneration != mediaActions?.memberships?.generation?.value ||
-            state.sections.none { row -> row.items.any { it.contentId == itemId } }
+            state.sections.none { row -> row.items.any { id(it) == itemId } }
         ) return null
         return owner
     }
@@ -574,7 +577,8 @@ class TvLibraryDetailViewModel(
         setMembership(itemId, MembershipPort.Kind.WATCHLIST, inWatchlist)
 
     private fun setMembership(itemId: String, kind: MembershipPort.Kind, present: Boolean) {
-        cardOwner(itemId) ?: return
+        // A Continue card is an edition, and its book is the favorite.
+        cardOwner(itemId, SectionItem::stateId) ?: return
         val memberships = checkNotNull(mediaActions).memberships
         val intent = memberships.begin(itemId, kind, present)
         viewModelScope.launch { memberships.perform(intent) }
@@ -1042,6 +1046,7 @@ class TvLibraryDetailViewModel(
             when (
                 val result = catalogRepository.getBookGroups(
                     libraryId = libraryId,
+                    mediaType = BookFormats.AUDIOBOOK,
                     groupBy = groupBy,
                     sort = "name",
                     continuation = if (reset) null else audiobookContinuation,

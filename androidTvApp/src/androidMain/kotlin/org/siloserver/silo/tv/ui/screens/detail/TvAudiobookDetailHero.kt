@@ -120,8 +120,10 @@ internal fun TvAudiobookDetailHero(
     // saved place too, so the played flag doesn't rule Resume out.
     val resumePosition = eligibleResumePosition(position, totalSeconds)
 
+    val canPlay = state.hasAudiobookToPlay
+
     fun play(startPosition: Double?) {
-        if (state.isProvisional) return
+        if (state.isProvisional || !canPlay) return
         onPlay(
             detail.contentId,
             null,
@@ -238,18 +240,17 @@ internal fun TvAudiobookDetailHero(
                         icon = if (resumePosition == null && isFinished) Icons.Filled.Replay else Icons.Filled.PlayArrow,
                         title = when {
                             state.isProvisional -> stringResource(CommonR.string.common_loading)
+                            !canPlay -> stringResource(CommonR.string.audiobook_detail_unavailable)
                             resumePosition != null -> stringResource(CommonR.string.detail_resume)
                             isFinished -> stringResource(CommonR.string.detail_playAgain)
                             else -> stringResource(CommonR.string.common_play)
                         },
-                        progress = if (state.isProvisional) null else resumeFraction(resumePosition, totalSeconds),
+                        progress = if (state.isProvisional || !canPlay) null else resumeFraction(resumePosition, totalSeconds),
                         focusRequester = playFocus,
-                        onClick = {
-                            // Resume names no position: the player picks the newest
-                            // one, and this page's copy can predate listening done
-                            // here. Only a finished book starts over.
-                            play(if (resumePosition == null && isFinished) 0.0 else null)
-                        },
+                        // Resume names no position: the player picks the newest
+                        // one, and this page's copy can predate listening done
+                        // here. Only a finished book starts over.
+                        onClick = { play(if (resumePosition == null && isFinished) 0.0 else null) }.takeIf { canPlay },
                     )
                     val recordings = detail.book?.editions.orEmpty().filter { it.isAudiobook }
                     if (recordings.size > 1) {
@@ -279,7 +280,7 @@ internal fun TvAudiobookDetailHero(
                     }
                     // Only with progress to discard: before the first listen Play
                     // starts at the beginning, and after the last Play Again does.
-                    if (resumePosition != null) {
+                    if (resumePosition != null && canPlay) {
                         TvSecondaryPillButton(
                             icon = Icons.Filled.Replay,
                             title = stringResource(CommonR.string.detail_startOver),

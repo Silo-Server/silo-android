@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.ui.screens.people
 
+import org.siloserver.silo.network.map
+import org.siloserver.silo.catalog.readPastEmptyPages
+import org.siloserver.silo.catalog.CatalogRules
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import androidx.annotation.StringRes
@@ -228,25 +231,27 @@ class TvPersonDetailViewModel(
                     hasMore = if (reset) false else it.hasMore,
                 )
             }
-            val result = catalogRepository.getPersonItems(
-                personId = personId,
-                mediaType = filter.mediaType,
-                continuation = continuation,
-                limit = TvPersonWorksPageSize,
-            )
+            val rules = if (filter.mediaType == null) CatalogRules().withoutReader(listening = allowAudiobooks) else null
+            val result = readPastEmptyPages(continuation, isEmpty = { it.items.isEmpty() }, next = { it.continuation }) { cursor ->
+                catalogRepository.getPersonItems(
+                    personId = personId,
+                    mediaType = filter.mediaType,
+                    continuation = cursor,
+                    limit = TvPersonWorksPageSize,
+                    rules = rules,
+                ).map { page ->
+                    page.copy(items = page.items.visibleOnTv().filter { allowAudiobooks || !isTvListeningType(it.type) })
+                }
+            }
             // Drop a stale response from a superseded filter selection.
             if (gen != itemsGeneration) return@launch
             when (result) {
                 is ApiResult.Success -> {
                     continuation = result.data.continuation
                     val visibleItems = result.data.items
-                        .visibleOnTv()
-                        .filter { allowAudiobooks || !isTvListeningType(it.type) }
                     _uiState.update {
                         it.copy(
                             isLoadingItems = false,
-                            // TV hides ebook/comic/etc. media types — keep the
-                            // works grid consistent with the rest of the TV catalog.
                             items = if (reset) visibleItems else it.items + visibleItems,
                             totalItems = result.data.total,
                             hasMore = result.data.hasMore,

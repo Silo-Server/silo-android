@@ -298,7 +298,8 @@ fun AudiobookDetailContent(
                     onToggleFavorite = onFavoriteClick,
                     onToggleWatchlist = onWatchlistClick,
                     onToggleWatched = onToggleFinished,
-                    watchlistLabels = HeroToggleLabels(
+                    // A book that can be read too is on the Watchlist, whichever edition is open.
+                    watchlistLabels = if (detail.book?.editions.orEmpty().any { it.isEbook }) null else HeroToggleLabels(
                         caption = stringResource(CommonR.string.detail_audiobook_wantToListen),
                         turnOn = stringResource(CommonR.string.detail_audiobook_wantToListenAdd),
                         turnOff = stringResource(CommonR.string.detail_audiobook_wantToListenRemove),

@@ -173,7 +173,8 @@ import org.siloserver.silo.model.catalog.CatalogResponse
 import org.siloserver.silo.viewmodel.RecommendationMembershipRead
 import org.siloserver.silo.viewmodel.WatchedChanges
 import org.siloserver.silo.viewmodel.withWatched
-import org.siloserver.silo.viewmodel.withLocalContentState
+import org.siloserver.silo.viewmodel.withLocalBookPlaces
+import org.siloserver.silo.viewmodel.withLocalState
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.section.LibraryCollection
@@ -1033,7 +1034,7 @@ class LibrariesViewModel(
                 is ApiResult.Success -> {
                     val permits = Semaphore(3)
                     val shown = if (showAudiobooks) result.data.sections else result.data.sections.withoutContinueListening()
-                    val scoped = shown.map { section ->
+                    val loaded = shown.map { section ->
                         async {
                             permits.withPermit {
                                 scopeLibrarySection(section, mediaScope) { cursor ->
@@ -1043,6 +1044,8 @@ class LibrariesViewModel(
                             }
                         }
                     }.awaitAll()
+                    val rows = userItemState.withLocalBookPlaces(loaded.map { it.section })
+                    val scoped = loaded.zip(rows) { read, row -> read.copy(section = row) }
                     if (!isRecommendedRequestCurrent(requestGeneration, libraryId)) return@launch
                     val stillAuthorized = sectionRepository.isLibrarySectionAuthorityCurrent(owner)
                     if (!isRecommendedRequestCurrent(requestGeneration, libraryId) || !currentCoroutineContext().isActive) return@launch
@@ -1334,19 +1337,8 @@ class LibrariesViewModel(
         }
     }
 
-    /** Overlay local optimistic watched/favorite onto the library grid, so an
-     *  offline mutation, or one made after the read that started at [readAtMs],
-     *  shows immediately. Mirrors Home/Browse. No-op on the default port. */
-    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> {
-        val ids = items.map { it.contentId }.distinct()
-        if (ids.isEmpty()) return items
-        val local = userItemState.localContentStates(ids)
-        if (local.isEmpty()) return items
-        return items.map { item ->
-            val ls = local[item.contentId] ?: return@map item
-            item.copy(userState = item.userState.withLocalContentState(ls, readAtMs))
-        }
-    }
+    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> =
+        userItemState.withLocalState(items, readAtMs)
 
     private fun loadCollections(libraryId: Int, force: Boolean) {
         // Already shown, or already on its way (the early load the header

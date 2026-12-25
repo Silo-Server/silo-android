@@ -1,5 +1,6 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.model.book.withoutProgress
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.domain.MediaActionsCoordinator
@@ -245,7 +246,7 @@ fun List<ResolvedSection>.withWatched(changes: List<Pair<String, Boolean>>): Lis
 
 private fun SectionItem.withWatched(watched: Boolean?): SectionItem =
     if (watched == null) this
-    else copy(userState = (userState ?: MediaItemUserState()).withPlayed(watched), positionSeconds = 0.0, book = book?.copy(progressRatio = null))
+    else copy(userState = (userState ?: MediaItemUserState()).withPlayed(watched), positionSeconds = 0.0, book = book?.withoutProgress())
 
 internal fun List<DiscoverRow>.toResolvedSections(): List<ResolvedSection> =
     map(DiscoverRow::toResolvedSection)

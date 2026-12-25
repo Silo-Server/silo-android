@@ -579,7 +579,8 @@ fun TvMainShell(
     val openScopedCollection: (Int, String, String, String, Boolean) -> Unit = { libraryId, id, title, scope, isUser ->
         restoreContentAfterDetail = true
         detailReturnRoot = null
-        onOpenLibraryCollectionDetail(libraryId, id, title, "mixed", if (isUser) "user_collection" else "library_collection", scope)
+        val libraryType = libraries.firstOrNull { it.id == libraryId }?.type ?: "mixed"
+        onOpenLibraryCollectionDetail(libraryId, id, title, libraryType, if (isUser) "user_collection" else "library_collection", scope)
     }
     val openCollectionDetail: (String, String) -> Unit = { collectionId, title ->
         restoreContentAfterDetail = true

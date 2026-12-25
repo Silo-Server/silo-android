@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.ui.screens.reader
 
+import org.siloserver.silo.repository.port.localEbookPlaces
+import org.siloserver.silo.repository.port.lastReadEbookFile
+import org.siloserver.silo.model.ebook.EbookReaderProgress
 import org.siloserver.silo.repository.port.EbookLocalProgress
 import androidx.annotation.StringRes
 import androidx.lifecycle.SavedStateHandle
@@ -108,9 +111,20 @@ private data class InitialReaderState(
     val progressLocation: String? = null,
     val progressPercent: Double? = null,
     val bookmarks: List<EbookAnnotation>? = null,
-    /** The place this device saved, with its time. */
-    val saved: EbookLocalProgress? = null,
 )
+
+/** Where the ebook was left: in each file on this device, and the one place the server keeps. */
+private class SavedPlaces(saved: Map<Int, EbookLocalProgress>, server: ApiResult<EbookReaderProgress>?) {
+    val onServer: EbookReaderProgress? = (server as? ApiResult.Success)?.data
+    /** Without those the server had and has cleared since. */
+    val local: Map<Int, EbookLocalProgress> =
+        if (server is ApiResult.Error && server.code == 404) saved.filterValues { !it.onServer } else saved
+    val serverUnreachable: Boolean = server is ApiResult.NetworkError
+
+    /** The file to open when the way here named none, or one that is gone. */
+    fun fileToOpen(versions: List<FileVersion>, requestedFileId: Int?): Int? =
+        requestedFileId?.takeIf { id -> versions.any { it.fileId == id } } ?: lastReadEbookFile(local, onServer)
+}
 
 class ReaderViewModel(
     private val catalogRepository: CatalogRepository,
@@ -154,7 +168,16 @@ class ReaderViewModel(
             when (val r = catalogRepository.getItemDetail(contentId, libraryId)) {
                 is ApiResult.Success -> {
                     val d = r.data
-                    val chosen = chooseReaderVersion(d.versions, requestedFileId)
+                    val (serverId, accountId, profileId) = resolveScope()
+                    val places = savedPlaces(d.versions.map { it.fileId })
+                    // Without the server only a downloaded file opens, so one goes before the file read last.
+                    val downloaded = if (requestedFileId == null && places.serverUnreachable) {
+                        offlineMediaResolver.listLocalMedia(serverId, accountId.orEmpty(), profileId, d.contentId).map { it.fileId }
+                    } else {
+                        emptyList()
+                    }
+                    val versions = d.versions.filter { it.fileId in downloaded }.ifEmpty { d.versions }
+                    val chosen = chooseReaderVersion(versions, places.fileToOpen(versions, requestedFileId))
                     if (chosen == null) {
                         _uiState.update {
                             it.copy(
@@ -174,7 +197,6 @@ class ReaderViewModel(
                         ebookReaderRepository.isKindleConversionAvailable()
                     val target = chosen.promotedForKindleConversion(conversionAvailable)
                     val version = target.version
-                    val (serverId, accountId, profileId) = resolveScope()
                     val offlineMedia = offlineMediaResolver.findLocalMedia(
                         serverId = serverId,
                         accountId = accountId.orEmpty(),
@@ -183,7 +205,7 @@ class ReaderViewModel(
                         requestedFileId = version.fileId,
                         allowFallback = false,
                     )
-                    val readerState = loadReaderState(version.fileId)
+                    val readerState = loadReaderState(version.fileId, places)
                     val displaySettings = loadDisplaySettings()
                     val format = target.format
                     val fileUrl = when {
@@ -239,10 +261,9 @@ class ReaderViewModel(
             profileId = profileId,
             contentId = contentId,
         )
-        val target = chooseReaderVersion(
-            versions = candidates.map { media -> media.toFileVersion() },
-            requestedFileId = requestedFileId,
-        )
+        val versions = candidates.map { media -> media.toFileVersion() }
+        val places = SavedPlaces(userItemStatePort.localEbookPlaces(contentId, versions.map { it.fileId }), server = null)
+        val target = chooseReaderVersion(versions, places.fileToOpen(versions, requestedFileId))
         if (target == null) {
             val message = if (candidates.isEmpty()) {
                 error
@@ -262,7 +283,7 @@ class ReaderViewModel(
             }
             return
         }
-        val readerState = loadLocalReaderState(media.fileId)
+        val readerState = loadLocalReaderState(places.local[media.fileId])
         val displaySettings = loadDisplaySettings()
         _uiState.update {
             it.copy(
@@ -288,28 +309,32 @@ class ReaderViewModel(
         }
     }
 
-    private suspend fun loadReaderState(fileId: Int): InitialReaderState {
+    private suspend fun savedPlaces(fileIds: List<Int>): SavedPlaces {
+        val places = SavedPlaces(
+            saved = userItemStatePort.localEbookPlaces(contentId, fileIds),
+            server = ebookReaderRepository.getProgress(contentId, readerAuthority?.scope),
+        )
+        places.onServer?.let { userItemStatePort.keepEbookPlaceFromServer(contentId, it) }
+        return places
+    }
+
+    private suspend fun loadReaderState(fileId: Int, places: SavedPlaces): InitialReaderState {
         var currentPage: Int? = null
         var progressLocation: String? = null
         var progressPercent: Double? = null
         var bookmarks: List<EbookAnnotation>? = null
 
-        val local = loadLocalReaderState(fileId)
+        val local = loadLocalReaderState(places.local[fileId])
         currentPage = local.currentPage
         progressLocation = local.progressLocation
         progressPercent = local.progressPercent
         bookmarks = local.bookmarks
 
-        when (val progress = ebookReaderRepository.getProgress(contentId, readerAuthority?.scope)) {
-            is ApiResult.Success -> {
-                // The person may have read on elsewhere since this device last had the book open.
-                if (progress.data.fileId == fileId && local.saved?.isNewerThan(progress.data.updatedAt) != true) {
-                    progressLocation = progress.data.location
-                    progressPercent = progress.data.progress.coerceIn(0.0, 1.0)
-                    currentPage = ebookPageNumberFromProgressLocation(progress.data.location)
-                }
-            }
-            else -> Unit
+        // The person may have read on elsewhere since this device last had the book open.
+        places.onServer?.takeIf { it.fileId == fileId && places.local[fileId]?.isNewerThan(it.updatedAt) != true }?.let { progress ->
+            progressLocation = progress.location
+            progressPercent = progress.progress.coerceIn(0.0, 1.0)
+            currentPage = ebookPageNumberFromProgressLocation(progress.location)
         }
 
         val authority = readerAuthority
@@ -354,11 +379,9 @@ class ReaderViewModel(
         )
     }
 
-    private suspend fun loadLocalReaderState(fileId: Int): InitialReaderState {
+    /** [progress] is the Track B local projection of the file; bookmarks still live in EbookLocalStateStore. */
+    private suspend fun loadLocalReaderState(progress: EbookLocalProgress?): InitialReaderState {
         val (serverId, accountId, profileId) = resolveScope()
-        // Reading position now comes from the Track B local projection; bookmarks
-        // still live in EbookLocalStateStore.
-        val progress = userItemStatePort.localEbookProgress(contentId, fileId)
         val bookmarks = withContext(Dispatchers.IO) {
             localStateStore.listBookmarks(serverId, accountId, profileId, contentId)
         }.filter { it.loginId == null || (it.loginId == readerAuthority?.loginId && it.origin == readerAuthority?.scope?.serverUrl) }
@@ -368,7 +391,6 @@ class ReaderViewModel(
             progressLocation = progress?.location,
             progressPercent = progress?.progress,
             bookmarks = bookmarks.takeIf { it.isNotEmpty() },
-            saved = progress,
         )
     }
 

@@ -22,14 +22,22 @@ import kotlin.test.assertNull
 class BookIdsTest {
     private val page: ItemDetail =
         ApiV2Fixtures.decode<ItemDetailReadV2>(ApiV2Fixtures.bodyObject("get_catalog_item_book")).toDomain()
-    private val card: BrowseItem =
-        ApiV2Fixtures.decode<CatalogPageWireV2>(ApiV2Fixtures.bodyObject("list_catalog_items_books")).items.single()
+    private val cards: List<BrowseItem> =
+        ApiV2Fixtures.decode<CatalogPageWireV2>(ApiV2Fixtures.bodyObject("list_catalog_items_books")).items
+    private val card = cards.first()
 
     @Test
     fun `a card of a book opens its edition and keeps its state on the book`() {
         assertEquals("book-ol-27448", card.contentId)
         assertEquals(OpenTarget("1840000000000000001", "audiobook"), card.openTarget)
         assertEquals("book-ol-27448", card.stateId)
+
+        // Last open as an ebook. Without a reader, or among audiobooks, it is the audiobook it names beside that.
+        val read = cards[1]
+        assertEquals(OpenTarget("1840000000000000005", "ebook"), read.openTarget)
+        assertEquals(OpenTarget("1840000000000000004", "audiobook"), read.asAudiobook().openTarget)
+        assertEquals(28_800 to 0.1, read.asAudiobook().bookCard?.let { it.durationSeconds to it.progressRatio })
+        assertEquals(card, card.asAudiobook())
     }
 
     @Test

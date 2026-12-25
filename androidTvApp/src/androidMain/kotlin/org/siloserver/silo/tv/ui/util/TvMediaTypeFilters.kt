@@ -1,11 +1,13 @@
 package org.siloserver.silo.tv.ui.util
 
+import org.siloserver.silo.catalog.needsReader
 import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.model.navigation.holdsEbooks
 import org.siloserver.silo.model.navigation.holdsAudiobooks
 import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.model.book.openTarget
 import org.siloserver.silo.model.book.bookCard
+import org.siloserver.silo.model.book.asAudiobook
 import org.siloserver.silo.model.book.OpenTarget
 import org.siloserver.silo.model.book.BookFormats
 import org.siloserver.silo.model.book.BookCard
@@ -30,24 +32,20 @@ fun isAudiobookMediaType(type: String?): Boolean = isAudiobookLikeLibraryType(ty
 /** An audiobook, or a book, which TV shows for its audiobooks alone: what Show Audiobooks turns off. */
 fun isTvListeningType(type: String?): Boolean = isAudiobookMediaType(type) || isBookItemType(type)
 
-/** Something only a reader could open: an ebook, or a book without an audiobook. */
-val BrowseItem.isHiddenOnTv: Boolean get() = isHiddenOnTv(type, book)
-val SectionItem.isHiddenOnTv: Boolean get() = isHiddenOnTv(type, book)
+val BrowseItem.isHiddenOnTv: Boolean get() = needsReader
+val SectionItem.isHiddenOnTv: Boolean get() = needsReader
 val UserLibrary.isHiddenOnTv: Boolean get() = holdsEbooks && !holdsAudiobooks
 
-private fun isHiddenOnTv(type: String, book: BookCard?): Boolean =
-    if (isBookItemType(type)) book?.hasAudiobook != true else isTvHiddenMediaType(type)
+/** What a page of a library may be narrowed to: a mixed library's movies or series, or a books library's audiobooks. */
+fun tvMediaScope(value: String?): String? = value?.takeIf { it in setOf("movie", "series", BookFormats.AUDIOBOOK) }
 
-/**
- * What a card says of its audiobook. A book last open as an ebook, which TV
- * can't show, tells nothing: its length and progress are that ebook's.
- */
-val BrowseItem.audiobookCard: BookCard? get() = bookCard?.takeIf { it.format == BookFormats.AUDIOBOOK }
-val SectionItem.audiobookCard: BookCard? get() = bookCard?.takeIf { it.format == BookFormats.AUDIOBOOK }
+/** What a card says of its audiobook, also when its book was last open as an ebook. */
+val BrowseItem.audiobookCard: BookCard? get() = asAudiobook().bookCard?.takeIf { it.format == BookFormats.AUDIOBOOK }
+val SectionItem.audiobookCard: BookCard? get() = asAudiobook().bookCard?.takeIf { it.format == BookFormats.AUDIOBOOK }
 
-/** What the remote's Play starts. A book last open as an ebook opens its page, where its audiobook plays. */
-val BrowseItem.tvPlayTarget: OpenTarget get() = openTarget?.takeUnless { it.isReading } ?: OpenTarget(contentId, type)
-val SectionItem.tvPlayTarget: OpenTarget get() = openTarget?.takeUnless { it.isReading } ?: OpenTarget(contentId, type)
+/** What the remote's Play starts: of a book, its audiobook. A card that names none opens the page. */
+val BrowseItem.tvPlayTarget: OpenTarget get() = asAudiobook().openTarget?.takeUnless { it.isReading } ?: OpenTarget(contentId, type)
+val SectionItem.tvPlayTarget: OpenTarget get() = asAudiobook().openTarget?.takeUnless { it.isReading } ?: OpenTarget(contentId, type)
 
 fun tvArtworkAspectRatioForMediaType(type: String?): Float? =
     if (isAudiobookMediaType(type)) 1f else null

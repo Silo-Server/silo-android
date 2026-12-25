@@ -1,5 +1,6 @@
 package org.siloserver.silo.repository
 
+import org.siloserver.silo.catalog.CatalogRules
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import org.siloserver.silo.repository.port.CatalogCacheScope
 import org.siloserver.silo.model.request.SeasonRequestOffer
@@ -308,9 +309,10 @@ class CatalogRepository(
             collectionId = collectionId,
         )
 
-    /** The authors, narrators or series of a books library, each counting its books. */
+    /** The authors, narrators or series of a books library, each counting its books in the format [mediaType] names; "book" is any. */
     suspend fun getBookGroups(
         libraryId: Int,
+        mediaType: String,
         groupBy: String,
         sort: String = "name",
         continuation: CatalogContinuationV2? = null,
@@ -320,6 +322,7 @@ class CatalogRepository(
     ): ApiResult<BookGroupsResponse> =
         catalogApi.getBookGroups(
             libraryId = libraryId,
+            mediaType = mediaType,
             groupBy = groupBy,
             sort = sort,
             continuation = continuation,
@@ -594,10 +597,12 @@ class CatalogRepository(
         mediaType: String? = null,
         continuation: CatalogContinuationV2? = null,
         limit: Int? = null,
+        rules: CatalogRules? = null,
     ): ApiResult<CatalogResponse> =
         catalogApi.getPersonItems(
             personId = personId,
             mediaType = mediaType,
+            rules = rules,
             continuation = continuation,
             limit = limit,
             widths = if (continuation == null) artwork.request(ArtworkSurface.BROWSE) else null,

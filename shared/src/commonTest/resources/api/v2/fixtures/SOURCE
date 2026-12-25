@@ -6,7 +6,7 @@ snapshot=committed
 api_major=2
 
 get_catalog_item_book and list_catalog_items_books come from commit
-f5c238e38499bf89246ba08527d0bc8f930c3ad9, which has the books contract. The next
+9529695db1166bd644619a2e07db08a312234825, which has the books contract. The next
 full re-vendor removes this exception.
 
 snapshot=uncommitted means the bodies were copied from a server checkout with

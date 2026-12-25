@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.ui.screens.browse
 
+import org.siloserver.silo.network.map
+import org.siloserver.silo.catalog.readPastEmptyPages
+import org.siloserver.silo.catalog.CatalogRules
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.common.i18n.detailedErrorText
@@ -169,16 +172,21 @@ class TvBrowseViewModel(
                 }
             }
 
-            val result = catalogRepository.browse(
-                source = "query",
-                libraryId = null,
-                genre = filter.genre,
-                contentRating = filter.contentRating,
-                sort = filter.sort,
-                order = filter.order,
-                continuation = if (reset) null else continuation,
-                limit = pageSize,
-            )
+            val rules = CatalogRules().withoutReader()
+            val result = readPastEmptyPages(continuation.takeUnless { reset }, isEmpty = { it.items.isEmpty() }, next = { it.continuation }) { cursor ->
+                catalogRepository.browse(
+                    source = "query",
+                    libraryId = null,
+                    genre = filter.genre,
+                    contentRating = filter.contentRating,
+                    sort = filter.sort,
+                    order = filter.order,
+                    continuation = cursor,
+                    limit = pageSize,
+                    queryGroups = rules?.groups.orEmpty(),
+                    match = rules?.match,
+                ).map { page -> page.copy(items = page.items.visibleOnTv()) }
+            }
 
             if (gen != generation) return@launch
 
@@ -187,9 +195,8 @@ class TvBrowseViewModel(
                     val response = result.data
                     continuation = response.continuation
                     _uiState.update {
-                        val visibleItems = response.items.visibleOnTv()
                         it.copy(
-                            items = if (reset) visibleItems else it.items + visibleItems,
+                            items = if (reset) response.items else it.items + response.items,
                             hasMore = response.hasMore,
                             loading = false,
                             loadingMore = false,

@@ -1,5 +1,13 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.model.catalog.isBookLikeItemType
+import org.siloserver.silo.repository.port.toEpochMsOrNull
+import org.siloserver.silo.repository.port.UserItemStatePort
+import org.siloserver.silo.repository.port.isNewerPlace
+import org.siloserver.silo.repository.port.EbookLocalProgress
+import org.siloserver.silo.model.book.BookCard
 import org.siloserver.silo.model.book.openTarget
 import org.siloserver.silo.model.book.stateId
 import org.siloserver.silo.model.catalog.EpisodeListItem
@@ -18,26 +26,63 @@ fun applyLocalStateOverlay(
     contentStates: Map<String, LocalContentState>,
     progressStates: Map<String, LocalPlaybackProgress>,
     readAtMs: Long,
+    readingStates: Map<String, EbookLocalProgress> = emptyMap(),
 ): List<ResolvedSection> {
-    if (contentStates.isEmpty() && progressStates.isEmpty()) return sections
+    if (contentStates.isEmpty() && progressStates.isEmpty() && readingStates.isEmpty()) return sections
     return sections.map { section ->
         section.copy(
             items = section.items.map { item ->
-                val state = item.localContentState(contentStates)
-                val progress = progressStates[item.progressId]
-                item
-                    .withLocalContentState(state, readAtMs)
-                    .let { applyLocalPlaybackProgress(it, progress) }
+                item.withLocalContentState(item.localContentState(contentStates), readAtMs)
+                    .withLocalPlace(progressStates, readingStates)
             },
         )
     }
 }
 
-/** Every ID this card's local state can be kept under; see model/book/BookIds.kt. */
-fun SectionItem.localStateIds(): List<String> = listOf(contentId, stateId, progressId).distinct()
+/**
+ * The books on these library rows where this device last left them. Home lays
+ * everything it knows over its rows instead, with [applyLocalStateOverlay].
+ */
+suspend fun UserItemStatePort.withLocalBookPlaces(sections: List<ResolvedSection>): List<ResolvedSection> {
+    noteEbookPlacesOnServer(sections.ebookPlaceTimes())
+    val ids = sections.flatMap { it.items }.filter { it.isBookCard }.flatMap { it.placeIds() }.distinct()
+    if (ids.isEmpty()) return sections
+    return applyLocalStateOverlay(
+        sections, emptyMap(), localPlaybackProgressForContent(ids), readAtMs = 0L, pendingEbookProgressForContent(ids),
+    )
+}
 
-/** Progress belongs to what opens: for a book, its edition. */
-private val SectionItem.progressId: String get() = openTarget?.contentId ?: contentId
+/**
+ * Catalog cards with the marks and favorites this device has saved since the
+ * read that started at [readAtMs], and the books where it last left them.
+ */
+suspend fun UserItemStatePort.withLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> {
+    if (items.isEmpty()) return items
+    val marks = localContentStates(items.map { it.contentId }.distinct())
+    val books = items.filter { it.isBookCard }.flatMap { it.placeIds() }.distinct()
+    val progress = if (books.isEmpty()) emptyMap() else localPlaybackProgressForContent(books)
+    val reading = if (books.isEmpty()) emptyMap() else pendingEbookProgressForContent(books)
+    return items.map { item ->
+        val marked = marks[item.contentId]?.let { item.copy(userState = item.userState.withLocalContentState(it, readAtMs)) } ?: item
+        if (marked.isBookCard) marked.withLocalPlace(progress, reading) else marked
+    }
+}
+
+/** When the server's places on these Continue Reading cards were read, by ebook; for [UserItemStatePort.noteEbookPlacesOnServer]. */
+fun List<ResolvedSection>.ebookPlaceTimes(): Map<String, Long> =
+    flatMap { it.items }.filter { isBookLikeItemType(it.type) }
+        .mapNotNull { card -> card.progressUpdatedAt.toEpochMsOrNull()?.let { card.contentId to it } }
+        .toMap()
+
+/** Every ID this card's local state can be kept under; see model/book/BookIds.kt. */
+fun SectionItem.localStateIds(): List<String> = (listOf(contentId, stateId) + placeIds()).distinct()
+
+/** A place belongs to what opens: for a book, its edition, and the audiobook beside an ebook. */
+private fun SectionItem.placeIds(): List<String> = listOfNotNull(openTarget?.contentId ?: contentId, book?.audiobook?.contentId)
+private fun BrowseItem.placeIds(): List<String> = listOfNotNull(openTarget?.contentId ?: contentId, book?.audiobook?.contentId)
+
+private val SectionItem.isBookCard: Boolean get() = book != null || isAudiobookItemType(type) || isBookLikeItemType(type)
+private val BrowseItem.isBookCard: Boolean get() = book != null || isAudiobookItemType(type) || isBookLikeItemType(type)
 
 /** The watched mark of the card itself, and the favorite of the title it stands for. */
 private fun SectionItem.localContentState(states: Map<String, LocalContentState>): LocalContentState? {
@@ -47,26 +92,51 @@ private fun SectionItem.localContentState(states: Map<String, LocalContentState>
     return if (own == null) title?.copy(watched = null) else own.copy(favorite = title?.favorite)
 }
 
-// Local progress is a downloaded playback position still waiting to reach the
-// server (`UserItemStatePort.localPlaybackProgress`), so it is newer than the
-// server's answer and wins whether it is ahead or behind. Once synced there is
-// none, and the server's answer, including a watched title's lack of one, stands.
-fun applyLocalPlaybackProgress(
-    item: SectionItem,
-    progress: LocalPlaybackProgress?,
-): SectionItem {
-    val local = progress ?: return item
-    val duration = local.durationSeconds ?: item.durationSeconds
-    return item.copy(
-        positionSeconds = local.positionSeconds,
-        durationSeconds = duration,
-        book = item.book?.let { book ->
-            val length = duration ?: book.durationSeconds?.toDouble()
-            if (length == null || length <= 0) book
-            else book.copy(progressRatio = (local.positionSeconds / length).coerceIn(0.0, 1.0))
-        },
-    )
+/** How far a card says someone is. A book's card says it on [book]; an ebook's own card as a share of a duration of 1. */
+private data class CardPlace(val positionSeconds: Double?, val durationSeconds: Double?, val book: BookCard?)
+
+private fun SectionItem.withLocalPlace(progress: Map<String, LocalPlaybackProgress>, reading: Map<String, EbookLocalProgress>): SectionItem {
+    val place = CardPlace(positionSeconds, durationSeconds, book).withLocal(placeIds(), progressUpdatedAt, userState?.played == true, progress, reading)
+    return copy(positionSeconds = place.positionSeconds, durationSeconds = place.durationSeconds, book = place.book)
 }
+
+private fun BrowseItem.withLocalPlace(progress: Map<String, LocalPlaybackProgress>, reading: Map<String, EbookLocalProgress>): BrowseItem {
+    val place = CardPlace(positionSeconds, durationSeconds, book).withLocal(placeIds(), progressUpdatedAt, userState?.played == true, progress, reading)
+    return copy(positionSeconds = place.positionSeconds, durationSeconds = place.durationSeconds, book = place.book)
+}
+
+// A local place is one still waiting to reach the server: of a downloaded title,
+// an audiobook or an ebook. It stands whether it is ahead of the server's or
+// behind, unless the card names a newer time ([serverTime]): then the title was
+// opened elsewhere since. Once synced there is none, and the server's answer,
+// including a watched title's lack of one, stands.
+private fun CardPlace.withLocal(
+    ids: List<String>,
+    serverTime: String?,
+    played: Boolean,
+    progress: Map<String, LocalPlaybackProgress>,
+    reading: Map<String, EbookLocalProgress>,
+): CardPlace {
+    var place = this
+    progress[ids.first()]?.takeIf { isNewerPlace(it.sampledAtMs, serverTime) }?.let { local ->
+        val length = local.durationSeconds ?: durationSeconds
+        place = CardPlace(
+            positionSeconds = local.positionSeconds,
+            durationSeconds = length,
+            book = book?.let { it.copy(progressRatio = local.shareOf(length ?: it.durationSeconds?.toDouble()) ?: it.progressRatio) },
+        )
+    }
+    reading[ids.first()]?.takeIf { !played && it.isNewerThan(serverTime) }?.let { local ->
+        val read = local.progress.takeIf { it > 0 }
+        place = if (book == null) CardPlace(read, 1.0, null) else place.copy(book = book.copy(progressRatio = read))
+    }
+    val beside = book?.audiobook ?: return place
+    val share = progress[beside.contentId]?.shareOf(beside.durationSeconds?.toDouble()) ?: return place
+    return place.copy(book = place.book?.copy(audiobook = beside.copy(progressRatio = share)))
+}
+
+private fun LocalPlaybackProgress.shareOf(length: Double?): Double? =
+    (durationSeconds ?: length)?.takeIf { it > 0 }?.let { (positionSeconds / it).coerceIn(0.0, 1.0) }
 
 fun applyLocalPlaybackProgress(
     detail: ItemDetail,

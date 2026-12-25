@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.library
 
+import org.siloserver.silo.tv.ui.screens.home.tvHomeRowStyle
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.book.BookText
 import org.siloserver.silo.tv.ui.util.tvPlayTarget
@@ -374,6 +375,8 @@ private fun RecommendedTab(
                     sections = rows,
                     onItemClick = onItemClick,
                     playLibraryId = libraryId,
+                    // As on Home: Continue Listening keeps its covers whole.
+                    styleForSection = { it.tvHomeRowStyle() },
                     cardActions = tvSectionCardActions(
                         onPlayItem = onPlayItem,
                         onSetWatched = viewModel::setWatched,

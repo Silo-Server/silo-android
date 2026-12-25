@@ -1,5 +1,6 @@
 package org.siloserver.silo.model.book
 
+import kotlinx.serialization.Transient
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -37,10 +38,20 @@ data class BookCard(
     @SerialName("page_count") val pageCount: Int? = null,
     /** Absent unless the edition is part way, and on a finished book. */
     @SerialName("progress_ratio") val progressRatio: Double? = null,
+    /** Beside an ebook, the audiobook for whoever can't open that; see [asAudiobook]. */
+    val audiobook: BookCardAudiobook? = null,
 ) {
     val hasAudiobook: Boolean get() = BookFormats.AUDIOBOOK in formats
     val hasEbook: Boolean get() = BookFormats.EBOOK in formats
 }
+
+/** The audiobook of a card that describes an ebook. */
+@Serializable
+data class BookCardAudiobook(
+    @SerialName("content_id") val contentId: String,
+    @SerialName("duration_seconds") val durationSeconds: Int? = null,
+    @SerialName("progress_ratio") val progressRatio: Double? = null,
+)
 
 /** What the page of a book shows besides what every item has. */
 @Serializable
@@ -93,6 +104,8 @@ data class BookEdition(
     /** On the timeline of [chapters]; audiobooks only. */
     @SerialName("position_seconds") val positionSeconds: Double? = null,
     @SerialName("last_used_at") val lastUsedAt: String? = null,
+    /** The file of an ebook its place is in, once that was asked for; the server names it apart from the page. */
+    @Transient val lastReadFileId: Int? = null,
 ) {
     val isAudiobook: Boolean get() = format == BookFormats.AUDIOBOOK
     val isEbook: Boolean get() = format == BookFormats.EBOOK
