@@ -15,6 +15,7 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionPhase
 import org.siloserver.silo.network.apiv2.NotInterestedV2Api
+import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.port.MembershipPort
 
@@ -128,7 +129,7 @@ class NotInterestedListViewModel(
     fun loadMore() {
         val current = state.value
         if (current.isLoading || current.isLoadingMore || current.loadFailed || !current.hasMore) return
-        load(reset = false)
+        load(reset = cursor == null)
     }
 
     /**
@@ -181,6 +182,8 @@ class NotInterestedListViewModel(
                     )
                 }
             } else {
+                // Retry starts over: the server won't take this cursor again.
+                if (result?.isExpiredCursor == true) cursor = null
                 state.update {
                     if (reset) it.copy(isLoading = false, loadFailed = true, items = emptyList(), hasMore = false)
                     else it.copy(isLoadingMore = false, loadMoreFailed = true)

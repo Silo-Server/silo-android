@@ -119,7 +119,7 @@ internal fun TvNotInterestedList(
         previousIds = ids
         val gone = listOfNotNull(restoredId, focusedId).firstOrNull { it !in ids } ?: return@LaunchedEffect
         if (gone == restoredId) restoredId = null
-        val nextId = tvProfileFocusTarget(before, ids, gone, hasMaterialized = true)
+        val nextId = tvProfileFocusTarget(before, ids, gone, hasMaterialized = true, initialIds = emptyList())
         // Compose already moved focus there, and asking again reports no change.
         if (nextId != null && focusedId == nextId) return@LaunchedEffect
         focusedId = null
@@ -204,7 +204,8 @@ internal fun TvNotInterestedList(
                                     if (item.contentId != restoredId) forgetRestoredRow()
                                     focusedId = item.contentId
                                     // Fetching the next page early keeps a long list moving under the remote.
-                                    if (index >= state.items.size - 5) viewModel.loadMore()
+                                    // After a failure, Retry asks.
+                                    if (index >= state.items.size - 5 && !state.loadMoreFailed) viewModel.loadMore()
                                 },
                                 onClick = {
                                     restoredId = item.contentId
