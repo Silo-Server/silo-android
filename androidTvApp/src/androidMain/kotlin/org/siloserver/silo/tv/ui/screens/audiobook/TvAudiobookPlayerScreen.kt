@@ -110,12 +110,15 @@ import org.siloserver.silo.tv.ui.focus.tvFocusSuppressed
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.delay
 import org.koin.compose.viewmodel.koinViewModel
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.style.TextOverflow
 import org.siloserver.silo.common.player.errorText
 import org.siloserver.silo.common.player.skipIntervalErrorText
+import org.siloserver.silo.tv.ui.theme.LeftToRight
+import org.siloserver.silo.tv.ui.theme.inLayout
 
 private enum class AudiobookPanel { None, Chapters, Speed, Sleep, More, Skip, Bookmarks, About }
 
@@ -424,6 +427,7 @@ fun TvAudiobookPlayerScreen(
                         .onFocusChanged { errorHasFocus = it.hasFocus },
                 )
                 else -> {
+                    val layoutDirection = LocalLayoutDirection.current
                     val hasChapters = state.chapters.size > 1
                     val currentChapterLabel = tvAudiobookCurrentChapterLabel(
                         chapters = state.chapters,
@@ -501,45 +505,47 @@ fun TvAudiobookPlayerScreen(
                                 )
                             }
                             Spacer(Modifier.height(metrics.progressTopGapDp.dp))
-                            TvAudiobookProgressBar(
-                                positionSeconds = state.positionSeconds,
-                                durationSeconds = state.durationSeconds,
-                                playbackSpeed = state.playbackSpeed,
-                                chapterMarkers = state.chapters,
-                                accent = palette.accent,
-                                onSeek = viewModel::seekTo,
-                                focusSuppressed = playerFocusSuppressed,
-                                modifier = Modifier.focusProperties { down = playPauseFocus },
-                            )
-                            Spacer(Modifier.height(metrics.transportTopGapDp.dp))
-                            TvAudiobookTransportRow(
-                                modifier = Modifier
-                                    .focusProperties { down = speedChipFocus }
-                                    .onFocusChanged { transportHasFocus = it.hasFocus },
-                                focusSuppressed = playerFocusSuppressed,
-                                // Pause intent, not transient isPlaying, so the icon
-                                // stays stable through a seek's rebuffer.
-                                isPlaying = !state.isPaused,
-                                chaptersEnabled = hasChapters,
-                                hasNextChapter = hasNextChapter,
-                                skipBackSeconds = state.skipBackSeconds,
-                                skipForwardSeconds = state.skipForwardSeconds,
-                                onPrevChapter = { viewModel.skipToPreviousChapter() },
-                                onSkipBack = { viewModel.skipBack() },
-                                onPlayPause = { viewModel.togglePlay() },
-                                onSkipForward = { viewModel.skipForward() },
-                                onNextChapter = { viewModel.skipToNextChapter() },
-                                playPauseFocus = playPauseFocus,
-                                buttonSize = metrics.transportButtonSizeDp.dp,
-                                primaryButtonWidth = metrics.transportPrimaryButtonWidthDp.dp,
-                                primaryButtonHeight = metrics.transportPrimaryButtonHeightDp.dp,
-                                buttonSpacing = metrics.transportButtonSpacingDp.dp,
-                            )
+                            LeftToRight {
+                                TvAudiobookProgressBar(
+                                    positionSeconds = state.positionSeconds,
+                                    durationSeconds = state.durationSeconds,
+                                    playbackSpeed = state.playbackSpeed,
+                                    chapterMarkers = state.chapters,
+                                    accent = palette.accent,
+                                    onSeek = viewModel::seekTo,
+                                    focusSuppressed = playerFocusSuppressed,
+                                    modifier = Modifier.focusProperties { down = playPauseFocus },
+                                )
+                                Spacer(Modifier.height(metrics.transportTopGapDp.dp))
+                                TvAudiobookTransportRow(
+                                    modifier = Modifier
+                                        .focusProperties { down = speedChipFocus }
+                                        .onFocusChanged { transportHasFocus = it.hasFocus },
+                                    focusSuppressed = playerFocusSuppressed,
+                                    // Pause intent, not transient isPlaying, so the icon
+                                    // stays stable through a seek's rebuffer.
+                                    isPlaying = !state.isPaused,
+                                    chaptersEnabled = hasChapters,
+                                    hasNextChapter = hasNextChapter,
+                                    skipBackSeconds = state.skipBackSeconds,
+                                    skipForwardSeconds = state.skipForwardSeconds,
+                                    onPrevChapter = { viewModel.skipToPreviousChapter() },
+                                    onSkipBack = { viewModel.skipBack() },
+                                    onPlayPause = { viewModel.togglePlay() },
+                                    onSkipForward = { viewModel.skipForward() },
+                                    onNextChapter = { viewModel.skipToNextChapter() },
+                                    playPauseFocus = playPauseFocus,
+                                    buttonSize = metrics.transportButtonSizeDp.dp,
+                                    primaryButtonWidth = metrics.transportPrimaryButtonWidthDp.dp,
+                                    primaryButtonHeight = metrics.transportPrimaryButtonHeightDp.dp,
+                                    buttonSpacing = metrics.transportButtonSpacingDp.dp,
+                                )
+                            }
                             Spacer(Modifier.height(metrics.utilityTopGapDp.dp))
                             TvAudiobookSecondaryControls(
                                 modifier = Modifier.focusProperties {
                                     this.onExit = {
-                                        when (requestedFocusDirection) {
+                                        when (requestedFocusDirection.inLayout(layoutDirection)) {
                                             FocusDirection.Up -> playPauseFocus.requestFocus()
                                             // After a wrapped line, the nearest button is in the row above.
                                             FocusDirection.Right -> cancelFocusChange()

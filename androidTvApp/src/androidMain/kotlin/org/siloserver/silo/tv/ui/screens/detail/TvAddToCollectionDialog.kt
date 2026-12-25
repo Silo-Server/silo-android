@@ -2,7 +2,7 @@ package org.siloserver.silo.tv.ui.screens.detail
 
 import android.widget.Toast
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
@@ -145,7 +145,7 @@ private fun TvAddToCollectionDialog(
                     TvDialogOption(
                         key = "back",
                         title = stringResource(CommonR.string.common_back),
-                        icon = Icons.Rounded.ChevronLeft,
+                        icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         onClick = onDismiss,
                     ),
                 )

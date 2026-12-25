@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.watchparty
 
+import androidx.compose.ui.draw.drawBehind
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.watchparty.text
 import org.siloserver.silo.common.i18n.text
@@ -84,6 +85,7 @@ import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
+import org.siloserver.silo.tv.ui.theme.mirrored
 import org.siloserver.silo.watchtogether.WatchPartyConnectionTone
 import org.siloserver.silo.watchtogether.watchPartyAvatarIndex
 import org.siloserver.silo.watchtogether.WatchPartySeatState
@@ -203,14 +205,18 @@ internal fun TvPartyBackdrop(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color.Black.copy(alpha = 0.92f),
-                        0.34f to Color.Black.copy(alpha = 0.78f),
-                        0.62f to Color.Black.copy(alpha = 0.25f),
-                        1f to Color.Black.copy(alpha = 0.05f),
-                    ),
-                ),
+                .drawBehind {
+                    mirrored {
+                        drawRect(
+                            Brush.horizontalGradient(
+                                0f to Color.Black.copy(alpha = 0.92f),
+                                0.34f to Color.Black.copy(alpha = 0.78f),
+                                0.62f to Color.Black.copy(alpha = 0.25f),
+                                1f to Color.Black.copy(alpha = 0.05f),
+                            ),
+                        )
+                    }
+                },
         )
         Box(
             modifier = Modifier

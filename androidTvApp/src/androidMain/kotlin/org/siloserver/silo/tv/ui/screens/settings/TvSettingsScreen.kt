@@ -35,10 +35,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Info
@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalLayoutDirection
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -175,6 +176,8 @@ import org.siloserver.silo.tv.ui.screens.player.tvLabelResources
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsSettingsPane
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsViewModel
 import org.siloserver.silo.tv.ui.theme.Spacing
+import org.siloserver.silo.tv.ui.theme.endTextAlign
+import org.siloserver.silo.tv.ui.theme.inLayout
 import org.siloserver.silo.watchtogether.RoomSession
 
 /**
@@ -514,6 +517,7 @@ private fun SettingsSplitLayout(
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
     onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
 ) {
+    val layoutDirection = LocalLayoutDirection.current
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -609,7 +613,7 @@ private fun SettingsSplitLayout(
                 .focusGroup()
                 .focusProperties {
                     exit = { direction ->
-                        when (direction) {
+                        when (direction.inLayout(layoutDirection)) {
                             // The Not Saved rows are above the settings.
                             FocusDirection.Up ->
                                 if (state.showsUnsaved(selectedCategory)) FocusRequester.Default else FocusRequester.Cancel
@@ -3008,7 +3012,7 @@ private fun SettingsAccountRow(
                 )
             }
             Icon(
-                imageVector = Icons.Default.ChevronRight,
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
                 tint = foreground.copy(alpha = 0.5f),
                 modifier = Modifier.size(14.dp),
@@ -3116,7 +3120,7 @@ private fun RowScope.SettingsRowValue(value: String, isFocused: Boolean) {
         )
     }
     Icon(
-        imageVector = Icons.Default.ChevronRight,
+        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
         contentDescription = null,
         tint = color.copy(alpha = 0.55f),
         modifier = Modifier.size(14.dp),
@@ -3176,7 +3180,7 @@ internal fun SettingsActionRow(
             )
             if (!destructive) {
                 Icon(
-                    imageVector = Icons.Default.ChevronRight,
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,
                     tint = (if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText)
                         .copy(alpha = 0.55f),
@@ -3524,7 +3528,7 @@ internal fun SettingsInfoRow(label: String, value: String, singleLine: Boolean =
             color = TheatreGlassColors.SecondaryText,
             maxLines = if (singleLine) 1 else 3,
             overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
+            textAlign = LocalLayoutDirection.current.endTextAlign,
             modifier = Modifier.weight(2f),
         )
     }

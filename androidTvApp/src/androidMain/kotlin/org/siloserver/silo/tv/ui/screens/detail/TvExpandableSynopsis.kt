@@ -51,7 +51,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.constrainHeight
@@ -70,6 +70,7 @@ import org.siloserver.silo.tv.ui.focus.tvModalFocusBoundary
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerType
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.tv.ui.theme.fromLayoutStart
 
 /** Also used for an episode name when its synopsis is hidden. */
 internal val TvSynopsisPreviewStyle = TextStyle(
@@ -77,7 +78,7 @@ internal val TvSynopsisPreviewStyle = TextStyle(
     fontSize = 13.sp,
     lineHeight = 17.5.sp,
     color = Color.White.copy(alpha = 0.92f),
-    textAlign = TextAlign.Start,
+    textDirection = TextDirection.Content,
 )
 
 /**
@@ -123,7 +124,7 @@ internal fun TvExpandableSynopsis(
 
     Text(
         text = previewText,
-        style = TvSynopsisPreviewStyle,
+        style = TvSynopsisPreviewStyle.fromLayoutStart(),
         color = if (highlighted) TvPlayerChrome.Ink else TvSynopsisPreviewStyle.color,
         maxLines = collapsedMaxLines,
         overflow = TextOverflow.Ellipsis,
@@ -217,7 +218,6 @@ private fun TvSynopsisDialog(
                             ?: stringResource(CommonR.string.curation_fieldOverview),
                         modifier = Modifier.weight(1f).semantics { heading() },
                         style = TvPlayerType.ConfirmTitle,
-                        textAlign = TextAlign.Start,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -246,7 +246,6 @@ private fun TvSynopsisDialog(
                             text = line,
                             style = TvPlayerType.Body,
                             fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Start,
                         )
                     }
                     Text(
@@ -254,7 +253,6 @@ private fun TvSynopsisDialog(
                         style = TvPlayerType.Body,
                         fontSize = 17.sp,
                         lineHeight = 25.sp,
-                        textAlign = TextAlign.Start,
                         color = TvPlayerChrome.Paper,
                     )
                 }

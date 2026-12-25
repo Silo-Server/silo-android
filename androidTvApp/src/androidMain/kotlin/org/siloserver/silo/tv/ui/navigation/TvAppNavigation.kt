@@ -1224,7 +1224,7 @@ fun TvAppNavigation(
     Box(modifier = Modifier.fillMaxSize()) {
     // The first-run screens draw over one shared brand-light backdrop that
     // lives outside the destinations, so it keeps moving while they fade.
-    // Mirrored: TV copy sits on the left, so the light pools behind the card.
+    // Mirrored: TV copy sits at the start, so the light pools behind the card.
     AnimatedVisibility(
         visible = currentEntry?.destination?.route in tvMarqueeRoutes,
         enter = fadeIn(tween(TvPageFadeDurationMs)),
