@@ -8,12 +8,15 @@ import kotlinx.coroutines.ensureActive
 import org.siloserver.silo.common.watchparty.watchPartyTime
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.i18n.getStringWithNames
+import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -68,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -124,6 +128,13 @@ internal enum class WatchPartyPickMode(
         CommonR.string.watchParty_confirm_choose,
     ),
 
+    /** Host Picks host while the party plays: everyone switches to it now. */
+    Replace(
+        CommonR.string.watchParty_picker_select,
+        CommonR.string.watchParty_picker_watchTogether,
+        CommonR.string.watchParty_confirm_playForEveryone,
+    ),
+
     /** Everyone else, and vote rooms: suggest it. */
     Suggest(
         CommonR.string.watchParty_picker_suggest,
@@ -138,7 +149,8 @@ internal enum class WatchPartyPickMode(
  * row, Home's discovery rows, and the newest movies and series). Choosing a
  * title opens a confirmation page with who in the room has seen it. A
  * series offers the resolved episode and a link to all episodes. Choosing
- * the episode stages or suggests it.
+ * the episode stages or suggests it. Over the player there is no series page
+ * to go to ([onOpenSeries] is null), so it offers the resolved episode alone.
  */
 @Composable
 internal fun WatchPartyPicker(
@@ -146,7 +158,7 @@ internal fun WatchPartyPicker(
     roomMembers: List<RoomMember>,
     memberState: suspend (String) -> ItemMemberState?,
     onPick: (WatchPartyItem) -> Unit,
-    onOpenSeries: (String) -> Unit,
+    onOpenSeries: ((String) -> Unit)?,
     onDismiss: () -> Unit,
     viewModel: WatchPartyPickerViewModel = koinViewModel(),
 ) {
@@ -169,7 +181,7 @@ private fun WatchPartyPickerContent(
     roomMembers: List<RoomMember>,
     memberState: suspend (String) -> ItemMemberState?,
     onPick: (WatchPartyItem) -> Unit,
-    onOpenSeries: (String) -> Unit,
+    onOpenSeries: ((String) -> Unit)?,
     onDismiss: () -> Unit,
     viewModel: WatchPartyPickerViewModel,
     state: WatchPartyPickerViewModel.PickerState,
@@ -185,10 +197,14 @@ private fun WatchPartyPickerContent(
     var fromShelf by remember { mutableStateOf<String?>(null) }
     val positions = rememberSaveableStateHolder()
 
-    fun openSeriesPage(seriesId: String) {
-        if (!viewModel.ownsMembership(membership)) return
-        onDismiss()
-        onOpenSeries(seriesId)
+    val context = LocalContext.current
+    val openSeriesPage: ((String) -> Unit)? = onOpenSeries?.let { open ->
+        { seriesId ->
+            if (viewModel.ownsMembership(membership)) {
+                onDismiss()
+                open(seriesId)
+            }
+        }
     }
 
     fun open(item: SectionItem, shelf: String?) {
@@ -200,7 +216,15 @@ private fun WatchPartyPickerContent(
                 val nextUp = viewModel.suggestedEpisode(item.contentId)
                 ensureActive()
                 if (!viewModel.ownsMembership(membership)) return@launch
-                if (nextUp != null) choice = WatchPartyChoice.nextUp(item, nextUp) else openSeriesPage(item.contentId)
+                when {
+                    nextUp != null -> choice = WatchPartyChoice.nextUp(item, nextUp)
+                    openSeriesPage != null -> openSeriesPage(item.contentId)
+                    else -> Toast.makeText(
+                        context,
+                        context.getStringWithNames(CommonR.string.watchParty_error_switchTo, item.title),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
             }
             else -> choice = WatchPartyChoice.title(item)
         }
@@ -243,7 +267,7 @@ private fun WatchPartyPickerContent(
                             onDismiss()
                         }
                     },
-                    onSeeAllEpisodes = current.seriesId?.let { id -> { openSeriesPage(id) } },
+                    onSeeAllEpisodes = current.seriesId?.let { id -> openSeriesPage?.let { open -> { open(id) } } },
                     onHide = if (state.canHide && (fromShelf == "resume" || fromShelf == "together")) {
                         {
                             viewModel.hide(membership, current.sourceContentId, fromShelf == "resume")
@@ -761,7 +785,9 @@ private fun PickerChoicePage(
         loadingHistory = false
     }
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Over the landscape player the confirm button has to fit without scrolling.
+        val compact = maxHeight < 480.dp
         WatchPartyBackdrop(
             url = choice.backdropUrl ?: choice.posterUrl,
             thumbhash = if (choice.backdropUrl != null) choice.backdropThumbhash else choice.posterThumbhash,
@@ -790,10 +816,15 @@ private fun PickerChoicePage(
                     .navigationBarsPadding()
                     .padding(horizontal = WatchPartyMetrics.pageInset)
                     // Let the backdrop show above the poster, as in the lobby.
-                    .padding(top = 150.dp, bottom = WatchPartyMetrics.pageInset),
+                    .padding(top = if (compact) 4.dp else 150.dp, bottom = WatchPartyMetrics.pageInset),
             ) {
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(WatchPartyMetrics.BODY.dp)) {
-                    WatchPartyHeroPoster(choice.posterUrl, choice.posterThumbhash, 120.dp, choice.spoilers.hidesPoster(spoilerPrefs))
+                    WatchPartyHeroPoster(
+                        choice.posterUrl,
+                        choice.posterThumbhash,
+                        if (compact) 72.dp else 120.dp,
+                        choice.spoilers.hidesPoster(spoilerPrefs),
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                         WatchPartyEyebrow(stringResource(mode.eyebrow))
                         WatchPartyHeroTitle(choice.title, size = WatchPartyMetrics.HERO_TITLE * 0.9f)

@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.watchparty
 
+import android.widget.Toast
+import androidx.annotation.StringRes
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -60,6 +62,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,12 +107,41 @@ import org.siloserver.silo.viewmodel.loadHomeShelves
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.getStringWithNames
 import org.siloserver.silo.common.watchparty.watchPartyDisplayName
 import org.siloserver.silo.common.watchparty.watchPartyEpisodeLine
 import org.siloserver.silo.common.watchparty.watchPartyHistoryLabel
 import org.siloserver.silo.common.watchparty.watchPartyRuntimeText
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
+
+/** What choosing a title in the picker does. */
+internal enum class TvPartyPickMode(
+    @StringRes val title: Int,
+    @StringRes val eyebrow: Int,
+    @StringRes val confirmLabel: Int,
+) {
+    /** Host Picks host in the lobby: stage it as the next title. */
+    Stage(
+        CommonR.string.watchParty_picker_select,
+        CommonR.string.watchParty_picker_watchTogether,
+        CommonR.string.watchParty_confirm_choose,
+    ),
+
+    /** Host Picks host while the party plays: everyone switches to it now. */
+    Replace(
+        CommonR.string.watchParty_picker_select,
+        CommonR.string.watchParty_picker_watchTogether,
+        CommonR.string.watchParty_confirm_playForEveryone,
+    ),
+
+    /** Everyone else, and voting rooms: suggest it. */
+    Suggest(
+        CommonR.string.watchParty_picker_suggest,
+        CommonR.string.watchParty_picker_suggestToParty,
+        CommonR.string.watchParty_confirm_addSuggestion,
+    ),
+}
 
 /** One Home-style shelf of the picker. */
 private data class TvPickerShelf(
@@ -167,13 +199,13 @@ private data class TvPickerChoice(
  */
 @Composable
 internal fun TvWatchPartyPicker(
-    /** Host Picks host: the pick is staged. Otherwise it is suggested. */
-    stages: Boolean,
+    mode: TvPartyPickMode,
     members: List<RoomMember>,
     /** Who in the room has watched a title; null when the server can't say. */
     memberState: (suspend (String) -> ItemMemberState?)?,
     onPick: (WatchPartyItem) -> Unit,
-    onOpenSeries: (contentId: String) -> Unit,
+    /** Null over the player, where there is no series page to go to. */
+    onOpenSeries: ((contentId: String) -> Unit)?,
     onDismiss: () -> Unit,
     viewModel: WatchPartyPickerViewModel = koinViewModel(key = "tv-watch-party-picker"),
 ) {
@@ -185,22 +217,23 @@ internal fun TvWatchPartyPicker(
     val membership = state.membership ?: return
     // Drop remembered choices, focus and in-flight lookups when the room is replaced.
     key(membership) {
-        TvWatchPartyPickerContent(stages, members, memberState, onPick, onOpenSeries, onDismiss, viewModel, state, membership)
+        TvWatchPartyPickerContent(mode, members, memberState, onPick, onOpenSeries, onDismiss, viewModel, state, membership)
     }
 }
 
 @Composable
 private fun TvWatchPartyPickerContent(
-    stages: Boolean,
+    mode: TvPartyPickMode,
     members: List<RoomMember>,
     memberState: (suspend (String) -> ItemMemberState?)?,
     onPick: (WatchPartyItem) -> Unit,
-    onOpenSeries: (String) -> Unit,
+    onOpenSeries: ((String) -> Unit)?,
     onDismiss: () -> Unit,
     viewModel: WatchPartyPickerViewModel,
     state: WatchPartyPickerViewModel.PickerState,
     membership: Long,
 ) {
+    val context = LocalContext.current
     var searchOpen by remember { mutableStateOf(false) }
     var choice by remember { mutableStateOf<TvPickerChoice?>(null) }
     var choiceShelf by remember { mutableStateOf<String?>(null) }
@@ -284,7 +317,15 @@ private fun TvWatchPartyPickerContent(
                     overview = null,
                 )
             }
-            item.type == "series" -> onOpenSeries(item.contentId)
+            item.type == "series" -> if (onOpenSeries != null) {
+                onOpenSeries(item.contentId)
+            } else {
+                Toast.makeText(
+                    context,
+                    context.getStringWithNames(CommonR.string.watchParty_error_switchPartyTo, item.title),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
             else -> {
                 choiceShelf = shelf.key
                 choice = TvPickerChoice(
@@ -385,7 +426,7 @@ private fun TvWatchPartyPickerContent(
                 horizontalArrangement = Arrangement.spacedBy(TvSkyline.barTrailingSpacing),
             ) {
                 Text(
-                    text = stringResource(if (stages) CommonR.string.watchParty_picker_select else CommonR.string.watchParty_picker_suggest),
+                    text = stringResource(mode.title),
                     fontSize = TvSkyline.tabLabelSize,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
@@ -529,7 +570,7 @@ private fun TvWatchPartyPickerContent(
     choice?.let { current ->
         TvPickerConfirmation(
             choice = current,
-            stages = stages,
+            mode = mode,
             members = members,
             memberState = memberState,
             onConfirm = {
@@ -542,7 +583,9 @@ private fun TvWatchPartyPickerContent(
                     choice = null
                 }
             } else null,
-            onOpenSeries = current.seriesId?.let { id -> { if (viewModel.ownsMembership(membership)) onOpenSeries(id) } },
+            onOpenSeries = current.seriesId?.let { id ->
+                onOpenSeries?.let { open -> { if (viewModel.ownsMembership(membership)) open(id) } }
+            },
             onDismiss = { choice = null },
         )
     }
@@ -562,7 +605,7 @@ private fun TvWatchPartyPickerContent(
 @Composable
 private fun TvPickerConfirmation(
     choice: TvPickerChoice,
-    stages: Boolean,
+    mode: TvPartyPickMode,
     members: List<RoomMember>,
     memberState: (suspend (String) -> ItemMemberState?)?,
     onConfirm: () -> Unit,
@@ -613,7 +656,7 @@ private fun TvPickerConfirmation(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         TvPartyEyebrow(
-                            stringResource(if (stages) CommonR.string.watchParty_picker_watchTogether else CommonR.string.watchParty_picker_suggestToParty),
+                            stringResource(mode.eyebrow),
                         )
                         Text(
                             text = choice.title,
@@ -650,8 +693,8 @@ private fun TvPickerConfirmation(
                     )
                 }
                 TvPartyButton(
-                    label = stringResource(if (stages) CommonR.string.watchParty_confirm_choose else CommonR.string.watchParty_confirm_addSuggestion),
-                    icon = if (stages) Icons.Filled.Check else Icons.Filled.Add,
+                    label = stringResource(mode.confirmLabel),
+                    icon = if (mode == TvPartyPickMode.Suggest) Icons.Filled.Add else Icons.Filled.Check,
                     onClick = onConfirm,
                     modifier = Modifier.focusRequester(confirmFocus),
                 )

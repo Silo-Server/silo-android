@@ -833,7 +833,7 @@ val androidModule = module {
     }
     // Watch Party (phone). The shared ViewModels own the state; the handoff
     // carries invitations and detail-page items to the hub in memory.
-    single { org.siloserver.silo.android.ui.screens.watchparty.WatchPartyHandoff() }
+    single { org.siloserver.silo.android.ui.screens.watchparty.WatchPartyHandoff(previews = get()) }
     viewModel {
         val registry = get<org.siloserver.silo.network.ServerRegistry>()
         org.siloserver.silo.viewmodel.WatchPartyHubViewModel(

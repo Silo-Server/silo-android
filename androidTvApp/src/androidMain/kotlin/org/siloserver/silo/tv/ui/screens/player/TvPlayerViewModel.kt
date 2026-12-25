@@ -216,6 +216,7 @@ import org.siloserver.silo.repository.port.canServeCache
 import org.siloserver.silo.tv.ui.screens.detail.TvDetailTrackSelectionSession
 import org.siloserver.silo.watchtogether.RoomPlayerObservation
 import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
+import org.siloserver.silo.watchtogether.sameEpochAs
 import org.siloserver.silo.watchtogether.shouldNavigateToLocalNext
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
@@ -1373,6 +1374,9 @@ class TvPlayerViewModel(
     private val roomHolds = mutableSetOf<TvRoomHold>()
     private var roomLoadJob: Job? = null
 
+    /** This screen has ended; the room starts nothing here any more. */
+    private var roomExited = false
+
     private data class TvRoomPlayerSample(
         val positionMs: Long,
         val bufferedPositionMs: Long,
@@ -1837,10 +1841,13 @@ class TvPlayerViewModel(
         val accounts = serverRegistry?.activeAccountIds() ?: return
         if (!switchToAutomaticGate.tryBegin()) return
         val position = directStopRestartAt
+        val room = roomContext
         _uiState.update { it.copy(error = null, errorRes = null, isLoading = true) }
         viewModelScope.launch {
             try {
-                if (switchConnectionPathToAutomatic(playerSettingsStore, accounts, SiloDirect.states)) {
+                val switched = switchConnectionPathToAutomatic(playerSettingsStore, accounts, SiloDirect.states)
+                if (!roomContext.sameEpochAs(room)) return@launch
+                if (switched) {
                     restartLoad(position)
                 } else {
                     // Nothing changed: the stop stays.
@@ -4500,6 +4507,9 @@ class TvPlayerViewModel(
         ) {
             return
         }
+        // The party's next title is on its way: the outgoing one is not renewed.
+        val room = roomContext
+        if (room != null && (room.contentId != params.contentId || room.fileId != params.fileId)) return
         if (!missingSessionRenewals.take(params.contentId)) {
             Log.w(TAG, "the new session is missing too, before it played")
             lastAdoptedSessionId = null
@@ -5861,7 +5871,7 @@ class TvPlayerViewModel(
      * epoch again is a no-op. Only the room's commands play it.
      */
     fun loadRoomPlayback(context: WatchPartyPlaybackContext) {
-        if (roomId == null || context.roomId != roomId) return
+        if (roomId == null || context.roomId != roomId || roomExited) return
         val previous = roomContext
         if (previous != null &&
             previous.selectionRevision == context.selectionRevision &&
@@ -5882,6 +5892,8 @@ class TvPlayerViewModel(
                 // Another title: finish the outgoing one (final position,
                 // committed tracks, server stop) the way an episode change does.
                 finishCurrentEpisodeForNextUp(outgoingSessionId, previous)
+                // The stop can return normally although an exit or a newer title ended this change.
+                ensureActive()
                 lastAdoptedSessionId = null
             }
             if (roomContext !== context) return@launch
@@ -8831,6 +8843,11 @@ class TvPlayerViewModel(
         if (lastAdoptedSessionId == null) {
             _uiState.value.sessionId?.let { lastAdoptedSessionId = it }
         }
+        if (roomId != null) {
+            roomExited = true
+            roomLoadJob?.cancel()
+            roomContext = null
+        }
         _uiState.update {
             it.copy(
                 isLoading = false,
@@ -9344,9 +9361,11 @@ class TvPlayerViewModel(
      * passes the gate; while still offline the probe fails fast.
      */
     fun retryServerReachability() {
+        val room = roomContext
         viewModelScope.launch {
             runCatching { serverReachabilityMonitor.retryNow() }
-            loadContent(retry = true)
+            // The party moved on meanwhile: its next title is already on its way.
+            if (roomContext.sameEpochAs(room)) loadContent(retry = true)
         }
     }
 
@@ -9360,6 +9379,7 @@ class TvPlayerViewModel(
     /** Loads the current content again from [resumeAt], stopping the session it had first. */
     private fun restartLoad(resumeAt: Double?, preservePaused: Boolean? = null) {
         val restartPlayIntentRevision = playIntentRevision
+        val room = roomContext
         resetSeekRecoveryForContentChange()
         transportMountGate.beginLoad()
         val staleSessionId = _uiState.value.sessionId
@@ -9380,6 +9400,7 @@ class TvPlayerViewModel(
             coroutineContext.ensureActive()
             // A room can have loaded its next title meanwhile.
             if (generation != contentLoadGeneration) return@launch
+            if (!roomContext.sameEpochAs(room)) return@launch
             // Retry resumes exactly where it failed — no skip-back nudge.
             loadContent(
                 startPositionOverride = resumeAt,
@@ -9427,7 +9448,8 @@ class TvPlayerViewModel(
         val scope = finalPositionScope
         // Only a sequenced session's exit has anything to do: clear the older local
         // samples the server's answer supersedes (#842). Streams write no position.
-        val serverTrackedAtMs = playbackSessionManager.serverTrackedExitTime(exitSessionId, roomContext)
+        // A room's exit has queued it already, while the room context still told an unplayed preparation.
+        val serverTrackedAtMs = if (roomExited) null else playbackSessionManager.serverTrackedExitTime(exitSessionId, roomContext)
         if (serverTrackedAtMs != null && scope != null && cid != null && fid != null) {
             finalPlaybackPositionWriter.submit(
                 FinalPlaybackPosition(

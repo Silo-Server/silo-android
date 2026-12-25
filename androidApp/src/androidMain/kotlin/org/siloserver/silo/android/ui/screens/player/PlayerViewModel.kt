@@ -201,6 +201,7 @@ import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import org.siloserver.silo.watchtogether.RoomPlayerObservation
 import org.siloserver.silo.watchtogether.RoomPlayerState
 import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
+import org.siloserver.silo.watchtogether.sameEpochAs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -1291,7 +1292,9 @@ class PlayerViewModel(
         _uiState.update { it.copy(error = null, isLoading = true) }
         viewModelScope.launch {
             try {
-                if (!switchConnectionPathToAutomatic(playerSettingsStore, serverRegistry.activeAccountIds(), SiloDirect.states)) {
+                val switched = switchConnectionPathToAutomatic(playerSettingsStore, serverRegistry.activeAccountIds(), SiloDirect.states)
+                if (!currentRoomContext.sameEpochAs(args.room)) return@launch
+                if (!switched) {
                     // Nothing changed: the stop stays.
                     _uiState.update { it.copy(error = stop, isLoading = false) }
                     return@launch
@@ -1812,6 +1815,13 @@ class PlayerViewModel(
      * player-to-player navigation is somebody else's session.
      */
     private var retainedOwnedSessionId: String? = null
+
+    /** The session a room title change ended. The UI state names it until the next title has its own. */
+    private var endedRoomSessionId: String? = null
+
+    /** The session this player still has to end. */
+    private val ownedSessionId: String?
+        get() = (retainedOwnedSessionId ?: _uiState.value.sessionId)?.takeIf { it != endedRoomSessionId }
 
     /**
      * Makes this screen's teardown of the process-scoped lifecycle one-shot.
@@ -2625,12 +2635,14 @@ class PlayerViewModel(
         replayLoad(args, force = true)
     }
 
+    /** Loads [args] again, unless the party has moved on from their title: its next one is on its way. */
     private fun replayLoad(
         args: LoadArgs,
         force: Boolean,
         preservePaused: Boolean? = null,
         playIntent: Boolean = false,
     ) {
+        if (!currentRoomContext.sameEpochAs(args.room)) return
         loadContent(
             contentId = args.contentId,
             preferredFileId = args.preferredFileId,
@@ -2643,23 +2655,16 @@ class PlayerViewModel(
             preservePaused = preservePaused ?: args.preservePaused,
             force = force,
             preserveRouteIntent = true,
-            room = args.room?.let(::roomRetryContext),
+            // Where this player was, like an in-place restart; before this title had a session, the room's position.
+            room = args.room?.let { room ->
+                val state = _uiState.value
+                val played = endedRoomSessionId == null || state.sessionId != endedRoomSessionId
+                roomRestartContext(state.position.takeIf { played && it > 0.0 }) ?: room
+            },
             remote = args.remote,
             streams = args.streams,
             playIntent = playIntent,
         )
-    }
-
-    /**
-     * The room context for a retry of [original]. Within the same epoch it
-     * resumes where this player was, like an in-place restart; before
-     * anything played it keeps the room position. A retry never carries an
-     * older epoch's position.
-     */
-    private fun roomRetryContext(original: WatchPartyPlaybackContext): WatchPartyPlaybackContext {
-        val current = currentRoomContext ?: return original
-        if (current.roomId != original.roomId || current.selectionRevision != original.selectionRevision) return original
-        return roomRestartContext(_uiState.value.position.takeIf { it > 0.0 }) ?: original
     }
 
     private fun ownsLoad(owner: MobilePlayerLoadOwner): Boolean = loadOwners.owns(owner)
@@ -3237,6 +3242,9 @@ class PlayerViewModel(
         if (state.isNextUpTransitioning && (state.isLoading || mediaMountGeneration == null)) {
             return
         }
+        // The room moved on and this session has been stopped: the error is
+        // the outgoing media's, and recovering it would load over the room's.
+        if (currentRoomContext != null && state.isLoading && loadJob?.isActive == true) return
         // The player is still reading a Silo Direct route that a newer open of
         // its session replaced (a local 404); the plan that replaced it is on its
         // way to the player, so this is no playback failure.
@@ -4037,6 +4045,9 @@ class PlayerViewModel(
         ) {
             return
         }
+        // The party's next title is on its way: the outgoing one is not renewed.
+        val room = currentRoomContext
+        if (room != null && (room.contentId != params.contentId || room.fileId != params.fileId)) return
         if (!missingSessionRenewals.take(params.contentId)) {
             Log.w(TAG, "the new session is missing too, before it played")
             endPlaybackWithError(PLAYBACK_FAILED_MESSAGE)
@@ -5355,6 +5366,9 @@ class PlayerViewModel(
         sessionPickedQuality = null
     }
 
+    /** The [loadJob] that is ending one of the room's titles before it loads another. */
+    private var roomTitleChange: Job? = null
+
     /**
      * Prepares the room's playback epoch. A context for the epoch already
      * loading or playing (the screen collecting again after recreation) is a
@@ -5362,19 +5376,54 @@ class PlayerViewModel(
      */
     fun startRoomPlayback(context: WatchPartyPlaybackContext) {
         val current = currentRoomContext
-        if (current != null &&
-            current.roomId == context.roomId &&
-            current.selectionRevision == context.selectionRevision &&
-            current.fileId == context.fileId
-        ) {
-            return
+        if (current.sameEpochAs(context)) return
+        if (roomTitleChange?.isActive == true || (current != null && _uiState.value.contentId != context.contentId)) {
+            changeRoomTitle(context)
+        } else {
+            loadRoom(context)
         }
+    }
+
+    private fun loadRoom(context: WatchPartyPlaybackContext) {
         loadContent(
             contentId = context.contentId,
             preferredFileId = context.fileId,
             libraryId = context.libraryId,
             room = context,
         )
+    }
+
+    /**
+     * Ends the outgoing title, with its last position, before the room's next
+     * one loads: a profile limited to one stream would otherwise be refused.
+     * This is the [loadJob] meanwhile, so an exit or a newer load ends it. The
+     * stop still finishes then, and a newer title waits for it.
+     */
+    private fun changeRoomTitle(context: WatchPartyPlaybackContext) {
+        submitFinalPosition()
+        val outgoingLoad = loadJob
+        loadOwners.invalidate()
+        outgoingLoad?.cancel()
+        resetPlaybackRecoveryState()
+        mobileSubtitleTransactions.invalidate()
+        beginRoomLoad(context)
+        _uiState.update { it.copy(isLoading = true, error = null, serverUnreachable = false) }
+        val change = viewModelScope.launch {
+            withContext(NonCancellable) {
+                outgoingLoad?.join()
+                mobileSubtitleTransactions.persistCommittedSelectionAndFlush()
+                ownedSessionId?.let {
+                    sessionLifecycle.stop(expectedSessionId = it)
+                    endedRoomSessionId = it
+                    retainedOwnedSessionId = null
+                }
+            }
+            // An exit during the stop leaves the room context in place.
+            ensureActive()
+            if (currentRoomContext === context) loadRoom(context)
+        }
+        roomTitleChange = change
+        loadJob = change.endsDirectRecoveryWait()
     }
 
     private fun beginRoomLoad(room: WatchPartyPlaybackContext) {
@@ -8207,6 +8256,35 @@ class PlayerViewModel(
         if (open) controlsHideJob?.cancel() else showControls()
     }
 
+    /** Queues where the title on screen ended. A room title change does it once, before the state names the next title. */
+    private fun submitFinalPosition() {
+        if (roomTitleChange?.isCompleted == false) return
+        val state = _uiState.value
+        val cid = state.contentId.takeIf { it.isNotBlank() }
+        val fid = currentFileId()
+        val scope = finalPositionScope
+        val runStartedAtMs = localPlaybackRunStartedAtMs
+        // A sequenced stream is the server's to track: clear older local samples,
+        // such as a download position still queued, so they stop overriding it.
+        val serverTrackedAtMs = if (runStartedAtMs == null) {
+            playbackSessionManager.serverTrackedExitTime(ownedSessionId, currentRoomContext)
+        } else null
+        if ((runStartedAtMs != null || serverTrackedAtMs != null) && scope != null && cid != null && fid != null) {
+            finalPlaybackPositionWriter.submit(
+                FinalPlaybackPosition(
+                    scope = scope,
+                    contentId = cid,
+                    fileId = fid,
+                    positionSeconds = state.position,
+                    durationSeconds = state.duration.takeIf { it > 0.0 },
+                    serverTrackedAtMs = serverTrackedAtMs,
+                    runStartedAtMs = runStartedAtMs,
+                    reachedEndCredits = reachedEndCredits(state.position),
+                )
+            )
+        }
+    }
+
     /** Called when the user exits the player. */
     fun onExit() {
         if (!exitPrepared.compareAndSet(false, true)) return
@@ -8232,7 +8310,7 @@ class PlayerViewModel(
         // point: reading UI first inside it names the predecessor, the lifecycle
         // rightly refuses to stop a session it no longer owns, and the one-shot
         // gate stops onCleared from trying again. The replacement runs on.
-        val ownedSessionId = retainedOwnedSessionId ?: _uiState.value.sessionId
+        val ownedSessionId = ownedSessionId
         retainedOwnedSessionId = ownedSessionId
         if (ownedSessionId != null) lifecycleTeardown.announceStop()
         viewModelScope.launch {
@@ -8243,30 +8321,7 @@ class PlayerViewModel(
             // business stopping anyone's.
             ownedSessionId?.let { lifecycleTeardown.stopOrdered(expectedSessionId = it) }
         }
-        val state = _uiState.value
-        val cid = state.contentId.takeIf { it.isNotBlank() }
-        val fid = currentFileId()
-        val scope = finalPositionScope
-        val runStartedAtMs = localPlaybackRunStartedAtMs
-        // A sequenced stream is the server's to track: clear older local samples,
-        // such as a download position still queued, so they stop overriding it.
-        val serverTrackedAtMs = if (runStartedAtMs == null) {
-            playbackSessionManager.serverTrackedExitTime(ownedSessionId, currentRoomContext)
-        } else null
-        if ((runStartedAtMs != null || serverTrackedAtMs != null) && scope != null && cid != null && fid != null) {
-            finalPlaybackPositionWriter.submit(
-                FinalPlaybackPosition(
-                    scope = scope,
-                    contentId = cid,
-                    fileId = fid,
-                    positionSeconds = state.position,
-                    durationSeconds = state.duration.takeIf { it > 0.0 },
-                    serverTrackedAtMs = serverTrackedAtMs,
-                    runStartedAtMs = runStartedAtMs,
-                    reachedEndCredits = reachedEndCredits(state.position),
-                )
-            )
-        }
+        submitFinalPosition()
         controlsHideJob?.cancel()
         introObserverJob?.cancel()
         segmentObserverJob?.cancel()
