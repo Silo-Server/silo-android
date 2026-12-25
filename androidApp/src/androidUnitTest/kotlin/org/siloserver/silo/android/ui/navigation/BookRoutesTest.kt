@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.navigation
 import org.siloserver.silo.model.section.SectionItem
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class BookRoutesTest {
     @Test
@@ -15,5 +16,14 @@ class BookRoutesTest {
         )
         // An older server names no book: the audiobook has its own page.
         assertEquals(Route.ItemDetail("edition-1").route, continueWatchingDetailRoute(edition.copy(workId = null)))
+    }
+
+    @Test
+    fun `only a play link to a known video opens the video player`() {
+        assertEquals(Route.AudiobookPlayer("edition-1").route, otherPlayRoute("edition-1", "audiobook"))
+        for (type in listOf("book", "ebook", null)) {
+            assertEquals(Route.ItemDetail("title-1").route, otherPlayRoute("title-1", type))
+        }
+        for (type in listOf("movie", "episode")) assertNull(otherPlayRoute("title-1", type))
     }
 }
