@@ -201,7 +201,7 @@ internal fun LibrarySectionMenu(
                 members.forEach { member ->
                     SiloMenuItem(
                         label = member.name,
-                        icon = libraryIcon(member.type),
+                        icon = libraryIcon(member),
                         checked = member.id == library.id,
                         onClick = {
                             close()

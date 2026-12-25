@@ -252,7 +252,7 @@ private fun LibraryCheckRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            imageVector = libraryIcon(library.type),
+            imageVector = libraryIcon(library),
             contentDescription = null,
             tint = tint,
             modifier = Modifier.size(20.dp),

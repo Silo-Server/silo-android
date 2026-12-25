@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.home
 
+import org.siloserver.silo.model.book.stateId
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.model.book.withoutContinueListening
 import android.widget.Toast
@@ -436,7 +437,7 @@ fun HomeScreen(
                                                 tapWarmupScope.startSeriesWarmup(catalogRepository, target)
                                             }
                                             onContinueWatchingItemClick(item, libraryId)
-                                        } else if (opensUnifiedSeriesDetail && item != null) {
+                                        } else if (item != null && (opensUnifiedSeriesDetail || item.stateId != item.contentId)) {
                                             onContinueWatchingItemClick(item, libraryId)
                                         } else {
                                             onItemClick(contentId, libraryId)

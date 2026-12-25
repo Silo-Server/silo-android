@@ -1,5 +1,6 @@
 package org.siloserver.silo.repository.port
 
+import kotlin.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -282,8 +283,14 @@ data class LocalContentState(
 /** Local per-file track choices; null fields mean "no local override". */
 data class LocalTrackSelection(val audioFingerprint: String?, val subtitleFingerprint: String?)
 
-/** Local ebook resume point: CFI [location] + [progress] fraction (0..1). */
-data class EbookLocalProgress(val location: String, val progress: Double)
+/** Local ebook resume point: CFI [location] + [progress] fraction (0..1), read at [readAtMs] by this device's clock. */
+data class EbookLocalProgress(val location: String, val progress: Double, val readAtMs: Long = 0L) {
+    /** Newer than what the server has from [serverReadAt], an ISO time; also when the server has nothing. */
+    fun isNewerThan(serverReadAt: String?): Boolean {
+        val server = serverReadAt?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() } ?: return true
+        return readAtMs > server
+    }
+}
 
 /** Local video/audio resume point that has not necessarily synced to the server yet. */
 data class LocalPlaybackProgress(

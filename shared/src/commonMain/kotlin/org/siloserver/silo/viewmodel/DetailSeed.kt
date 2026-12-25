@@ -1,5 +1,8 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.book.bookCard
+import org.siloserver.silo.model.book.BookDetail
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.isAudiobookItemType
@@ -60,14 +63,15 @@ object DetailSeeds {
  * stay empty; the page keeps the actions that need them unavailable until
  * the fetched detail replaces the seed.
  *
- * A movie, series, audiobook or book card seeds its own page. An episode
+ * A movie, series, audiobook or book card seeds its own page, and a Continue
+ * card that opens its book seeds the book's. An episode
  * card that opens its series seeds only the series' id, title and artwork,
  * never the episode's description, still or runtime. Anything else, or a
  * card without a title, seeds nothing.
  */
 fun detailSeed(item: SectionItem, opening: String): ItemDetail? =
-    if (item.contentId == opening) {
-        seedType(item.type)?.takeIf { item.title.isNotBlank() }?.let { type ->
+    if (item.contentId == opening || item.stateId == opening) {
+        seedType(if (item.contentId == opening) item.type else BOOK_TYPE)?.takeIf { item.title.isNotBlank() }?.let { type ->
             ItemDetail(
                 contentId = opening,
                 type = type,
@@ -95,6 +99,7 @@ fun detailSeed(item: SectionItem, opening: String): ItemDetail? =
                 backdropThumbhash = item.backdropThumbhash,
                 logoUrl = item.logoUrl,
                 overlaySummary = item.overlaySummary,
+                book = item.bookCard?.let { BookDetail(formats = it.formats, format = it.format) },
             )
         }
     } else {
@@ -112,8 +117,8 @@ fun detailSeed(item: SectionItem, opening: String): ItemDetail? =
 
 /** [detailSeed] for a catalog card. */
 fun detailSeed(item: BrowseItem, opening: String): ItemDetail? =
-    if (item.contentId == opening) {
-        seedType(item.type)?.takeIf { item.title.isNotBlank() }?.let { type ->
+    if (item.contentId == opening || item.stateId == opening) {
+        seedType(if (item.contentId == opening) item.type else BOOK_TYPE)?.takeIf { item.title.isNotBlank() }?.let { type ->
             ItemDetail(
                 contentId = opening,
                 type = type,
@@ -142,6 +147,7 @@ fun detailSeed(item: BrowseItem, opening: String): ItemDetail? =
                 backdropUrl = item.backdropUrl,
                 backdropThumbhash = item.backdropThumbhash,
                 overlaySummary = item.overlaySummary,
+                book = item.bookCard?.let { BookDetail(formats = it.formats, format = it.format) },
             )
         }
     } else {
@@ -156,6 +162,8 @@ fun detailSeed(item: BrowseItem, opening: String): ItemDetail? =
             backdropThumbhash = item.seriesBackdropThumbhash,
         )
     }
+
+private const val BOOK_TYPE = "book"
 
 /** The page type a card opens on its own; null for episodes and seasons, which open their series. */
 private fun seedType(cardType: String): String? {

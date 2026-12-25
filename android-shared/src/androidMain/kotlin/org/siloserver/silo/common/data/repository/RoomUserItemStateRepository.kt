@@ -596,7 +596,7 @@ class RoomUserItemStateRepository(
         val profileId = snapshot.profileId ?: return null
         val row = userStateDao.get(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, contentId, fileId) ?: return null
         val location = row.cfi ?: return null
-        return EbookLocalProgress(location = location, progress = row.readProgress ?: 0.0)
+        return EbookLocalProgress(location = location, progress = row.readProgress ?: 0.0, readAtMs = row.clientUpdatedAtMs)
     }
 
     override suspend fun resolve(handle: OutboxHandle, outcome: WriteOutcome) {

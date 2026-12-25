@@ -26,6 +26,9 @@ import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.EbookReaderRepository
 import org.siloserver.silo.repository.ProfileRepository
+import org.siloserver.silo.repository.port.EbookLocalProgress
+import org.siloserver.silo.repository.port.NoOpUserItemStatePort
+import org.siloserver.silo.repository.port.UserItemStatePort
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -48,6 +51,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
@@ -138,6 +142,40 @@ class ReaderViewModelReaderTargetSourceTest {
     }
 
     @Test
+    fun openingABookKeepsThePlaceSavedOnTheWebUntilAPageIsTurned() = runTest(dispatcher) {
+        val saved = mutableListOf<String>()
+        val port = object : UserItemStatePort by NoOpUserItemStatePort {
+            override suspend fun localEbookProgress(contentId: String, fileId: Int) =
+                EbookLocalProgress(location = "epubcfi(/6/4!/4/2)", progress = 0.5)
+
+            override suspend fun recordEbookProgress(contentId: String, fileId: Int, location: String, progress: Double) {
+                saved += location
+            }
+        }
+        val vm = viewModel(
+            catalogRepository = catalogRepository(
+                responseBody = itemDetailJson(fileId = FILE_ID, fileName = "book.pdf", container = "pdf"),
+            ),
+            downloadStorage = DownloadStorage(tmp.newFolder("downloads")),
+            userItemStatePort = port,
+        )
+        advanceUntilIdle()
+        vm.awaitLoaded()
+
+        // What the pager reports while it opens on its first page and scrolls to the saved one.
+        vm.onPageCountKnown(11)
+        vm.onPageChanged(0)
+        vm.onPageChanged(5)
+        yield() // a save waits for its turn
+        assertEquals(5, vm.uiState.value.currentPage)
+        assertEquals(emptyList(), saved)
+
+        vm.onPageChanged(6)
+        yield() // a save waits for its turn
+        assertEquals(listOf("page:6"), saved)
+    }
+
+    @Test
     fun pendingAnnotationRecoveryRetainsCreateAndDeleteIdentities() = runTest(dispatcher) {
         val barrier = org.siloserver.silo.network.DefaultIdentityTransitionBarrier()
         val scope = org.siloserver.silo.network.AuthScopeSnapshot(SERVER_ID, PROFILE_ID, "https://reader.example", null,
@@ -196,6 +234,7 @@ class ReaderViewModelReaderTargetSourceTest {
         readerStore: EbookLocalStateStore = EbookLocalStateStore(tmp.newFolder("reader-state")),
         authorities: org.siloserver.silo.network.DurableLoginAuthorityProvider? = null,
         barrier: org.siloserver.silo.network.IdentityTransitionBarrier? = null,
+        userItemStatePort: UserItemStatePort = NoOpUserItemStatePort,
     ): ReaderViewModel =
         ReaderViewModel(
             catalogRepository = catalogRepository,
@@ -212,7 +251,7 @@ class ReaderViewModelReaderTargetSourceTest {
             localStateStore = readerStore,
             serverRegistry = FakeServerRegistry(),
             profileRepository = FakeProfileRepository(),
-            userItemStatePort = org.siloserver.silo.repository.port.NoOpUserItemStatePort,
+            userItemStatePort = userItemStatePort,
             outboxSyncScheduler = org.siloserver.silo.common.data.sync.OutboxSyncScheduler.NONE,
             savedStateHandle = SavedStateHandle(
                 buildMap {

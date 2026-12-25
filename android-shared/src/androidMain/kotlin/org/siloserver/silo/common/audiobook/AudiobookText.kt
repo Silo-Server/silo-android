@@ -19,11 +19,11 @@ object AudiobookText {
 
     /** The title without the series name and volume the server baked into it. */
     fun title(detail: ItemDetail): String =
-        AudiobookDetailFormatting.cleanTitle(detail.title, detail.audiobook?.series?.name)
+        AudiobookDetailFormatting.cleanTitle(detail.title, (detail.audiobook?.series ?: detail.ebook?.series)?.name)
 
     /** "Black Rose Chronicles · Book 2", "… · Book 5 of 5", or the bare series name. */
     fun seriesLine(resources: Resources, detail: ItemDetail): String? {
-        val series = detail.audiobook?.series ?: return null
+        val series = detail.audiobook?.series ?: detail.ebook?.series ?: return null
         val name = series.name.trim().takeIf { it.isNotEmpty() } ?: return null
         val index = AudiobookDetailFormatting.seriesIndex(
             // The entries are books, and [detail] can be one edition of one.

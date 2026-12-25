@@ -1827,7 +1827,7 @@ private fun RecommendedTabContent(
                 EmptyStateView(
                     title = stringResource(CommonR.string.library_noRecommendations),
                     subtitle = stringResource(CommonR.string.library_noRecommendationsBody),
-                    icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }?.type.orEmpty()),
+                    icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }),
                     action = { CustomizeRowsButton(customizeRows, onClick = onCustomize) },
                 )
             }
@@ -2010,7 +2010,7 @@ private fun BrowseTabContent(
                                     }
                                 },
                             ),
-                            icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }?.type.orEmpty()),
+                            icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }),
                         )
                     }
                 }
@@ -2306,26 +2306,32 @@ private fun LibrariesFloatingChrome(
     }
 }
 
-internal fun libraryIcon(type: String): ImageVector = when (type.trim().lowercase()) {
-    "mixed" -> Icons.Outlined.Layers
-    "music" -> Icons.Outlined.MusicNote
-    "movies", "movie" -> Icons.Outlined.Theaters
-    "series", "tv", "shows" -> Icons.Outlined.Tv
-    "audiobook", "audiobooks" -> Icons.Outlined.Headphones
-    "book", "books", "ebook", "ebooks" -> Icons.AutoMirrored.Outlined.MenuBook
-    "comic", "comics", "manga" -> Icons.Outlined.AutoStories
-    else -> Icons.Outlined.VideoLibrary
+internal fun libraryIcon(library: UserLibrary?): ImageVector = when {
+    library == null -> Icons.Outlined.VideoLibrary
+    library.holdsOnlyAudiobooks -> Icons.Outlined.Headphones
+    else -> when (library.type.trim().lowercase()) {
+        "mixed" -> Icons.Outlined.Layers
+        "music" -> Icons.Outlined.MusicNote
+        "movies", "movie" -> Icons.Outlined.Theaters
+        "series", "tv", "shows" -> Icons.Outlined.Tv
+        "book", "books", "ebook", "ebooks" -> Icons.AutoMirrored.Outlined.MenuBook
+        "comic", "comics", "manga" -> Icons.Outlined.AutoStories
+        else -> Icons.Outlined.VideoLibrary
+    }
 }
 
 @Composable
 private fun UserLibrary.typeLabel(): String = stringResource(
-    when (type.lowercase()) {
-        "movies", "movie" -> CommonR.string.library_type_movies
-        "series", "tv", "shows" -> CommonR.string.library_type_tv
-        "audiobook", "audiobooks" -> CommonR.string.library_type_audiobooks
-        "book", "books", "ebook", "ebooks" -> CommonR.string.library_type_books
-        "comic", "comics", "manga" -> CommonR.string.library_type_comics
-        else -> CommonR.string.library_type_generic
+    if (holdsOnlyAudiobooks) {
+        CommonR.string.library_type_audiobooks
+    } else {
+        when (type.lowercase()) {
+            "movies", "movie" -> CommonR.string.library_type_movies
+            "series", "tv", "shows" -> CommonR.string.library_type_tv
+            "book", "books", "ebook", "ebooks" -> CommonR.string.library_type_books
+            "comic", "comics", "manga" -> CommonR.string.library_type_comics
+            else -> CommonR.string.library_type_generic
+        }
     },
 )
 

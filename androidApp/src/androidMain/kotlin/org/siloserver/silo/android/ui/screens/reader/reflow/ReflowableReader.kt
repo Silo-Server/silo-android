@@ -43,6 +43,11 @@ import org.siloserver.silo.common.R as CommonR
  * pre-rendered; book-level progress is estimated from per-section text lengths
  * via [SectionWeights]. Restore happens by re-paginating the saved section and
  * seeking to the saved page progression once the WebView reports its page count.
+ * A place saved by another client is a locator this reader cannot read; the book
+ * then opens at its share of the text ([initialProgress]).
+ *
+ * A place is reported only once the person has turned a page or jumped: opening
+ * and closing a book is not reading, and must not move the saved place.
  */
 @Composable
 fun ReflowableReader(
@@ -51,6 +56,7 @@ fun ReflowableReader(
     fileAuthority: org.siloserver.silo.network.DurableLoginAuthority? = null,
     settings: ReaderDisplaySettings,
     initialLocator: String?,
+    initialProgress: Double,
     onLocatorChanged: (locationJson: String, progress: Double) -> Unit,
     onSectionsKnown: (List<ReaderSection>) -> Unit,
     onTextScaleNudge: (Float) -> Unit,
@@ -127,6 +133,7 @@ fun ReflowableReader(
 
     val initialReflowLocator = remember(source) {
         ReflowLocatorCodec.decode(initialLocator)?.coerceForSectionCount(source.sections.size)
+            ?: initialProgress.takeIf { it > 0.0 }?.let(weights::locatorAt)
     }
     var sectionIndex by remember(source) {
         mutableStateOf(initialReflowLocator?.sectionIndex ?: 0)
@@ -144,6 +151,7 @@ fun ReflowableReader(
     var page by remember(source) { mutableStateOf(0) }
     var controller by remember(source) { mutableStateOf<ReflowController?>(null) }
     var webViewResetKey by remember(source) { mutableStateOf(0) }
+    var hasMoved by remember(source) { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val sectionLoadFailed = stringResource(CommonR.string.reader_reflow_sectionLoadFailed)
@@ -170,6 +178,7 @@ fun ReflowableReader(
                 pendingPageProgression = it.pageProgression
                 latestPageProgression = it.pageProgression
                 relocationGate = ReflowInitialRelocationGate(it.pageProgression)
+                hasMoved = true
             }
             onJumpConsumed()
         }
@@ -181,6 +190,7 @@ fun ReflowableReader(
     }
 
     val nextPage: () -> Unit = {
+        hasMoved = true
         if (page < pageCount - 1) {
             controller?.goToPage(page + 1)
         } else if (sectionIndex < source.sections.lastIndex) {
@@ -191,6 +201,7 @@ fun ReflowableReader(
         }
     }
     val prevPage: () -> Unit = {
+        hasMoved = true
         if (page > 0) {
             controller?.goToPage(page - 1)
         } else if (sectionIndex > 0) {
@@ -235,7 +246,7 @@ fun ReflowableReader(
                         is ReflowEvent.Relocated -> {
                             page = ev.page
                             latestPageProgression = ev.pageProgression
-                            if (!relocationGate.shouldPersistRelocation(ev.page)) return@ReflowWebView
+                            if (!relocationGate.shouldPersistRelocation(ev.page) || !hasMoved) return@ReflowWebView
                             val bp = weights.bookProgression(sectionIndex, ev.pageProgression)
                             onLocatorChanged(
                                 ReflowLocatorCodec.encode(

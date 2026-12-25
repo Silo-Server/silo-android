@@ -60,6 +60,7 @@ fun ReaderEngineHost(
                 fileAuthority = state.fileAuthority,
                 settings = state.displaySettings,
                 initialLocator = state.progressLocation,
+                initialProgress = state.progressPercent,
                 onLocatorChanged = onLocatorChanged,
                 onSectionsKnown = onSectionsKnown,
                 onTextScaleNudge = onTextScaleNudge,

@@ -17,6 +17,11 @@ import org.siloserver.silo.repository.port.PersonalWrite
 import org.siloserver.silo.repository.port.PersonalWriteHandle
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.network.api.CatalogApi
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.model.book.BookDetail
+import org.siloserver.silo.model.book.BookEdition
+import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.network.api.DownloadsApi
 import org.siloserver.silo.network.api.EbookReaderApi
 import org.siloserver.silo.network.api.PersonalDataApi
@@ -44,6 +49,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -201,6 +207,35 @@ class MobileDetailActionsTest {
         assertTrue(viewModel.uiState.value.error != null)
     }
 
+    /** [unsafeInstance]'s downloader fails when it is asked to start anything. */
+    @Test
+    fun aBookIsNeverDownloadedAndAnEditionThatIsGoneIsNotReplaced() = runItemDetailTest {
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler)),
+        )
+        val book = ItemDetail(
+            contentId = "book-1",
+            type = "book",
+            title = "Book",
+            playContentId = "edition-1",
+            book = BookDetail(editions = listOf(BookEdition(contentId = "edition-1", format = "audiobook"))),
+        )
+        viewModel.seed(ItemDetailUiState(isLoading = false, detail = book))
+        val messages = mutableListOf<UiText>()
+        backgroundScope.launch { viewModel.downloadFailureMessages.collect { messages += it } }
+        runCurrent()
+
+        viewModel.onDownloadTapped(FileVersion(fileId = 1), "Book")
+        viewModel.onDownloadTapped(
+            FileVersion(fileId = 2),
+            "Book",
+            episode = ItemDetail(contentId = "edition-2", type = "audiobook", title = "Book"),
+        )
+        runCurrent()
+
+        assertEquals(List<UiText>(2) { UiText.Res(CommonR.string.detail_books_editionGone) }, messages)
+    }
+
     /**
      * Serves `movie-1` while [available] is true and a 404 problem otherwise.
      * [cached] stands in for the durable detail cache, which a refusal does
@@ -304,7 +339,6 @@ class MobileDetailActionsTest {
         ).also { viewModels += it }
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun ItemDetailViewModel.seedSeriesDetail(
         seasonOneEpisodes: List<EpisodeListItem> = listOf(
             EpisodeListItem(
@@ -314,9 +348,6 @@ class MobileDetailActionsTest {
             ),
         ),
     ) {
-        val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
-        field.isAccessible = true
-        val flow = field.get(this) as MutableStateFlow<ItemDetailUiState>
         val seasonTwoEpisodes = listOf(
             EpisodeListItem(
                 contentId = "season-2-episode-1",
@@ -324,7 +355,7 @@ class MobileDetailActionsTest {
                 episodeNumber = 1,
             ),
         )
-        flow.value = ItemDetailUiState(
+        seed(ItemDetailUiState(
             isLoading = false,
             detail = ItemDetail(
                 contentId = "series-1",
@@ -341,7 +372,14 @@ class MobileDetailActionsTest {
                 1 to seasonOneEpisodes,
                 2 to seasonTwoEpisodes,
             ),
-        )
+        ))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun ItemDetailViewModel.seed(state: ItemDetailUiState) {
+        val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
+        field.isAccessible = true
+        (field.get(this) as MutableStateFlow<ItemDetailUiState>).value = state
     }
 
     /**

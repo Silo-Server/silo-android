@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.book
 
+import org.siloserver.silo.android.ui.screens.detail.FeedDetailHeader
+import org.siloserver.silo.common.book.BookText
 import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.screens.detail.LocalDetailActionsReady
 import androidx.compose.foundation.background
@@ -97,11 +99,13 @@ internal fun bookDetailPrimaryAction(
 }
 
 @Composable
-private fun bookDetailPrimaryActionLabel(
+internal fun bookDetailPrimaryActionLabel(
     selectedVersion: FileVersion?,
     canReadSelectedVersion: Boolean,
     isDownloaded: Boolean,
     canOpenExternal: Boolean,
+    /** How much of it is read, 0 to 1; null unless it is begun. */
+    progressRatio: Double? = null,
 ): String = when (
     bookDetailPrimaryAction(
         selectedVersion = selectedVersion,
@@ -110,7 +114,9 @@ private fun bookDetailPrimaryActionLabel(
         canOpenExternal = canOpenExternal,
     )
 ) {
-    BookDetailPrimaryAction.ReadInApp -> stringResource(CommonR.string.reader_book_read)
+    BookDetailPrimaryAction.ReadInApp -> progressRatio?.takeIf { it > 0 }
+        ?.let { stringResource(CommonR.string.detail_books_readAt, LocaleFormat.integer(BookText.partWayPercent(it))) }
+        ?: stringResource(CommonR.string.reader_book_read)
     BookDetailPrimaryAction.OpenExternally -> stringResource(CommonR.string.reader_book_openInReader)
     BookDetailPrimaryAction.None -> when {
         selectedVersion == null -> stringResource(CommonR.string.audiobook_detail_unavailable)
@@ -156,20 +162,7 @@ fun BookDetailContent(
     // under it (matches the audiobook detail).
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val feedState = rememberDetailListState()
-    // Feed the pinned header (see DetailScrollState).
-    val detailScroll = LocalDetailScrollState.current
-    if (detailScroll != null) {
-        val density = LocalDensity.current
-        LaunchedEffect(feedState, detailScroll, density) {
-            snapshotFlow {
-                if (feedState.firstVisibleItemIndex > 0) {
-                    HeaderSettledDp
-                } else {
-                    with(density) { feedState.firstVisibleItemScrollOffset.toDp().value }
-                }
-            }.collect { detailScroll.update(it) }
-        }
-    }
+    FeedDetailHeader(feedState)
     DeferImagePresentationWhileScrolling(feedState) {
     LazyColumn(
         state = feedState,
@@ -276,6 +269,7 @@ fun BookDetailContent(
                                 canReadSelectedVersion = canReadSelectedVersion,
                                 isDownloaded = isDownloaded,
                                 canOpenExternal = onOpenExternalClick != null,
+                                progressRatio = detail.edition(detail.contentId)?.progressRatio,
                             )
                         } else {
                             stringResource(CommonR.string.common_loading)

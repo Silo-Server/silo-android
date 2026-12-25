@@ -1,5 +1,15 @@
 package org.siloserver.silo.android.ui.screens.audiobook
 
+import org.siloserver.silo.common.ui.components.WatchProgressBar
+import org.siloserver.silo.common.ui.components.BookCoverImage
+import org.siloserver.silo.android.ui.screens.detail.PlaybackSelectorCard
+import org.siloserver.silo.android.ui.screens.detail.FeedDetailHeader
+import org.siloserver.silo.android.ui.screens.book.OtherFormatButton
+import org.siloserver.silo.android.ui.screens.book.BookPageEditions
+import org.siloserver.silo.android.ui.screens.book.BookEditionSelectorRow
+import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -111,6 +121,9 @@ fun AudiobookDetailContent(
     detail: ItemDetail,
     isFavorite: Boolean,
     isInWatchlist: Boolean,
+    /** The book this audiobook is an edition of; null for one that has no book. */
+    book: BookPageEditions? = null,
+    listState: LazyListState = rememberDetailListState(),
     selectedFileId: Int? = null,
     downloadState: DetailDownloadState = DetailDownloadState(),
     // Primary play/resume: launches with the BOOK-GLOBAL resume position (the
@@ -174,7 +187,9 @@ fun AudiobookDetailContent(
         }.sortedBy { it.startSeconds }
     }
     val parts = timeline?.tracks.orEmpty().takeIf { timeline?.isSingle == false }.orEmpty()
-    val credits = remember(detail, resources) { creditMembers(resources, detail) }
+    val authors = meta?.authors.orEmpty()
+    val narrators = meta?.narrators.orEmpty()
+    val credits = remember(detail, resources) { creditMembers(resources, authors, narrators) }
 
     val hasBackdrop = !detail.backdropUrl.isNullOrBlank()
     // Without a backdrop the cover washes the page.
@@ -207,30 +222,16 @@ fun AudiobookDetailContent(
             ?: detail.genres.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() },
     )
 
-    val feedState = rememberDetailListState()
-    // Feed the pinned header (see DetailScrollState).
-    val detailScroll = LocalDetailScrollState.current
-    if (detailScroll != null) {
-        val density = LocalDensity.current
-        LaunchedEffect(feedState, detailScroll, density) {
-            snapshotFlow {
-                if (feedState.firstVisibleItemIndex > 0) {
-                    HeaderSettledDp
-                } else {
-                    with(density) { feedState.firstVisibleItemScrollOffset.toDp().value }
-                }
-            }.collect { detailScroll.update(it) }
-        }
-    }
+    FeedDetailHeader(listState)
 
     DetailPageSurface(
         backdropUrl = surfaceUrl,
         backdropThumbhash = surfaceThumbhash,
         tint = dominantColor,
     ) {
-    DeferImagePresentationWhileScrolling(feedState) {
+    DeferImagePresentationWhileScrolling(listState) {
     LazyColumn(
-        state = feedState,
+        state = listState,
         modifier = modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(36.dp),
     ) {
@@ -245,7 +246,10 @@ fun AudiobookDetailContent(
                 overviewText = detail.overview,
                 translation = translation,
                 displayTitle = AudiobookText.title(detail),
-                coverAspectRatio = if (hasBackdrop) null else 1f,
+                coverAspectRatio = if (hasBackdrop) null else book?.coverAspectRatio ?: 1f,
+                belowOverview = book?.takeIf { it.hasChoice }?.let {
+                    { PlaybackSelectorCard(minHeight = null) { BookEditionSelectorRow(it) } }
+                },
             ) {
                 // Read in here, so a ticking book redraws its buttons, not the page.
                 val session = LocalAudiobookSession.current?.active?.collectAsState()?.value
@@ -285,6 +289,7 @@ fun AudiobookDetailContent(
                     },
                     // Audiobooks always play in the phone's own player.
                     playsOnConnectedTv = false,
+                    secondary = book?.takeIf { it.otherFormat != null }?.let { { OtherFormatButton(it) } },
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,
                     // The toggle shows and flips the saved flag; a position near
@@ -363,7 +368,7 @@ fun AudiobookDetailContent(
         if (credits.isNotEmpty()) {
             item(contentType = "audiobook-credits") {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    SectionHeader(title = creditsTitle(detail))
+                    SectionHeader(title = creditsTitle(authors, narrators))
                     CastCrewSection(cast = credits, onPersonClick = onPersonClick)
                 }
             }
@@ -382,7 +387,7 @@ fun AudiobookDetailContent(
 
         meta?.related?.alsoByAuthor?.takeIf { it.isNotEmpty() }?.let { alsoByAuthor ->
             item(contentType = "audiobook-more-by-author") {
-                CoverRail(title = moreByAuthorTitle(detail), items = alsoByAuthor, onSelect = onItemClick)
+                CoverRail(title = moreByAuthorTitle(authors), items = alsoByAuthor, onSelect = onItemClick)
             }
         }
 
@@ -601,9 +606,9 @@ private fun RowDivider() {
     )
 }
 
-/** Apple `PhonePosterRail` with square covers: title, then "Book N" or the year. */
+/** Apple `PhonePosterRail` with a book's upright covers: title, then "Book N" or the year. */
 @Composable
-private fun CoverRail(title: String, items: List<MediaRelatedItem>, onSelect: (String) -> Unit) {
+internal fun CoverRail(title: String, items: List<MediaRelatedItem>, onSelect: (String) -> Unit) {
     val rowState = rememberLazyListState()
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SectionHeader(title = title)
@@ -642,15 +647,20 @@ private fun CoverCard(item: MediaRelatedItem, onClick: () -> Unit) {
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        ThumbhashImage(
-            url = item.posterUrl,
-            thumbhash = null,
-            contentDescription = item.title,
-            defaultArtwork = DefaultArtworkKind.Audiobook,
+        Box(
             modifier = Modifier
-                .size(CoverCardWidth)
+                .width(CoverCardWidth)
+                .aspectRatio(PosterArtworkAspectRatio)
                 .clip(RoundedCornerShape(10.dp)),
-        )
+        ) {
+            BookCoverImage(
+                url = item.posterUrl,
+                thumbhash = item.posterThumbhash,
+                contentDescription = item.title,
+                modifier = Modifier.fillMaxSize(),
+            )
+            item.progressRatio?.toFloat()?.takeIf { it > 0f }?.let { WatchProgressBar(it) }
+        }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = item.title,
@@ -676,11 +686,10 @@ private fun CoverCard(item: MediaRelatedItem, onClick: () -> Unit) {
  * Authors then narrators as cast-rail entries, the role in the caption. A
  * person who wrote and reads the book appears once, as "Author & Narrator".
  */
-private fun creditMembers(resources: Resources, detail: ItemDetail): List<CastMember> {
+internal fun creditMembers(resources: Resources, authors: List<MediaPerson>, narrators: List<MediaPerson>): List<CastMember> {
     data class Credit(val person: MediaPerson, var author: Boolean, var narrator: Boolean)
     val people = LinkedHashMap<String, Credit>()
-    val credited = detail.audiobook?.authors.orEmpty().map { it to true } +
-        detail.audiobook?.narrators.orEmpty().map { it to false }
+    val credited = authors.map { it to true } + narrators.map { it to false }
     credited.forEach { (person, isAuthor) ->
         if (person.name.isBlank()) return@forEach
         val credit = people.getOrPut(person.personId ?: person.name) { Credit(person, false, false) }
@@ -704,9 +713,9 @@ private fun creditMembers(resources: Resources, detail: ItemDetail): List<CastMe
 }
 
 @Composable
-private fun creditsTitle(detail: ItemDetail): String {
-    val hasAuthors = detail.audiobook?.authors.orEmpty().any { it.name.isNotBlank() }
-    val hasNarrators = detail.audiobook?.narrators.orEmpty().any { it.name.isNotBlank() }
+internal fun creditsTitle(authors: List<MediaPerson>, narrators: List<MediaPerson>): String {
+    val hasAuthors = authors.any { it.name.isNotBlank() }
+    val hasNarrators = narrators.any { it.name.isNotBlank() }
     return stringResource(
         when {
             hasAuthors && !hasNarrators -> CommonR.string.detail_audiobook_authors
@@ -717,8 +726,7 @@ private fun creditsTitle(detail: ItemDetail): String {
 }
 
 @Composable
-private fun moreByAuthorTitle(detail: ItemDetail): String {
-    val authors = detail.audiobook?.authors.orEmpty()
+internal fun moreByAuthorTitle(authors: List<MediaPerson>): String {
     val name = authors.singleOrNull()?.name
     return if (name != null && name.isNotBlank() && !name.contains(",")) {
         stringResourceWithNames(CommonR.string.detail_audiobook_moreByNamedAuthor, name)

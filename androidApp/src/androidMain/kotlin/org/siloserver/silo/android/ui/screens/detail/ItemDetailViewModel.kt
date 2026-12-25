@@ -1,5 +1,12 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.model.book.withUserData
+import org.siloserver.silo.model.book.withReadProgress
+import org.siloserver.silo.model.book.withEdition
+import org.siloserver.silo.model.book.isBook
+import org.siloserver.silo.model.book.edition
+import org.siloserver.silo.model.book.asEdition
+import org.siloserver.silo.model.book.BookEdition
 import android.util.Log
 import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.withMembership
@@ -80,6 +87,10 @@ import kotlinx.coroutines.withContext
 import org.siloserver.silo.viewmodel.DetailSeeds
 
 private const val MISSING_SERIES_ERROR = "missing_series"
+private const val EDITION_GONE_ERROR = "edition_gone"
+
+/** The route argument that names a book's edition, and where the picked one survives the process. */
+private const val BOOK_EDITION_KEY = "edition"
 private const val TAG = "ItemDetailViewModel"
 
 /** Waits between attempts to learn what the viewer may download, about two minutes in all. */
@@ -180,6 +191,8 @@ data class ItemDetailUiState(
     val preferredSubtitleLanguage: String? = null,
     /** Server converts Kindle (mobi/azw/azw3) to EPUB, so they read in-app. */
     val kindleConversionAvailable: Boolean = false,
+    /** On a book's page, the edition someone picked or the page was opened for; null shows the one its button opens. */
+    val selectedBookEditionId: String? = null,
 ) {
     /**
      * The subtitle picked on this page (-1 is Off), which is all Play sends on
@@ -307,6 +320,8 @@ class ItemDetailViewModel(
         savedStateHandle.get<String>("seasonNumber")?.toIntOrNull()
     private val initialEpisodeContentId: String? =
         savedStateHandle.get<String>("episodeContentId")?.takeIf { it.isNotBlank() }
+    private val bookEdition = savedStateHandle.getStateFlow<String?>(BOOK_EDITION_KEY, null)
+    private val saveBookEdition = { id: String -> savedStateHandle[BOOK_EDITION_KEY] = id }
     private var pendingInitialEpisodeContentId: String? = initialEpisodeContentId
     /** A season to open on its first episode, whatever has been watched in it. */
     private var pendingFirstEpisodeOfSeason: Int? = null
@@ -323,6 +338,7 @@ class ItemDetailViewModel(
                 selectedEpisodeContentId = initialEpisodeContentId,
                 detail = seed,
                 isProvisional = seed != null,
+                selectedBookEditionId = bookEdition.value?.takeIf { it.isNotBlank() },
             )
         },
     )
@@ -649,10 +665,10 @@ class ItemDetailViewModel(
         _downloadStartEvents.emit(result is ApiResult.Success)
         if (result !is ApiResult.Success) {
             _downloadFailureMessages.emit(
-                if (result is ApiResult.Error && result.error == MISSING_SERIES_ERROR) {
-                    UiText.Res(CommonR.string.detail_error_episodeMissingSeries)
-                } else {
-                    result.errorText(CommonR.string.detail_error_downloadStart)
+                when ((result as? ApiResult.Error)?.error) {
+                    MISSING_SERIES_ERROR -> UiText.Res(CommonR.string.detail_error_episodeMissingSeries)
+                    EDITION_GONE_ERROR -> UiText.Res(CommonR.string.detail_books_editionGone)
+                    else -> result.errorText(CommonR.string.detail_error_downloadStart)
                 },
             )
         }
@@ -664,9 +680,10 @@ class ItemDetailViewModel(
         downloadQuality: DownloadQuality?,
         episode: ItemDetail?,
     ) {
-        // The series page names its selected episode; an episode page is
-        // itself the episode. Episodes register under their series, which the
-        // server requires, so they go through startEpisode.
+        // The series page names its selected episode, and a book's page its
+        // selected edition, as [episode]; an episode page is itself the
+        // episode. Episodes register under their series, which the server
+        // requires, so they go through startEpisode.
         val pageDetail = _uiState.value.detail
         val item = episode ?: pageDetail
         val seriesPage = pageDetail?.takeIf { it.type == "series" }
@@ -677,7 +694,10 @@ class ItemDetailViewModel(
         // wifiOnly read from per-profile PlayerSettingsStore inside
         // DownloadEnqueuer; default true.
         val result = when {
-            item?.type == "episode" && seriesId != null -> {
+            // A book has no files: only an edition of it can be saved.
+            item == null || item.isBook -> ApiResult.Error(0, EDITION_GONE_ERROR, "")
+            pageDetail?.isBook == true && pageDetail.edition(item.contentId) == null -> ApiResult.Error(0, EDITION_GONE_ERROR, "")
+            item.type == "episode" && seriesId != null -> {
                 // Never the episode's own title or art: the Downloads tab
                 // groups episodes under the series' name and poster.
                 val knownTitle = item.seriesTitle?.takeIf { it.isNotBlank() }
@@ -708,9 +728,9 @@ class ItemDetailViewModel(
                 )
             }
             // The server rejects an episode sent without its series.
-            item?.type == "episode" -> ApiResult.Error(0, MISSING_SERIES_ERROR, "")
+            item.type == "episode" -> ApiResult.Error(0, MISSING_SERIES_ERROR, "")
             else -> downloadEnqueuer.start(
-                contentId = item?.contentId ?: contentId,
+                contentId = item.contentId,
                 fileId = version.fileId,
                 displayTitle = displayTitle,
                 downloadQualityOverride = downloadQuality,
@@ -748,6 +768,36 @@ class ItemDetailViewModel(
             is ApiResult.Success -> result.data.matchesParent()
             else -> false
         }
+    }
+
+    /**
+     * Whether the book [bookId] can replace the page of its edition [editionId]:
+     * asked of the server first, so an address of a book that is gone, or no
+     * longer has the edition, stays where it is instead of leading nowhere.
+     */
+    suspend fun hasBookForRedirect(bookId: String, editionId: String): Boolean =
+        when (val result = catalogRepository.getItemDetail(bookId, libraryId = libraryId)) {
+            is ApiResult.Success -> result.data.isBook && result.data.edition(editionId) != null
+            else -> false
+        }
+
+    /** Shows another edition of the book. Its files are its own, so a picked one goes. */
+    fun selectBookEdition(editionId: String) {
+        saveBookEdition(editionId)
+        _uiState.update {
+            it.copy(selectedBookEditionId = editionId, selectedVersionIndex = 0, hasExplicitVersionSelection = false)
+        }
+    }
+
+    /**
+     * Whether what a tap named is still there. An edition can go while a
+     * question is on screen; then the person is told, and no other one is used.
+     */
+    fun stillThere(contentId: String): Boolean {
+        val detail = _uiState.value.detail ?: return false
+        val there = !detail.isBook || detail.edition(contentId) != null
+        if (!there) _downloadFailureMessages.tryEmit(UiText.Res(CommonR.string.detail_books_editionGone))
+        return there
     }
 
     fun refreshCollections() {
@@ -845,7 +895,7 @@ class ItemDetailViewModel(
                     }
                     // For books, learn whether the server converts Kindle formats to
                     // EPUB, so the "Read" affordance can offer mobi/azw/azw3 in-app.
-                    if (isBookLikeItemType(detail.type)) {
+                    if (isBookLikeItemType(detail.type) || detail.book?.editions.orEmpty().any { it.isEbook }) {
                         viewModelScope.launch {
                             if (ebookReaderRepository.isKindleConversionAvailable()) {
                                 _uiState.update { it.copy(kindleConversionAvailable = true) }
@@ -887,7 +937,8 @@ class ItemDetailViewModel(
     }
 
     private suspend fun loadSimilar(detail: ItemDetail, owner: org.siloserver.silo.network.AuthScopeSnapshot?, run: Long) {
-        if (owner == null || detail.type == "episode") return
+        // A book's page brings its similar books itself.
+        if (owner == null || detail.type == "episode" || detail.isBook) return
         recommendationRepository.loadSimilarCards(detail.contentId, owner,
             stillCurrent = { run == similarGeneration && _uiState.value.detail?.contentId == detail.contentId },
             publish = { cards -> _uiState.update { it.copy(similarItems = cards) } })
@@ -993,7 +1044,7 @@ class ItemDetailViewModel(
     private fun dropsDetailOn(result: ApiResult.Error): Boolean =
         result.isAccessRefusal() && downloads.value.none { record ->
             record.statusEnum() == DownloadStatus.Completed &&
-                (record.contentId == contentId || record.episodeId == contentId)
+                (record.contentId == contentId || record.episodeId == contentId || _uiState.value.detail?.edition(record.contentId) != null)
         }
 
     /**
@@ -1884,10 +1935,31 @@ class ItemDetailViewModel(
 
     /** [live] false: [detail] is a stored copy or the one on screen, not an answer the server just gave. */
     private suspend fun withLocalProgress(detail: ItemDetail, live: Boolean = true): ItemDetail =
-        if (isAudiobookItemType(detail.type)) {
+        if (detail.isBook) {
+            withLocalEditionProgress(detail, live)
+        } else if (isAudiobookItemType(detail.type)) {
             detail.copy(userData = personalDataRepository.audiobookUserData(detail.contentId, detail.userData, live))
         } else {
             applyLocalPlaybackProgress(detail, userItemState.localPlaybackProgress(detail.contentId))
+        }
+
+    /**
+     * A book with each edition where this device last left it, when that is newer
+     * than the server's answer: the player or the reader has just closed, or
+     * the person listened or read offline.
+     */
+    private suspend fun withLocalEditionProgress(book: ItemDetail, live: Boolean): ItemDetail =
+        book.book?.editions.orEmpty().fold(book) { page, edition ->
+            if (edition.isAudiobook) {
+                val shown = page.asEdition(edition).userData
+                val newest = personalDataRepository.audiobookUserData(edition.contentId, shown, live)
+                if (newest == shown) page else page.withEdition(edition.contentId) { it.withUserData(newest) }
+            } else {
+                val local = edition.files.mapNotNull { userItemState.localEbookProgress(edition.contentId, it.fileId) }
+                    .maxByOrNull { it.readAtMs }
+                    ?.takeIf { it.isNewerThan(edition.lastUsedAt) }
+                if (local == null) page else page.withEdition(edition.contentId) { it.withReadProgress(local.progress) }
+            }
         }
 
     private suspend fun withLocalProgress(episodes: List<EpisodeListItem>): List<EpisodeListItem> {
@@ -2367,6 +2439,34 @@ class ItemDetailViewModel(
     fun toggleWatchlist() {
         val intent = personalDataRepository.memberships.begin(contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, !uiState.value.isInWatchlist)
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
+    }
+
+    /**
+     * Marks one edition of the book finished, or not: the book's own ID would
+     * mark the edition its button opens, and the one being listened to would
+     * lose its place.
+     */
+    fun toggleEditionFinished(editionId: String) {
+        if (!stillThere(editionId)) return
+        val previous = _uiState.value.detail?.edition(editionId) ?: return
+        val target = !previous.played
+        val generation = ++watchedMutationGeneration
+        fun update(change: (BookEdition) -> BookEdition) =
+            _uiState.update { state -> state.copy(detail = state.detail?.withEdition(editionId, change)) }
+        val marked = previous.copy(played = target, positionSeconds = null, progressRatio = null)
+        update { marked }
+        val writeIntent = personalDataRepository.beginWatched(editionId, target)
+        viewModelScope.launch {
+            val result = personalDataRepository.performPersonalWrite(writeIntent)
+            if (!personalDataRepository.isCurrent(writeIntent) || generation != watchedMutationGeneration) return@launch
+            if (result is ApiResult.Success) {
+                // The mark also decides whether the book is finished.
+                _uiState.value.detail?.let { refreshDetailQuietly(it, fresh = true) }
+            } else {
+                // Only where the mark still shows: a newer answer or progress since stays.
+                update { if (it == marked) previous else it }
+            }
+        }
     }
 
     fun toggleWatched() {

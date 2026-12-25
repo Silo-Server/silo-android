@@ -23,6 +23,31 @@ fun ItemDetail.shownEdition(selectedId: String?): BookEdition? =
     edition(selectedId) ?: edition(playContentId) ?: book?.editions?.firstOrNull()
 
 /**
+ * What a book's page shows: its open edition. Without one, before the server
+ * answered or when the book has none the person may open, the book itself in
+ * the shape of its format, with nothing to play.
+ */
+fun ItemDetail.bookPage(selectedId: String?): ItemDetail =
+    shownEdition(selectedId)?.let(::asEdition)
+        ?: copy(type = book?.format?.takeIf { it.isNotBlank() } ?: BookFormats.AUDIOBOOK)
+
+/** The edition that the button for the format other than [open]'s opens, or null when there is none to open. */
+fun ItemDetail.otherFormat(open: BookEdition): BookEdition? =
+    edition(if (open.isAudiobook) book?.playContentIds?.ebook else book?.playContentIds?.audiobook)
+
+/**
+ * Whether the book's cover is a square one. The server names no shape, but a
+ * book takes its cover from one of its editions, and an audiobook's is square.
+ * The two are the same picture, stored beside that edition.
+ */
+val ItemDetail.hasSquareBookCover: Boolean
+    get() = posterUrl?.artworkFolder()?.let { cover ->
+        book?.editions.orEmpty().any { it.isAudiobook && it.posterUrl?.artworkFolder() == cover }
+    } == true
+
+private fun String.artworkFolder(): String = substringBefore('?').substringBeforeLast('/')
+
+/**
  * This book as the page of one of its [edition]s: an audiobook's or ebook's
  * detail, under the edition's own ID, with its files, chapters and progress and
  * the book's title, text and cover. The book's page is one answer, so switching
@@ -108,6 +133,10 @@ fun ItemDetail.withEdition(id: String, change: (BookEdition) -> BookEdition): It
     val details = book ?: return this
     return copy(book = details.copy(editions = details.editions.map { if (it.contentId == id) change(it) else it }))
 }
+
+/** An ebook read to [progress], 0 to 1. */
+fun BookEdition.withReadProgress(progress: Double): BookEdition =
+    copy(progressRatio = progress.coerceIn(0.0, 1.0).takeIf { it > 0 && !played })
 
 /**
  * The edition where [userData] says the person is, which can be newer than the

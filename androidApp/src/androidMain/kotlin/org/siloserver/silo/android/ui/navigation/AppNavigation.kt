@@ -2544,6 +2544,11 @@ fun AppNavigation(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("edition") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) { backStackEntry ->
             val libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull()
@@ -2560,11 +2565,13 @@ fun AppNavigation(
                 heroSourceHandoff.pendingArtworkThumbhash = null
             }
             // A season or episode detail replaces this page's content with its
-            // series in place, preserving the Back destination. Saved across
-            // recreation so the redirect does not have to run again.
+            // series in place, preserving the Back destination, and an
+            // audiobook or ebook with its book. Saved across recreation so the
+            // redirect does not have to run again.
             var resolvedSeriesId by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
             var resolvedSeason by rememberSaveable(initialContentId) { mutableStateOf<Int?>(null) }
             var resolvedEpisodeId by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
+            var resolvedEdition by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
             // The reverse: a series opened for one of its episodes that cannot
             // load shows that episode, which then stays put.
             var fallbackEpisodeId by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
@@ -2588,6 +2595,7 @@ fun AppNavigation(
                             "libraryId" to libraryId?.toString(),
                             "seasonNumber" to resolvedSeason?.toString(),
                             "episodeContentId" to resolvedEpisodeId,
+                            "edition" to resolvedEdition,
                         ))
                     },
                 )
@@ -2665,6 +2673,12 @@ fun AppNavigation(
                     resolvedSeason = seasonNumber
                     resolvedEpisodeId = episodeId
                     resolvedSeriesId = seriesId
+                },
+                onBookReplace = { bookId, editionId ->
+                    resolvedSeason = null
+                    resolvedEpisodeId = null
+                    resolvedEdition = editionId
+                    resolvedSeriesId = bookId
                 },
                 onEpisodeFallback = { episodeId ->
                     resolvedSeason = null

@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.navigation
 
+import org.siloserver.silo.model.book.stateId
 import android.net.Uri
 import android.os.Bundle
 import java.net.URLEncoder
@@ -226,6 +227,8 @@ sealed class Route(val route: String) {
         val seasonNumber: Int? = null,
         val episodeContentId: String? = null,
         val libraryId: Int? = null,
+        /** The edition a book's page opens on. */
+        val edition: String? = null,
     ) : Route(
         "item/${contentId.routeEncode()}" +
             listOfNotNull(
@@ -234,11 +237,12 @@ sealed class Route(val route: String) {
                 episodeContentId
                     ?.takeIf { it.isNotBlank() }
                     ?.let { "episodeContentId=${it.routeEncode()}" },
+                edition?.takeIf { it.isNotBlank() }?.let { "edition=${it.routeEncode()}" },
             ).let { params -> if (params.isEmpty()) "" else "?" + params.joinToString("&") },
     ) {
         companion object {
             const val ROUTE =
-                "item/{contentId}?seasonNumber={seasonNumber}&episodeContentId={episodeContentId}&libraryId={libraryId}"
+                "item/{contentId}?seasonNumber={seasonNumber}&episodeContentId={episodeContentId}&libraryId={libraryId}&edition={edition}"
         }
     }
 
@@ -528,6 +532,9 @@ internal fun continueWatchingDetailRoute(item: SectionItem, libraryId: Int? = nu
             episodeContentId = item.contentId,
             libraryId = libraryId,
         ).route
+    } else if (item.stateId != item.contentId) {
+        // An edition someone is in the middle of opens its book, on that edition.
+        Route.ItemDetail(item.stateId, libraryId = libraryId, edition = item.contentId).route
     } else {
         Route.ItemDetail(item.contentId, libraryId = libraryId).route
     }
