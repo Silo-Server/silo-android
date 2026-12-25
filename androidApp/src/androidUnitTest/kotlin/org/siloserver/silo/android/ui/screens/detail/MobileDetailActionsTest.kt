@@ -5,6 +5,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.model.download.DownloadRequest
 import org.siloserver.silo.model.download.DownloadRecord
+import org.siloserver.silo.android.ui.screens.book.bookPageEditions
 import org.siloserver.silo.android.ui.screens.downloads.DownloadsPageFixture
 import org.robolectric.annotation.Config
 import org.robolectric.RobolectricTestRunner
@@ -74,6 +75,8 @@ import sun.misc.Unsafe
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -322,6 +325,17 @@ class MobileDetailActionsTest {
         // Unless someone picked a file, the reader opens the one read last.
         assertEquals(listOf("ebook-1" to null, "ebook-1" to 7), read)
         assertEquals("ebook-1", downloaded)
+    }
+
+    /** A book has the page of a book however few editions it has. An older server's ebook is none and keeps its own. */
+    @Test
+    fun aBookWithOneEbookHasTheBookPageAndAnOlderServersEbookDoesNot() {
+        fun editions(title: ItemDetail, openId: String) = bookPageEditions(title, openId, onSelect = {}, onOpenOtherFormat = {})
+
+        val single = assertNotNull(editions(book(listOf(BookEdition("ebook-1", "ebook"))), "ebook-1"))
+        assertFalse(single.hasChoice)
+        assertNull(single.otherFormat)
+        assertNull(editions(ItemDetail(contentId = "ebook-1", type = "ebook", title = "Book"), "ebook-1"))
     }
 
     private fun book(editions: List<BookEdition>) = ItemDetail(

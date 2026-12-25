@@ -11,10 +11,13 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.components.SiloMenuItem
@@ -52,11 +55,12 @@ import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrol
 import org.siloserver.silo.model.book.edition
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.ebook.ebookFormatDisplayName
+import org.siloserver.silo.model.ebook.isSupportedEbookVersion
 
 /**
  * The page of a book while one of its ebooks is selected, drawn on the hero and
- * rails its audiobooks have, so switching editions keeps the page in place. A
- * book that is one ebook keeps [BookDetailContent].
+ * rails its audiobooks have, so switching editions keeps the page in place. An
+ * older server's ebook, which is no book, keeps [BookDetailContent].
  */
 @Composable
 internal fun EbookEditionContent(
@@ -143,12 +147,20 @@ internal fun EbookEditionContent(
                 displayTitle = AudiobookText.title(detail),
                 coverAspectRatio = book.coverAspectRatio,
                 belowOverview = {
-                    PlaybackSelectorCard(minHeight = null) {
-                        BookEditionSelectorRow(book)
-                        if (detail.versions.size > 1) {
-                            PlaybackSelectorDivider()
-                            FormatSelectorRow(detail, selectedVersionIndex, onVersionSelected)
+                    val hasFormatChoice = detail.versions.size > 1
+                    if (book.hasChoice || hasFormatChoice) {
+                        PlaybackSelectorCard(minHeight = null) {
+                            if (book.hasChoice) BookEditionSelectorRow(book)
+                            if (book.hasChoice && hasFormatChoice) PlaybackSelectorDivider()
+                            if (hasFormatChoice) FormatSelectorRow(detail, selectedVersionIndex, onVersionSelected)
                         }
+                    }
+                    if (selectedVersion?.isSupportedEbookVersion() == true && !canReadSelectedVersion) {
+                        Text(
+                            text = stringResource(CommonR.string.reader_book_downloadOnlyNote),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.62f),
+                        )
                     }
                 },
             ) {

@@ -1,16 +1,12 @@
 package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.model.book.stateId
-import org.siloserver.silo.model.book.otherFormat
 import org.siloserver.silo.model.book.isBook
-import org.siloserver.silo.model.book.hasSquareBookCover
-import org.siloserver.silo.model.book.edition
 import org.siloserver.silo.model.book.bookPage
 import org.siloserver.silo.model.book.asEdition
 import org.siloserver.silo.android.ui.navigation.rememberDetailListState
-import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.android.ui.screens.book.EbookEditionContent
-import org.siloserver.silo.android.ui.screens.book.BookPageEditions
+import org.siloserver.silo.android.ui.screens.book.bookPageEditions
 import org.siloserver.silo.android.ui.components.SiloMenuDivider
 import org.siloserver.silo.android.ui.components.TvRemoteIcon
 import org.siloserver.silo.android.ui.components.TopBarGlassButton
@@ -745,13 +741,10 @@ fun ItemDetailScreen(
                 }
                 val bookListState = rememberDetailListState()
                 val bookEditions = remember(state.detail, detail.contentId) {
-                    state.detail?.takeIf { it.isBook }?.let { book ->
-                        val open = book.edition(detail.contentId)
-                        BookPageEditions(
-                            editions = book.book?.editions.orEmpty(),
-                            selectedId = detail.contentId,
-                            otherFormat = open?.let(book::otherFormat),
-                            coverAspectRatio = if (book.hasSquareBookCover) 1f else PosterArtworkAspectRatio,
+                    state.detail?.let { book ->
+                        bookPageEditions(
+                            title = book,
+                            openId = detail.contentId,
                             onSelect = viewModel::selectBookEdition,
                             onOpenOtherFormat = { other ->
                                 if (other.isEbook) {
@@ -937,7 +930,7 @@ fun ItemDetailScreen(
                             ?.let { version -> { openExternalDownload(version, detail.title) } }
                         val read: (Int?) -> Unit = { edition.read(it, picked = state.hasExplicitVersionSelection) }
 
-                        if (bookEditions?.hasChoice == true) EbookEditionContent(
+                        if (bookEditions != null) EbookEditionContent(
                             detail = detail,
                             book = bookEditions,
                             listState = bookListState,

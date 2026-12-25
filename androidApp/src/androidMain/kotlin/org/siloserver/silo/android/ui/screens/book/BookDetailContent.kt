@@ -51,7 +51,6 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.book.BookFormat
-import org.siloserver.silo.model.book.edition
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.ebook.bookFormatFromEbookVersion
@@ -66,13 +65,13 @@ import org.siloserver.silo.android.ui.screens.detail.LocalDetailScrollState
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
-import androidx.compose.ui.res.pluralStringResource
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.currentNumberLocale
 
 /**
- * Phone book detail. Tall cover on the left (2:3 like a movie poster
+ * Phone detail of an older server's ebook, which is no book of its own; a book
+ * has [EbookEditionContent]. Tall cover on the left (2:3 like a movie poster
  * since print covers share that ratio), author + format + page count
  * on the right, then a Read button + overview.
  */
@@ -218,12 +217,6 @@ fun BookDetailContent(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     FormatBadge(format)
-                    detail.edition(detail.contentId)?.pageCount?.let {
-                        Text(
-                            "· " + pluralStringResource(CommonR.plurals.reader_book_pageCount, it, it, LocaleFormat.integer(it)),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
                 }
                 publisher?.takeIf { it.isNotBlank() }?.let { publisherName ->
                     Text(
@@ -269,7 +262,6 @@ fun BookDetailContent(
                                 canReadSelectedVersion = canReadSelectedVersion,
                                 isDownloaded = isDownloaded,
                                 canOpenExternal = onOpenExternalClick != null,
-                                progressRatio = detail.edition(detail.contentId)?.progressRatio,
                             )
                         } else {
                             stringResource(CommonR.string.common_loading)

@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.SectionMenuHeading
 import org.siloserver.silo.android.ui.components.SiloMenuDivider
 import org.siloserver.silo.android.ui.components.SiloMenuItem
@@ -40,6 +41,11 @@ import org.siloserver.silo.common.book.BookText
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.model.book.BookEdition
+import org.siloserver.silo.model.book.edition
+import org.siloserver.silo.model.book.hasSquareBookCover
+import org.siloserver.silo.model.book.isBook
+import org.siloserver.silo.model.book.otherFormat
+import org.siloserver.silo.model.catalog.ItemDetail
 
 /**
  * What the page of an edition knows of its book: the editions to switch
@@ -58,6 +64,27 @@ class BookPageEditions(
     val onOpenOtherFormat: (BookEdition) -> Unit,
 ) {
     val hasChoice: Boolean get() = editions.size > 1
+}
+
+/**
+ * The editions of [title] while the one with [openId] is on its page. Null for a
+ * title that is no book, as an older server's ebook is: that one keeps the page it had.
+ */
+internal fun bookPageEditions(
+    title: ItemDetail,
+    openId: String,
+    onSelect: (String) -> Unit,
+    onOpenOtherFormat: (BookEdition) -> Unit,
+): BookPageEditions? {
+    if (!title.isBook) return null
+    return BookPageEditions(
+        editions = title.book?.editions.orEmpty(),
+        selectedId = openId,
+        otherFormat = title.edition(openId)?.let(title::otherFormat),
+        coverAspectRatio = if (title.hasSquareBookCover) 1f else PosterArtworkAspectRatio,
+        onSelect = onSelect,
+        onOpenOtherFormat = onOpenOtherFormat,
+    )
 }
 
 /** The Edition row, as a movie with several editions has one: its menu lists the book's audiobooks, then its ebooks. */
