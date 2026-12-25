@@ -151,10 +151,7 @@ fun AccountsScreen(
     }
 
     removeTarget?.let { target ->
-        val accounts = state.accountsOn(target.id)
-        val total = accounts.mapNotNull { state.downloads[it.localAccountId] }
-            .fold(DownloadSummary(0, 0L)) { sum, next -> DownloadSummary(sum.count + next.count, sum.totalBytes + next.totalBytes) }
-        val downloads = downloadsSentence(CommonR.string.accounts_remove_downloads, total)
+        val downloads = downloadsSentence(CommonR.string.accounts_remove_downloads, state.downloadsOn(target.id))
         val body = boldFormat(stringResource(CommonR.string.accounts_remove_body), target.displayName)
         SiloDialog(
             title = stringResource(CommonR.string.accounts_remove_title, target.displayName),

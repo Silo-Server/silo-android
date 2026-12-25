@@ -1,6 +1,9 @@
 package org.siloserver.silo.tv.ui.navigation
 
+import android.os.Bundle
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.repository.SavedServerCheck
+import org.siloserver.silo.repository.ServerRecoveryReason
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -19,6 +22,22 @@ sealed class TvRoute(val route: String) {
     // --- Auth flow (no drawer) ---
     data object ServerSetup : TvRoute("server_setup")
     data object ServerList : TvRoute("server_list")
+
+    /** A saved server answers but can't be used as saved. */
+    data class ServerRecovery(val problem: SavedServerCheck.Recovery) :
+        TvRoute("server_recovery/${problem.serverId}/${problem.reason.name}") {
+        companion object {
+            const val ROUTE = "server_recovery/{server}/{reason}"
+
+            /** The page whose [ROUTE] arguments these are. */
+            fun of(arguments: Bundle?) = ServerRecovery(
+                SavedServerCheck.Recovery(
+                    serverId = arguments?.getString("server").orEmpty(),
+                    reason = ServerRecoveryReason.valueOf(arguments?.getString("reason").orEmpty()),
+                ),
+            )
+        }
+    }
 
     /**
      * Change Account (owner decision 2026-11-02): saved servers and their

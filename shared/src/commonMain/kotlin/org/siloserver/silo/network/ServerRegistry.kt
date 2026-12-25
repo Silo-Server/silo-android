@@ -175,3 +175,11 @@ suspend fun ServerRegistry.signedInEntries(tokenManager: TokenManager): List<Ser
         .filter { it.url.isNotBlank() && !tokenManager.getAccessTokenForScope(it.id).isNullOrBlank() }
         .sortedWith(compareByDescending<ServerEntry> { it.id == activeId }.thenByDescending { it.lastUsedAtEpochMs })
 }
+
+/** What [block] returns, or null when another server or account became active while it ran. */
+suspend fun <T : Any> ServerRegistry.unlessSwitched(block: suspend () -> T): T? {
+    val server = activeServerId.value
+    val account = activeAccountId.value
+    val result = block()
+    return result.takeIf { activeServerId.value == server && activeAccountId.value == account }
+}

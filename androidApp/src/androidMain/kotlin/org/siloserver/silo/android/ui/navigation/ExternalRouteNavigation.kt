@@ -279,6 +279,7 @@ private val preAuthenticationDestinationRoutes = setOf(
     Route.Setup.route,
     Route.Signup.route,
     Route.ForgotPassword.ROUTE,
+    Route.ServerRecovery.ROUTE,
     Route.ProfileSelection.route,
     Route.PasswordChange.route,
     Route.CreateProfile.route,

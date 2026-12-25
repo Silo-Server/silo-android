@@ -33,8 +33,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
@@ -125,6 +127,7 @@ import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.android.ui.screens.auth.LoginScreen
 import org.siloserver.silo.android.ui.screens.auth.PasswordChangeScreen
 import org.siloserver.silo.android.ui.screens.auth.DevicePairingScreen
+import org.siloserver.silo.android.ui.screens.auth.ServerRecoveryScreen
 import org.siloserver.silo.android.ui.screens.auth.ServerSetupScreen
 import org.siloserver.silo.android.ui.screens.auth.SetupScreen
 import org.siloserver.silo.android.ui.screens.auth.ForgotPasswordScreen
@@ -147,6 +150,9 @@ import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyLobbyScreen
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartySoloGuardDialog
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartySoloGuard
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
+import org.siloserver.silo.common.recovery.sessionEnds
+import org.siloserver.silo.repository.SavedServerCheck
+import org.siloserver.silo.repository.SavedServerValidator
 import org.siloserver.silo.repository.WatchTogetherRepository
 import org.siloserver.silo.android.ui.screens.people.PersonDetailScreen
 import org.siloserver.silo.android.ui.screens.people.PersonDetailViewModel
@@ -206,6 +212,7 @@ import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.OverlayPrefsStore
 import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.unlessSwitched
 import org.siloserver.silo.repository.ProfilePromptAction
 import org.siloserver.silo.repository.ProfileVerificationRecovery
 import org.koin.compose.koinInject
@@ -274,6 +281,7 @@ private val ProfilePromptDeferredRoutes: Set<String> = setOf(
     Route.Setup.route,
     Route.Signup.route,
     Route.ForgotPassword.ROUTE,
+    Route.ServerRecovery.ROUTE,
     Route.PairDevice.ROUTE,
     Route.InviteClaim.ROUTE,
     Route.PasswordChange.route,
@@ -294,6 +302,7 @@ private val AudiobookSessionEndingRoutes: Set<String> = setOf(
     Route.Setup.route,
     Route.Signup.route,
     Route.ForgotPassword.ROUTE,
+    Route.ServerRecovery.ROUTE,
     Route.ProfileSelection.route,
     Route.PasswordChange.route,
 )
@@ -308,6 +317,54 @@ private fun AnimatedContentTransitionScope<NavBackStackEntry>.switchesTabs(): Bo
 /** Screens that show no profile: sign-in, server setup, and the profile picker itself. */
 private val ProfileFreeRoutes: Set<String> get() =
     MarqueeRoutes + ProfilePromptPickerRoutes + Route.ServerList.route + Route.AccountDetail.ROUTE
+
+/** Start routes MainActivity chooses only while the active account has a session. */
+private val SignedInStartRoutes = setOf(
+    Route.Home.route,
+    Route.OnboardingTour.route,
+    Route.ProfileSelection.route,
+    Route.Downloads.route,
+)
+
+/**
+ * The route to put in place of the screens Android restored over
+ * [startDestination], the one this launch chose; null while they may stay.
+ *
+ * A launch can close the previous profile, find its session ended, or find
+ * that the server can't be used. The restored screens know nothing of that:
+ * they would show the previous profile's page with nobody chosen, and hide
+ * the page that says what is wrong.
+ *
+ * @param restoredRoute the screen on top, [isStartDestination] when it is the
+ *   very page about the server that [startDestination] is.
+ * @param tabBeneath a tab's screens are somewhere in the stack.
+ */
+internal fun routeOverRestoredScreens(
+    startDestination: String,
+    restoredRoute: String?,
+    isStartDestination: Boolean,
+    tabBeneath: Boolean,
+    hasSession: Boolean,
+    hasProfile: Boolean,
+): String? {
+    val showsProfile = restoredRoute != null && restoredRoute !in ProfileFreeRoutes
+    val replaces = when (startDestination) {
+        Route.ProfileSelection.route -> hasSession && !hasProfile && (showsProfile || tabBeneath)
+        // With the session gone, a sign-in someone was in the middle of stays.
+        Route.ChangeAccount.ROUTE -> if (hasSession) !hasProfile && (showsProfile || tabBeneath) else showsProfile
+        Route.Login.route -> !hasSession && showsProfile
+        else -> startDestination.startsWith(Route.ServerRecovery.PREFIX) && !isStartDestination
+    }
+    return if (replaces) navigableStartRoute(startDestination) else null
+}
+
+/** Change Account's start route is a pattern, which can't be navigated to. */
+private fun navigableStartRoute(startRoute: String): String =
+    if (startRoute == Route.ChangeAccount.ROUTE) Route.ChangeAccount().route else startRoute
+
+/** This is the page about a saved server that [route] opens. */
+private fun NavBackStackEntry.showsServerRecovery(route: String): Boolean =
+    destination.route == Route.ServerRecovery.ROUTE && Route.ServerRecovery.of(arguments).route == route
 
 internal class PlayerTargetProviderRegistration(
     val backStackEntryId: String,
@@ -332,6 +389,7 @@ private val MarqueeRoutes = setOf(
     Route.Setup.route,
     Route.Signup.route,
     Route.ForgotPassword.ROUTE,
+    Route.ServerRecovery.ROUTE,
     Route.InviteClaim.ROUTE,
     Route.ProfileSelection.route,
     Route.ChangeAccount.ROUTE,
@@ -356,6 +414,10 @@ private fun AnimatedContentTransitionScope<NavBackStackEntry>.leavesDetailPage()
 fun AppNavigation(
     navController: NavHostController = rememberNavController(),
     startDestination: String = Route.Login.route,
+    /** What this launch learned about its server. Null until then, and when Android only recreated the screen. */
+    serverCheck: SavedServerCheck? = null,
+    /** Where a launch would open now, once a server that couldn't be used works again. */
+    resolveLaunchRoute: suspend () -> String = { startDestination },
     pendingExternalRoute: ExternalRouteRequest? = null,
     onExternalRouteConsumed: (ExternalRouteRequest) -> Unit = {},
     /**
@@ -368,6 +430,7 @@ fun AppNavigation(
     val tokenManager: TokenManager = koinInject()
     val serverRegistry: org.siloserver.silo.network.ServerRegistry = koinInject()
     val authRepository: org.siloserver.silo.repository.AuthRepository = koinInject()
+    val savedServerValidator: SavedServerValidator = koinInject()
     val overlayPrefsStore: OverlayPrefsStore = koinInject()
     val activeProfileStore: ActiveProfileStore = koinInject()
     val cardPresentationStore: CardPresentationStore = koinInject()
@@ -500,8 +563,17 @@ fun AppNavigation(
     // Account while another account has a session, so the expired one shows
     // "Sign in again" beside it; otherwise Login for the same account.
     LaunchedEffect(Unit) {
-        tokenManager.sessionExpired.collect {
-            val route = if (serverRegistry.hasOtherSession()) Route.ChangeAccount().route else Route.Login.route
+        tokenManager.sessionEnds(startedSignedIn = startDestination in SignedInStartRoutes).collect {
+            // Someone adding a server can be on its pages by the time this is
+            // known. They have nothing to do with the session that ended.
+            val route = serverRegistry.unlessSwitched {
+                when {
+                    serverRegistry.hasOtherSession() -> Route.ChangeAccount().route
+                    // A server that was reset refuses every session, and signing
+                    // in again can't work on it: say what is wrong instead.
+                    else -> savedServerValidator.quickRecovery()?.let { Route.ServerRecovery(it).route } ?: Route.Login.route
+                }
+            } ?: return@collect
             navController.navigate(route) {
                 popUpTo(0) { inclusive = true }
                 launchSingleTop = true
@@ -598,69 +670,96 @@ fun AppNavigation(
 
     // Android can restore Silo's previous back stack over the start route
     // MainActivity chose: after its process was killed in the background.
-    // When Profile Selection has already cleared the profile at launch, that
-    // brings back the previous profile's screens with no profile behind them,
-    // so go to Who's Watching instead, or to Change Account when that is the
-    // start route MainActivity chose. Look beneath the top too: Manage
-    // Servers over Home would otherwise let Back reach Home with no profile
-    // chosen, and every stack of profile screens has a tab at its root.
-    //
-    // Then keep looking. A move to another account closes its profile in the
-    // same save, and the step that would have opened the picker can be
-    // cancelled while the server is still being checked. Ask who's watching
-    // instead of leaving a profile's screens up with none open. Leave the
-    // screen to a flow that chooses it itself: a notification opening its own
-    // profile, Profile Selection, "Sign out & remove server", the switcher
-    // while it is open, Switch Profile, and the PIN prompt above, which waits
-    // behind playback and reading.
+    // First settle which of the two stays, then what the launch still learns.
+    val currentServerCheck by rememberUpdatedState(serverCheck)
     val profileAwayTracker: ProfileAwayTracker = koinInject()
     val externalRoute by rememberUpdatedState(pendingExternalRoute)
     LaunchedEffect(navController) {
-        val restoredRoute = navController.currentBackStackEntryFlow.first().destination.route
-        val restoresProfileScreens = (restoredRoute != null && restoredRoute !in ProfileFreeRoutes) ||
-            Tab.entries.any { tab -> runCatching { navController.getBackStackEntry(tab.route) }.isSuccess }
-        val startsOnChangeAccount = startDestination == Route.ChangeAccount.ROUTE
-        if ((startDestination == Route.ProfileSelection.route || startsOnChangeAccount) &&
-            restoresProfileScreens &&
-            !tokenManager.getAccessToken().isNullOrBlank() &&
-            tokenManager.getProfileId().isNullOrBlank()
-        ) {
-            val target = if (startsOnChangeAccount) Route.ChangeAccount().route else Route.ProfileSelection.route
-            navController.navigate(target) {
-                popUpTo(0) { inclusive = true }
-                launchSingleTop = true
+        fun replaceAll(route: String) = navController.navigate(route) {
+            popUpTo(0) { inclusive = true }
+            launchSingleTop = true
+        }
+        suspend fun replaceIfOutdated(shown: NavBackStackEntry) {
+            val route = routeOverRestoredScreens(
+                startDestination = startDestination,
+                restoredRoute = shown.destination.route,
+                isStartDestination = shown.showsServerRecovery(startDestination),
+                // Look beneath the top too: Manage Servers over Home would
+                // otherwise let Back reach Home with no profile chosen, and every
+                // stack of profile screens has a tab at its root.
+                tabBeneath = Tab.entries.any { tab -> runCatching { navController.getBackStackEntry(tab.route) }.isSuccess },
+                hasSession = !tokenManager.getAccessToken().isNullOrBlank(),
+                hasProfile = !tokenManager.getProfileId().isNullOrBlank(),
+            ) ?: return
+            replaceAll(route)
+        }
+        replaceIfOutdated(navController.currentBackStackEntryFlow.first())
+        // Then keep looking, beside the wait for the server check, which may never
+        // end. A move to another account closes its profile in the
+        // same save, and the step that would have opened the picker can be
+        // cancelled while the server is still being checked. Ask who's watching
+        // instead of leaving a profile's screens up with none open. Leave the
+        // screen to a flow that chooses it itself: a notification opening its own
+        // profile, Profile Selection, "Sign out & remove server", the switcher
+        // while it is open, Switch Profile, and the PIN prompt above, which waits
+        // behind playback and reading.
+        launch {
+            merge(
+                navController.currentBackStackEntryFlow,
+                serverRegistry.activeAccount,
+                snapshotFlow { externalRoute to switcherOpenOver },
+                profileSwitchTeardown.switching,
+                profileAwayTracker.selectionRequired,
+                signOutTeardown.removingServer,
+                // Also looks again when a cast ends: until then its profile is the open one.
+                profileVerificationRecovery.promptChecks,
+            ).collect {
+                if (tokenManager.getAccessToken().isNullOrBlank() || !tokenManager.getProfileId().isNullOrBlank()) {
+                    return@collect
+                }
+                val opensOwnProfile = (externalRoute?.scope as? ExternalRouteScope.Identity)?.switchesToTile == true
+                val chosenElsewhere = opensOwnProfile || profileAwayTracker.selectionRequired.value ||
+                    signOutTeardown.removingServer.value || profileVerificationRecovery.pending.value != null ||
+                    profileSwitchTeardown.switching.value ||
+                    (switcherOpenOver != null && switcherOpenOver == navController.currentBackStackEntry?.id)
+                val signedIn = serverRegistry.activeAccount.value?.needsSignIn == false
+                val route = navController.currentBackStackEntry?.destination?.route
+                if (chosenElsewhere || !signedIn || route == null ||
+                    route in ProfileFreeRoutes || route in ProfilePromptDeferredRoutes
+                ) {
+                    return@collect
+                }
+                navController.navigate(Route.ProfileSelection.route) {
+                    popUpTo(0) { inclusive = true }
+                    launchSingleTop = true
+                }
+                clearProfileCaches()
             }
         }
-        merge(
-            navController.currentBackStackEntryFlow,
-            serverRegistry.activeAccount,
-            snapshotFlow { externalRoute to switcherOpenOver },
-            profileSwitchTeardown.switching,
-            profileAwayTracker.selectionRequired,
-            signOutTeardown.removingServer,
-            // Also looks again when a cast ends: until then its profile is the open one.
-            profileVerificationRecovery.promptChecks,
-        ).collect {
-            if (tokenManager.getAccessToken().isNullOrBlank() || !tokenManager.getProfileId().isNullOrBlank()) {
-                return@collect
+        if (startDestination == Route.Login.route || startDestination == Route.ChangeAccount.ROUTE) {
+            // A sign-in that stayed can still have the profile's screens
+            // beneath it. Back must not reach them without their session.
+            launch {
+                replaceIfOutdated(navController.currentBackStackEntryFlow.first { it.destination.route !in ProfileFreeRoutes })
             }
-            val opensOwnProfile = (externalRoute?.scope as? ExternalRouteScope.Identity)?.switchesToTile == true
-            val chosenElsewhere = opensOwnProfile || profileAwayTracker.selectionRequired.value ||
-                signOutTeardown.removingServer.value || profileVerificationRecovery.pending.value != null ||
-                profileSwitchTeardown.switching.value ||
-                (switcherOpenOver != null && switcherOpenOver == navController.currentBackStackEntry?.id)
-            val signedIn = serverRegistry.activeAccount.value?.needsSignIn == false
-            val route = navController.currentBackStackEntry?.destination?.route
-            if (chosenElsewhere || !signedIn || route == null ||
-                route in ProfileFreeRoutes || route in ProfilePromptDeferredRoutes
-            ) {
-                return@collect
+        }
+        // A restored page about the server says what was wrong last time.
+        val oldWarning = runCatching { navController.getBackStackEntry(Route.ServerRecovery.ROUTE).id }.getOrNull()
+            ?.takeUnless { startDestination.startsWith(Route.ServerRecovery.PREFIX) }
+        val check = snapshotFlow { currentServerCheck }.filterNotNull().first()
+        if (check is SavedServerCheck.Recovery) {
+            // Someone who has already moved on from the launch's first screen
+            // stays where they are. The tour's gate goes on to Home by itself.
+            val showing = navController.currentBackStackEntry ?: return@LaunchedEffect
+            val onLaunchScreen = showing.destination.route == startDestination || showing.id == oldWarning ||
+                (startDestination == Route.OnboardingTour.route && showing.destination.route == Route.Home.route)
+            if (onLaunchScreen) replaceAll(Route.ServerRecovery(check).route)
+        } else if (oldWarning != null) {
+            // At once, or when Back leads to it from Manage servers. By then
+            // [startDestination] can be out of date, as after a long time away.
+            navController.currentBackStackEntryFlow.collectLatest { showing ->
+                if (showing.id == oldWarning) replaceAll(navigableStartRoute(resolveLaunchRoute()))
             }
-            navController.navigate(Route.ProfileSelection.route) {
-                popUpTo(0) { inclusive = true }
-                launchSingleTop = true
-            }
-            clearProfileCaches()
         }
     }
 
@@ -674,12 +773,29 @@ fun AppNavigation(
     val profileRepository: org.siloserver.silo.repository.ProfileRepository = koinInject()
     val downloadStorage: DownloadStorage = koinInject()
     val reachabilityMonitor: ServerReachabilityMonitor = koinInject()
+
+    /** The open profile has downloads here, and its server can't be used: a launch opens on them then. */
+    suspend fun hasDownloadsWithoutServer(): Boolean {
+        val server = serverRegistry.activeEntry.value
+        val profileId = tokenManager.getProfileId()
+        return withContext(Dispatchers.IO) {
+            hasLocalDownloadsForScope(downloadStorage, server?.id, server?.accountId, profileId) &&
+                !reachabilityMonitor.retryNow().canUseServer
+        }
+    }
+
     LaunchedEffect(profileAwayTracker) {
         kotlinx.coroutines.flow.combine(
             profileAwayTracker.selectionRequired,
             navController.currentBackStackEntryFlow,
         ) { required, entry -> required to entry.destination.route }.collect { (required, route) ->
             if (!required) return@collect
+            // The server can't open the picker either. The interval stays
+            // recorded, and the launch route it goes on to asks.
+            if (route == Route.ServerRecovery.ROUTE) {
+                profileAwayTracker.onSelectionHandled()
+                return@collect
+            }
             // Nothing to replace when signed out, or when no profile is in
             // use and none of its screens are showing (already choosing a
             // profile, or adding a server).
@@ -708,12 +824,7 @@ fun AppNavigation(
                 profileAwayTracker.onSelectionHandled()
                 return@collect
             }
-            val serverId = serverRegistry.activeEntry.value?.id
-            val accountId = serverRegistry.activeEntry.value?.accountId
-            val offlineWithDownloads = withContext(Dispatchers.IO) {
-                hasLocalDownloadsForScope(downloadStorage, serverId, accountId, profileId) &&
-                    !reachabilityMonitor.retryNow().canUseServer
-            }
+            val offlineWithDownloads = hasDownloadsWithoutServer()
             // Re-check after the wait, as silo-apple's return policy does.
             val action = profileLaunchAction(
                 // With one account saved, one tile with no PIN never asks
@@ -1297,6 +1408,39 @@ fun AppNavigation(
             }
         },
     ) {
+        // Where a server switch or removal leads, from Settings › Accounts
+        // or the page for a server that can't be used.
+        val onAccountsSwitched: (ServerSwitchDestination) -> Unit = { destination ->
+            // Route to whichever screen the new server's stored
+            // credentials can support — Home if a token+profile
+            // already exist (so the user stays signed in), else
+            // ProfileSelection or Login as appropriate.
+            val target = when (destination) {
+                // Through the tour gate, not straight to Home — the
+                // switched-to server's profile may not have seen the
+                // tour; the gate short-circuits when it has.
+                ServerSwitchDestination.Home -> Route.OnboardingTour.route
+                ServerSwitchDestination.ProfileSelection -> Route.ProfileSelection.route
+                ServerSwitchDestination.ChangeAccount -> Route.ChangeAccount().route
+                ServerSwitchDestination.Login -> Route.Login.route
+                ServerSwitchDestination.ServerSetup -> Route.ServerSetup.route
+            }
+            // Overlays and card presentation are cached per profile on
+            // the old server. Drop them so the new server's shell can't
+            // render — or write back — the previous identity's values;
+            // the providers above re-hydrate for the new session.
+            // Parity with the TV shell's server-switch path.
+            clearSwitchedIdentityCaches()
+            // Not seekIntervalStore.clear() or episodeSpoilerStore.clear():
+            // the registry switch has already reset them and started
+            // hydrating the new server's profile through their identity
+            // flow, and a clear here would discard that load.
+            navController.navigate(target) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+
         // ---- Auth flow ----
         composable(Route.ServerSetup.route) {
             // Read before a connect saves a server and makes it active.
@@ -1366,6 +1510,30 @@ fun AppNavigation(
                         }
                     }
                 },
+            )
+        }
+        composable(
+            route = Route.ServerRecovery.ROUTE,
+            arguments = listOf("server", "reason").map { navArgument(it) { type = NavType.StringType } },
+        ) { backStackEntry ->
+            ServerRecoveryScreen(
+                problem = Route.ServerRecovery.of(backStackEntry.arguments).problem,
+                // A profile closed for Who's Watching has none until it is chosen again.
+                opensOffline = { !tokenManager.getAccessToken().isNullOrBlank() && hasDownloadsWithoutServer() },
+                onContinue = {
+                    navScope.launch {
+                        navController.navigate(navigableStartRoute(resolveLaunchRoute())) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    }
+                },
+                onManageServers = { navController.navigate(Route.ServerList.route) { launchSingleTop = true } },
+                onChangeAccount = if (serverRegistry.hasOtherSession()) {
+                    { navController.navigate(Route.ChangeAccount().route) { launchSingleTop = true } }
+                } else {
+                    null
+                },
+                onForgotten = { onAccountsSwitched(it) },
             )
         }
         composable(Route.Setup.route) { backStackEntry ->
@@ -1722,36 +1890,6 @@ fun AppNavigation(
         }
 
         // ---- Settings › Accounts (servers and their accounts) ----
-        val onAccountsSwitched: (ServerSwitchDestination) -> Unit = { destination ->
-            // Route to whichever screen the new server's stored
-            // credentials can support — Home if a token+profile
-            // already exist (so the user stays signed in), else
-            // ProfileSelection or Login as appropriate.
-            val target = when (destination) {
-                // Through the tour gate, not straight to Home — the
-                // switched-to server's profile may not have seen the
-                // tour; the gate short-circuits when it has.
-                ServerSwitchDestination.Home -> Route.OnboardingTour.route
-                ServerSwitchDestination.ProfileSelection -> Route.ProfileSelection.route
-                ServerSwitchDestination.ChangeAccount -> Route.ChangeAccount().route
-                ServerSwitchDestination.Login -> Route.Login.route
-                ServerSwitchDestination.ServerSetup -> Route.ServerSetup.route
-            }
-            // Overlays and card presentation are cached per profile on
-            // the old server. Drop them so the new server's shell can't
-            // render — or write back — the previous identity's values;
-            // the providers above re-hydrate for the new session.
-            // Parity with the TV shell's server-switch path.
-            clearSwitchedIdentityCaches()
-            // Not seekIntervalStore.clear() or episodeSpoilerStore.clear():
-            // the registry switch has already reset them and started
-            // hydrating the new server's profile through their identity
-            // flow, and a clear here would discard that load.
-            navController.navigate(target) {
-                popUpTo(0) { inclusive = true }
-                launchSingleTop = true
-            }
-        }
         composable(Route.ServerList.route) {
             // A server connected to from here can have no profile open yet.
             // The screens below belong to the one before it: choose first,
@@ -3030,6 +3168,7 @@ fun AppNavigation(
             Route.Setup.route,
             Route.Signup.route,
             Route.ForgotPassword.ROUTE,
+            Route.ServerRecovery.ROUTE,
             Route.ProfileSelection.route,
             Route.PasswordChange.route,
             Route.CreateProfile.route,

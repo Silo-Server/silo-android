@@ -483,6 +483,14 @@ val androidTvModule = module {
         )
     }
     viewModel { org.siloserver.silo.tv.ui.screens.auth.TvSetupViewModel(get()) }
+    single { org.siloserver.silo.repository.SavedServerValidator(get(), get(), get()) }
+    viewModel { params ->
+        val registry = get<org.siloserver.silo.network.ServerRegistry>()
+        org.siloserver.silo.common.recovery.ServerRecoveryViewModel(
+            params.get(), registry.entries, registry.activeServerId,
+            get<org.siloserver.silo.repository.SavedServerValidator>()::check,
+        )
+    }
     viewModel { org.siloserver.silo.tv.ui.screens.auth.TvSignupViewModel(get()) }
     viewModel { params ->
         TvLoginViewModel(

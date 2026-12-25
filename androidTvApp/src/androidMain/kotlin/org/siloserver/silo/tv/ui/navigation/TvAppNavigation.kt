@@ -9,6 +9,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.recovery.sessionEnds
+import org.siloserver.silo.repository.SavedServerCheck
+import org.siloserver.silo.repository.SavedServerValidator
+import org.siloserver.silo.tv.profiles.anotherAccountSignedIn
+import org.siloserver.silo.tv.ui.screens.auth.TvServerRecoveryScreen
 import org.siloserver.silo.tv.ui.screens.boxset.TvBoxSetScreen
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -31,6 +36,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
@@ -47,6 +54,7 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.tv.profiles.noAccountOpenButAnotherSignedIn
 import org.siloserver.silo.tv.profiles.onlyOpenTileIsActive
 import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.unlessSwitched
 import org.siloserver.silo.repository.ProfilePromptAction
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.ProfileVerificationRecovery
@@ -111,6 +119,7 @@ import org.siloserver.silo.common.profiles.profileSelectionPrompt
 import org.siloserver.silo.tv.profiles.TvActiveProfileReset
 import org.siloserver.silo.common.profiles.ProfileAwayTracker
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
@@ -491,6 +500,7 @@ private val preMainAuthRoutes: Set<String> = setOf(
     TvRoute.ServerSetup.route,
     TvRoute.Setup.route,
     TvRoute.Signup.route,
+    TvRoute.ServerRecovery.ROUTE,
     TvRoute.Login.ROUTE,
     TvRoute.ServerList.route,
     TvRoute.ProfileSelection.route,
@@ -503,6 +513,7 @@ private val tvMarqueeRoutes: Set<String> = setOf(
     TvRoute.ServerSetup.route,
     TvRoute.Setup.route,
     TvRoute.Signup.route,
+    TvRoute.ServerRecovery.ROUTE,
     TvRoute.Login.ROUTE,
     TvRoute.ProfileSelection.route,
     TvRoute.ChangeAccount.ROUTE,
@@ -539,6 +550,7 @@ private val TvProfilePromptDeferredRoutes: Set<String> = setOf(
     TvRoute.ServerSetup.route,
     TvRoute.Setup.route,
     TvRoute.Signup.route,
+    TvRoute.ServerRecovery.ROUTE,
     TvRoute.Login.ROUTE,
     TvRoute.ServerList.route,
     TvRoute.PairDevice.ROUTE,
@@ -555,8 +567,37 @@ private const val TvPageFadeDurationMs = 500
 fun TvAppNavigation(
     startDestination: String,
     modifier: Modifier = Modifier,
+    /** What this launch learned about its server. Null until then, and when Android only recreated the screen. */
+    serverCheck: SavedServerCheck? = null,
+    /** Whether the launch splash still hides these screens. */
+    coveredBySplash: () -> Boolean = { false },
+    /** Where a launch would open now, once a server that couldn't be used works again. */
+    resolveLaunchRoute: suspend () -> String = { startDestination },
 ) {
     val navController = rememberNavController()
+    val currentServerCheck by rememberUpdatedState(serverCheck)
+    LaunchedEffect(navController) {
+        navController.currentBackStackEntryFlow.first()
+        // A restored page about the server says what was wrong last time.
+        val oldWarning = runCatching { navController.getBackStackEntry(TvRoute.ServerRecovery.ROUTE).id }.getOrNull()
+        val check = snapshotFlow { currentServerCheck }.filterNotNull().first()
+        fun replaceAll(route: String) = navController.navigate(route) {
+            popUpTo(0) { inclusive = true }
+            launchSingleTop = true
+        }
+        if (check is SavedServerCheck.Recovery) {
+            // Once the splash is gone, someone who has moved on stays where they are.
+            val showing = navController.currentBackStackEntry ?: return@LaunchedEffect
+            val onLaunchScreen = showing.id == oldWarning || showing.destination == navController.graph.findNode(startDestination)
+            if (coveredBySplash() || onLaunchScreen) replaceAll(TvRoute.ServerRecovery(check).route)
+        } else if (oldWarning != null) {
+            // At once, or when Back leads to it from Manage servers. By then
+            // [startDestination] can be out of date, as after a long time away.
+            navController.currentBackStackEntryFlow.collectLatest { showing ->
+                if (showing.id == oldWarning) replaceAll(resolveLaunchRoute())
+            }
+        }
+    }
     val scope = rememberCoroutineScope()
     // The playback request [navigateToTvPlayback] last put on the stack, and
     // the entry it produced. Only used to collapse an immediate repeat.
@@ -564,6 +605,7 @@ fun TvAppNavigation(
     val tokenManager: TokenManager = koinInject()
     val serverRegistry: ServerRegistry = koinInject()
     val profileRepository: ProfileRepository = koinInject()
+    val savedServerValidator: SavedServerValidator = koinInject()
     val overlayPrefsStore: OverlayPrefsStore = koinInject()
     val cardPresentationStore: CardPresentationStore = koinInject()
     val episodeSpoilerStore: org.siloserver.silo.common.settings.EpisodeSpoilerStore = koinInject()
@@ -654,6 +696,12 @@ fun TvAppNavigation(
             navController.currentBackStackEntryFlow,
         ) { required, entry -> required to entry.destination.route }.collect { (required, route) ->
             if (!required) return@collect
+            // The server can't open the picker either. The interval stays
+            // recorded, and the launch route it goes on to asks.
+            if (route == TvRoute.ServerRecovery.ROUTE) {
+                profileAwayTracker.onSelectionHandled()
+                return@collect
+            }
             // Nothing to replace when signed out, or when neither a profile
             // nor its screens are left (already choosing a profile, or adding
             // a server). Judge by the profile and the back stack, not the
@@ -937,16 +985,21 @@ fun TvAppNavigation(
     // with "Sign in again" (owner decision 2026-11-02); otherwise its sign-in
     // opens with its username filled in and refreshes that account.
     LaunchedEffect(Unit) {
-        tokenManager.sessionExpired.collect {
+        val startedSignedIn = startDestination == TvRoute.Main.route || startDestination == TvRoute.ProfileSelection.route
+        tokenManager.sessionEnds(startedSignedIn).collect {
             val expired = serverRegistry.activeAccount.value
-            val anotherSignedIn = serverRegistry.accounts.value.any {
-                !it.needsSignIn && it.localAccountId != expired?.localAccountId
-            }
-            val target = if (anotherSignedIn) {
-                TvRoute.ChangeAccount().route
-            } else {
-                TvRoute.Login(sessionExpired = true, username = expired?.username).route
-            }
+            // Someone adding a server can be on its pages by the time this is
+            // known. They have nothing to do with the session that ended.
+            val target = serverRegistry.unlessSwitched {
+                if (serverRegistry.anotherAccountSignedIn()) {
+                    TvRoute.ChangeAccount().route
+                } else {
+                    // A server that was reset refuses every session, and signing
+                    // in again can't work on it: say what is wrong instead.
+                    savedServerValidator.quickRecovery()?.let { TvRoute.ServerRecovery(it).route }
+                        ?: TvRoute.Login(sessionExpired = true, username = expired?.username).route
+                }
+            } ?: return@collect
             navController.navigate(target) {
                 // Clear the entire back stack so the user can't press Back
                 // to return to a screen that has no credentials to render.
@@ -1274,6 +1327,27 @@ fun TvAppNavigation(
             }
         }
 
+        composable(
+            route = TvRoute.ServerRecovery.ROUTE,
+            arguments = listOf("server", "reason").map { navArgument(it) { type = NavType.StringType } },
+        ) { backStack ->
+            TvServerRecoveryScreen(
+                problem = TvRoute.ServerRecovery.of(backStack.arguments).problem,
+                onContinue = {
+                    scope.launch {
+                        navController.navigate(resolveLaunchRoute()) { popUpTo(0) { inclusive = true } }
+                    }
+                },
+                onManageServers = { navController.navigate(TvRoute.ServerList.route) { launchSingleTop = true } },
+                onChangeAccount = if (serverRegistry.anotherAccountSignedIn()) {
+                    { navController.navigate(TvRoute.ChangeAccount().route) { launchSingleTop = true } }
+                } else {
+                    null
+                },
+                onForgotten = ::navigateToServerDestination,
+            )
+        }
+
         composable(TvRoute.Setup.route) {
             TvSelectToShowImeHost {
                 TvSetupScreen(
@@ -1312,7 +1386,9 @@ fun TvAppNavigation(
                     // screen (a refused sign-out) leaves no profile for the
                     // screens behind: choose a tile instead.
                     scope.launch {
-                        if (tokenManager.getProfileId().isNullOrBlank()) {
+                        val fromRecovery =
+                            navController.previousBackStackEntry?.destination?.route == TvRoute.ServerRecovery.ROUTE
+                        if (tokenManager.getProfileId().isNullOrBlank() && !fromRecovery) {
                             navController.navigate(TvRoute.ProfileSelection.route) {
                                 popUpTo(0) { inclusive = true }
                                 launchSingleTop = true
