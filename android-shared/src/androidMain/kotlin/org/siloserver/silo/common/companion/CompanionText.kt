@@ -161,7 +161,9 @@ fun bulletPlace(bullet: RecapBullet, showSeason: Boolean): String? {
     val line = bullet.line
     return when {
         episode == null -> line?.let { companionClock(it.startSeconds) }
-        line == null -> "E${codeNumber(episode.number)}"
+        line == null && showSeason ->
+            stringResource(R.string.detail_episodeCode, codeNumber(episode.season), codeNumber(episode.number))
+        line == null -> stringResource(R.string.calendar_episodeShort, codeNumber(episode.number))
         showSeason -> stringResource(
             R.string.watchCompanion_bullet_seasonEpisodeTime,
             codeNumber(episode.season), codeNumber(episode.number), companionClock(line.startSeconds),

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,12 +41,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Dp
@@ -158,7 +163,11 @@ private val SpokenType = PlayerType.RowTitle.copy(textDirection = TextDirection.
 
 private val NoticeSpace = Modifier.fillMaxWidth().padding(vertical = 40.dp)
 
-/** The tabs and Close in one bar. The tabs scroll when a language or a text size needs more than the drawer has. */
+/**
+ * The tabs and Close in one bar. Where the names of a language need more than
+ * the bar has, the long ones take two lines. The tabs scroll only when a text
+ * size needs more than that, with the selected one in view.
+ */
 @Composable
 private fun SectionBar(state: PlayerCompanionState, onSelect: (CompanionSection) -> Unit, onClose: () -> Unit) {
     val label = stringResource(CommonR.string.watchCompanion_tabs_label)
@@ -167,31 +176,38 @@ private fun SectionBar(state: PlayerCompanionState, onSelect: (CompanionSection)
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(modifier = Modifier.weight(1f)) {
+        BoxWithConstraints(modifier = Modifier.weight(1f)) {
+            val names = state.sections.map { stringResource(it.labelRes) }
+            val nameWidths = rememberTabNameWidths(names, room = maxWidth - TabBarPadding * 2 - TabPadding * 2 * names.size)
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(percent = 50))
                     .background(PlayerChrome.Raised)
                     .horizontalScroll(rememberScrollState())
                     .semantics { contentDescription = label }
-                    .padding(3.dp),
+                    .padding(TabBarPadding),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                state.sections.forEach { section ->
+                state.sections.forEachIndexed { index, section ->
                     val selected = section == state.section
+                    val view = remember { BringIntoViewRequester() }
+                    LaunchedEffect(selected, nameWidths) { if (selected) view.bringIntoView() }
                     Box(
                         modifier = Modifier
+                            .bringIntoViewRequester(view)
                             .clip(RoundedCornerShape(percent = 50))
                             .background(if (selected) PlayerChrome.Paper else Color.Transparent)
                             .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(section) })
                             .heightIn(min = 38.dp)
-                            .padding(horizontal = 11.dp),
+                            .padding(horizontal = TabPadding, vertical = 3.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = stringResource(section.labelRes),
-                            style = PlayerType.SmallButton,
+                            text = names[index],
+                            style = TabType,
                             color = if (selected) PlayerChrome.Ink else PlayerChrome.Paper,
-                            maxLines = 1,
+                            maxLines = 2,
+                            modifier = Modifier.widthIn(max = nameWidths[index]),
                         )
                     }
                 }
@@ -206,6 +222,41 @@ private fun SectionBar(state: PlayerCompanionState, onSelect: (CompanionSection)
             Icon(Icons.Rounded.Close, contentDescription = null, tint = PlayerChrome.Paper, modifier = Modifier.size(20.dp))
         }
     }
+}
+
+private val TabBarPadding = 3.dp
+private val TabPadding = 11.dp
+private val TabType = PlayerType.SmallButton.copy(textAlign = TextAlign.Center)
+
+/** The widest each tab's name may be, for all of them to fit [room]. */
+@Composable
+private fun rememberTabNameWidths(names: List<String>, room: Dp): List<Dp> {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(names, room, density, measurer) {
+        with(density) {
+            tabNameWidths(names, room.roundToPx()) { measurer.measure(it, TabType, softWrap = false).size.width }
+                .map { it.toDp() }
+        }
+    }
+}
+
+/**
+ * Names keep one line while [room] allows. Then the widest give way first, each
+ * down to what it needs when it wraps once between words. Less than that would
+ * break a word, so the sum is more than [room] if it must be.
+ */
+internal fun tabNameWidths(names: List<String>, room: Int, width: (String) -> Int): List<Int> {
+    val oneLine = names.map(width)
+    val twoLines = names.map { name ->
+        val words = name.split(' ')
+        (1 until words.size).minOfOrNull { at ->
+            maxOf(width(words.take(at).joinToString(" ")), width(words.drop(at).joinToString(" ")))
+        } ?: width(name)
+    }
+    fun widths(limit: Int) = names.indices.map { limit.coerceIn(twoLines[it], maxOf(twoLines[it], oneLine[it])) }
+    val limit = (oneLine.max() downTo 0).firstOrNull { widths(it).sum() <= room } ?: 0
+    return widths(limit)
 }
 
 @Composable

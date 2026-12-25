@@ -420,6 +420,168 @@ class CatchMeUpControllerTest {
     }
 
     @Test
+    fun aPointFoundByShowOriginalIsRecappedWhenThatReadIsCutShort() = runTest {
+        val translated = ready("Eins.").copy(translation = RecapTranslation("ready", "en"))
+        api.onRead = { ok(read(previously = translated, target = playing.copy(resumeSeconds = 0.0))) }
+        val page = controller()
+        page.open(target)
+        runCurrent()
+        api.onRead = { ok(read(previously = translated, soFar = MISSING, target = playing)) }
+        api.onEarlier = { delay(1_000); ok(EarlierEpisodes()) }
+        page.showOriginal(true)
+        runCurrent()
+        page.showOriginal(true)
+        advanceTimeBy(5_000)
+        assertEquals(listOf("so_far"), api.asked.map { it.second.kind })
+    }
+
+    @Test
+    fun aRecapThatComesAfterShowOriginalShowsAsWrittenToo() = runTest {
+        val previously = ready("Eins.").copy(translation = RecapTranslation("ready", "en"))
+        val soFar = upTo(750, "Später.").copy(translation = RecapTranslation("ready", "en"))
+        var written = false
+        api.onRead = {
+            ok(
+                read(
+                    previously = if (it.original) ready("One.") else previously,
+                    soFar = if (!written) WRITING else if (it.original) upTo(750, "Later.") else soFar,
+                    target = playing,
+                ),
+            )
+        }
+        val page = controller()
+        page.open(target)
+        runCurrent()
+        page.showOriginal(true)
+        runCurrent()
+        written = true
+        advanceTimeBy(10_000)
+        assertEquals("One.", page.state.value.previously.bullets.single().text)
+        assertEquals("Later.", page.state.value.soFar.bullets.single().text)
+        assertEquals(2, api.reads.count { it.original })
+        page.showOriginal(false)
+        runCurrent()
+        assertEquals("Später.", page.state.value.soFar.bullets.single().text)
+    }
+
+    @Test
+    fun aRecapThatComesWhileTheOriginalIsReadShowsAsWrittenToo() = runTest {
+        val translation = RecapTranslation("ready", "en")
+        var written = false
+        api.onRead = {
+            ok(
+                read(
+                    previously = if (!written) WRITING else if (it.original) ready("One.") else ready("Eins.").copy(translation = translation),
+                    soFar = if (it.original) upTo(750, "Later.") else upTo(750, "Später.").copy(translation = translation),
+                    target = playing,
+                ),
+            )
+        }
+        api.onEarlier = { delay(20_000); ok(EarlierEpisodes()) }
+        val page = controller()
+        page.open(target)
+        runCurrent()
+        page.showOriginal(true)
+        runCurrent()
+        written = true
+        advanceTimeBy(60_000)
+        assertEquals("One.", page.state.value.previously.bullets.single().text)
+        assertEquals("Later.", page.state.value.soFar.bullets.single().text)
+        assertEquals(2, api.reads.count { it.original })
+    }
+
+    @Test
+    fun aLastSeasonClosedDuringShowOriginalOpensAgainAsWritten() = runTest {
+        val translation = RecapTranslation("ready", "en")
+        api.onRead = {
+            val text = if (it.original) ready("Then.") else ready("Damals.").copy(translation = translation)
+            ok(
+                read(
+                    previously = NONE,
+                    lastSeason = if (it.openLastSeason) text else text.copy(bullets = emptyList()),
+                    soFar = if (it.original) upTo(750, "Later.") else upTo(750, "Später.").copy(translation = translation),
+                    target = playing,
+                ),
+            )
+        }
+        val page = controller()
+        page.open(target)
+        runCurrent()
+        page.setLastSeasonOpen(true)
+        runCurrent()
+        assertEquals("Damals.", page.state.value.lastSeason.bullets.single().text)
+        page.setLastSeasonOpen(false)
+        page.showOriginal(true)
+        runCurrent()
+        assertEquals("Later.", page.state.value.soFar.bullets.single().text)
+        page.setLastSeasonOpen(true)
+        runCurrent()
+        assertEquals("Then.", page.state.value.lastSeason.bullets.single().text)
+        assertEquals(2, api.reads.count { it.original })
+    }
+
+    @Test
+    fun waitingTextFromPastTheResumePointNeverShows() = runTest {
+        var soFar = upTo(600, "Early.", state = "preparing")
+        var resume = 766.0
+        api.onRead = { ok(read(previously = NONE, lastSeason = ready("Then."), soFar = soFar, target = playing.copy(resumeSeconds = resume))) }
+        val page = controller()
+        page.open(target)
+        runCurrent()
+        page.setSoFarBusy(true)
+        soFar = upTo(750, "Later.")
+        advanceTimeBy(5_000)
+        assertEquals("Early.", page.state.value.soFar.bullets.single().text)
+        resume = 660.0
+        soFar = upTo(600, "Early.")
+        page.setLastSeasonOpen(true)
+        runCurrent()
+        page.setSoFarBusy(false)
+        advanceTimeBy(5_000)
+        assertEquals("Early.", page.state.value.soFar.bullets.single().text)
+    }
+
+    @Test
+    fun anOriginalForAnotherPointWaitsForItsRecap() = runTest {
+        val translation = RecapTranslation("ready", "en")
+        var point = 600
+        var resume = 630.0
+        api.onRead = {
+            val soFar = if (it.original) upTo(point, "To $point.") else upTo(point, "Bis $point.").copy(translation = translation)
+            ok(read(previously = NONE, lastSeason = ready("Then."), soFar = soFar, target = playing.copy(resumeSeconds = resume)))
+        }
+        val page = controller()
+        page.open(target)
+        runCurrent()
+        point = 750
+        resume = 766.0
+        page.showOriginal(true)
+        runCurrent()
+        assertEquals("To 750.", page.state.value.soFar.bullets.single().text)
+        assertEquals(750, page.state.value.soFar.upToSeconds)
+        point = 660
+        resume = 670.0
+        page.setLastSeasonOpen(true)
+        runCurrent()
+        assertFalse(page.state.value.soFar.bullets.any { "750" in it.text })
+    }
+
+    @Test
+    fun playbackElsewhereDoesNotBuyARecapForEveryPoint() = runTest {
+        var resume = 600.0
+        api.onRead = {
+            resume += 30
+            ok(read(previously = NONE, soFar = MISSING, target = playing.copy(resumeSeconds = resume)))
+        }
+        val page = controller()
+        page.open(target)
+        advanceTimeBy(300_000)
+        assertEquals(1, api.asked.size)
+        assertEquals(RecapStatus.Failed, page.state.value.soFar.status)
+        assertTrue(page.state.value.soFar.canRetry)
+    }
+
+    @Test
     fun aHiddenPageReadsNothing() = runTest {
         api.onRead = { ok(read(target = playing)) }
         val page = controller()

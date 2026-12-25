@@ -72,7 +72,8 @@ internal class RecapSlot(private val events: Boolean = false) {
     val hasOriginal: Boolean get() = original != null
 
     /** The text on screen is a translation whose original has not been read yet. */
-    val lacksOriginal: Boolean get() = original == null && shown?.translation != null && !shown?.text().isNullOrEmpty()
+    val lacksOriginal: Boolean
+        get() = original == null && !originalFailed && shown?.translation != null && !shown?.text().isNullOrEmpty()
     val shownUpTo: Int? get() = shown?.upToSeconds
     val latestUpTo: Int? get() = latest?.upToSeconds
     val retryAfterSeconds: Int? get() = (failure as? RecapFailure.Failed)?.retryAfterSeconds
@@ -103,15 +104,19 @@ internal class RecapSlot(private val events: Boolean = false) {
     }
 
     fun receive(section: RecapSection?, busy: Boolean) {
-        // A new recap has a new original. While that is on its way, the text it is for tells.
-        val point = (original ?: latest)?.upToSeconds
         latest = section
-        if (section?.upToSeconds != point) dropOriginal()
         if (!busy || shown?.text().isNullOrEmpty()) settle()
+    }
+
+    /** The text that waits for the viewer to leave the rows must not show after all. */
+    fun dropWaiting() {
+        latest = shown
     }
 
     /** The viewer left the rows: the newest text may take their place. */
     fun settle() {
+        // A new recap has a new original. While that is on its way, the text it is for tells.
+        if (latest?.upToSeconds != (original ?: shown)?.upToSeconds) dropOriginal()
         shown = latest
     }
 
@@ -129,14 +134,14 @@ internal class RecapSlot(private val events: Boolean = false) {
 
     /** Asking reads the original again: what the viewer may see can have changed since it was last shown. */
     fun askOriginal(asked: Boolean) {
+        settle()
         wantsOriginal = asked
         original = null
         originalFailed = false
-        settle()
     }
 
     fun receiveOriginal(section: RecapSection?) {
-        if (section?.status == RecapState.Ready || !section?.text().isNullOrEmpty()) {
+        if (!section?.text().isNullOrEmpty()) {
             original = section
         } else {
             failOriginal()

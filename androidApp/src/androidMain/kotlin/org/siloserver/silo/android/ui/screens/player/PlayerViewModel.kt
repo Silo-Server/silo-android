@@ -4734,7 +4734,7 @@ class PlayerViewModel(
     fun onSeekToChapter(chapterIndex: Int): Double? =
         _uiState.value.chapters.getOrNull(chapterIndex)?.startSeconds
 
-    /** The session a Watch Party's change of title ends. It stays in the state until the next one is ready. */
+    /** The session a Watch Party's change of title or file ends. It stays in the state until the next one is ready. */
     private var companionLeftSessionId: String? = null
 
     /** What the companion is about: nothing until this item plays, so no other title's text can stay. */
@@ -5576,6 +5576,10 @@ class PlayerViewModel(
     fun startRoomPlayback(context: WatchPartyPlaybackContext) {
         val current = currentRoomContext
         if (current.sameEpochAs(context)) return
+        if (current != null && (current.contentId != context.contentId || current.fileId != context.fileId)) {
+            companionLeftSessionId = _uiState.value.sessionId
+            companion?.onPlayback(null)
+        }
         if (roomTitleChange?.isActive == true || (current != null && _uiState.value.contentId != context.contentId)) {
             changeRoomTitle(context)
         } else {
@@ -5605,8 +5609,6 @@ class PlayerViewModel(
         outgoingLoad?.cancel()
         resetPlaybackRecoveryState()
         mobileSubtitleTransactions.invalidate()
-        companionLeftSessionId = _uiState.value.sessionId
-        companion?.onPlayback(null)
         beginRoomLoad(context)
         _uiState.update { it.copy(isLoading = true, error = null, serverUnreachable = false) }
         val change = viewModelScope.launch {

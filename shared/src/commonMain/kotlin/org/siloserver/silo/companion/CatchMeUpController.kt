@@ -256,6 +256,7 @@ class CatchMeUpController(
         if (lastSeason.section == null) lastSeason.receive(read.lastSeason, busy = false)
         _state.value = _state.value.copy(hasLastSeason = read.lastSeason.offersRecap)
         publish()
+        followOriginal()
     }
 
     /**
@@ -265,18 +266,20 @@ class CatchMeUpController(
      */
     private fun dropOutdated(read: WatchCompanionRead): Boolean {
         val resume = read.target?.resumeSeconds ?: 0.0
-        val isPast = soFar.shownUpTo?.let { read.soFar == null || it > resume } == true
+        fun isPast(point: Int?) = point != null && (read.soFar == null || point > resume)
+        val shownIsPast = isPast(soFar.shownUpTo)
+        val waitingIsPast = isPast(soFar.latestUpTo)
         if (read.isOff) {
             clearDetails()
             listOf(previously, soFar, lastSeason).forEach { it.clear() }
         }
-        if (isPast) soFar.clear()
+        if (shownIsPast) soFar.clear() else if (waitingIsPast) soFar.dropWaiting()
         _state.value = _state.value.copy(
             offered = !read.isOff,
             resumeSeconds = resume,
             hasSoFar = read.soFar != null,
         )
-        return read.isOff || isPast
+        return read.isOff || shownIsPast || waitingIsPast
     }
 
     /** The viewer has watched some of it since, elsewhere: So far has a point now, which only [load] asks for. */
@@ -402,6 +405,7 @@ class CatchMeUpController(
                     val dropped = dropOutdated(it)
                     lastSeason.receive(it.lastSeason, busy = false)
                     if (dropped || startsSoFar) load() else publish()
+                    followOriginal()
                 },
                 onFailed = { _, failure -> fail(lastSeason, failure) },
                 onTranslationFailed = {
@@ -487,18 +491,40 @@ class CatchMeUpController(
         if (busy) return
         soFar.settle()
         publish()
+        followOriginal()
     }
 
     /** Shows the whole recap as written, or translated again. */
     fun showOriginal(original: Boolean) {
-        val target = _state.value.target ?: return
-        val slots = listOf(previously, soFar, lastSeason)
-        slots.forEach { it.askOriginal(original) }
+        if (!_state.value.open) return
+        listOf(previously, soFar, lastSeason).forEach { it.askOriginal(original) }
         wantsOriginal = original
         publish()
         originalWork?.cancel()
         if (!original) return resumeEpisode()
         episodeWork?.cancel()
+        readOriginal()
+    }
+
+    /** The viewer reads the text as written, so a recap that came after they chose that is read that way too. */
+    private fun followOriginal() {
+        if (!wantsOriginal) return
+        val late = translatedSlots().filterNot { it === soFar && soFarBusy }
+        // The read that is on its way looks again once it is done.
+        val onItsWay = originalWork?.isActive == true && late.all { it.asksOriginal }
+        if (late.isEmpty() || onItsWay) return
+        late.forEach { it.askOriginal(true) }
+        readOriginal()
+    }
+
+    /** The recaps on screen whose original is still to be read. A closed Last season has no text to read. */
+    private fun translatedSlots(): List<RecapSlot> =
+        listOfNotNull(previously, soFar, lastSeason.takeIf { _state.value.lastSeasonOpen }).filter { it.lacksOriginal }
+
+    private fun readOriginal() {
+        val target = _state.value.target ?: return
+        val wanted = translatedSlots()
+        originalWork?.cancel()
         originalWork = scope.launch {
             val owner = repository.api.captureOwner() ?: return@launch
             val group = _state.value.lastSeasonOpen
@@ -506,27 +532,34 @@ class CatchMeUpController(
             val read = (answer.result as? ApiResult.Success)?.data
             if (answer.isAccessLost) return@launch withdraw()
             if (read == null) {
-                slots.filter { it.lacksOriginal }.forEach { it.failOriginal() }
+                wanted.forEach { it.failOriginal() }
                 wantsOriginal = false
                 publish()
                 return@launch resumeEpisode()
             }
             val startsSoFar = read.startsSoFar()
             if (dropOutdated(read)) {
-                slots.forEach { it.askOriginal(false) }
+                listOf(previously, soFar, lastSeason).forEach { it.askOriginal(false) }
                 wantsOriginal = false
                 return@launch load()
             }
-            if (previously.lacksOriginal) previously.receiveOriginal(read.previously)
-            if (soFar.lacksOriginal) soFar.receiveOriginal(read.soFar)
-            if (lastSeason.lacksOriginal) lastSeason.receiveOriginal(read.lastSeason)
+            // Text for another point than the one on screen would not go when that point does.
+            val soFarMoved = soFar in wanted && read.soFar?.upToSeconds != soFar.shownUpTo
+            if (soFarMoved) soFar.failOriginal()
+            // Before anything else is waited for: the viewer can end this read, and nothing else would load So far.
+            if (startsSoFar || soFarMoved) load()
+            if (previously in wanted) previously.receiveOriginal(read.previously)
+            if (soFar in wanted && !soFarMoved) soFar.receiveOriginal(read.soFar)
+            if (lastSeason in wanted) lastSeason.receiveOriginal(read.lastSeason)
             val file = readFile
             if (file != null && !target.isMovie) {
                 val earlier = earlier(owner, target, file, original = true)
                 if (earlier.isAccessLost) return@launch withdraw()
                 originalDetails = earlier.episodes
             }
-            if (startsSoFar) load() else publish()
+            publish()
+            // Another recap can have come, or been opened, since this read was sent.
+            if (translatedSlots().any { it.asksOriginal && it !in wanted }) readOriginal()
         }
     }
 

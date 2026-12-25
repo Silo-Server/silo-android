@@ -5341,7 +5341,7 @@ class TvPlayerViewModel(
         autoAdvanceCount = 0
     }
 
-    /** The session a Watch Party's change of title ends. It stays in the state until the next one is ready. */
+    /** The session a Watch Party's change of title or file ends. It stays in the state until the next one is ready. */
     private var companionLeftSessionId: String? = null
 
     /** What the companion is about: nothing until this item plays, so no other title's text can stay. */

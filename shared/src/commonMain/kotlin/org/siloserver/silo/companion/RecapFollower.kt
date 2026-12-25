@@ -53,7 +53,9 @@ internal fun WatchCompanionRead.section(kind: RecapKind): RecapSection? = when (
  * sends one request at a time, waits as long as the server says, and reads
  * again before it asks again. Each recap, and each translation, is accepted
  * once: if a later read says nothing is being written after all, its writer is
- * gone and it counts as failed until the viewer asks again. Cancelling the
+ * gone and it counts as failed until the viewer asks again. That holds for So
+ * far too when its point has moved since: playback on another device moves it
+ * all the time, and each point would be another paid request. Cancelling the
  * caller, as closing the surface does, ends everything.
  */
 internal class RecapFollower(
