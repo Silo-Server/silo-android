@@ -51,6 +51,7 @@ import org.siloserver.silo.model.profile.contentRatingOptions
 import org.siloserver.silo.model.profile.labelOf
 import org.siloserver.silo.model.profile.playbackQualityOptions
 import org.siloserver.silo.model.profile.ratingCeilingCaption
+import org.siloserver.silo.viewmodel.AllowancesEntry
 
 private val PanelShape = RoundedCornerShape(16.dp)
 
@@ -71,6 +72,10 @@ internal fun ProfileAccessControls(
     onLibraryRestrictionsToggled: (Boolean) -> Unit,
     onLibraryToggled: (Int, Boolean) -> Unit,
     onRetryLibraries: () -> Unit,
+    allowances: AllowancesEntry = AllowancesEntry.Hidden,
+    canOpenAllowances: Boolean = true,
+    onOpenAllowances: () -> Unit = {},
+    onCheckAllowances: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -118,6 +123,21 @@ internal fun ProfileAccessControls(
             optionLabel = { it.label.text() },
             onSelected = { onMaxPlaybackQualitySelected(it.value) },
         )
+
+        when (allowances) {
+            AllowancesEntry.Hidden -> Unit
+
+            AllowancesEntry.Available -> TextButton(onClick = onOpenAllowances, enabled = canOpenAllowances) {
+                Text(stringResource(CommonR.string.web_profiles_allowedTitles_heading), color = AuthColors.Primary)
+            }
+
+            AllowancesEntry.Failed, AllowancesEntry.Retrying -> Row(verticalAlignment = Alignment.CenterVertically) {
+                HintText(stringResource(CommonR.string.profiles_edit_allowancesError), Modifier.weight(1f))
+                TextButton(onClick = onCheckAllowances, enabled = allowances == AllowancesEntry.Failed) {
+                    Text(stringResource(CommonR.string.profiles_access_retry), color = AuthColors.Primary)
+                }
+            }
+        }
 
         HorizontalDivider(
             color = AuthColors.FieldBorder,

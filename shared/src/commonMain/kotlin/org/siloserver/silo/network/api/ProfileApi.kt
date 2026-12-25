@@ -15,6 +15,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.map
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.OwnerPolicy
+import org.siloserver.silo.network.apiv2.PageInfo
 import org.siloserver.silo.network.apiv2.identityChanged
 import org.siloserver.silo.network.apiv2.ownedV2Call
 import org.siloserver.silo.network.apiv2.MaxPlaybackQuality
@@ -165,6 +166,75 @@ class ProfileApi(
             nonRetryable = true, actingAs = actingAs,
         )
 
+    /** Whether this account can allow limited profiles titles above their limits. */
+    suspend fun titleAllowanceCapability(actingAs: HouseholdManager): ApiResult<TitleAllowanceCapability> =
+        exchange<TitleAllowanceCapabilityV2>(
+            "/api/v2/capabilities/title-allowances", HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs,
+        ).map { TitleAllowanceCapability(it.state == "available", it.serverCollections) }
+
+    suspend fun allowedTitles(
+        profileId: String,
+        cursor: String?,
+        actingAs: HouseholdManager,
+    ): ApiResult<AllowedTitlesPage> =
+        exchange<AllowedTitlesV2>(
+            allowancePath(profileId, AllowanceKind.Title), HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs,
+        ) {
+            parameter("limit", ALLOWED_TITLES_PAGE_SIZE)
+            parameter("cursor", cursor)
+        }.map { AllowedTitlesPage(it.items, it.page?.nextCursor?.takeIf { next -> it.page.hasMore && next != cursor }) }
+
+    suspend fun allowedCollections(
+        profileId: String,
+        kind: AllowanceKind,
+        actingAs: HouseholdManager,
+    ): ApiResult<List<AllowedCollection>> =
+        exchange<AllowedCollectionsV2>(
+            allowancePath(profileId, kind), HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs,
+        ).map { it.items }
+
+    /** Allows or stops allowing [id]. Repeating either changes nothing on the server. */
+    suspend fun setAllowance(
+        profileId: String,
+        kind: AllowanceKind,
+        id: String,
+        allow: Boolean,
+        actingAs: HouseholdManager,
+    ): ApiResult<Unit> =
+        exchange(
+            "${allowancePath(profileId, kind)}/${id.encodeURLPathPart()}",
+            if (allow) HttpMethod.Put else HttpMethod.Delete, HttpStatusCode.NoContent,
+            nonRetryable = true, actingAs = actingAs,
+        )
+
+    /** What lets the profile watch [titleId]. 404 when the manager can't see the title. */
+    suspend fun titleStanding(profileId: String, titleId: String, actingAs: HouseholdManager): ApiResult<TitleStanding> =
+        exchange<TitleStandingsV2>(
+            "/api/v2/catalog/items/${titleId.encodeURLPathPart()}/title-allowances",
+            HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs,
+        ).map { standings ->
+            when (standings.items.firstOrNull { it.profileId == profileId }?.state) {
+                "allowed" -> TitleStanding.Allowed
+                "allowed_by_collection" -> TitleStanding.AllowedByCollection
+                else -> TitleStanding.NotAllowed
+            }
+        }
+
+    /**
+     * Movies and series named like [query] that the manager can see. Searched as
+     * the manager, since the device's own profile may be limited itself, or none
+     * may be selected.
+     */
+    suspend fun searchTitlesToAllow(query: String, actingAs: HouseholdManager): ApiResult<List<AllowedTitle>> =
+        exchange<AllowedTitlesV2>("/api/v2/catalog", HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs) {
+            parameter("source", "query")
+            parameter("q", query)
+            parameter("limit", 10)
+        }.map { found -> found.items.filter { it.type == "movie" || it.type == "series" } }
+
+    private fun allowancePath(profileId: String, kind: AllowanceKind) =
+        "/api/v2/profiles/${profileId.encodeURLPathPart()}/${kind.path}"
+
     /**
      * The libraries a household profile can be given: the account's own, read
      * with no profile headers so neither the device's selected profile nor the
@@ -226,6 +296,7 @@ internal fun AuthScopeSnapshot.isSameAccountAs(current: AuthScopeSnapshot?): Boo
     return current.credentialEpoch == credentialEpoch
 }
 
+private const val ALLOWED_TITLES_PAGE_SIZE = 50
 private const val PROFILE_ID_HEADER = "X-Profile-Id"
 private const val PROFILE_TOKEN_HEADER = "X-Profile-Token"
 
@@ -299,6 +370,25 @@ internal fun ProfileV2.toProfile(): Profile = Profile(
     updatedAt = updatedAt,
     syncId = syncId,
 )
+
+@Serializable
+private data class TitleAllowanceCapabilityV2(
+    val state: String,
+    @SerialName("server_collections") val serverCollections: Boolean = false,
+)
+
+@Serializable
+private data class AllowedTitlesV2(val items: List<AllowedTitle>, val page: PageInfo? = null)
+
+/** How a title stands for each other profile on the account. */
+@Serializable
+private data class TitleStandingsV2(val items: List<TitleStandingV2>)
+
+@Serializable
+private data class TitleStandingV2(@SerialName("profile_id") val profileId: String, val state: String)
+
+@Serializable
+private data class AllowedCollectionsV2(val items: List<AllowedCollection>)
 
 @Serializable
 private data class ProfileChildStatuses(val items: List<ProfileChildStatus>)

@@ -727,6 +727,7 @@ val androidModule = module {
     viewModel { PasswordChangeViewModel(get<org.siloserver.silo.repository.AuthRepository>()) }
     viewModel { CreateProfileViewModel(get()) }
     viewModel { EditProfileViewModel(get()) }
+    viewModel { params -> org.siloserver.silo.viewmodel.ProfileAllowancesViewModel(get(), params.get()) }
     viewModel {
         val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()
         val downloads = get<org.siloserver.silo.common.downloads.DownloadMetadataStore>()

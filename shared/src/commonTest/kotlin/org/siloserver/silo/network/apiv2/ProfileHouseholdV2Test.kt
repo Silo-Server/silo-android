@@ -44,6 +44,34 @@ class ProfileHouseholdV2Test {
         } finally { c.close() }
     }
 
+    @Test fun allowancesActAsThePrimaryProfile() = runTest {
+        scope = scope.copy(profileId = "kid", profileToken = "kid-proof")
+        val manager = HouseholdManager("primary", "primary-proof", scope)
+        val paths = mutableListOf<String>()
+        val c = client {
+            assertEquals(scope.copy(profileId = "primary", profileToken = "primary-proof"), it.attributes[AuthScopeAttributeKey])
+            paths += "${it.method.value} ${it.url.encodedPath}"
+            when {
+                it.method != HttpMethod.Get -> respond("", HttpStatusCode.NoContent)
+                "capabilities" in it.url.encodedPath ->
+                    respond("""{"state":"available"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                else -> respond("""{"items":[]}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }
+        try {
+            val api = ProfileApi(c, ApiV2Gate.Unrestricted, tokens)
+            assertEquals(
+                TitleAllowanceCapability(available = true, serverCollections = false),
+                assertIs<ApiResult.Success<TitleAllowanceCapability>>(api.titleAllowanceCapability(manager)).data,
+            )
+            assertIs<ApiResult.Success<AllowedTitlesPage>>(api.allowedTitles("42", null, manager))
+            assertIs<ApiResult.Success<List<AllowedCollection>>>(api.allowedCollections("42", AllowanceKind.PersonalCollection, manager))
+            assertIs<ApiResult.Success<List<AllowedTitle>>>(api.searchTitlesToAllow("heat", manager))
+            assertIs<ApiResult.Success<Unit>>(api.setAllowance("42", AllowanceKind.Title, "movie:a b", allow = true, manager))
+            assertEquals("PUT /api/v2/profiles/42/allowed-titles/movie:a%20b", paths.last())
+        } finally { c.close() }
+    }
+
     @Test fun managementActsAsPrimaryWithoutChangingSelection() = runTest {
         scope = scope.copy(profileId = "kid", profileToken = "kid-proof")
         val manager = HouseholdManager("primary", "primary-proof", scope)

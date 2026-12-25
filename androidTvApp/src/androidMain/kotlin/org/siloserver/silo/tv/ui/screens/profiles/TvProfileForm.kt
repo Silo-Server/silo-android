@@ -30,10 +30,12 @@ import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +91,7 @@ import org.siloserver.silo.tv.ui.components.TvHeroActionPill
 import org.siloserver.silo.tv.ui.components.TvPillVariant
 import org.siloserver.silo.tv.ui.components.TvTextInputDialog
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
+import org.siloserver.silo.viewmodel.AllowancesEntry
 
 private val ProfileEditorHeaderPadding = 80.dp
 private val ProfileEditorContentPadding = 80.dp
@@ -138,6 +141,10 @@ data class TvProfileFormState(
     val submitLabel: String,
     val isSubmitting: Boolean,
     val error: String?,
+    /** The Allowed titles row, for a stored profile with a limit. */
+    val allowances: AllowancesEntry = AllowancesEntry.Hidden,
+    /** The form came back from Allowed titles, so focus starts on that row. */
+    val startsOnAllowances: Boolean = false,
 )
 
 data class TvProfileFormCallbacks(
@@ -151,6 +158,8 @@ data class TvProfileFormCallbacks(
     val onLibraryRestrictionsToggled: (Boolean) -> Unit,
     val onLibraryToggled: (Int, Boolean) -> Unit,
     val onRetryLibraries: () -> Unit,
+    val onOpenAllowances: () -> Unit = {},
+    val onCheckAllowances: () -> Unit = {},
     val onPinToggled: (Boolean) -> Unit,
     val onPinChanged: (String) -> Unit,
     val onQualitySelected: (String) -> Unit,
@@ -177,11 +186,17 @@ fun TvProfileForm(
     val accessFocus = rememberTvProfileAccessFocus(
         access = access,
         advisoryAgeSupport = state.advisoryAgeSupport,
+        allowances = state.allowances,
         libraries = state.libraries,
         childFocusRequester = childFocusRequester,
         // The Allow requests switch, when shown, sits between the limits and submit.
         submitFocusRequester = if (state.requestsAllowedSupported) requestsFocusRequester else submitFocusRequester,
     )
+    LaunchedEffect(Unit) {
+        if (!state.startsOnAllowances) return@LaunchedEffect
+        withFrameNanos { }
+        accessFocus.allowances.claimFocusOrReport(target = "profile_allowances", action = "return")
+    }
     val formScrollState = rememberScrollState()
     var editingTextField by remember { mutableStateOf<ProfileTextField?>(null) }
     // Local validation feedback: without it, Save on a blank name is a silent
@@ -446,6 +461,7 @@ fun TvProfileForm(
                         TvProfileAccessControls(
                             access = access,
                             advisoryAgeSupport = state.advisoryAgeSupport,
+                            allowances = state.allowances,
                             libraries = state.libraries,
                             focus = accessFocus,
                             callbacks = callbacks,
@@ -674,7 +690,7 @@ private fun TvProfileTilePreview(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvProfileTextEntryField(
+internal fun TvProfileTextEntryField(
     value: String,
     placeholder: String,
     onClick: () -> Unit,

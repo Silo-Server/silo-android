@@ -146,6 +146,13 @@ class HouseholdManagementSession internal constructor(
         return call(renewed)
     }
 
+    /** [run] for calls only the manager may make: with no session, nothing is sent. */
+    suspend fun <T> runAsManager(
+        startedIn: Int,
+        call: suspend (HouseholdManager) -> ApiResult<T>,
+    ): ApiResult<T> =
+        run(startedIn) { manager -> if (manager == null) cancelledError() else call(manager) }
+
     private suspend fun renew(failed: HouseholdManager): HouseholdManager? = renewLock.withLock {
         // Drain before the held check: an end() after this point leaves its
         // null in the channel, so the prompt below closes on it.
