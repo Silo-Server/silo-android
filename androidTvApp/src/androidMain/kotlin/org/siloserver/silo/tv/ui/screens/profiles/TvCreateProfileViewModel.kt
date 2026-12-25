@@ -55,6 +55,9 @@ class TvCreateProfileViewModel(
     private val _uiState = MutableStateFlow(TvCreateProfileUiState())
     val uiState: StateFlow<TvCreateProfileUiState> = _uiState.asStateFlow()
 
+    /** The management session this form was opened in; it saves in no other. */
+    private val managementSession = profileRepository.householdManagement.generation
+
     /** Existing profiles, loaded for the duplicate-name pre-check. Best
      *  effort: if the load fails the server still enforces the rule. */
     private var existingProfiles: List<Profile> = emptyList()
@@ -197,7 +200,7 @@ class TvCreateProfileViewModel(
                 subtitleMode = current.subtitleMode,
             ).withAccessLimits(current.access, requestsAllowedSupported)
 
-            when (val result = profileRepository.createProfile(request)) {
+            when (val result = profileRepository.createProfile(request, managementSession)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isLoading = false, createSuccess = true) }
                 }

@@ -67,6 +67,9 @@ class EditProfileViewModel(
     private val _uiState = MutableStateFlow(EditProfileUiState())
     val uiState: StateFlow<EditProfileUiState> = _uiState.asStateFlow()
 
+    /** The management session this form was opened in; it saves in no other. */
+    private val managementSession = profileRepository.householdManagement.generation
+
     /** All profiles from [loadProfile], kept for the rename duplicate check. */
     private var existingProfiles: List<Profile> = emptyList()
 
@@ -284,7 +287,7 @@ class EditProfileViewModel(
                 }
             }
 
-            when (val result = profileRepository.updateProfile(current.profileId, request)) {
+            when (val result = profileRepository.updateProfile(current.profileId, request, managementSession)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
                 }
@@ -341,7 +344,7 @@ class EditProfileViewModel(
      * didn't get there. After a lost reply the profile is read again first.
      */
     private suspend fun uploadPhoto(profileId: String, jpeg: ByteArray): Boolean {
-        val result = profileRepository.uploadAvatar(profileId, jpeg)
+        val result = profileRepository.uploadAvatar(profileId, jpeg, managementSession)
         if (result is ApiResult.Success) {
             _uiState.update {
                 it.copy(

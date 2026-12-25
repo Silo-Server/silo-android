@@ -189,7 +189,7 @@ class ProfileSelectionViewModel(
         viewModelScope.launch {
             profileRepository.householdManagement.isActive.collect { active ->
                 if (!active && _uiState.value.isManageMode) {
-                    _uiState.update { it.copy(isManageMode = false, deleteDialogProfile = null) }
+                    _uiState.update { it.copy(isManageMode = false, openAddProfile = false, deleteDialogProfile = null) }
                 }
             }
         }
@@ -470,6 +470,7 @@ class ProfileSelectionViewModel(
 
             // Pin the answer to the identity that was asked, not just to the
             // dialog target: the active scope can move underneath us.
+            val managementSession = profileRepository.householdManagement.generation
             val scope = profileRepository.captureIdentityScope()
             val result = profileRepository.verifyPin(profile.id, pin)
             // The user can cancel (or tap a different profile) while the round
@@ -484,7 +485,10 @@ class ProfileSelectionViewModel(
                     if (token != null && forManagement) {
                         // An account or server change during the round trip
                         // voids this answer; the reload shows the new identity.
-                        if (!profileRepository.identityScopeUnchanged(scope)) {
+                        // So does a return that asks who's watching.
+                        if (!profileRepository.identityScopeUnchanged(scope) ||
+                            profileRepository.householdManagement.generation != managementSession
+                        ) {
                             dismissPinDialog()
                             loadProfiles()
                             return@launch

@@ -17,6 +17,7 @@ import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.isSameHttpOrigin
 import org.siloserver.silo.network.api.ProfileApi
 import org.siloserver.silo.network.map
+import org.siloserver.silo.repository.HouseholdManagementSession.Companion.cancelledError
 
 /** Outcome of a scope-guarded profile commit. */
 enum class ProfileCommitResult {
@@ -75,17 +76,20 @@ open class ProfileRepository(
         captureScope = { tokenManager.snapshotCurrentScope() },
     )
 
-    /** Creates a new profile, as the household manager while manage mode is on. */
-    open suspend fun createProfile(request: CreateProfileRequest): ApiResult<Profile> =
-        householdManagement.run { profileApi.createProfile(request, it) }
+    /**
+     * Creates a new profile as the household manager, for a form opened in the
+     * management session of [openedIn] ([HouseholdManagementSession.run]).
+     */
+    suspend fun createProfile(request: CreateProfileRequest, openedIn: Int): ApiResult<Profile> =
+        householdManagement.run(openedIn) { profileApi.createProfile(request, it) }
 
-    /** Updates an existing profile, as the household manager while manage mode is on. */
-    open suspend fun updateProfile(id: String, request: UpdateProfileRequest): ApiResult<Profile> =
-        householdManagement.run { profileApi.updateProfile(id, request, it) }
+    /** Updates an existing profile as the household manager; [openedIn] as in [createProfile]. */
+    open suspend fun updateProfile(id: String, request: UpdateProfileRequest, openedIn: Int): ApiResult<Profile> =
+        householdManagement.run(openedIn) { profileApi.updateProfile(id, request, it) }
 
-    /** Uploads a profile's picture, as the household manager while manage mode is on. */
-    open suspend fun uploadAvatar(id: String, jpeg: ByteArray): ApiResult<Profile> =
-        householdManagement.run { profileApi.uploadAvatar(id, jpeg, it) }
+    /** Uploads a profile's picture as the household manager; [openedIn] as in [createProfile]. */
+    open suspend fun uploadAvatar(id: String, jpeg: ByteArray, openedIn: Int): ApiResult<Profile> =
+        householdManagement.run(openedIn) { profileApi.uploadAvatar(id, jpeg, it) }
 
     /** Updates the selected profile as itself, even while manage mode is on. */
     suspend fun updateActiveProfile(request: UpdateProfileRequest): ApiResult<Profile> {
@@ -102,9 +106,11 @@ open class ProfileRepository(
     open suspend fun listAssignableLibraries(): ApiResult<List<UserLibrary>> =
         profileApi.listAssignableLibraries()
 
-    /** Deletes a profile by ID, as the household manager while manage mode is on. */
+    /** Deletes a profile by ID, as the household manager; refused outside manage mode. */
     suspend fun deleteProfile(id: String): ApiResult<Unit> =
-        householdManagement.run { profileApi.deleteProfile(id, it) }
+        householdManagement.run(householdManagement.generation) { manager ->
+            if (manager == null) cancelledError() else profileApi.deleteProfile(id, manager)
+        }
 
     /**
      * Verifies a profile's PIN.

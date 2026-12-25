@@ -157,9 +157,6 @@ private const val MAX_DEEP_LINK_NAV_ATTEMPTS = 3
  */
 private const val CAST_PLAYBACK_TEARDOWN_TIMEOUT_MS = 15_000L
 
-/** Upper bound on how long the Profile Selection cover waits for the picker's transition. */
-private const val PROFILE_COVER_MAX_MS = 2_000L
-
 /**
  * True when item detail for exactly [contentId]/[seasonNumber] is already the
  * top of the stack.
@@ -268,9 +265,10 @@ internal fun tvRecordedPlaybackNavigation(
 /**
  * Goes back from [entry] while it is on top. A player also leaves when it is stopped, and one that is being
  * replaced is stopped in the middle of that navigation. Going back then would take away what is behind it.
+ * A profile form's save can also succeed while the form fades out.
  */
 internal fun NavHostController.leave(entry: NavBackStackEntry) {
-    if (currentBackStackEntry?.id == entry.id) popBackStack()
+    if (isOnTop(entry)) popBackStack()
 }
 
 /** The content id argument for whichever player destination [route] is. */
@@ -519,6 +517,18 @@ private val TvProfilePromptPickerRoutes: Set<String> = setOf(
 )
 
 /**
+ * Whether a return that asks who's watching, while no profile is open, puts a
+ * fresh picker in place of [route]: manage mode and the profile forms act with
+ * the primary profile's rights, which the person who left had unlocked. The
+ * plain picker and the other screens stay.
+ */
+private fun returnShowsFreshPicker(route: String?, managing: Boolean): Boolean = when (route) {
+    TvRoute.CreateProfile.route, TvRoute.EditProfile.ROUTE -> true
+    TvRoute.ProfileSelection.route -> managing
+    else -> false
+}
+
+/**
  * Destinations a profile-verification prompt waits behind: playback keeps
  * going on the session it started with, and the sign-in and server screens
  * have no profile in use.
@@ -655,6 +665,14 @@ fun TvAppNavigation(
             val showsProfileScreens = !tokenManager.getAccessToken().isNullOrBlank() &&
                 (!tokenManager.getProfileId().isNullOrBlank() || mainOnBackStack)
             if (route == null || !showsProfileScreens) {
+                // Whoever left may have unlocked Manage Profiles, though.
+                val management = profileRepository.householdManagement
+                val showsFreshPicker = returnShowsFreshPicker(route, managing = management.isActive.value)
+                management.end()
+                if (showsFreshPicker) {
+                    navController.navigate(TvRoute.ProfileSelection.route) { popUpTo(0) { inclusive = true } }
+                    navController.awaitReplacedScreensGone()
+                }
                 profileAwayTracker.onSelectionHandled()
                 return@collect
             }
@@ -691,6 +709,8 @@ fun TvAppNavigation(
                 profileAwayTracker.onSelectionHandled()
                 return@collect
             }
+            // Closes the PIN prompt the menu's Add Profile may have open, too.
+            profileRepository.householdManagement.end()
             // Leave the profile's screens before clearing its state (see
             // onSwitchProfile). MainTvActivity.onStop already flushed pending
             // device-setting writes under this profile. Several accounts are
@@ -707,14 +727,7 @@ fun TvAppNavigation(
             activeProfileReset.clearActiveProfile()
             // MainTvActivity covers the screen while the request is up; lift
             // it once the previous profile's screens have faded out.
-            withTimeoutOrNull(PROFILE_COVER_MAX_MS) {
-                navController.visibleEntries.first { entries ->
-                    entries.all {
-                        val shown = it.destination.route
-                        shown in preMainAuthRoutes || shown == TvRoute.ChangeAccount.ROUTE
-                    }
-                }
-            }
+            navController.awaitReplacedScreensGone()
             profileAwayTracker.onSelectionHandled()
         }
     }
@@ -1363,7 +1376,7 @@ fun TvAppNavigation(
             }
         }
 
-        composable(TvRoute.ProfileSelection.route) {
+        composable(TvRoute.ProfileSelection.route) { entry ->
             TvProfileSelectionScreen(
                 onProfileSelected = onProfileSelected@{
                     // A tile whose session the server already revoked expires
@@ -1397,7 +1410,10 @@ fun TvAppNavigation(
                     }
                 },
                 onAddProfile = {
-                    navController.navigate(TvRoute.CreateProfile.route) { launchSingleTop = true }
+                    // A picker that a return replaced must not open it over the new one.
+                    if (navController.isOnTop(entry)) {
+                        navController.navigate(TvRoute.CreateProfile.route) { launchSingleTop = true }
+                    }
                 },
                 onEditProfile = { profileId ->
                     navController.navigate(TvRoute.EditProfile(profileId).route) {
@@ -1467,7 +1483,7 @@ fun TvAppNavigation(
             )
         }
 
-        composable(TvRoute.CreateProfile.route) {
+        composable(TvRoute.CreateProfile.route) { entry ->
             // Opened from the picker, or by the profile menu's Add Profile
             // over Home. From the menu, a new profile leads to the picker as
             // Switch Profile opens it, Back returns to the screen the menu
@@ -1480,12 +1496,13 @@ fun TvAppNavigation(
                 androidx.lifecycle.viewmodel.compose.viewModel { MenuAddProfileSession(profileRepository) }
             }
             TvCreateProfileScreen(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = { navController.leave(entry) },
                 onProfileCreated = {
                     if (fromPicker) {
-                        navController.popBackStack()
+                        navController.leave(entry)
                     } else {
                         scope.launch {
+                            if (!navController.isOnTop(entry)) return@launch
                             navController.navigate(TvRoute.ProfileSelection.route) {
                                 popUpTo(TvRoute.Main.route) { inclusive = true }
                             }
@@ -1506,7 +1523,7 @@ fun TvAppNavigation(
                 ?: return@composable
             TvEditProfileScreen(
                 profileId = profileId,
-                onSaved = { navController.popBackStack() },
+                onSaved = { navController.leave(backStack) },
             )
         }
 

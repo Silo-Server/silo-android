@@ -335,7 +335,7 @@ class OnboardingTourViewModel(
                 // what this device plays back with, and Settings re-syncs
                 // from the server later. A rejected PUT here shouldn't trap
                 // the user in a tour they can't leave.
-                if (scopeCurrent(scope)) profileRepository.updateProfile(requireNotNull(scope.profileId), request)
+                if (scopeCurrent(scope)) profileRepository.updateActiveProfile(request)
             }
         }
     }

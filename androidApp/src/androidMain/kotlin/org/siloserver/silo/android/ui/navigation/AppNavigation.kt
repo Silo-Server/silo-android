@@ -244,6 +244,18 @@ private val ProfilePromptPickerRoutes: Set<String> = setOf(
 )
 
 /**
+ * Whether a return that asks who's watching, while no profile is open, puts a
+ * fresh picker in place of [route]: manage mode and the profile forms act with
+ * the primary profile's rights, which the person who left had unlocked. The
+ * plain picker and the other screens stay.
+ */
+private fun returnShowsFreshPicker(route: String?, managing: Boolean): Boolean = when (route) {
+    Route.CreateProfile.route, Route.EditProfile.ROUTE -> true
+    Route.ProfileSelection.route -> managing
+    else -> false
+}
+
+/**
  * Destinations a profile-verification prompt waits behind: playback and reading
  * keep going on the session they started with, and the sign-in and server
  * screens have no profile in use.
@@ -292,9 +304,6 @@ private const val PageFadeDurationMs = 200
 /** Both ends of this navigation are pages of the tab bar. */
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.switchesTabs(): Boolean =
     listOf(initialState, targetState).all { entry -> entry.destination.route?.let(::tabForRoute) != null }
-
-/** Longest the Profile Selection cover stays up while Who's Watching replaces the previous profile's screens. */
-private const val PROFILE_COVER_MAX_MS = 2_000L
 
 /** Screens that show no profile: sign-in, server setup, and the profile picker itself. */
 private val ProfileFreeRoutes: Set<String> get() =
@@ -662,6 +671,7 @@ fun AppNavigation(
     // raises the request (see ProfileAwayTracker).
     val profileLaunchPreferences: ProfileLaunchPreferences = koinInject()
     val activeProfileReset: ActiveProfileReset = koinInject()
+    val profileRepository: org.siloserver.silo.repository.ProfileRepository = koinInject()
     val downloadStorage: DownloadStorage = koinInject()
     val reachabilityMonitor: ServerReachabilityMonitor = koinInject()
     LaunchedEffect(profileAwayTracker) {
@@ -678,6 +688,14 @@ fun AppNavigation(
                 tokenManager.getAccessToken().isNullOrBlank() ||
                 (profileId.isNullOrBlank() && route in ProfileFreeRoutes)
             ) {
+                // Whoever left may have unlocked Manage Profiles, though.
+                val management = profileRepository.householdManagement
+                val showsFreshPicker = returnShowsFreshPicker(route, managing = management.isActive.value)
+                management.end()
+                if (showsFreshPicker) {
+                    navController.navigate(Route.ProfileSelection.route) { popUpTo(0) { inclusive = true } }
+                    navController.awaitReplacedScreensGone()
+                }
                 profileAwayTracker.onSelectionHandled()
                 return@collect
             }
@@ -708,9 +726,14 @@ fun AppNavigation(
                 startsOfflineOnDownloads = offlineWithDownloads,
             )
             if (action != ProfileLaunchAction.AskWhoIsWatching && action != ProfileLaunchAction.AskWhichAccount) {
+                if (action == ProfileLaunchAction.KeepProfileOffline) {
+                    navController.closeProfileManagement(profileRepository.householdManagement)
+                }
                 profileAwayTracker.onSelectionHandled()
                 return@collect
             }
+            // Closes the PIN prompt the menu's Add Profile may have open, too.
+            profileRepository.householdManagement.end()
             // Leave the profile's screens before clearing its state, as
             // Switch Profile does. The reset pushes pending device-setting
             // writes under this profile before it drops it. Several accounts
@@ -727,11 +750,7 @@ fun AppNavigation(
             activeProfileReset.clearActiveProfile()
             // MainActivity covers the screen while the request is up; lift
             // it once the previous profile's screens have faded out.
-            withTimeoutOrNull(PROFILE_COVER_MAX_MS) {
-                navController.visibleEntries.first { entries ->
-                    entries.all { it.destination.route in ProfileFreeRoutes }
-                }
-            }
+            navController.awaitReplacedScreensGone()
             profileAwayTracker.onSelectionHandled()
         }
     }
@@ -826,7 +845,6 @@ fun AppNavigation(
         }
     }
 
-    val profileRepository: org.siloserver.silo.repository.ProfileRepository = koinInject()
     val playerSettingsStore: org.siloserver.silo.common.settings.PlayerSettingsStore = koinInject()
 
     // The switcher's "Add". Household management acts as the account's primary
@@ -1845,7 +1863,8 @@ fun AppNavigation(
                 startsManaging = entry.savedStateHandle.get<Boolean>(StartsManagingKey) == true,
                 onManagingStarted = { entry.savedStateHandle.remove<Boolean>(StartsManagingKey) },
                 onNavigateToCreateProfile = {
-                    navController.navigate(Route.CreateProfile.route)
+                    // A picker that a return replaced must not open it over the new one.
+                    if (navController.isOnTop(entry)) navController.navigate(Route.CreateProfile.route)
                 },
                 onNavigateToEditProfile = { profileId ->
                     navController.navigate(Route.EditProfile(profileId).route)
@@ -1899,7 +1918,7 @@ fun AppNavigation(
                 },
             )
         }
-        composable(Route.CreateProfile.route) {
+        composable(Route.CreateProfile.route) { entry ->
             // Opened from the picker, or by the switcher's Add over the
             // profile's screens. From the switcher, a new profile leads
             // to the picker as Switch profile opens it, Back returns to the
@@ -1912,14 +1931,11 @@ fun AppNavigation(
                 androidx.lifecycle.viewmodel.compose.viewModel { MenuAddProfileSession(profileRepository) }
             }
             CreateProfileScreen(
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = { navController.closeIfOnTop(entry) },
                 onProfileCreated = {
                     if (fromPicker) {
-                        navController.popBackStack(
-                            route = Route.ProfileSelection.route,
-                            inclusive = false,
-                        )
-                    } else {
+                        navController.closeIfOnTop(entry)
+                    } else if (navController.isOnTop(entry)) {
                         switchProfile()
                     }
                 },
@@ -1934,7 +1950,7 @@ fun AppNavigation(
             val profileId = backStackEntry.arguments?.getString("profileId").orEmpty()
             EditProfileScreen(
                 profileId = profileId,
-                onNavigateBack = { navController.popBackStack() },
+                onNavigateBack = { navController.closeIfOnTop(backStackEntry) },
             )
         }
 
