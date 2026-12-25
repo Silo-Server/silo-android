@@ -239,6 +239,19 @@ interface TokenManager {
         setProfileId(profileId)
         setProfileToken(profileToken)
     }
+
+    /**
+     * Closes the profile [scope] was captured under, with its PIN proof, on
+     * the account it was captured from, even if another account is active by
+     * now. Saved before it returns, so the end of the process can't bring the
+     * profile back. A different profile opened there since stays. Returns
+     * whether that profile was the one open now.
+     */
+    suspend fun closeProfile(scope: AuthScopeSnapshot): Boolean {
+        if (getProfileId() != scope.profileId) return false
+        setProfileIdentity(null, null)
+        return true
+    }
     suspend fun getServerUrl(): String
     suspend fun setServerUrl(url: String)
 

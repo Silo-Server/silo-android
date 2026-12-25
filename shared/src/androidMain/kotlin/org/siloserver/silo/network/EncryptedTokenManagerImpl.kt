@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import org.siloserver.silo.network.AndroidServerRegistry.Companion.accountScopedKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -13,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Persistent [TokenManager] backed by EncryptedSharedPreferences with per-server
@@ -512,6 +514,28 @@ class EncryptedTokenManagerImpl(
                 if (profileToken == null) remove(tokenKey) else putString(tokenKey, profileToken)
             }.apply()
         }
+    }
+
+    override suspend fun closeProfile(scope: AuthScopeSnapshot): Boolean = mutex.withLock {
+        ensureCacheMatchesRegistryLocked()
+        val accountId = scope.accountId ?: activeAccountId
+        val profileId = scope.profileId
+        val open = temporaryScope == null && activeServerId == scope.serverId &&
+            activeAccountId == accountId && this.profileId == profileId
+        // The saved profile and the open one close together, even if the caller
+        // goes away during the write: a launch falls back to the open one.
+        withContext(NonCancellable) {
+            if (profileId != null && accountId != null) {
+                val androidRegistry = registry as? AndroidServerRegistry
+                    ?: error("closing a saved profile requires AndroidServerRegistry")
+                withContext(Dispatchers.IO) { androidRegistry.commitProfileClose(scope.serverId, accountId, profileId) }
+            }
+            if (open) {
+                this@EncryptedTokenManagerImpl.profileId = null
+                profileToken = null
+            }
+        }
+        open
     }
 
     override suspend fun getServerUrl(): String = mutex.withLock {

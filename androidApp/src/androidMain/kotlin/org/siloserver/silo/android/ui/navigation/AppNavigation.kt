@@ -380,13 +380,17 @@ fun AppNavigation(
     val navScope = rememberCoroutineScope()
     val profileSwitching by profileSwitchTeardown.switching.collectAsState()
     // Every way to the open account's picker (Settings' Switch Profile, the
-    // switcher's Manage profiles) runs here, so leaving a tab while settings
-    // are pushed cannot cancel the switch; the teardown ignores a repeat
-    // request while one is in flight.
+    // switcher's Manage profiles, a profile just created) runs here, so leaving
+    // a tab while settings are pushed cannot cancel the switch; the teardown
+    // ignores a repeat request while one is in flight. The switch closes the
+    // profile, so none of its screens stay below the picker: Back there leaves
+    // the app, as when the picker is the first screen.
     fun openPicker(startsManaging: Boolean) {
         navScope.launch {
-            profileSwitchTeardown.switchProfile {
-                navController.navigate(Route.ProfileSelection.route)
+            profileSwitchTeardown.switchProfile(endPlayback = { audiobookSession.stop()?.join() }) {
+                navController.navigate(Route.ProfileSelection.route) {
+                    popUpTo(0) { inclusive = true }
+                }
                 if (startsManaging) navController.currentBackStackEntry?.savedStateHandle?.set(StartsManagingKey, true)
             }
         }
@@ -1690,13 +1694,11 @@ fun AppNavigation(
 
         // ---- Profile selection ----
         composable(Route.ProfileSelection.route) { entry ->
-            // Switch Profile opens the picker above Main so Back can cancel it.
-            // Once profile recovery has cleared the selection (a stale PIN
-            // proof), Main has no profile to return to and every request there
-            // would fail, so Back leaves the app, as it does when the picker is
-            // the first screen. A picker opened from the server list or a
-            // sign-in screen (adding a server) has no profile yet either; Back
-            // there still returns to that screen.
+            // The picker is usually the first screen, and Back leaves the app.
+            // With another screen below but no profile open, every request
+            // there would fail, so Back leaves the app too. A picker opened
+            // from the server list or a sign-in screen (adding a server) has
+            // no profile yet either; Back there still returns to that screen.
             val pickerActivity = androidx.activity.compose.LocalActivity.current
             val selectedProfileId = serverRegistry.activeEntry.collectAsState().value?.profileId
             val previousRoute = navController.previousBackStackEntry?.destination?.route
@@ -1791,13 +1793,7 @@ fun AppNavigation(
                             inclusive = false,
                         )
                     } else {
-                        navScope.launch {
-                            profileSwitchTeardown.switchProfile {
-                                navController.navigate(Route.ProfileSelection.route) {
-                                    popUpTo(Route.CreateProfile.route) { inclusive = true }
-                                }
-                            }
-                        }
+                        switchProfile()
                     }
                 },
             )

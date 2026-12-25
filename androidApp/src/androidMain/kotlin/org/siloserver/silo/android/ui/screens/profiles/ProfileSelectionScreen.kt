@@ -613,7 +613,7 @@ private fun TileRows(
                             is PickerItem.Person -> ProfileTile(
                                 profile = item.profile,
                                 size = avatar,
-                                isLastUsed = item.profile.id == state.activeProfileId,
+                                isLastUsed = item.profile.id == state.lastUsedProfileId,
                                 isManageMode = state.isManageMode,
                                 enabled = enabled,
                                 onPressChange = { onPressChange(item.profile, it) },
