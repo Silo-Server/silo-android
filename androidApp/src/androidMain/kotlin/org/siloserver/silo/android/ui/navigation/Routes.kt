@@ -289,22 +289,25 @@ sealed class Route(val route: String) {
     /**
      * A Home row's full page ([libraryId] null) or a library row's, titled
      * with the row's title. [mediaScope] keeps a mixed library's Movies or
-     * Series filter.
+     * Series filter. [isCollection] marks a row of one collection's titles.
      */
     data class SectionBrowse(
         val sectionId: String,
         val title: String,
         val libraryId: Int? = null,
         val mediaScope: String? = null,
+        val isCollection: Boolean = false,
     ) : Route(
         buildString {
             append("section/${sectionId.routeEncode()}?title=${title.routeEncode()}")
             libraryId?.let { append("&libraryId=$it") }
             mediaScope?.let { append("&mediaScope=${it.routeEncode()}") }
+            if (isCollection) append("&collection=true")
         },
     ) {
         companion object {
-            const val ROUTE = "section/{sectionId}?title={title}&libraryId={libraryId}&mediaScope={mediaScope}"
+            const val ROUTE =
+                "section/{sectionId}?title={title}&libraryId={libraryId}&mediaScope={mediaScope}&collection={collection}"
         }
     }
 

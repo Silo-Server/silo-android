@@ -624,7 +624,7 @@ val androidModule = module {
     viewModel { params ->
         org.siloserver.silo.viewmodel.CollectionPlacementViewModel(params.get(), get(), get(), get(), get())
     }
-    viewModel { params -> org.siloserver.silo.viewmodel.SectionBrowseViewModel(get(), params.get()) }
+    viewModel { params -> org.siloserver.silo.viewmodel.SectionBrowseViewModel(get(), get(), params.get()) }
     viewModel { RequestsViewModel(get()) }
     viewModel { RequestSearchViewModel(get()) }
     viewModel { MyRequestsViewModel(get(), featureStore = get()) }

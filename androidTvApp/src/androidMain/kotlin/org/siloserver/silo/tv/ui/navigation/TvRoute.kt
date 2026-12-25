@@ -334,18 +334,23 @@ sealed class TvRoute(val route: String) {
     /**
      * A Home row's full page ([libraryId] null) or a library row's, opened
      * from the row's "Explore all" card and titled with the row's title.
+     * [isCollection] marks a row of one collection's titles.
      */
     data class SectionBrowse(
         val sectionId: String,
         val title: String,
         val libraryId: Int? = null,
         val mediaScope: String? = null,
+        val isCollection: Boolean = false,
     ) : TvRoute(
         "section/${sectionId.routeEncode()}?title=${title.routeEncode()}" +
-            "&libraryId=${libraryId?.toString().orEmpty()}&mediaScope=${mediaScope.orEmpty().routeEncode()}",
+            "&libraryId=${libraryId?.toString().orEmpty()}&mediaScope=${mediaScope.orEmpty().routeEncode()}" +
+            "&collection=$isCollection",
     ) {
         companion object {
-            const val ROUTE = "section/{sectionId}?title={title}&libraryId={libraryId}&mediaScope={mediaScope}"
+            const val ROUTE =
+                "section/{sectionId}?title={title}&libraryId={libraryId}&mediaScope={mediaScope}&collection={collection}"
+            const val ARG_COLLECTION = "collection"
             const val ARG_SECTION_ID = "sectionId"
             const val ARG_TITLE = "title"
             const val ARG_LIBRARY_ID = "libraryId"

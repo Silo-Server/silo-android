@@ -2463,6 +2463,10 @@ fun AppNavigation(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("collection") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
             ),
         ) { backStackEntry ->
             val libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull()
@@ -2473,8 +2477,16 @@ fun AppNavigation(
                     libraryId = libraryId,
                     mediaScope = backStackEntry.arguments?.getString("mediaScope")
                         ?.takeIf { it in setOf("movie", "series") },
+                    isCollection = backStackEntry.arguments?.getBoolean("collection") == true,
                 ),
                 onBackClick = { navController.popBackStack() },
+                // Unscoped, as on the collection's own page.
+                onShuffleStarted = { shuffle ->
+                    soloPlayer.open(
+                        context,
+                        org.siloserver.silo.android.ui.screens.shuffle.shufflePlayerRoute(shuffle),
+                    )
+                },
                 onItemClick = { item -> navController.navigate(sectionBrowseDetailRoute(item, libraryId)) },
             )
         }
