@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.model.book.bookCard
+import org.siloserver.silo.android.ui.components.artworkType
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -52,7 +54,7 @@ internal fun ItemCollectionsRail(
             is ItemCollectionsRow.Preview -> {
                 SectionHeader(title = row.collection.title)
                 // Square covers when every title is an audiobook; one card height otherwise.
-                val posterAspectRatio = remember(row.items) { sharedArtworkAspectRatio(row.items.map { it.type }) }
+                val posterAspectRatio = remember(row.items) { sharedArtworkAspectRatio(row.items.map { it.artworkType }) }
                 ItemCollectionsLazyRow {
                     items(row.items, key = { it.contentId }, contentType = { "collection-title" }) { item ->
                         MediaCard(
@@ -62,7 +64,9 @@ internal fun ItemCollectionsRail(
                             posterThumbhash = item.posterThumbhash,
                             detailBackdropUrl = item.backdropUrl,
                             detailBackdropThumbhash = item.backdropThumbhash,
-                            subtitle = item.cardYears()?.text(),
+                            subtitle = item.cardYears()?.text().takeIf { item.bookCard == null },
+                    book = item.bookCard,
+                    year = item.year,
                             subtitleMaxLines = 1,
                             type = item.type,
                             userState = item.userState,

@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.home
 
+import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.model.book.withoutContinueListening
 import android.widget.Toast
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
@@ -164,7 +166,10 @@ fun HomeScreen(
     // No hero billboard on phone (matches iOS): a `featured` section is just
     // another row. The server already orders and hides rows for this
     // profile, so Home shows its populated rows exactly in that order.
-    val regularSections = remember(sections) { sections.filter { it.hasCards } }
+    val showAudiobooks by koinInject<PlayerSettingsStore>().showAudiobooksFlow.collectAsState(initial = true)
+    val regularSections = remember(sections, showAudiobooks) {
+        (if (showAudiobooks) sections else sections.withoutContinueListening()).filter { it.hasCards }
+    }
     val context = LocalContext.current
     val catalogRepository: CatalogRepository = koinInject()
     val catalogLanguage: CatalogLanguageRevision = koinInject()

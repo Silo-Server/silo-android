@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.model.book.stateId
 import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
@@ -80,11 +81,11 @@ fun rememberBrowseItemCardActions(
                 }
             },
             onToggleFavorite = { favorite ->
-                val intent = coordinator.memberships.begin(item.contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE, favorite)
+                val intent = coordinator.memberships.begin(item.stateId, org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE, favorite)
                 scope.launch { coordinator.memberships.perform(intent) }
             },
             onToggleWatchlist = { inWatchlist ->
-                val intent = coordinator.memberships.begin(item.contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, inWatchlist)
+                val intent = coordinator.memberships.begin(item.stateId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, inWatchlist)
                 scope.launch { coordinator.memberships.perform(intent) }
             },
         )
@@ -92,7 +93,7 @@ fun rememberBrowseItemCardActions(
 
     val membershipActions by coordinator.memberships.actions.collectAsState()
     var displayed = state.userState ?: MediaItemUserState()
-    membershipActions.values.filter { it.intent.key.itemId == item.contentId && it.baseline != null && coordinator.memberships.current(it.intent) }.forEach {
+    membershipActions.values.filter { it.intent.key.itemId == item.stateId && it.baseline != null && coordinator.memberships.current(it.intent) }.forEach {
         displayed = displayed.withMembership(it.intent.key.kind, it.baseline!!.present)
     }
     return Triple(actions, displayed, state.positionSeconds)

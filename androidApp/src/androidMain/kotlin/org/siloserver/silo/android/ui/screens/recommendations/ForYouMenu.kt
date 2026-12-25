@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.recommendations
 
+import org.siloserver.silo.model.section.SectionItem
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
@@ -59,7 +60,9 @@ internal enum class ForYouMedia(@StringRes val title: Int, val icon: ImageVector
     Shows(CommonR.string.personal_filter_tvShows, Icons.Filled.Tv, "series"),
     Audiobooks(CommonR.string.topBar_audiobooks, Icons.Filled.Headphones, "audiobook");
 
-    fun includes(type: String): Boolean = when (this) {
+    fun includes(item: SectionItem): Boolean = includes(item.type) || this == Audiobooks && item.book?.hasAudiobook == true
+
+    private fun includes(type: String): Boolean = when (this) {
         All -> true
         Movies -> type.equals("movie", ignoreCase = true)
         Shows -> isTvItemType(type) || type.equals("show", ignoreCase = true)

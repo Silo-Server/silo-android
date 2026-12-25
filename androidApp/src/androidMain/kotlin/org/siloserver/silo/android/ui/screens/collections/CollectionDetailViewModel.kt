@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.collections
 
+import org.siloserver.silo.catalog.LIBRARY_MEDIA_SCOPES
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.common.i18n.detailedErrorText
@@ -58,7 +59,7 @@ class CollectionDetailViewModel(
     private var collectionId: String = ""
     val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
-    private val mediaScope = savedStateHandle.get<String>("mediaScope")?.takeIf { it in setOf("movie", "series") }
+    private val mediaScope = savedStateHandle.get<String>("mediaScope")?.takeIf { it in LIBRARY_MEDIA_SCOPES }
 
     /**
      * The library to limit the titles to. A collection shows all of its titles

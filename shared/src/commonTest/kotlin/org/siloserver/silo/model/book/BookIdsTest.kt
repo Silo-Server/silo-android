@@ -3,6 +3,7 @@ package org.siloserver.silo.model.book
 import org.siloserver.silo.audiobook.buildAudiobookTimeline
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.apiv2.ApiV2Fixtures
@@ -96,5 +97,25 @@ class BookIdsTest {
         val saved = SiloJson.decodeFromString<ItemDetail>(SiloJson.encodeToString(ItemDetail.serializer(), page))
         assertEquals(page.book, saved.book)
         assertEquals(page.playContentId, saved.playContentId)
+    }
+
+    /** On a Continue Reading card the position is a share of a duration of 1, not seconds. */
+    @Test
+    fun `a Continue card tells its own length and progress`() {
+        val listening = SectionItem("a", "audiobook", "Book", workId = "w", positionSeconds = 420.0, durationSeconds = 1_000.0)
+        assertEquals(BookCard(listOf("audiobook"), "audiobook", durationSeconds = 1_000, progressRatio = 0.42), listening.bookCard)
+        val reading = SectionItem("e", "ebook", "Book", workId = "w", positionSeconds = 0.33, durationSeconds = 1.0)
+        assertEquals(BookCard(listOf("ebook"), "ebook", progressRatio = 0.33), reading.bookCard)
+        assertNull(SectionItem("m", "movie", "Film").bookCard)
+    }
+
+    @Test
+    fun `hiding audiobooks takes Continue Listening away and leaves everything else`() {
+        fun row(type: String, vararg items: SectionItem) = ResolvedSection(type + items.size, type, "Row", items = items.toList())
+        val audiobook = SectionItem("a", "audiobook", "Book", workId = "w")
+        val movie = SectionItem("m", "movie", "Film")
+        val book = SectionItem("w", "book", "Book")
+        val rows = listOf(row("continue_watching", audiobook), row("continue_watching", audiobook, movie), row("recently_added", book))
+        assertEquals(listOf(listOf("m"), listOf("w")), rows.withoutContinueListening().map { section -> section.items.map { it.contentId } })
     }
 }

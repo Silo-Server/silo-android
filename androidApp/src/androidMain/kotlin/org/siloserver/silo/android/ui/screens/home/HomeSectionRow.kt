@@ -1,7 +1,9 @@
 package org.siloserver.silo.android.ui.screens.home
 
+import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.book.bookCard
+import org.siloserver.silo.model.book.stateId
 import org.siloserver.silo.android.ui.metadata.MetadataTarget
-import org.siloserver.silo.android.ui.components.areAllAudiobooks
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.runtime.Composable
@@ -79,12 +81,11 @@ fun HomeSectionRow(
     val showProgress = isContinueWatching
     val offersRemoval = onRemoveFromHome != null && section.sectionType in HomeDismissal.sectionTypes
 
-    // An audiobook row keeps square cover cards even when it resumes: the
-    // cover is square with no backdrop, so a 16:9 still would crop it. The
-    // poster card carries its own progress bar (iOS HomeFeedRow, TV Continue
-    // Listening).
-    val isAudiobookRow = areAllAudiobooks(rowItems.map { it.type })
-    val useBackdrop = !isAudiobookRow && (showProgress || section.sectionType == "next_up")
+    // A row of audiobooks or books keeps its cover cards even when it resumes:
+    // a cover has no backdrop, so a 16:9 still would crop it. The poster card
+    // carries its own progress bar (iOS HomeFeedRow, TV Continue Listening).
+    val isCoverRow = rowItems.all { isAudiobookItemType(it.type) || it.bookCard != null }
+    val useBackdrop = !isCoverRow && (showProgress || section.sectionType == "next_up")
     val cardStyle = if (useBackdrop) CardStyle.Backdrop else CardStyle.Poster
 
     MediaRow(
@@ -104,8 +105,8 @@ fun HomeSectionRow(
             MediaCardActions(
                 metadata = MetadataTarget(item.contentId, item.type, item.title, section.libraryId, card = true),
                 onSetWatched = onSetWatched?.let { cb -> { watched -> cb(item.contentId, watched) } },
-                onToggleFavorite = onToggleFavorite?.let { cb -> { fav -> cb(item.contentId, fav) } },
-                onToggleWatchlist = onToggleWatchlist?.let { cb -> { wl -> cb(item.contentId, wl) } },
+                onToggleFavorite = onToggleFavorite?.let { cb -> { fav -> cb(item.stateId, fav) } },
+                onToggleWatchlist = onToggleWatchlist?.let { cb -> { wl -> cb(item.stateId, wl) } },
                 onRemoveFromHome = dismissal?.let { { onRemoveFromHome?.invoke(item) } },
                 removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
             )

@@ -9,7 +9,7 @@ import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.CatalogQueryGroup
 import org.siloserver.silo.model.catalog.CatalogQueryRule
 import org.siloserver.silo.model.catalog.Person
-import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
+import org.siloserver.silo.model.navigation.holdsAudiobooks
 import org.siloserver.silo.model.navigation.mobileMediaModeCapabilities
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.network.ApiResult
@@ -74,7 +74,7 @@ enum class MobileSearchMediaType(
                     add(Series)
                 }
                 // Not every audio library: search has no music.
-                if (libraries.any { isAudiobookLikeLibraryType(it.type) }) add(Audiobooks)
+                if (libraries.any { it.holdsAudiobooks }) add(Audiobooks)
                 if (modes.hasReading) add(Reading)
             }
         }
@@ -83,12 +83,15 @@ enum class MobileSearchMediaType(
 
 /**
  * The rules that narrow a search beyond one named type. Several types go as
- * rules, any of which may match. With audiobooks hidden, All leaves just them
- * out, so episodes, ebooks and manga are still found.
+ * rules, any of which may match. With audiobooks hidden, All leaves out the
+ * books that are only audiobooks, so a book that is also an ebook is still
+ * found, as are episodes, ebooks and manga.
  */
 private fun MobileSearchMediaType.queryGroups(showAudiobooks: Boolean): List<CatalogQueryGroup> = when {
     types.size > 1 -> listOf(CatalogQueryGroup(match = "any", rules = types.map { CatalogQueryRule("type", "is", it) }))
-    types.isEmpty() && !showAudiobooks -> listOf(CatalogQueryGroup(rules = listOf(CatalogQueryRule("type", "is_not", "audiobook"))))
+    types.isEmpty() && !showAudiobooks -> listOf(
+        CatalogQueryGroup(match = "any", rules = listOf(CatalogQueryRule("type", "is_not", "audiobook"), CatalogQueryRule("type", "is", "ebook"))),
+    )
     else -> emptyList()
 }
 

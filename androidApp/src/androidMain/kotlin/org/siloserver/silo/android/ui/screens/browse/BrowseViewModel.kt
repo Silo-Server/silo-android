@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.browse
 
+import org.siloserver.silo.catalog.filter.browseFacetMediaType
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import androidx.lifecycle.SavedStateHandle
@@ -261,13 +262,7 @@ class BrowseViewModel(
                     // Audiobook libraries surface book-native facets
                     // (author/narrator/series) — detected from the first item
                     // like iOS BrowseMediaType.from.
-                    val mediaType = overlaid.firstOrNull()?.let { first ->
-                        if (org.siloserver.silo.model.catalog.isAudiobookItemType(first.type)) {
-                            BrowseFacetMediaType.Audiobook
-                        } else {
-                            BrowseFacetMediaType.Video
-                        }
-                    }
+                    val mediaType = overlaid.firstOrNull()?.browseFacetMediaType
                     _uiState.update {
                         it.copy(
                             isLoading = false,

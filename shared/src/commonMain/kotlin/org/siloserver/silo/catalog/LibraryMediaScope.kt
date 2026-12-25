@@ -10,6 +10,9 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 
+/** What a library page can be narrowed to; see [matchesLibraryMediaScope]. */
+val LIBRARY_MEDIA_SCOPES: Set<String> = setOf("movie", "series", "audiobook", "ebook")
+
 /**
  * Whether a title belongs to what its library is narrowed to: a mixed
  * library's `movie` or `series` side, or the `audiobook` or `ebook` format of a

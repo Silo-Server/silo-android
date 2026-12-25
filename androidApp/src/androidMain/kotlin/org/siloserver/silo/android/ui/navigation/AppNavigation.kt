@@ -2472,7 +2472,7 @@ fun AppNavigation(
                     title = backStackEntry.arguments?.getString("title").orEmpty(),
                     libraryId = libraryId,
                     mediaScope = backStackEntry.arguments?.getString("mediaScope")
-                        ?.takeIf { it in setOf("movie", "series") },
+                        ?.takeIf { it in org.siloserver.silo.catalog.LIBRARY_MEDIA_SCOPES },
                 ),
                 onBackClick = { navController.popBackStack() },
                 onItemClick = { item -> navController.navigate(sectionBrowseDetailRoute(item, libraryId)) },
