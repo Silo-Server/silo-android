@@ -8,6 +8,13 @@ import org.siloserver.silo.model.download.DownloadSidecar
 import org.siloserver.silo.model.download.OfflineTrackInfo
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Maps between the on-the-wire-ish [DownloadSidecar] (the download's full local
@@ -24,6 +31,19 @@ import kotlinx.serialization.json.Json
  */
 private val mappingJson = Json { ignoreUnknownKeys = true }
 
+/** Stands beside the user data's own fields in its column, which older versions of the app skip. */
+private const val USER_DATA_READ_AT = "silo_read_at_ms"
+
+internal fun encodeUserData(data: LeafItemUserData, readAtMs: Long?): String {
+    val fields = mappingJson.encodeToJsonElement(data).jsonObject
+    return JsonObject(readAtMs?.let { fields + (USER_DATA_READ_AT to JsonPrimitive(it)) } ?: fields).toString()
+}
+
+private fun decodeUserData(column: String): Pair<LeafItemUserData, Long?>? = runCatching {
+    val fields = mappingJson.parseToJsonElement(column).jsonObject
+    mappingJson.decodeFromJsonElement<LeafItemUserData>(fields) to fields[USER_DATA_READ_AT]?.jsonPrimitive?.longOrNull
+}.getOrNull()
+
 fun DownloadSidecar.toEntity(serverId: String, accountId: String, profileId: String): DownloadEntity =
     DownloadEntity(
         serverId = serverId,
@@ -37,7 +57,7 @@ fun DownloadSidecar.toEntity(serverId: String, accountId: String, profileId: Str
         posterUrl = posterUrl,
         posterThumbhash = posterThumbhash,
         posterIsEpisodeStill = posterIsEpisodeStill,
-        episodeUserDataJson = episodeUserData?.let { mappingJson.encodeToString(it) },
+        episodeUserDataJson = episodeUserData?.let { encodeUserData(it, userDataReadAtMs) },
         year = year,
         seriesTitle = seriesTitle,
         seriesContentId = seriesContentId,
@@ -70,8 +90,9 @@ fun DownloadSidecar.toEntity(serverId: String, accountId: String, profileId: Str
         seriesPosterThumbhash = seriesPosterThumbhash,
     )
 
-fun DownloadEntity.toSidecar(): DownloadSidecar =
-    DownloadSidecar(
+fun DownloadEntity.toSidecar(): DownloadSidecar {
+    val userData = episodeUserDataJson?.let(::decodeUserData)
+    return DownloadSidecar(
         record = DownloadRecord(
             id = recordId,
             contentId = contentId,
@@ -93,9 +114,8 @@ fun DownloadEntity.toSidecar(): DownloadSidecar =
         posterUrl = posterUrl,
         posterThumbhash = posterThumbhash,
         posterIsEpisodeStill = posterIsEpisodeStill,
-        episodeUserData = episodeUserDataJson?.let {
-            runCatching { mappingJson.decodeFromString<LeafItemUserData>(it) }.getOrNull()
-        },
+        episodeUserData = userData?.first,
+        userDataReadAtMs = userData?.second,
         year = year,
         seriesTitle = seriesTitle,
         seriesContentId = seriesContentId,
@@ -120,3 +140,4 @@ fun DownloadEntity.toSidecar(): DownloadSidecar =
         seriesPosterThumbhash = seriesPosterThumbhash,
         updatedAtMs = updatedAtMs,
     )
+}
