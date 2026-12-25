@@ -130,18 +130,24 @@ class CatalogV2Api(
         return if (result is ApiResult.Error && result.code in LETTERS_UNSUPPORTED_STATUSES) ApiResult.Success(null) else result
     }
 
+    /**
+     * The groups of a books library, counting its books in the format [type]
+     * names. Without one, those of an older server's library of audiobooks,
+     * which has a listing of its own.
+     */
     suspend fun bookGroups(
-        libraryId: String, type: String, groupBy: String, sort: String = "name", q: String? = null,
+        libraryId: String, type: String?, groupBy: String, sort: String = "name", q: String? = null,
         limit: Int = 50, skipTotal: Boolean = false, continuation: CatalogContinuationV2? = null,
     ): ApiResult<CatalogPageV2<BookGroup>> {
         if (limit !in 1..100) return invalid("Page size must be between 1 and 100.")
         val params = linkedMapOf("library_id" to libraryId, "type" to type, "group_by" to groupBy, "sort" to sort,
             "q" to q, "limit" to limit.toString(), "skip_total" to skipTotal.toString())
-        val key = "GET/catalog/book-groups:${SiloJson.encodeToString(params)}"
+        val path = if (type == null) "catalog/audiobook-groups" else "catalog/book-groups"
+        val key = "GET/$path:${SiloJson.encodeToString(params)}"
         val scope = continuation?.scope ?: tokenManager?.snapshotCurrentScope()
         if (continuation != null && continuation.requestKey != key) return invalid("The query changed. Reload from the first page.")
         val result = ownedV2Call<BookGroupsWireV2, BookGroupsWireV2>(gate, tokenManager, scope, OwnerPolicy.IDENTITY, null, { _ ->
-            client.get("/api/v2/catalog/book-groups") {
+            client.get("/api/v2/$path") {
                 scope?.let { authScope(it) }
                 params.forEach { (name, value) -> parameter(name, value) }
                 continuation?.let { parameter("cursor", it.cursor) }

@@ -32,14 +32,16 @@
     send({type:'paginated', pageCount: pageCount});
   }
   function apply(){ root.scrollLeft = page * viewW(); }
-  function relocate(){
-    send({type:'relocated', page: page, pageProgression: pageCount>1 ? page/(pageCount-1) : place});
+  // turned: the person went to this page. Otherwise the pages were only counted
+  // again, and they are still where they were.
+  function relocate(turned){
+    send({type:'relocated', page: page, pageProgression: place, turned: turned});
   }
   function settle(){
     if (!loaded) return;
     measure();
     page = Math.round(place*(pageCount-1));
-    apply(); relocate();
+    apply(); relocate(false);
   }
   function remeasureAfterPendingImages(){
     Array.prototype.forEach.call(root.querySelectorAll('img'), function(img){
@@ -102,7 +104,7 @@
     goToPage: function(n){
       page = Math.min(Math.max(0, n), pageCount-1);
       place = pageCount>1 ? page/(pageCount-1) : 0;
-      apply(); relocate();
+      apply(); relocate(true);
     },
     applyStyle: function(css){ styleEl.textContent = css; applyViewport();
       requestAnimationFrame(settle); }

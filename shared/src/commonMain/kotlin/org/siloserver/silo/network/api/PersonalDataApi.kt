@@ -6,6 +6,8 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.http.*
 import org.siloserver.silo.model.personal.*
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.ServerClock
+import org.siloserver.silo.network.serverTimeMs
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.authScope
 import org.siloserver.silo.network.singleAttempt
@@ -37,6 +39,8 @@ class PersonalDataApi(
      */
     private val tokenManager: TokenManager? = null,
     private val nowMs: () -> Long = ::wallClockMillis,
+    /** Learns the server's time from the answers read here. */
+    private val serverClock: ServerClock? = null,
 ) {
 
     suspend fun writePersonal(handle: org.siloserver.silo.repository.port.PersonalWriteHandle): ApiResult<Unit> {
@@ -152,11 +156,13 @@ class PersonalDataApi(
             owner?.let { authScope(it) }; requireSiloAuth()
             parameter("limit", limit)
             cursor?.let { parameter("cursor", it) }
-        }.also(onResponse)
+        }.also { response ->
+            owner?.let { serverClock?.answered(it.serverId, response) }
+            onResponse(response)
+        }
     }) { project(it) }
 
-    private fun HttpResponse.clockOffsetMs(): Long? =
-        headers[HttpHeaders.Date]?.let { runCatching { it.fromHttpToGmtDate().timestamp }.getOrNull() }?.minus(nowMs())
+    private fun HttpResponse.clockOffsetMs(): Long? = serverTimeMs()?.minus(nowMs())
 
     /** False when this device's clock is wrong, or was when it stamped [sampledAtMs]. */
     private fun HttpResponse.clocksAgree(sampledAtMs: Long): Boolean {

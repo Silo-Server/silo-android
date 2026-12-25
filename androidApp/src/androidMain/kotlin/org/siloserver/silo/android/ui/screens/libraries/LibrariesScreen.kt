@@ -163,6 +163,7 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsListLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSurface
 import org.siloserver.silo.domain.MediaActionsCoordinator
+import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
 import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.android.ui.screens.home.HomeSectionRow
@@ -454,7 +455,11 @@ class LibrariesViewModel(
     fun refresh() = loadLibraries(reloadContent = true)
 
     /** Shows the change on the title's Recommended cards at once and drops it if the write fails. */
-    fun setWatched(itemId: String, watched: Boolean) = watchedChanges.set(itemId, watched)
+    fun setWatched(itemId: String, watched: Boolean) {
+        val state = _uiState.value
+        val isBook = state.sections.any { row -> row.items.any { it.contentId == itemId && isBookItemType(it.type) } }
+        watchedChanges.set(itemId, watched, state.selectedLibraryId.takeIf { isBook })
+    }
 
     /** Puts a change the server saved into the pages already loaded, Browse included. */
     private fun showSavedWatched(itemId: String, watched: Boolean) {
@@ -2013,6 +2018,7 @@ private fun BrowseTabContent(
                 val showRetry = state.catalogLoadMoreError != null && letterJump == null
                 CatalogGrid(
                     items = state.catalogItems,
+                    libraryId = state.selectedLibraryId,
                     // A re-sort keeps the old page up while it reloads, and
                     // loadMoreCatalog turns a next page away until then. Count
                     // that reload as loading so the grid asks again once it

@@ -2,6 +2,8 @@
 
 package org.siloserver.silo.tv.ui.screens.detail
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.viewmodel.WatchedChanges
 import org.siloserver.silo.model.book.withFinished
@@ -664,6 +666,13 @@ class TvItemDetailViewModel(
         else copy(detail = marked)
     }
 
+    /**
+     * What favorite, watchlist and rating are kept under: on the page of a
+     * book's edition the book, which the edition's own answer names.
+     */
+    private val ItemDetail?.titleId: String get() = this?.stateId ?: contentId
+    private val titleId: String get() = _uiState.value.detail.titleId
+
     val uiState: StateFlow<TvItemDetailUiState> = kotlinx.coroutines.flow.combine(_uiState, personalDataRepository.memberships.actions, editionMarks.pending) { state, actions, marks ->
         var projected = marks.entries.fold(state) { page, (editionId, mark) ->
             if (personalDataRepository.isCurrent(mark.intent)) page.withFinishedMark(editionId, mark.watched) else page
@@ -672,7 +681,7 @@ class TvItemDetailViewModel(
             val itemId = action.intent.key.itemId
             if (action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED) return@forEach
             val favorite = action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE
-            if (itemId == contentId) {
+            if (itemId == state.detail.titleId) {
                 projected = if (favorite) projected.copy(isTogglingFavorite = action.busy,
                     isFavorite = if (action.baseline != null) action.baseline!!.present else projected.isFavorite)
                 else projected.copy(isTogglingWatchlist = action.busy,
@@ -889,7 +898,7 @@ class TvItemDetailViewModel(
     private suspend fun seedCachedDetail() {
         val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
         if (cached.isHiddenOnTv) return
-        ratings.readCached(contentId, cached.userRating)
+        ratings.readCached(cached.titleId, cached.userRating)
         _uiState.update {
             it.copy(
                 isLoading = true,
@@ -1004,7 +1013,7 @@ class TvItemDetailViewModel(
                     }
                     // Lets Silo Direct get ready before a Play.
                     org.siloserver.silo.common.direct.SiloDirect.detailOpened(detail.type)
-                    ratings.read(contentId, ratingStamp, detail.userRating)
+                    ratings.read(detail.titleId, ratingStamp, detail.userRating)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -1078,16 +1087,17 @@ class TvItemDetailViewModel(
     }
 
     private fun loadUserState() {
+        val title = titleId
         viewModelScope.launch {
-            val fav = personalDataRepository.isFavorite(contentId)
+            val fav = personalDataRepository.isFavorite(title)
             if (fav is ApiResult.Success) {
-                _uiState.update { it.copy(isFavorite = fav.data) }
+                _uiState.update { if (it.detail.titleId == title) it.copy(isFavorite = fav.data) else it }
             }
         }
         viewModelScope.launch {
-            val watch = personalDataRepository.isInWatchlist(contentId)
+            val watch = personalDataRepository.isInWatchlist(title)
             if (watch is ApiResult.Success) {
-                _uiState.update { it.copy(inWatchlist = watch.data) }
+                _uiState.update { if (it.detail.titleId == title) it.copy(inWatchlist = watch.data) else it }
             }
         }
     }
@@ -1349,7 +1359,7 @@ class TvItemDetailViewModel(
                         showNotOnTv()
                     } else {
                         val before = _uiState.value
-                        ratings.read(contentId, ratingStamp, detail.userRating)
+                        ratings.read(detail.titleId, ratingStamp, detail.userRating)
                         _uiState.update {
                             it.copy(
                                 detail = detail,
@@ -1447,15 +1457,16 @@ class TvItemDetailViewModel(
     }
 
     fun onToggleFavorite() {
-        val intent = personalDataRepository.memberships.begin(contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE, !uiState.value.isFavorite)
+        val title = titleId
+        val intent = personalDataRepository.memberships.begin(title, org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE, !uiState.value.isFavorite)
         viewModelScope.launch {
             personalDataRepository.memberships.perform(intent)
-            if (personalDataRepository.memberships.confirmed(intent)) TvFavoriteRevalidationSession.markChanged(contentId)
+            if (personalDataRepository.memberships.confirmed(intent)) TvFavoriteRevalidationSession.markChanged(title)
         }
     }
 
     fun onToggleWatchlist() {
-        val intent = personalDataRepository.memberships.begin(contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, !uiState.value.inWatchlist)
+        val intent = personalDataRepository.memberships.begin(titleId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, !uiState.value.inWatchlist)
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
     }
 
@@ -1736,10 +1747,10 @@ class TvItemDetailViewModel(
     fun ratingOwner(): TitleRatings.Owner = ratings.owner()
 
     /** Rates the title [score] (1 to 10) for [owner], or removes the rating with null. */
-    fun onRate(score: Int?, owner: TitleRatings.Owner) = ratings.rate(contentId, score, owner)
+    fun onRate(score: Int?, owner: TitleRatings.Owner) = ratings.rate(titleId, score, owner)
 
     /** The failure on show was shown. */
-    fun dismissRatingFailure(failure: TitleRatings.Failure) = ratings.dismissFailure(contentId, failure)
+    fun dismissRatingFailure(failure: TitleRatings.Failure) = ratings.dismissFailure(titleId, failure)
 
     /** Picks an edition: Version goes back to Auto within it. */
     fun onEditionSelected(editionId: String) {
@@ -2815,6 +2826,10 @@ class TvItemDetailViewModel(
                 val userData = personalDataRepository.audiobookUserData(edition.contentId, shown, live)
                 if (userData == shown) page else page.withEdition(edition.contentId) { it.withUserData(userData) }
             }
+            // Its files went while it was open: a recording that can be played takes its place, as on opening.
+            val lostFiles = !book?.edition(selectedEditionId)?.files.isNullOrEmpty() &&
+                newest.edition(selectedEditionId)?.files.isNullOrEmpty()
+            if (lostFiles && newest.book?.editions.orEmpty().any { it.isAudiobook && it.files.isNotEmpty() }) selectedEditionId = null
             book = newest
             audiobookPage(newest)
         } else if (isAudiobookItemType(detail.type)) {
@@ -3611,8 +3626,12 @@ class TvItemDetailViewModel(
     // Start observers only after every cache and request field is initialized.
     init {
         viewModelScope.launch {
-            ratings.rating(contentId).collect { rating ->
-                _uiState.update { it.copy(userRating = rating.score, isSavingRating = rating.isSaving, ratingFailure = rating.failure) }
+            _uiState.map { it.detail.titleId }.distinctUntilChanged().collectLatest { title ->
+                // The page turned out to be an edition's: what was read by its own ID says nothing about its book.
+                if (title != contentId) loadUserState()
+                ratings.rating(title).collect { rating ->
+                    _uiState.update { it.copy(userRating = rating.score, isSavingRating = rating.isSaving, ratingFailure = rating.failure) }
+                }
             }
         }
         viewModelScope.launch {

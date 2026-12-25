@@ -13,8 +13,8 @@ import org.siloserver.silo.model.section.showsWholeList
  * card is an edition with its book's title and cover: it tells its own length
  * and progress.
  */
-val SectionItem.bookCard: BookCard? get() = book ?: editionCard(type, workId, positionSeconds, durationSeconds)
-val BrowseItem.bookCard: BookCard? get() = book ?: editionCard(type, workId, positionSeconds, durationSeconds)
+val SectionItem.bookCard: BookCard? get() = book ?: editionCard(type, bookId, positionSeconds, durationSeconds)
+val BrowseItem.bookCard: BookCard? get() = book ?: editionCard(type, bookId, positionSeconds, durationSeconds)
 
 /**
  * The type that gives a card its shape. Books have upright covers, and so has
@@ -48,8 +48,8 @@ private fun BookCard.describing(audiobook: BookCardAudiobook): BookCard = copy(
 fun BookCard.withoutProgress(): BookCard = copy(progressRatio = null, audiobook = audiobook?.copy(progressRatio = null))
 
 /** On a Continue Reading card the position is a share of a duration of 1. */
-private fun editionCard(type: String, workId: String?, position: Double?, duration: Double?): BookCard? {
-    if (workId.isNullOrBlank()) return null
+private fun editionCard(type: String, bookId: String?, position: Double?, duration: Double?): BookCard? {
+    if (bookId == null) return null
     val format = when {
         isAudiobookItemType(type) -> BookFormats.AUDIOBOOK
         isBookLikeItemType(type) -> BookFormats.EBOOK

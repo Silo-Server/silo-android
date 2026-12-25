@@ -141,23 +141,6 @@ interface UserItemStateDao {
         includeSent: Boolean,
     ): List<UserItemStateEntity>
 
-    /** Ebook places a queued or in-flight op still has to bring to the server. */
-    @Query(
-        "SELECT * FROM user_item_state " +
-            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +
-            "AND contentId IN (:contentIds) AND cfi IS NOT NULL " +
-            "AND EXISTS (SELECT 1 FROM dirty_operations o WHERE o.opKind = 'SET_EBOOK_PROGRESS' " +
-            "AND o.state IN ('pending', 'in_flight') AND o.serverId = user_item_state.serverId " +
-            "AND o.accountId = user_item_state.accountId AND o.profileId = user_item_state.profileId " +
-            "AND o.targetContentId = user_item_state.contentId AND o.targetFileId = user_item_state.fileId)",
-    )
-    suspend fun pendingReadingForContentIds(
-        serverId: String,
-        accountId: String,
-        profileId: String,
-        contentIds: List<String>,
-    ): List<UserItemStateEntity>
-
     /**
      * Resume scan: most-recently-touched rows with real progress, newest first.
      * Drives the Continue Watching / Up Next row without a server round-trip.
@@ -174,4 +157,10 @@ interface UserItemStateDao {
             "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND contentId = :contentId AND fileId = :fileId",
     )
     suspend fun delete(serverId: String, accountId: String, profileId: String, contentId: String, fileId: Int)
+
+    @Query(
+        "DELETE FROM user_item_state " +
+            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND contentId = :contentId AND cfi IS NOT NULL",
+    )
+    suspend fun deleteEbookPlaces(serverId: String, accountId: String, profileId: String, contentId: String)
 }

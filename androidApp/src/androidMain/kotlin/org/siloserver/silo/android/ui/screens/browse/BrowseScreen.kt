@@ -281,6 +281,7 @@ fun BrowseScreen(
                     Box(modifier = Modifier.fillMaxSize()) {
                         CatalogGrid(
                             items = state.items,
+                            libraryId = state.libraryId,
                             // A reload counts too, so the grid asks for page two again even if page one came back the same.
                             isLoadingMore = state.isLoadingMore || state.isLoading,
                             // A failed page waits for Retry instead of re-firing as the grid settles.

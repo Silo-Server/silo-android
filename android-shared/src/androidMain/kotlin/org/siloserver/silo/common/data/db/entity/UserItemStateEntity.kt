@@ -25,8 +25,9 @@ import androidx.room.Index
  *
  * `clientUpdatedAtMs` drives last-writer-wins + resume scans; `serverUpdatedAtMs`
  * marks a position the server has: null until it was sent, then the sample's own
- * time, and later than that once the server showed it back. An ebook keeps the
- * newest time the server named for its place there, on the row [NO_FILE].
+ * time, and later than that once the server showed it back. For a place in an
+ * ebook it is the server's own time for it, null while it is only from here. Of
+ * an ebook's files only the one read last has a `clientUpdatedAtMs`.
  */
 @Entity(
     tableName = "user_item_state",
@@ -57,9 +58,4 @@ data class UserItemStateEntity(
     val positionUpdatedAtMs: Long? = null,
     /** The device's time since boot when the position was saved, which a changed clock doesn't touch. Null when it isn't known. */
     val positionElapsedMs: Long? = null,
-) {
-    companion object {
-        /** The row of what is known about an ebook whichever of its files is open. */
-        const val NO_FILE = 0
-    }
-}
+)

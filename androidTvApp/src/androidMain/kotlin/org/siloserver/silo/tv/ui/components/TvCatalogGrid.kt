@@ -297,7 +297,7 @@ fun TvCatalogGrid(
                 key = { _, item -> item.contentId },
                 contentType = { _, item -> item.type },
             ) { index, item ->
-                val (actions, userState, positionSeconds) = rememberTvBrowseItemCardActions(item)
+                val (actions, userState, positionSeconds) = rememberTvBrowseItemCardActions(item, playLibraryId)
                 val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
                 val hideArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, positionSeconds = positionSeconds)
                 val isRestoreTarget =

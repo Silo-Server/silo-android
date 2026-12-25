@@ -46,10 +46,17 @@ val SectionItem.openTarget: OpenTarget? get() = openTarget(contentId, type, play
 /**
  * The ID a title's own state is kept under. A Continue card is an edition: it
  * plays by its own ID, while its favorite, watchlist entry and page are its
- * book's ([workId]).
+ * book's.
  */
-fun stateId(contentId: String, workId: String?): String = workId?.takeIf { it.isNotBlank() } ?: contentId
+val BrowseItem.stateId: String get() = bookId ?: contentId
+val SectionItem.stateId: String get() = bookId ?: contentId
+val ItemDetail.stateId: String get() = workId ?: contentId
 
-val BrowseItem.stateId: String get() = stateId(contentId, workId)
-val SectionItem.stateId: String get() = stateId(contentId, workId)
-val ItemDetail.stateId: String get() = stateId(contentId, workId)
+/**
+ * The book an audiobook or ebook belongs to. An older server groups them in
+ * works of its own, which nothing can be saved for or opened by: it sends the
+ * work's title beside such an ID.
+ */
+val BrowseItem.bookId: String? get() = bookId(workId, workTitle)
+val SectionItem.bookId: String? get() = bookId(workId, workTitle)
+internal fun bookId(workId: String?, workTitle: String?): String? = workId?.takeIf { it.isNotBlank() && workTitle == null }

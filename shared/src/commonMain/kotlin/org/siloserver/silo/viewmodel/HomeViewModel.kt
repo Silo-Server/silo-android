@@ -1,6 +1,5 @@
 package org.siloserver.silo.viewmodel
 
-import org.siloserver.silo.model.book.withoutProgress
 import kotlinx.coroutines.flow.stateIn
 
 import androidx.lifecycle.ViewModel
@@ -124,8 +123,26 @@ class HomeViewModel(
     }
 
     private val _uiState = MutableStateFlow(HomeUiState())
-    val uiState: StateFlow<HomeUiState> = kotlinx.coroutines.flow.combine(_uiState, mediaActions.memberships.actions) { state, actions ->
-        var sections = state.sections
+
+    private val watchedChanges = WatchedChanges(
+        scope = viewModelScope,
+        mediaActions = mediaActions,
+        // The server settles what else a mark changes, such as a finished series
+        // leaving Continue Watching. A hidden Home re-reads when it is shown,
+        // not beside the player.
+        onSettled = { if (shown) refresh() else realtimeRefreshPending = true },
+        onSaved = { itemId, watched ->
+            _uiState.update { it.copy(sections = it.sections.withWatched(listOf(itemId to watched))) }
+        },
+    )
+
+    val uiState: StateFlow<HomeUiState> = kotlinx.coroutines.flow.combine(
+        _uiState, mediaActions.memberships.actions, watchedChanges.pending,
+    ) { state, actions, watched ->
+        // The rows stay as read while a mark is on its way, so one that fails takes back only itself.
+        var sections = state.sections.withWatched(
+            watched.filterValues { mediaActions.isCurrent(it.intent) }.map { (itemId, change) -> itemId to change.watched },
+        )
         actions.values.filter { it.baseline != null && it.baseline !in state.membershipReadWitnesses && mediaActions.memberships.current(it.intent) }.forEach { action ->
             val kind = action.intent.key.kind
             val present = action.baseline!!.present
@@ -406,13 +423,12 @@ class HomeViewModel(
     private suspend fun overlayLocalState(sections: List<ResolvedSection>, readAtMs: Long): List<ResolvedSection> {
         val ids = sections.flatMap { section -> section.items.flatMap { it.localStateIds() } }.distinct()
         if (ids.isEmpty()) return sections
-        userItemState.noteEbookPlacesOnServer(sections.ebookPlaceTimes())
         return applyLocalStateOverlay(
             sections = sections,
             contentStates = userItemState.localContentStates(ids),
             progressStates = userItemState.localPlaybackProgressForContent(ids),
             readAtMs = readAtMs,
-            readingStates = userItemState.pendingEbookProgressForContent(ids),
+            readingStates = userItemState.waitingEbookPlaces(ids),
         )
     }
 
@@ -585,28 +601,8 @@ class HomeViewModel(
 
     // -- Card context-menu actions --
 
-    /**
-     * Toggle watched state for an item, optimistically updating user state on
-     * the matching [SectionItem]s. On failure the optimistic update is rolled
-     * back. Continue Watching / In Progress sections are refreshed on success
-     * so the server-side resolution (e.g. marking a series clears its CW row)
-     * reflects in the UI.
-     */
-    fun setWatched(itemId: String, watched: Boolean) {
-        val writeIntent = mediaActions.beginWatched(itemId, watched)
-        val generation = fetchGeneration
-        val previous = _uiState.value.sections
-        _uiState.update { state -> state.copy(sections = state.sections.mapItems({ it.contentId == itemId }) { it.withPlayed(watched) }) }
-        viewModelScope.launch {
-            val result = mediaActions.performPersonalWrite(writeIntent)
-            if (!mediaActions.isCurrent(writeIntent)) return@launch
-            when (result) {
-                // A hidden Home re-reads when it is shown, not beside the player.
-                is ApiResult.Success -> if (shown) refresh() else realtimeRefreshPending = true
-                else -> if (generation == fetchGeneration) _uiState.update { it.copy(sections = previous) }
-            }
-        }
-    }
+    /** Shows the change on the title's cards at once and takes it back from them if the write fails. */
+    fun setWatched(itemId: String, watched: Boolean) = watchedChanges.set(itemId, watched)
 
     fun toggleFavorite(itemId: String, favorite: Boolean) {
         val intent = mediaActions.memberships.begin(itemId, org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE, favorite)
@@ -743,7 +739,3 @@ private fun List<ResolvedSection>.mapItems(
     if (section.items.none(matches)) section
     else section.copy(items = section.items.map { if (matches(it)) transform(it) else it })
 }
-
-/** Watched and unwatched both reset resume progress, as the server does. */
-private fun SectionItem.withPlayed(played: Boolean): SectionItem =
-    copy(userState = (userState ?: MediaItemUserState()).withPlayed(played), positionSeconds = 0.0, book = book?.withoutProgress())

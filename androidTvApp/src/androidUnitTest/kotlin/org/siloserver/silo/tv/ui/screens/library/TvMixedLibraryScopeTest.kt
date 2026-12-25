@@ -101,6 +101,35 @@ class TvMixedLibraryScopeTest {
         } finally { store.clear(); client.close(); Dispatchers.resetMain() }
     }
 
+    /** A server without books has libraries of audiobooks, and another listing of their authors. */
+    @Test fun theAuthorsOfALibraryComeFromTheListingItsServerHas() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val asked = mutableListOf<Pair<String, String?>>()
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler { request ->
+                val groups = request.url.parameters["group_by"] != null
+                if (groups) asked += request.url.encodedPath to request.url.parameters["type"]
+                respond(
+                    if (groups) """{"items":[{"name":"An Author","item_count":2}],"page":{"has_more":false},"total":1,"total_exact":true}""" else """{"sections":[]}""",
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            }
+        })) { install(ContentNegotiation) { json(SiloJson) } }
+        val store = ViewModelStore()
+        try {
+            for (libraryType in listOf("audiobooks", "books")) {
+                val vm = TvLibraryDetailViewModel(SectionRepository(SectionApi(client)), CatalogRepository(CatalogApi(client)), 7, "Library", libraryType)
+                store.put(libraryType, vm)
+                vm.onTabSelected(TvLibraryTab.Authors)
+                advanceUntilIdle()
+                assertEquals(listOf("An Author"), vm.uiState.value.audiobookGroups.map { it.name })
+            }
+            assertEquals(listOf("/api/v2/catalog/audiobook-groups" to null, "/api/v2/catalog/book-groups" to "audiobook"), asked)
+        } finally { store.clear(); client.close(); Dispatchers.resetMain() }
+    }
+
     private fun page(id: String, type: String, next: String? = null) =
         """{"items":[{"content_id":"$id","type":"$type","title":"$id"}],"page":{"has_more":${next != null},"next_cursor":${next?.let { "\"$it\"" } ?: "null"}},"total":2,"total_exact":true,"window_cursor":"window"}"""
 }

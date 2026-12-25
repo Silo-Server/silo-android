@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.components
 
 import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.catalog.isBookItemType
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +32,8 @@ import org.koin.compose.koinInject
 @Composable
 fun rememberTvBrowseItemCardActions(
     item: BrowseItem,
+    /** The library whose page shows the card, if one does. */
+    libraryId: Int? = null,
 ): Triple<TvMediaCardActions, MediaItemUserState, Double?> {
     val coordinator: MediaActionsCoordinator = koinInject()
     val scope = rememberCoroutineScope()
@@ -42,12 +45,13 @@ fun rememberTvBrowseItemCardActions(
         mutableStateOf(item)
     }
 
-    val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, scope) {
+    val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, scope, libraryId) {
         // The state before the latest watched change, put back if its write fails.
         var previous = state
         coordinator.tvCardActions(
             contentId = item.contentId,
             stateId = item.stateId,
+            bookLibraryId = libraryId.takeIf { isBookItemType(item.type) },
             scope = scope,
             onWatchedChanged = { watched ->
                 previous = state
@@ -89,9 +93,11 @@ fun MediaActionsCoordinator.tvCardActions(
     onWatchedWriteSucceeded: () -> Unit = {},
     /** What a favorite and the watchlist keep; an edition's card names its book. */
     stateId: String = contentId,
+    /** The library a book is marked in; see [org.siloserver.silo.repository.port.PersonalWrite.Watched]. */
+    bookLibraryId: Int? = null,
 ): TvMediaCardActions = TvMediaCardActions(
     onSetWatched = { watched ->
-        val writeIntent = beginWatched(contentId, watched)
+        val writeIntent = beginWatched(contentId, watched, bookLibraryId)
         onWatchedChanged(watched)
         scope.launch {
             val result = performPersonalWrite(writeIntent)

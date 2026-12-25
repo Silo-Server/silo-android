@@ -1,8 +1,10 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.model.book.stateId
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.siloserver.silo.model.book.BookFormats
-import org.siloserver.silo.repository.port.localEbookPlaces
-import org.siloserver.silo.repository.port.lastReadEbookFile
 import org.siloserver.silo.repository.port.toEpochMsOrNull
 import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.viewmodel.WatchedChanges
@@ -375,9 +377,16 @@ class ItemDetailViewModel(
             else book.withEdition(editionId) { it.withFinished(mark.watched) }
         }
 
+    /**
+     * What favorite, watchlist, rating and Not Interested are kept under: on the
+     * page of a book's edition the book, which the edition's own answer names.
+     */
+    private val ItemDetail?.titleId: String get() = this?.stateId ?: contentId
+    private val titleId: String get() = _uiState.value.detail.titleId
+
     val uiState: StateFlow<ItemDetailUiState> = kotlinx.coroutines.flow.combine(_uiState, personalDataRepository.memberships.actions, editionMarks.pending) { state, actions, marks ->
         var projected = if (marks.isEmpty()) state else state.copy(detail = state.detail?.withFinishedMarks(marks))
-        actions.values.filter { it.baseline != null && it.intent.key.itemId == contentId && personalDataRepository.memberships.current(it.intent) }.forEach {
+        actions.values.filter { it.baseline != null && it.intent.key.itemId == state.detail.titleId && personalDataRepository.memberships.current(it.intent) }.forEach {
             val present = it.baseline!!.present
             projected = when (val kind = it.intent.key.kind) {
                 MembershipPort.Kind.FAVORITE -> projected.copy(isFavorite = present)
@@ -497,8 +506,12 @@ class ItemDetailViewModel(
         // A return from before this page opened is not its own playback.
         seriesPlaybackReturns?.take(contentId)
         viewModelScope.launch {
-            ratings.rating(contentId).collect { rating ->
-                _uiState.update { it.copy(userRating = rating.score, isSavingRating = rating.isSaving, ratingFailure = rating.failure) }
+            _uiState.map { it.detail.titleId }.distinctUntilChanged().collectLatest { title ->
+                // The page turned out to be an edition's: what was read by its own ID says nothing about its book.
+                if (title != contentId) loadUserState()
+                ratings.rating(title).collect { rating ->
+                    _uiState.update { it.copy(userRating = rating.score, isSavingRating = rating.isSaving, ratingFailure = rating.failure) }
+                }
             }
         }
         viewModelScope.launch {
@@ -892,7 +905,7 @@ class ItemDetailViewModel(
             when (val result = liveDetail.await()) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
-                    ratings.read(contentId, ratingStamp, detail.userRating)
+                    ratings.read(detail.titleId, ratingStamp, detail.userRating)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -1147,7 +1160,7 @@ class ItemDetailViewModel(
             )) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
-                    ratings.read(contentId, ratingStamp, detail.userRating)
+                    ratings.read(detail.titleId, ratingStamp, detail.userRating)
                     _uiState.update { it.copy(detail = trailers.keepNewerRail(detail, railRevision)) }
                     trailers.checkAvailability(detail, detailOwner)
                 }
@@ -1169,7 +1182,7 @@ class ItemDetailViewModel(
 
     private suspend fun seedCachedDetail() {
         val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
-        ratings.readCached(contentId, cached.userRating)
+        ratings.readCached(cached.titleId, cached.userRating)
         _uiState.update {
             it.copy(
                 isLoading = true,
@@ -1197,22 +1210,23 @@ class ItemDetailViewModel(
         previous?.cancel()
         notInterestedJob = viewModelScope.launch {
             previous?.join()
-            personalDataRepository.refreshNotInterested(contentId)
+            personalDataRepository.refreshNotInterested(titleId)
         }
     }
 
     private fun loadUserState() {
         refreshNotInterested()
+        val title = titleId
         viewModelScope.launch {
-            val favResult = personalDataRepository.isFavorite(contentId)
+            val favResult = personalDataRepository.isFavorite(title)
             if (favResult is ApiResult.Success) {
-                _uiState.update { it.copy(isFavorite = favResult.data) }
+                _uiState.update { if (it.detail.titleId == title) it.copy(isFavorite = favResult.data) else it }
             }
         }
         viewModelScope.launch {
-            val wlResult = personalDataRepository.isInWatchlist(contentId)
+            val wlResult = personalDataRepository.isInWatchlist(title)
             if (wlResult is ApiResult.Success) {
-                _uiState.update { it.copy(isInWatchlist = wlResult.data) }
+                _uiState.update { if (it.detail.titleId == title) it.copy(isInWatchlist = wlResult.data) else it }
             }
         }
     }
@@ -1994,9 +2008,6 @@ class ItemDetailViewModel(
      */
     private suspend fun withLocalEditionProgress(book: ItemDetail, live: Boolean): ItemDetail {
         val editions = book.book?.editions.orEmpty()
-        userItemState.noteEbookPlacesOnServer(
-            editions.filter { it.isEbook }.mapNotNull { ebook -> ebook.lastUsedAt.toEpochMsOrNull()?.let { ebook.contentId to it } }.toMap(),
-        )
         return editions.fold(book) { page, edition ->
             if (edition.isAudiobook) {
                 val shown = page.asEdition(edition).userData
@@ -2011,15 +2022,29 @@ class ItemDetailViewModel(
 
     /** An ebook where this device left it, unless it was read elsewhere since, and on the file the reader will open. */
     private suspend fun withLocalPlace(ebook: BookEdition, live: Boolean): BookEdition {
-        val places = userItemState.localEbookPlaces(ebook.contentId, ebook.files.map { it.fileId })
-        val last = places.values.maxByOrNull { it.readAtMs }
-        val newest = last?.takeIf { it.isNewerThan(ebook.lastUsedAt) || (!live && ebook.lastUsedAt == null) }
-        // The page says how far the ebook was read, not where. The place is kept, so a download opens there offline too.
-        val readElsewhere = live && ebook.lastUsedAt != null && (last?.readAtMs ?: 0L) < (ebook.lastUsedAt.toEpochMsOrNull() ?: 0L)
-        val onServer = if (readElsewhere) (ebookReaderRepository.getProgress(ebook.contentId) as? ApiResult.Success)?.data else null
-        onServer?.let { userItemState.keepEbookPlaceFromServer(ebook.contentId, it) }
-        return (newest?.let { ebook.withReadProgress(it.progress) } ?: ebook)
-            .copy(lastReadFileId = lastReadEbookFile(places, onServer) ?: ebook.lastReadFileId)
+        val here = userItemState.ebookPlaces(ebook.contentId)
+        val kept = here.last
+        val pageTimeMs = ebook.lastUsedAt.toEpochMsOrNull()
+        val keptTimeMs = kept?.serverTimeMs
+        val agrees = keptTimeMs == pageTimeMs && (kept == null || keptTimeMs != null)
+        // The page says how far the ebook was read, not where, and it may be from before the last page turned to
+        // here arrived. The answer is kept, so a download opens there offline too.
+        val answer = if (live && (here.waiting != null || !agrees)) {
+            (ebookReaderRepository.getProgress(ebook.contentId) as? ApiResult.Success)?.data
+        } else {
+            null
+        }
+        if (answer != null) {
+            val places = userItemState.ebookPlaceAnswered(ebook.contentId, here.waiting, answer)
+            return ebook.withReadProgress(places.last?.progress ?: 0.0).copy(lastReadFileId = places.lastFileId)
+        }
+        val keptIsNewer = kept != null && when {
+            keptTimeMs == null -> true
+            pageTimeMs == null -> !live
+            else -> keptTimeMs >= pageTimeMs
+        }
+        return (if (keptIsNewer) ebook.withReadProgress(kept.progress) else ebook)
+            .copy(lastReadFileId = here.lastFileId ?: ebook.lastReadFileId)
     }
 
     private suspend fun withLocalProgress(episodes: List<EpisodeListItem>): List<EpisodeListItem> {
@@ -2033,7 +2058,7 @@ class ItemDetailViewModel(
      * Toggles the favorite state for this item.
      */
     fun toggleFavorite() {
-        val intent = personalDataRepository.memberships.begin(contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE, !uiState.value.isFavorite)
+        val intent = personalDataRepository.memberships.begin(titleId, org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE, !uiState.value.isFavorite)
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
     }
 
@@ -2041,10 +2066,10 @@ class ItemDetailViewModel(
     fun ratingOwner(): TitleRatings.Owner = ratings.owner()
 
     /** Rates the title [score] (1 to 10) for [owner], or removes the rating with null. */
-    fun rate(score: Int?, owner: TitleRatings.Owner) = ratings.rate(contentId, score, owner)
+    fun rate(score: Int?, owner: TitleRatings.Owner) = ratings.rate(titleId, score, owner)
 
     /** The failure on show was shown. */
-    fun dismissRatingFailure(failure: TitleRatings.Failure) = ratings.dismissFailure(contentId, failure)
+    fun dismissRatingFailure(failure: TitleRatings.Failure) = ratings.dismissFailure(titleId, failure)
 
     fun selectVersion(index: Int) {
         _uiState.update {
@@ -2497,7 +2522,7 @@ class ItemDetailViewModel(
      * Toggles the watchlist state for this item.
      */
     fun toggleWatchlist() {
-        val intent = personalDataRepository.memberships.begin(contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, !uiState.value.isInWatchlist)
+        val intent = personalDataRepository.memberships.begin(titleId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, !uiState.value.isInWatchlist)
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
     }
 

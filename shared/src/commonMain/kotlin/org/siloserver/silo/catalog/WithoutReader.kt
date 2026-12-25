@@ -35,12 +35,12 @@ data class CatalogRules(val groups: List<CatalogQueryGroup> = emptyList(), val m
         val anyOfAll = match == "any" && groups.size > 1
         if (anyOfAll && groups.any { it.match != "any" && it.rules.size > 1 }) return null
         val own = if (anyOfAll) listOf(CatalogQueryGroup("any", groups.flatMap { it.rules })) else groups
-        // The type "book" is any book, audiobook or ebook; "audiobook" is every one that has a recording.
-        val books = listOfNotNull(
-            CatalogQueryRule("type", "is_not", "book"),
-            CatalogQueryRule("type", "is", BookFormats.AUDIOBOOK).takeIf { listening },
-        )
-        return CatalogRules(own + CatalogQueryGroup("any", books) + CatalogQueryGroup("all", listOf(CatalogQueryRule("type", "is_not", "manga"))), "all")
+        // These types also stand for the books that have one, except on an older server, which knows no books.
+        val isAudiobook = CatalogQueryRule("type", "is", BookFormats.AUDIOBOOK)
+        val isNoAudiobook = CatalogQueryRule("type", "is_not", BookFormats.AUDIOBOOK)
+        val isNoEbook = CatalogQueryRule("type", "is_not", BookFormats.EBOOK)
+        val books = if (listening) CatalogQueryGroup("any", listOf(isNoEbook, isAudiobook)) else CatalogQueryGroup("all", listOf(isNoEbook, isNoAudiobook))
+        return CatalogRules(own + books + CatalogQueryGroup("all", listOf(CatalogQueryRule("type", "is_not", "manga"))), "all")
     }
 }
 

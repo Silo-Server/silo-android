@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.watchnext
 
+import org.siloserver.silo.model.book.bookId
 import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.common.i18n.SharedString
@@ -76,7 +77,7 @@ object WatchNextProgramMapper {
         }
         // Safe parent posters keep their portrait aspect ratio.
         val aspectRatio = when {
-            isAudiobook -> if (item.workId == null) ASPECT_RATIO_1_1 else ASPECT_RATIO_2_3
+            isAudiobook -> if (item.bookId == null) ASPECT_RATIO_1_1 else ASPECT_RATIO_2_3
             protect && backdrop == null && seriesBackdrop == null -> ASPECT_RATIO_2_3
             else -> ASPECT_RATIO_16_9
         }

@@ -60,8 +60,9 @@ data class SectionItem(
     @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
     /** A book's edition to open; see model/book/BookIds.kt. */
     @SerialName("play_content_id") val playContentId: String? = null,
-    /** The book of a Continue card, which is an edition. */
+    /** The book of a Continue card, which is an edition, unless [workTitle] is there too; see [bookId]. */
     @SerialName("work_id") val workId: String? = null,
+    @SerialName("work_title") val workTitle: String? = null,
     /** Present on a book. */
     val book: org.siloserver.silo.model.book.BookCard? = null,
 )

@@ -84,6 +84,8 @@ fun CatalogGrid(
     cardSubtitle: ((BrowseItem) -> String?)? = null,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The library whose titles these are, if it is one's. */
+    libraryId: Int? = null,
     letterJump: CatalogLetterJumpState? = null,
     /**
      * Names the list shown, such as its filter state. A change starts the
@@ -223,7 +225,7 @@ fun CatalogGrid(
                 ) { position ->
                     val item = pager.item(position, pages)
                     if (item != null) {
-                        CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick, reserveTextLines = true)
+                        CatalogGridCard(item, libraryId, cellWidth, cardSubtitle, onItemClick, reserveTextLines = true)
                     } else {
                         MediaCardPlaceholder(width = cellWidth, artworkAspectRatio = placeholderAspectRatio)
                     }
@@ -234,7 +236,7 @@ fun CatalogGrid(
                     key = { it.contentId },
                     contentType = { item -> item.type },
                 ) { item ->
-                    CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick)
+                    CatalogGridCard(item, libraryId, cellWidth, cardSubtitle, onItemClick)
                 }
             }
 
@@ -301,13 +303,14 @@ internal fun Density.posterGridColumns(maxWidth: Int, startPadding: Dp, endPaddi
 @Composable
 private fun CatalogGridCard(
     item: BrowseItem,
+    libraryId: Int?,
     cardWidth: Dp,
     cardSubtitle: ((BrowseItem) -> String?)?,
     onItemClick: (String) -> Unit,
     reserveTextLines: Boolean = false,
 ) {
     val heroHandoff = LocalHeroSourceHandoff.current
-    val (actions, userState, positionSeconds) = rememberBrowseItemCardActions(item)
+    val (actions, userState, positionSeconds) = rememberBrowseItemCardActions(item, libraryId)
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
     val hideArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, positionSeconds = positionSeconds)
     val hideDetailArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, selectBackdrop = true, positionSeconds = positionSeconds)

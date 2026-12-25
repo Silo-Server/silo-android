@@ -133,6 +133,26 @@ class TvItemDetailAccessChangeTest {
     }
 
     @Test
+    fun `a selected audiobook that loses its files makes way for one that plays`() = runDetailTest {
+        var editions = edition("audio-1") + "," + edition("audio-2")
+        val viewModel = createViewModel(available = { true }, bookEditions = { editions })
+        viewModel.loadAll()
+        advanceUntilIdle()
+        viewModel.onSelectEdition("audio-2")
+
+        editions = edition("audio-1") + "," + edition("audio-2", files = "")
+        viewModel.refreshAfterAccessChange()
+        advanceUntilIdle()
+        assertEquals("audio-1", viewModel.uiState.value.detail?.contentId)
+
+        // Someone can still look at the other one, and keeps it through the next refresh.
+        viewModel.onSelectEdition("audio-2")
+        viewModel.refreshAfterAccessChange()
+        advanceUntilIdle()
+        assertEquals("audio-2", viewModel.uiState.value.detail?.contentId)
+    }
+
+    @Test
     fun `a Finished that fails takes back its own audiobook and leaves the open one`() = runDetailTest {
         val answer = CompletableDeferred<Unit>()
         val marked = mutableListOf<String>()

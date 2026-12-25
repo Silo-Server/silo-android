@@ -309,10 +309,13 @@ class CatalogRepository(
             collectionId = collectionId,
         )
 
-    /** The authors, narrators or series of a books library, each counting its books in the format [mediaType] names; "book" is any. */
+    /**
+     * The authors, narrators or series of a books library, each counting its books in the format
+     * [mediaType] names; "book" is any. Null for a library of audiobooks, which an older server has.
+     */
     suspend fun getBookGroups(
         libraryId: Int,
-        mediaType: String,
+        mediaType: String?,
         groupBy: String,
         sort: String = "name",
         continuation: CatalogContinuationV2? = null,

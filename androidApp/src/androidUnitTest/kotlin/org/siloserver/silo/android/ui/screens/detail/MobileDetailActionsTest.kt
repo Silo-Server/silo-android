@@ -274,6 +274,19 @@ class MobileDetailActionsTest {
         assertEquals("audio-2", viewModel.uiState.value.selectedBookEditionId)
     }
 
+    /** The edition's page stays open when its book can't be loaded, and its own answer already names the book. */
+    @Test
+    fun anEditionsPageSavesFavoriteAndWatchlistForItsBook() = runItemDetailTest {
+        val repository = RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler))
+        val viewModel = itemDetailViewModel(repository, pendingCatalogRepository(), contentId = "audio-1")
+        viewModel.seed(ItemDetailUiState(isLoading = false, detail = ItemDetail("audio-1", "audiobook", title = "Book", workId = "book-1")))
+
+        viewModel.toggleFavorite()
+        viewModel.toggleWatchlist()
+
+        assertEquals(listOf("book-1", "book-1"), repository.memberships.actions.value.keys.map { it.itemId })
+    }
+
     /** A book has no files: with its ID, nothing plays, opens or downloads. */
     @Test
     fun playReadAndDownloadGetTheEditionOnTheScreen() = runItemDetailTest {

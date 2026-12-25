@@ -46,8 +46,9 @@ import org.siloserver.silo.common.R as CommonR
  * A place saved by another client is a locator this reader cannot read; the book
  * then opens at its share of the text ([initialProgress]).
  *
- * A place is reported only once the person has turned a page or jumped: opening
- * and closing a book is not reading, and must not move the saved place.
+ * A place is reported only when the person turns a page or jumps. Opening a book
+ * and laying it out anew, for another font size or a turned screen, is not
+ * reading, and must not move the saved place.
  */
 @Composable
 fun ReflowableReader(
@@ -148,7 +149,6 @@ fun ReflowableReader(
     var page by remember(source) { mutableStateOf(0) }
     var controller by remember(source) { mutableStateOf<ReflowController?>(null) }
     var webViewResetKey by remember(source) { mutableStateOf(0) }
-    var hasMoved by remember(source) { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
     val sectionLoadFailed = stringResource(CommonR.string.reader_reflow_sectionLoadFailed)
@@ -158,6 +158,18 @@ fun ReflowableReader(
             controller?.load(html, source.baseUrl(sectionIndex), start = pendingPageProgression)
             controller?.applyStyle(settings.toReflowStyle(systemDark).toCss())
         }
+    }
+
+    val saveLocator: (Double) -> Unit = { pageProgression ->
+        val bp = weights.bookProgression(sectionIndex, pageProgression)
+        onLocatorChanged(ReflowLocatorCodec.encode(ReflowLocator(sectionIndex, pageProgression, bp)), bp)
+    }
+    // Goes to a place in another section, whose pages are not counted yet.
+    val openSection: (Int, Double) -> Unit = { index, pageProgression ->
+        pendingPageProgression = pageProgression
+        latestPageProgression = pageProgression
+        sectionIndex = index
+        saveLocator(pageProgression)
     }
 
     // Drives the initial load (once the WebView is ready) and every section change.
@@ -170,10 +182,9 @@ fun ReflowableReader(
     LaunchedEffect(jumpToLocation) {
         if (jumpToLocation != null) {
             ReflowLocatorCodec.decode(jumpToLocation)?.coerceForSectionCount(source.sections.size)?.let {
-                pendingPageProgression = it.pageProgression
-                latestPageProgression = it.pageProgression
-                hasMoved = true
-                if (sectionIndex == it.sectionIndex) loadSection() else sectionIndex = it.sectionIndex
+                val loaded = sectionIndex == it.sectionIndex
+                openSection(it.sectionIndex, it.pageProgression)
+                if (loaded) loadSection()
             }
             onJumpConsumed()
         }
@@ -185,23 +196,17 @@ fun ReflowableReader(
     }
 
     val nextPage: () -> Unit = {
-        hasMoved = true
         if (page < pageCount - 1) {
             controller?.goToPage(page + 1)
         } else if (sectionIndex < source.sections.lastIndex) {
-            pendingPageProgression = 0.0
-            latestPageProgression = 0.0
-            sectionIndex++
+            openSection(sectionIndex + 1, 0.0)
         }
     }
     val prevPage: () -> Unit = {
-        hasMoved = true
         if (page > 0) {
             controller?.goToPage(page - 1)
         } else if (sectionIndex > 0) {
-            pendingPageProgression = 1.0
-            latestPageProgression = 1.0
-            sectionIndex--
+            openSection(sectionIndex - 1, 1.0)
         }
     }
 
@@ -232,14 +237,7 @@ fun ReflowableReader(
                         is ReflowEvent.Relocated -> {
                             page = ev.page
                             latestPageProgression = ev.pageProgression
-                            if (!hasMoved) return@ReflowWebView
-                            val bp = weights.bookProgression(sectionIndex, ev.pageProgression)
-                            onLocatorChanged(
-                                ReflowLocatorCodec.encode(
-                                    ReflowLocator(sectionIndex, ev.pageProgression, bp),
-                                ),
-                                bp,
-                            )
+                            if (ev.turned) saveLocator(ev.pageProgression)
                         }
                         ReflowEvent.Ready, is ReflowEvent.Error -> {}
                     }

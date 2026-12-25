@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.components
 
 import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
@@ -31,6 +32,8 @@ import org.koin.compose.koinInject
 @Composable
 fun rememberBrowseItemCardActions(
     item: BrowseItem,
+    /** The library whose page shows the card, if one does. */
+    libraryId: Int? = null,
     /**
      * A watched write failed while it was still the latest one for the item,
      * after the card put its own state back. For a screen that also showed
@@ -58,11 +61,11 @@ fun rememberBrowseItemCardActions(
         mutableStateOf(item)
     }
 
-    val actions = remember(item.contentId, item.type, item.title, item.userState, item.positionSeconds, coordinator, scope) {
+    val actions = remember(item.contentId, item.type, item.title, item.userState, item.positionSeconds, coordinator, scope, libraryId) {
         MediaCardActions(
             metadata = MetadataTarget(item.contentId, item.type, item.title, card = true),
             onSetWatched = { watched ->
-                val writeIntent = coordinator.beginWatched(item.contentId, watched)
+                val writeIntent = coordinator.beginWatched(item.contentId, watched, libraryId.takeIf { isBookItemType(item.type) })
                 val previous = state
                 // The callbacks for this item: by the time the write ends, the
                 // card may show another one.

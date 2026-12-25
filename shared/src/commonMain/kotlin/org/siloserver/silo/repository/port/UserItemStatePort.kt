@@ -1,7 +1,6 @@
 package org.siloserver.silo.repository.port
 
 import org.siloserver.silo.model.ebook.EbookReaderProgress
-import kotlin.time.Instant
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -229,25 +228,23 @@ interface UserItemStatePort {
     ) {
     }
 
-    /** V2 event: capture authority and event time before queuing any delayed work. */
+    /** V2 event: capture authority and the moment of the [turn] before queuing any delayed work. */
     suspend fun recordEbookProgress(authority: org.siloserver.silo.network.DurableLoginAuthority,
-        contentId: String, fileId: Int, location: String, progress: Double, eventTimeMs: Long) {}
+        contentId: String, turn: EbookTurn) {}
 
-    /** Locally-recorded ebook resume point for a file, or null. No-op (null) by default. */
-    suspend fun localEbookProgress(contentId: String, fileId: Int): EbookLocalProgress? = null
-
-    /** Ebook places still waiting to reach the server, by content ID, for cards. Read back per file by [localEbookProgress]. */
-    suspend fun pendingEbookProgressForContent(contentIds: List<String>): Map<String, EbookLocalProgress> = emptyMap()
+    /** Where this device knows an ebook was left: by the server's last answer, or a page turned to here since. */
+    suspend fun ebookPlaces(contentId: String): EbookPlaces = EbookPlaces()
 
     /**
-     * The server named these times for its places in these ebooks. Whatever is
-     * read here from now on is newer, so it is stamped later than them, also by
-     * a clock that is slow.
+     * The server answered with [server]'s place in an ebook. [waiting] is the page
+     * that waited to reach it when it was asked: it may have arrived since, too
+     * late for this answer. Keeps and returns the places that stand.
      */
-    suspend fun noteEbookPlacesOnServer(readAtMsByContentId: Map<String, Long>) {}
+    suspend fun ebookPlaceAnswered(contentId: String, waiting: EbookTurn?, server: EbookReaderProgress): EbookPlaces =
+        EbookPlaces(waiting = waiting).answeredWith(server) { it.wallMs }
 
-    /** Keeps the server's [place] in an ebook, unless a newer one is stored here: without the server it opens there too. */
-    suspend fun keepEbookPlaceFromServer(contentId: String, place: EbookReaderProgress) {}
+    /** Pages turned to here that still wait to reach the server, by ebook, for cards. */
+    suspend fun waitingEbookPlaces(contentIds: List<String>): Map<String, LocalReading> = emptyMap()
 
     /**
      * Local optimistic content-level state (watched/favorite) for the given content
@@ -297,38 +294,6 @@ data class LocalContentState(
 /** Local per-file track choices; null fields mean "no local override". */
 data class LocalTrackSelection(val audioFingerprint: String?, val subtitleFingerprint: String?)
 
-/**
- * Local ebook resume point: CFI [location] + [progress] fraction (0..1), read at
- * [readAtMs]: this device's time, or just after the server's place it follows,
- * whichever is later. [onServer] once the server has shown this place or a newer one.
- */
-data class EbookLocalProgress(val location: String, val progress: Double, val readAtMs: Long = 0L, val onServer: Boolean = false) {
-    /**
-     * Newer than what the server has from [serverReadAt], an ISO time. When the
-     * server has nothing: unless it had this place, which was then cleared.
-     */
-    fun isNewerThan(serverReadAt: String?): Boolean = if (serverReadAt == null) !onServer else isNewerPlace(readAtMs, serverReadAt)
-}
-
-/** Whether a place taken here at [takenAtMs] is newer than the server's from [serverTime], an ISO time. Without one, it is. */
-internal fun isNewerPlace(takenAtMs: Long, serverTime: String?): Boolean = takenAtMs > (serverTime.toEpochMsOrNull() ?: return true)
-
-/** An ISO time from the server, or null when it sent none. */
-fun String?.toEpochMsOrNull(): Long? = this?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() }
-
-/** The places this device saved in an ebook's files, by file ID. */
-suspend fun UserItemStatePort.localEbookPlaces(contentId: String, fileIds: List<Int>): Map<Int, EbookLocalProgress> =
-    fileIds.mapNotNull { fileId -> localEbookProgress(contentId, fileId)?.let { fileId to it } }.toMap()
-
-/**
- * The file of an ebook that was read last: the newest of the places this device
- * saved, by file ID, unless [server]'s is newer. Null when nobody has read it.
- */
-fun lastReadEbookFile(local: Map<Int, EbookLocalProgress>, server: EbookReaderProgress?): Int? {
-    val (fileId, place) = local.maxByOrNull { it.value.readAtMs } ?: return server?.fileId
-    return if (server == null || place.isNewerThan(server.updatedAt)) fileId else server.fileId
-}
-
 /** Local video/audio resume point that has not necessarily synced to the server yet. */
 data class LocalPlaybackProgress(
     val fileId: Int,
@@ -336,6 +301,8 @@ data class LocalPlaybackProgress(
     val durationSeconds: Double?,
     /** When the position was taken, by this device's clock. */
     val sampledAtMs: Long = 0L,
+    /** The same moment by the server's clock, to compare with a time from there. Set by [UserItemStatePort.localPlaybackProgressForContent]. */
+    val serverTimeMs: Long = sampledAtMs,
     /**
      * The server accepted this very sample, which doesn't mean it kept it.
      * This and [seenOnServer] are set only by [UserItemStatePort.localPositionForContent].

@@ -5,6 +5,7 @@ import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
+import kotlinx.serialization.json.jsonObject
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.apiv2.ApiV2Fixtures
 import org.siloserver.silo.network.apiv2.CatalogPageWireV2
@@ -48,6 +49,18 @@ class BookIdsTest {
         // An edition of an unknown kind has no player to go to.
         assertNull(card.copy(book = null).openTarget)
         assertNull(card.copy(book = BookCard(formats = listOf("scroll"), format = "scroll")).openTarget)
+    }
+
+    /** Such an ID is no title: nothing can be opened or saved with it. */
+    @Test
+    fun `an audiobook in an older server's work stands for itself`() {
+        val body = """{"content_id":"audio-1","type":"audiobook","title":"Book","work_id":"work-1","work_title":"Book"}"""
+        val card = SiloJson.decodeFromString<BrowseItem>(body)
+        assertEquals("audio-1", card.stateId)
+        assertNull(card.bookCard)
+        assertEquals("audio-1", SiloJson.decodeFromString<SectionItem>(body).stateId)
+        val detail = """{"content_id":"audio-1","type":"audiobook","title":"Book","work_id":"work-1","work_title":"Book","cast":[],"crew":[],"subtitles":[],"versions":[]}"""
+        assertEquals("audio-1", ApiV2Fixtures.decode<ItemDetailReadV2>(SiloJson.parseToJsonElement(detail).jsonObject).toDomain().stateId)
     }
 
     @Test

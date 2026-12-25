@@ -32,10 +32,11 @@ class WatchedChanges(
     /** The latest change per title that the server has not answered yet, oldest first. */
     val pending: StateFlow<Map<String, Change>> = _pending.asStateFlow()
 
-    fun set(itemId: String, watched: Boolean) {
+    /** [bookLibraryId] as in [org.siloserver.silo.repository.port.PersonalWrite.Watched]. */
+    fun set(itemId: String, watched: Boolean, bookLibraryId: Int? = null) {
         val isSending = itemId in _pending.value
         // Removed first, so a title changed again moves to the end.
-        _pending.update { it - itemId + (itemId to Change(mediaActions.beginWatched(itemId, watched), watched)) }
+        _pending.update { it - itemId + (itemId to Change(mediaActions.beginWatched(itemId, watched, bookLibraryId), watched)) }
         if (!isSending) scope.launch { send(itemId) }
     }
 

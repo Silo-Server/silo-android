@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.library
 
 import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.navigation.isBooksLibraryType
 import org.siloserver.silo.model.book.BookFormats
 import org.siloserver.silo.viewmodel.localStateIds
 import org.siloserver.silo.common.i18n.UiText
@@ -18,6 +19,7 @@ import org.siloserver.silo.common.catalog.labelRes
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.BrowsePrefsStore
 import org.siloserver.silo.domain.MediaActionsCoordinator
+import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.model.catalog.BookGroup
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.model.catalog.isEpisodeItemType
@@ -554,7 +556,8 @@ class TvLibraryDetailViewModel(
     fun setWatched(itemId: String, watched: Boolean) {
         val owner = cardOwner(itemId) ?: return
         val coordinator = checkNotNull(mediaActions)
-        val intent = coordinator.beginWatched(itemId, watched)
+        val isBook = _uiState.value.sections.any { row -> row.items.any { it.contentId == itemId && isBookItemType(it.type) } }
+        val intent = coordinator.beginWatched(itemId, watched, libraryId.takeIf { isBook })
         pendingWatched.update { it + (itemId to WatchedChange(intent, watched)) }
         viewModelScope.launch {
             val result = coordinator.performPersonalWrite(intent)
@@ -1046,7 +1049,7 @@ class TvLibraryDetailViewModel(
             when (
                 val result = catalogRepository.getBookGroups(
                     libraryId = libraryId,
-                    mediaType = BookFormats.AUDIOBOOK,
+                    mediaType = BookFormats.AUDIOBOOK.takeIf { isBooksLibraryType(libraryType) },
                     groupBy = groupBy,
                     sort = "name",
                     continuation = if (reset) null else audiobookContinuation,

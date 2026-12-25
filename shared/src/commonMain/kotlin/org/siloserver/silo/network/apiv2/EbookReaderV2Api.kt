@@ -39,7 +39,9 @@ data class GuardedEbookConfig(val value: EbookReaderConfig, val etag: String)
 @Serializable
 private data class AnnotationPage(val items: List<EbookAnnotation>, val page: PageInfo)
 
-class EbookReaderV2Api(private val client: HttpClient, private val tokens: TokenManager, private val gate: ApiV2Gate) {
+class EbookReaderV2Api(private val client: HttpClient, private val tokens: TokenManager, private val gate: ApiV2Gate,
+    /** Learns the server's time from the answers read here. */
+    private val serverClock: ServerClock? = null) {
     private suspend inline fun <reified T, R> exchange(scope: AuthScopeSnapshot?, method: HttpMethod, path: String,
         expected: HttpStatusCode? = HttpStatusCode.OK, noinline configure: HttpRequestBuilder.() -> Unit = {},
         crossinline project: (T) -> R): ApiResult<R> {
@@ -49,7 +51,7 @@ class EbookReaderV2Api(private val client: HttpClient, private val tokens: Token
                 this.method = method; authScope(owner!!); requireSiloAuth()
                 if (method != HttpMethod.Get) singleAttempt()
                 contentType(ContentType.Application.Json); configure()
-            }
+            }.also { serverClock?.answered(captured.serverId, it) }
         }, project)
     }
     private fun invalid() = ApiResult.Error(0, "invalid_annotations", "The server returned incomplete annotation state.")

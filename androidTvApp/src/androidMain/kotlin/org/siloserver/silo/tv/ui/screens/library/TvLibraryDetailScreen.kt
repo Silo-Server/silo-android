@@ -809,7 +809,7 @@ private fun LibraryGrid(
                     key = { _, item -> item.contentId },
                     contentType = { _, item -> item.type },
                 ) { index, item ->
-                    val (actions, userState) = org.siloserver.silo.tv.ui.components.rememberTvBrowseItemCardActions(item)
+                    val (actions, userState) = org.siloserver.silo.tv.ui.components.rememberTvBrowseItemCardActions(item, libraryId)
                     if (index == restoredItemIndex) {
                         // Report which identity the restore requester is
                         // actually bound to, once composition has applied.

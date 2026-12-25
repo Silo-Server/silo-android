@@ -60,7 +60,7 @@ class CatalogApi(client: HttpClient, private val v2: CatalogV2Api = CatalogV2Api
         groups = queryGroups.toV2Groups(), order = order,
     ))
 
-    suspend fun getBookGroups(libraryId: Int, mediaType: String, groupBy: String, sort: String = "name",
+    suspend fun getBookGroups(libraryId: Int, mediaType: String?, groupBy: String, sort: String = "name",
         continuation: CatalogContinuationV2? = null, limit: Int? = null, query: String? = null,
         includeTotal: Boolean? = null): ApiResult<BookGroupsResponse> =
         v2.bookGroups(libraryId.toString(), mediaType, groupBy, sort, query, limit ?: 50,

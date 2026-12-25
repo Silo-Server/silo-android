@@ -121,8 +121,9 @@ data class BrowseItem(
     @SerialName("box_set") val boxSet: CatalogBoxSet? = null,
     /** A book's edition to open; see model/book/BookIds.kt. */
     @SerialName("play_content_id") val playContentId: String? = null,
-    /** An audiobook's or ebook's book. */
+    /** An audiobook's or ebook's book, unless [workTitle] is there too; see [bookId]. */
     @SerialName("work_id") val workId: String? = null,
+    @SerialName("work_title") val workTitle: String? = null,
     /** Present on a book. */
     val book: org.siloserver.silo.model.book.BookCard? = null,
     /** Up to three names in credit order, on books in catalog lists and search. */
