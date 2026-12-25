@@ -38,6 +38,7 @@ internal val SharedString.resId: Int
         SharedString.ProfileRatingPg -> R.string.newProfile_rating_pg
         SharedString.ProfileRatingPg13 -> R.string.newProfile_rating_pg13
         SharedString.ProfileRatingR -> R.string.newProfile_rating_r
+        SharedString.ProfileNoLimit -> R.string.profiles_edit_noLimit
         SharedString.ProfileCeilingAny -> R.string.profiles_access_ceilingAny
         SharedString.ProfileCeiling -> R.string.profiles_access_ceiling
         SharedString.ProfileLibrariesFailed -> R.string.newProfile_librariesFailed

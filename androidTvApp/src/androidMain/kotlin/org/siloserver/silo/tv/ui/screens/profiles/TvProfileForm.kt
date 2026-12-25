@@ -143,6 +143,7 @@ data class TvProfileFormCallbacks(
     val onAvatarSelected: (FarmAvatar?) -> Unit,
     val onChildToggled: (Boolean) -> Unit,
     val onContentRatingSelected: (String?) -> Unit,
+    val onMaxPlaybackQualitySelected: (String?) -> Unit,
     val onLibraryRestrictionsToggled: (Boolean) -> Unit,
     val onLibraryToggled: (Int, Boolean) -> Unit,
     val onRetryLibraries: () -> Unit,

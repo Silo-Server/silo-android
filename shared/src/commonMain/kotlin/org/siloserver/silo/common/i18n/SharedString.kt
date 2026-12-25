@@ -41,6 +41,7 @@ enum class SharedString(val key: String) {
     ProfileRatingPg("newProfile.rating.pg"),
     ProfileRatingPg13("newProfile.rating.pg13"),
     ProfileRatingR("newProfile.rating.r"),
+    ProfileNoLimit("profiles.edit.noLimit"),
     ProfileCeilingAny("profiles.access.ceilingAny"),
     ProfileCeiling("profiles.access.ceiling"),
     ProfileLibrariesFailed("newProfile.librariesFailed"),

@@ -64,6 +64,18 @@ class ProfileAccessLimitsTest {
         assertEquals(JsonArray(listOf("1", "2", "3").map(::JsonPrimitive)), body["allowed_library_ids"])
     }
 
+    @Test fun thePlaybackQualityIsSentOnlyWhenItChanges() {
+        val capped = ProfileAccessLimits.of(Profile(id = "2", name = "Kid", maxPlaybackQuality = "1080p"))
+        val open = ProfileAccessLimits.of(Profile(id = "2", name = "Kid", maxPlaybackQuality = ""))
+        assertEquals(JsonPrimitive("2160p"), patch(open.withMaxPlaybackQuality("2160p"), open)["max_playback_quality"])
+        assertEquals(JsonNull, patch(capped.withMaxPlaybackQuality(null), capped)["max_playback_quality"])
+        assertFalse("max_playback_quality" in patch(capped, capped))
+        assertFalse("max_playback_quality" in patch(open, open))
+        assertEquals("1080p", CreateProfileRequest("Kid").withAccessLimits(capped).maxPlaybackQuality)
+        // Switching Child on and off again is no change to the limit.
+        assertFalse("max_playback_quality" in patch(capped.withChild(true).withChild(false), capped))
+    }
+
     @Test fun turningChildOffClearsTheLimits() {
         val body = patch(restrictedChild.withChild(false), restrictedChild)
         assertEquals(JsonPrimitive(false), body["is_child"])

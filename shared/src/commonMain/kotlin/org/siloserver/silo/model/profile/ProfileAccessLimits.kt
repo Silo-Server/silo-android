@@ -18,8 +18,8 @@ fun ApiResult<*>.needsProfileReload(): Boolean =
 const val DEFAULT_CHILD_CONTENT_RATING = "PG"
 
 /**
- * The limits the profile forms set on any profile: its content-rating ceiling
- * and the libraries it may see. Follows the web editor, where these don't
+ * The limits the profile forms set on any profile: its content-rating ceiling,
+ * its playback quality and the libraries it may see. Follows the web editor, where these don't
  * depend on Child: Child only fills in kid-safe defaults (PG, and libraries
  * restricted so the manager picks at least one) for the limits the user hasn't
  * set yet in this form, and turning it off clears them.
@@ -40,6 +40,7 @@ const val DEFAULT_CHILD_CONTENT_RATING = "PG"
 data class ProfileAccessLimits(
     val isChild: Boolean = false,
     val maxContentRating: String? = null,
+    val maxPlaybackQuality: String? = null,
     val libraryRestrictionsEnabled: Boolean = false,
     val allowedLibraryIds: Set<Int> = emptySet(),
     val ratingTouched: Boolean = false,
@@ -75,6 +76,9 @@ data class ProfileAccessLimits(
     fun withContentRating(rating: String?): ProfileAccessLimits =
         copy(maxContentRating = rating, ratingTouched = true)
 
+    /** A null [quality] is no limit. */
+    fun withMaxPlaybackQuality(quality: String?): ProfileAccessLimits = copy(maxPlaybackQuality = quality)
+
     fun withLibraryRestrictions(enabled: Boolean): ProfileAccessLimits =
         copy(libraryRestrictionsEnabled = enabled, librariesTouched = true)
 
@@ -105,6 +109,7 @@ data class ProfileAccessLimits(
         fun of(profile: Profile): ProfileAccessLimits = ProfileAccessLimits(
             isChild = profile.isChild,
             maxContentRating = profile.maxContentRating,
+            maxPlaybackQuality = profile.maxPlaybackQuality?.ifEmpty { null },
             libraryRestrictionsEnabled = profile.libraryRestrictionsEnabled,
             allowedLibraryIds = profile.allowedLibraryIds.orEmpty().toSet(),
             requestsAllowed = profile.requestsAllowed,
@@ -128,6 +133,7 @@ fun CreateProfileRequest.withAccessLimits(
     return copy(
         isChild = true.takeIf { limits.isChild },
         maxContentRating = limits.maxContentRating,
+        maxPlaybackQuality = limits.maxPlaybackQuality,
         libraryRestrictionsEnabled = true.takeIf { restricted },
         allowedLibraryIds = limits.allowedLibraryIds.sorted().takeIf { restricted },
         requestsAllowed = limits.requestsAllowed.takeIf { requestsAllowedSupported },
@@ -136,9 +142,9 @@ fun CreateProfileRequest.withAccessLimits(
 
 /**
  * An edited profile's access members. `is_child` is always sent. The rating
- * ceiling and the library allowlist are sent only when they differ from
- * [loaded], so a value this form can't show (a rating from another client's
- * list, a library since deleted) stays as stored.
+ * ceiling, the playback quality and the library allowlist are sent only when
+ * they differ from [loaded], so a value this form can't show (a rating from
+ * another client's list, a library since deleted) stays as stored.
  *
  * A changed allowlist keeps only [assignable] libraries when that list is
  * known, so a library deleted since the profile was saved doesn't fail the save.
@@ -154,6 +160,7 @@ fun UpdateProfileRequest.withAccessLimits(
     requestsAllowedSupported: Boolean = false,
 ): UpdateProfileRequest {
     val ratingChanged = limits.maxContentRating != loaded.maxContentRating
+    val qualityChanged = limits.maxPlaybackQuality != loaded.maxPlaybackQuality
     val restrictionsChanged = limits.libraryRestrictionsEnabled != loaded.libraryRestrictionsEnabled
     val allowlistChanged = limits.allowlistChangedFrom(loaded)
     val allowlist = if (limits.libraryRestrictionsEnabled) {
@@ -165,6 +172,7 @@ fun UpdateProfileRequest.withAccessLimits(
         isChild = limits.isChild,
         // "" is the clearing form: the PATCH sends null.
         maxContentRating = if (ratingChanged) limits.maxContentRating ?: "" else null,
+        maxPlaybackQuality = if (qualityChanged) limits.maxPlaybackQuality ?: "" else null,
         libraryRestrictionsEnabled = limits.libraryRestrictionsEnabled.takeIf { restrictionsChanged },
         allowedLibraryIds = allowlist.takeIf { allowlistChanged },
         requestsAllowed = limits.requestsAllowed.takeIf {
@@ -193,19 +201,31 @@ private val CONTENT_RATING_OPTIONS = listOf(
     ProfileLimitOption("R", UiText.Key(SharedString.ProfileRatingR)),
 )
 
-/**
- * The ratings to offer, with an unrecognized [current] one last, so the picker
- * shows the stored value instead of saving over it.
- */
+/** The playback quality limits the server takes. */
+private val PLAYBACK_QUALITY_OPTIONS = listOf(
+    ProfileLimitOption(null, UiText.Key(SharedString.ProfileNoLimit)),
+    ProfileLimitOption("1080p", UiText.Raw("1080p")),
+    ProfileLimitOption("2160p", UiText.Raw("4K (2160p)")),
+)
+
 fun contentRatingOptions(current: String?): List<ProfileLimitOption> =
-    if (current == null || CONTENT_RATING_OPTIONS.any { it.value == current }) {
-        CONTENT_RATING_OPTIONS
-    } else {
-        CONTENT_RATING_OPTIONS + ProfileLimitOption(current, UiText.Raw(current))
-    }
+    CONTENT_RATING_OPTIONS.including(current)
+
+fun playbackQualityOptions(current: String?): List<ProfileLimitOption> =
+    PLAYBACK_QUALITY_OPTIONS.including(current)
+
+/**
+ * These options, with an unrecognized [current] one last, so the picker shows
+ * the stored value instead of saving over it.
+ */
+private fun List<ProfileLimitOption>.including(current: String?): List<ProfileLimitOption> =
+    if (current == null || any { it.value == current }) this else this + ProfileLimitOption(current, UiText.Raw(current))
 
 fun contentRatingLabel(rating: String?): UiText =
-    contentRatingOptions(rating).first { it.value == rating }.label
+    contentRatingOptions(rating).labelOf(rating)
+
+/** The label of the option for [value], which these options include. */
+fun List<ProfileLimitOption>.labelOf(value: String?): UiText = first { it.value == value }.label
 
 /** The line under the rating that says what the ceiling allows. */
 fun ratingCeilingCaption(ceiling: String?): UiText =
