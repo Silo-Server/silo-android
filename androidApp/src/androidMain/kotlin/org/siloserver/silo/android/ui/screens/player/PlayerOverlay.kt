@@ -126,7 +126,8 @@ fun PlayerOverlay(
     onRotate: () -> Unit,
     touchesLocked: Boolean,
     onLockTouches: () -> Unit,
-    onControlsReachChanged: (Int) -> Unit,
+    /** How far the controls reach into the picture from the top and the bottom of the window, in pixels. */
+    onControlsReachChanged: (top: Int, bottom: Int) -> Unit,
     alwaysShowControls: Boolean = false,
     tabletopMode: Boolean = false,
     tabletopPaneHeight: Dp? = null,
@@ -302,6 +303,7 @@ fun PlayerOverlay(
     val notice by viewModel.notice.collectAsState()
     val subtitleTools by viewModel.subtitleTools.collectAsState()
     val liveSubtitles by viewModel.liveSubtitleSummary.collectAsState()
+    val secondarySubtitles by viewModel.secondarySubtitleState.collectAsState()
     val subtitleSync by viewModel.subtitleSyncState.collectAsState()
     val subtitleSyncNotice by viewModel.subtitleSyncNotice.collectAsState()
     // Pinch-to-scale (iOS parity): pinch-out steps Fit -> Fill -> Stretch,
@@ -602,11 +604,12 @@ fun PlayerOverlay(
         // Lift captions only when the controls and video share the same pane.
         var bottomReach by remember { mutableStateOf(0.dp) }
         var captionReach by remember { mutableStateOf(0.dp) }
-        val reachPx = with(LocalDensity.current) {
-            if (controlsShown && !tabletopMode) captionReach.roundToPx() else 0
-        }
-        LaunchedEffect(reachPx) { onControlsReachChanged(reachPx) }
-        DisposableEffect(Unit) { onDispose { onControlsReachChanged(0) } }
+        var topReach by remember { mutableStateOf(0.dp) }
+        val controlsOverVideo = controlsShown && !tabletopMode
+        val reachPx = with(LocalDensity.current) { if (controlsOverVideo) captionReach.roundToPx() else 0 }
+        val topReachPx = with(LocalDensity.current) { if (controlsOverVideo) topReach.roundToPx() else 0 }
+        LaunchedEffect(topReachPx, reachPx) { onControlsReachChanged(topReachPx, reachPx) }
+        DisposableEffect(Unit) { onDispose { onControlsReachChanged(0, 0) } }
 
         // Transport controls (shown/hidden with animation)
         AnimatedVisibility(
@@ -678,6 +681,7 @@ fun PlayerOverlay(
                     bottomReach = timeline
                     captionReach = captions
                 },
+                onTopReachChanged = { topReach = it },
             )
         }
 
@@ -836,6 +840,8 @@ fun PlayerOverlay(
             onResetTiming = viewModel::resetSubtitleTiming,
             tabletopPaneHeight = tabletopPaneHeight,
             liveSubtitleLabel = liveSubtitles.track?.menuLabel(),
+            secondarySubtitles = secondarySubtitles,
+            onSelectSecondarySubtitle = viewModel::selectSecondarySubtitle,
         )
 
         if (subtitleSearchVisible) {
@@ -984,7 +990,11 @@ fun PlayerOverlay(
 
         PlaybackStatsSheet(
             isVisible = statsSheetVisible,
-            sections = if (statsSheetVisible) state.statsSections(if (speedEnabled) playbackSpeed else 1.0) else emptyList(),
+            sections = if (statsSheetVisible) {
+                state.statsSections(if (speedEnabled) playbackSpeed else 1.0, secondarySubtitles.selected)
+            } else {
+                emptyList()
+            },
             onDismiss = { statsSheetVisible = false },
             onBack = {
                 statsSheetVisible = false

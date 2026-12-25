@@ -159,6 +159,7 @@ internal fun PlaybackPlanV3.toSessionResponse(
                 },
                 syncKey = item.syncKey,
                 fontBundleUrl = item.fontBundleUrl,
+                sidecarUrl = item.url?.takeIf { item.delivery == SUBTITLE_DELIVERY_SIDECAR },
                 unplayable = item.isUnplayableSubtitle(),
             )
         }

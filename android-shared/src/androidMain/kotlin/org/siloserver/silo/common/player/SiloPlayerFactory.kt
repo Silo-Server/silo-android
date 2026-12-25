@@ -58,10 +58,12 @@ import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
 import org.siloserver.silo.common.player.audio.PassthroughSuppressingAudioSink
 import org.siloserver.silo.common.player.subtitle.OffsetSubtitleParserFactory
 import org.siloserver.silo.common.player.subtitle.PgsSupExtractor
+import org.siloserver.silo.common.player.subtitle.SecondarySubtitleLoader
 import org.siloserver.silo.common.player.subtitle.SidecarPlaybackFloor
 import org.siloserver.silo.common.player.subtitle.SidecarSubtitleMediaSource
 import org.siloserver.silo.common.player.subtitle.SubtitleFontBundleLoader
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
+import org.siloserver.silo.common.player.subtitle.fileUrl
 import org.siloserver.silo.common.player.subtitle.StreamingWebvttExtractor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -254,6 +256,12 @@ class SiloPlayerFactory(
 
     /** Whether the mounted subtitle is waiting for the fonts attached to its video. */
     val loadingSubtitleFonts: Flow<Boolean> = subtitleFonts.loading
+
+    /** Reads a second subtitle track the way the player reads a sidecar it mounts. */
+    val secondarySubtitleLoader = SecondarySubtitleLoader(sidecarDataSourceFactory) { row ->
+        val url = resolveSubtitleUrl(serverUrl, row.fileUrl.orEmpty())
+        SecondarySubtitleLoader.Source(url, subtitleManager.subtitleMimeType(row.codec, url))
+    }
 
     private val bufferPolicy = PlaybackBufferPolicy.forConditions(playbackBufferDeviceProfile())
     private val videoRanges = rangeFactory?.takeIf { bufferPolicy.canBufferParallelRanges() }?.invoke()

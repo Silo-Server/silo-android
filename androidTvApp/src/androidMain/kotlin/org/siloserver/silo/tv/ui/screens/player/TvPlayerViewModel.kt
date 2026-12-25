@@ -120,6 +120,9 @@ import org.siloserver.silo.common.player.BufferingQualityPlayerAdapter
 import org.siloserver.silo.common.player.awaitNetworkRetry
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.asPlaybackEventSink
+import org.siloserver.silo.common.player.subtitle.ClockedCueTrack
+import org.siloserver.silo.common.player.subtitle.SecondarySubtitleLoader
+import org.siloserver.silo.common.player.subtitle.SecondarySubtitles
 import org.siloserver.silo.domain.player.BufferingQualityController
 import org.siloserver.silo.domain.player.BufferingQualityKey
 import org.siloserver.silo.domain.player.BufferingQualityPicks
@@ -1084,6 +1087,8 @@ class TvPlayerViewModel(
     private val remoteDevices: RemoteDevices? = null,
     /** The active saved account, whose connection path Switch to Automatic sets. Optional for tests. */
     private val serverRegistry: org.siloserver.silo.network.ServerRegistry? = null,
+    /** Reads the second subtitle track. Optional for tests. */
+    secondarySubtitleLoader: SecondarySubtitleLoader? = null,
 ) : ViewModel() {
 
     companion object {
@@ -1560,6 +1565,7 @@ class TvPlayerViewModel(
         val committedSubtitleIdentity: SubtitleIdentity = SubtitleIdentity.Off,
         val subtitleSelectionConfirmed: Boolean = true,
         val pendingSubtitleIdentity: SubtitleIdentity? = null,
+        val localSubtitleMountIdentity: SubtitleIdentity? = null,
         val subtitleApplying: Boolean = false,
         val subtitleFailureMessage: String? = null,
         /** The catalog string for [subtitleFailureMessage] when a shared producer named one. */
@@ -2129,6 +2135,7 @@ class TvPlayerViewModel(
                     committedSubtitleIdentity = snapshot.committedIdentity,
                     subtitleSelectionConfirmed = snapshot.committedSelectionConfirmed,
                     pendingSubtitleIdentity = snapshot.pendingIdentity,
+                    localSubtitleMountIdentity = localMountIdentity,
                     subtitleApplying = snapshot.subtitleApplying,
                     subtitleFailureMessage = snapshot.failureMessage,
                     subtitleFailureId = when {
@@ -2441,6 +2448,44 @@ class TvPlayerViewModel(
     val liveSubtitleSummary: StateFlow<LiveSubtitleCoordinator.State> = liveSubtitles.state
         .map { it.withoutCues() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, LiveSubtitleCoordinator.State())
+
+    private val secondarySubtitles = secondarySubtitleLoader?.let { loader ->
+        SecondarySubtitles(
+            scope = viewModelScope,
+            loader = loader,
+            playback = combine(_uiState, liveSubtitleSummary) { state, live ->
+                // What the player shows now, which the server may not have confirmed yet.
+                val shown = state.localSubtitleMountIdentity ?: state.committedSubtitleIdentity
+                val liveOn = live.track != null
+                SecondarySubtitles.Playback(
+                    file = state.mediaFileId,
+                    rows = state.subtitleUrls,
+                    primaryOn = liveOn || shown != SubtitleIdentity.Off,
+                    primary = state.subtitleUrls.firstOrNull { it.plays(shown) }.takeUnless { liveOn },
+                    primarySettled = state.localSubtitleMountIdentity == null,
+                    cueRevisions = state.subtitleCueRevisions,
+                )
+            },
+            onLoadFailed = {
+                showPlayerMessage(
+                    "Subtitles couldn't load — playback continues.",
+                    textRes = CommonR.string.player_notice_subtitlesFailedContinuing,
+                )
+            },
+        )
+    }
+
+    val secondarySubtitleState: StateFlow<SecondarySubtitles.State> =
+        secondarySubtitles?.state ?: MutableStateFlow(SecondarySubtitles.State())
+
+    /** The second subtitle's lines, for the video's subtitle layer. */
+    val secondarySubtitleTrack: StateFlow<ClockedCueTrack?> =
+        secondarySubtitles?.shownTrack ?: MutableStateFlow(null)
+
+    /** Null turns the second subtitle off. */
+    fun selectSecondarySubtitle(row: PlayerSubtitleInfo?) {
+        if (row == null) secondarySubtitles?.clear() else secondarySubtitles?.select(row)
+    }
 
     private val _aiTranslate = MutableStateFlow(AiTranslateUiState())
     val aiTranslate: StateFlow<AiTranslateUiState> = _aiTranslate.asStateFlow()
@@ -4436,6 +4481,7 @@ class TvPlayerViewModel(
                                 serverDuration = effectiveDuration,
                                 subtitleUrls = effectiveSubtitleUrls,
                                 committedSubtitleIdentity = returnedSubtitleIdentity,
+                                localSubtitleMountIdentity = null,
                                 chapters = effectiveVersion?.chapters.orEmpty().ifEmpty {
                                     if (effectiveFileId == fileId) state.chapters else emptyList()
                                 },
@@ -5934,6 +5980,7 @@ class TvPlayerViewModel(
                 position = mountAt.sourcePositionSeconds,
                 subtitleUrls = effectiveSubtitleUrls,
                 committedSubtitleIdentity = returnedSubtitleIdentity,
+                localSubtitleMountIdentity = null,
             )
         }
         val recoveredState = _uiState.value
@@ -9942,7 +9989,7 @@ internal fun TvPlayerViewModel.UiState.onReopenedRoute(
     reopened: VideoRouteReturn.Reopened,
 ): TvPlayerViewModel.UiState {
     val session = reopened.session
-    val reopenedUrls = session.subtitleUrls.orEmpty().associate { it.index to it.url }
+    val reopenedRows = session.subtitleUrls.orEmpty().associateBy { it.index }
     val mount = reopened.plan.timeline.replanMountPositionForSource(position)
     return copy(
         playbackPlan = session.playbackPlan ?: playbackPlan,
@@ -9951,7 +9998,9 @@ internal fun TvPlayerViewModel.UiState.onReopenedRoute(
         authorizedMediaOriginSessionId = reopened.plan.authorizedMediaOriginSessionId,
         startPosition = mount.playerPositionSeconds,
         position = mount.sourcePositionSeconds,
-        subtitleUrls = subtitleUrls.map { track -> reopenedUrls[track.index]?.let { track.copy(url = it) } ?: track },
+        subtitleUrls = subtitleUrls.map { track ->
+            reopenedRows[track.index]?.let { track.copy(url = it.url, sidecarUrl = it.sidecarUrl) } ?: track
+        },
     )
 }
 

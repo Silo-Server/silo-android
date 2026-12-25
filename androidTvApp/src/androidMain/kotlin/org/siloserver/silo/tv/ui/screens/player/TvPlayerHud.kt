@@ -253,6 +253,7 @@ internal fun TvPlayerHud(
     selectedFileId: Int? = null,
     onSelectFileVersion: (Int) -> Unit = {},
     subtitlePresentation: TvSubtitleHudPresentation,
+    secondarySubtitles: List<TvSecondarySubtitleOption> = emptyList(),
     stats: PlayerStatsSnapshot,
     /** What the stats need besides the analytics and what this HUD already knows. */
     statsContext: PlaybackStatsContext = PlaybackStatsContext(),
@@ -510,6 +511,7 @@ internal fun TvPlayerHud(
                 TvPlayerMenu.Subtitles -> HudMenuPanel(hidden = pickerOpen) {
                     HudSubtitlesMenu(
                         presentation = subtitlePresentation,
+                        secondary = secondarySubtitles,
                         page = subtitlePage,
                         onPageChange = { subtitlePage = it },
                         onTrackChosen = onDismiss,
@@ -592,19 +594,27 @@ internal fun TvPlayerHud(
                             },
                         )
                         TvPlaybackDetail.Info -> HudInfoPanel(content = infoPane)
-                        TvPlaybackDetail.Stats -> HudStatsPanel(
-                            stats.sections(
-                                statsContext.copy(
-                                    plan = playbackPlan,
-                                    subtitles = subtitlePresentation.rows
-                                        .firstOrNull { row -> row.checked }
-                                        ?.let { row -> tvSubtitleRowParts(row.label).title }
-                                        ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
-                                    speed = playbackSpeed,
+                        TvPlaybackDetail.Stats -> {
+                            val subtitles = subtitlePresentation.rows
+                                .firstOrNull { row -> row.checked }
+                                ?.let { row -> tvSubtitleRowParts(row.label).title }
+                                ?: stringResource(CommonR.string.player_tracks_subtitlesOff)
+                            val secondary = secondarySubtitles
+                                .firstOrNull { it.row.checked && it.row.identity != SubtitleIdentity.Off }
+                                ?.let { tvSubtitleRowParts(it.row.label).title }
+                            HudStatsPanel(
+                                stats.sections(
+                                    statsContext.copy(
+                                        plan = playbackPlan,
+                                        subtitles = secondary
+                                            ?.let { stringResource(CommonR.string.player_stats_subtitlesWithSecondary, subtitles, it) }
+                                            ?: subtitles,
+                                        speed = playbackSpeed,
+                                    ),
+                                    LocalResources.current,
                                 ),
-                                LocalResources.current,
-                            ),
-                        )
+                            )
+                        }
                         null -> Unit
                     }
                 }
@@ -637,7 +647,7 @@ internal fun TvPlayerHud(
 }
 
 /** Where Subtitles is: its menu, the track list, or a style page. */
-internal enum class HudSubtitlePage { Root, Tracks, Appearance, Brightness }
+internal enum class HudSubtitlePage { Root, Tracks, SecondaryTracks, Appearance, Brightness }
 
 /**
  * The HUD's subtitle brightness: the stored per-range values, the range on
@@ -1244,6 +1254,7 @@ private fun HudPlaybackMenu(
 @Composable
 private fun HudSubtitlesMenu(
     presentation: TvSubtitleHudPresentation,
+    secondary: List<TvSecondarySubtitleOption>,
     page: HudSubtitlePage,
     onPageChange: (HudSubtitlePage) -> Unit,
     /** A track was chosen from the list; the HUD closes. */
@@ -1298,6 +1309,7 @@ private fun HudSubtitlesMenu(
     // handed on explicitly: into a page's first row, or back to the row that
     // opened it. Observed through the rows' own focus, not the panel's.
     val tracksRowFocus = remember { FocusRequester() }
+    val secondaryRowFocus = remember { FocusRequester() }
     val appearanceRowFocus = remember { FocusRequester() }
     val brightnessRowFocus = remember { FocusRequester() }
     val pageEntryFocus = remember { FocusRequester() }
@@ -1320,6 +1332,11 @@ private fun HudSubtitlesMenu(
                 // The list closes on its own when its tracks go; the Tracks
                 // row went with them, so focus takes the menu's entry row.
                 HudSubtitlePage.Tracks -> if (hasTracks) tracksRowFocus to "root:tracks" else entryFocusRequester to "root:entry"
+                HudSubtitlePage.SecondaryTracks -> when {
+                    secondary.isNotEmpty() -> secondaryRowFocus to "root:secondary"
+                    hasTracks -> tracksRowFocus to "root:tracks"
+                    else -> entryFocusRequester to "root:entry"
+                }
                 HudSubtitlePage.Brightness -> brightnessRowFocus to "root:brightness"
                 else -> appearanceRowFocus to "root:appearance"
             }
@@ -1331,14 +1348,26 @@ private fun HudSubtitlesMenu(
     LaunchedEffect(hasTracks) {
         if (!hasTracks && page == HudSubtitlePage.Tracks) onPageChange(HudSubtitlePage.Root)
     }
+    LaunchedEffect(secondary.isEmpty()) {
+        if (secondary.isEmpty() && page == HudSubtitlePage.SecondaryTracks) onPageChange(HudSubtitlePage.Root)
+    }
     // The focused track can leave the open list, as an AI subtitle's live row
     // does when the finished one replaces it. Focus then goes to the current
     // choice; otherwise the remote would have nothing to move from.
-    val trackIds = presentation.rows.map { row -> row.stableId }
+    val listOpen = page == HudSubtitlePage.Tracks || page == HudSubtitlePage.SecondaryTracks
+    val listedRows = if (page == HudSubtitlePage.SecondaryTracks) secondary.map { it.row } else presentation.rows
+    val trackIds = listedRows.map { row -> row.stableId }
     var focusedTrack by remember { mutableStateOf<String?>(null) }
     val focusedTrackLeft = focusedTrack != null && focusedTrack !in trackIds
     LaunchedEffect(trackIds) {
-        if (focusedTrackLeft && page == HudSubtitlePage.Tracks) moveFocusTo(pageEntryFocus, "page:entry")
+        if (focusedTrackLeft && listOpen) moveFocusTo(pageEntryFocus, "page:entry")
+    }
+    fun Modifier.trackRowFocus(stableId: String) = onFocusChanged { state ->
+        if (state.isFocused) {
+            focusedTrack = stableId
+        } else if (focusedTrack == stableId) {
+            focusedTrack = null
+        }
     }
     fun Modifier.trackPageFocus(key: String) = onFocusChanged { state ->
         if (state.isFocused) {
@@ -1363,6 +1392,16 @@ private fun HudSubtitlesMenu(
                         modifier = Modifier.trackPageFocus("root:tracks").then(entryModifier),
                         onActivate = { onPageChange(HudSubtitlePage.Tracks) },
                     )
+                    secondary.firstOrNull { it.row.checked }?.let { current ->
+                        HudFocusedSettingRow(
+                            label = stringResource(CommonR.string.player_tracks_secondarySubtitles),
+                            value = tvSubtitleRowParts(current.row.label).title,
+                            enabled = enabled,
+                            focusRequester = secondaryRowFocus,
+                            modifier = Modifier.trackPageFocus("root:secondary"),
+                            onActivate = { onPageChange(HudSubtitlePage.SecondaryTracks) },
+                        )
+                    }
                 }
             }
 
@@ -1502,16 +1541,33 @@ private fun HudSubtitlesMenu(
                             focusRequester = pageEntryFocus.takeIf { row == entryRow },
                             modifier = Modifier
                                 .then(if (row == entryRow) Modifier.trackPageFocus("page:entry") else Modifier)
-                                .onFocusChanged { state ->
-                                    if (state.isFocused) {
-                                        focusedTrack = row.stableId
-                                    } else if (focusedTrack == row.stableId) {
-                                        focusedTrack = null
-                                    }
-                                },
+                                .trackRowFocus(row.stableId),
                             onFocused = { presentation.onFocused(row.stableId) },
                             onSelect = {
                                 presentation.onSelect(row.identity)
+                                onTrackChosen()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        HudSubtitlePage.SecondaryTracks -> {
+            HudMenuSection(header = stringResource(CommonR.string.player_tracks_secondarySubtitles)) {
+                secondary.forEach { option ->
+                    key(option.row.stableId) {
+                        HudSubtitleTrackRow(
+                            row = option.row,
+                            syncStatus = syncStatus(option.row.identity)?.text(),
+                            enabled = enabled,
+                            focusRequester = pageEntryFocus.takeIf { option.row.checked },
+                            modifier = Modifier
+                                .then(if (option.row.checked) Modifier.trackPageFocus("page:entry") else Modifier)
+                                .trackRowFocus(option.row.stableId),
+                            onFocused = {},
+                            onSelect = {
+                                option.select()
                                 onTrackChosen()
                             },
                         )

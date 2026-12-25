@@ -179,6 +179,8 @@ fun PlayerControls(
     onOpenRooms: (() -> Unit)? = null,
     // The skip pill clears the timeline. Captions also need to clear Play.
     onBottomReachChanged: (timeline: Dp, captions: Dp) -> Unit = { _, _ -> },
+    /** How far down from the top of the window the title row reaches. */
+    onTopReachChanged: (Dp) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
@@ -252,7 +254,11 @@ fun PlayerControls(
                 onEnterPictureInPicture = onEnterPictureInPicture,
                 onToggleOrientationLock = onToggleOrientationLock,
                 castSlot = castSlot,
-                modifier = Modifier.alpha(chromeAlpha),
+                modifier = Modifier
+                    .alpha(chromeAlpha)
+                    .onGloballyPositioned { coordinates ->
+                        onTopReachChanged(with(density) { (coordinates.positionInRoot().y + coordinates.size.height).toDp() })
+                    },
             )
         }
         val transport: @Composable () -> Unit = {

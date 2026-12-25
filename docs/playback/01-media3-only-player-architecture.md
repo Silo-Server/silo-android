@@ -686,7 +686,7 @@ combines it with administrator policy and returns the effective
 | ASS/SSA without required full styling | Render only when `allow_simplified_rendering` applies; otherwise convert or burn in with a warning. |
 | PGS, VobSub, or DVB | Test embedded and sidecar paths separately. Media3 1.11.0 includes parsers, but Silo wiring and fidelity still require fixtures. [Pinned parser source](https://github.com/androidx/media/blob/1.11.0/libraries/extractor/src/main/java/androidx/media3/extractor/text/DefaultSubtitleParserFactory.java#L55-L64) |
 | Font-attached styled subtitle | Render only when attachment/style fidelity is validated; otherwise convert or burn in. |
-| Concurrent secondary subtitle | Unsupported until a separate implementation and fixture set exist. |
+| Second subtitle | The app reads the track's sidecar and draws its lines beside the selected subtitle's. It is not part of the plan, so choosing one starts no replan. Text tracks only. |
 
 Burn-in forces video processing and can change HDR/DV output. The plan must
 declare that degradation rather than treating it as a direct-play detail.

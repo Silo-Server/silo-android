@@ -431,6 +431,7 @@ fun TvPlayerScreen(
     val notice by viewModel.notice.collectAsState()
     val hudSubtitleSync by viewModel.hudSubtitleSync.collectAsState()
     val liveSubtitles by viewModel.liveSubtitleSummary.collectAsState()
+    val secondarySubtitles by viewModel.secondarySubtitleState.collectAsState()
     val remoteMessage by viewModel.remoteMessage.collectAsState()
     LaunchedEffect(remoteMessage?.id) {
         remoteMessage?.let { message ->
@@ -2647,7 +2648,15 @@ fun TvPlayerScreen(
     LaunchedEffect(viewModel, subtitleManager) {
         viewModel.liveSubtitleState.liveCueTracks().collect { subtitleManager.coveringTrack = it }
     }
-    DisposableEffect(subtitleManager) { onDispose { subtitleManager.coveringTrack = null } }
+    LaunchedEffect(viewModel, subtitleManager) {
+        viewModel.secondarySubtitleTrack.collect { subtitleManager.secondaryTrack = it }
+    }
+    DisposableEffect(subtitleManager) {
+        onDispose {
+            subtitleManager.coveringTrack = null
+            subtitleManager.secondaryTrack = null
+        }
+    }
 
     // While the controls are up the cue rises above them (they reach ~207dp
     // up the screen) instead of landing on the title and scrubber; while a
@@ -3009,6 +3018,13 @@ fun TvPlayerScreen(
                             versionAndSpeedControlsVisible = watchParty == null,
                             speedControlsVisible = watchParty == null && !inGroup,
                             subtitlePresentation = subtitlePresentation,
+                            secondarySubtitles = buildTvSecondarySubtitleOptions(
+                                state = secondarySubtitles,
+                                subtitleUrls = state.subtitleUrls,
+                                preferredLanguage = state.preferredTextLanguage,
+                                resources = labelResources,
+                                onSelect = viewModel::selectSecondarySubtitle,
+                            ),
                             stats = state.stats,
                             statsContext = PlaybackStatsContext(
                                 container = state.container,
