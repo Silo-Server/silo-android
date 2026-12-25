@@ -207,12 +207,21 @@ class AuthRepository(
      */
     private fun staleSession() = ApiResult.Error(0, "identity_changed", "The account or server changed. Start sign-in again.")
 
-    private suspend fun authenticate(call: suspend (AccountSessionExpectation) -> ApiResult<LoginResponse>): ApiResult<User> {
+    /**
+     * [serverId] is the saved server the credentials are meant for. Nothing is
+     * sent when another one is active by now. Null: whichever is active.
+     */
+    private suspend fun authenticate(
+        serverId: String? = null,
+        call: suspend (AccountSessionExpectation) -> ApiResult<LoginResponse>,
+    ): ApiResult<User> {
         val expected = tokenManager.captureAccountSessionExpectation() ?: return staleSession()
+        if (serverId != null && (expected.serverId ?: serverRegistry?.activeServerId?.value ?: serverId) != serverId) return staleSession()
         return persistSession(call(expected), expected.serverId, expected.serverUrl.takeIf { expected.serverId == null }, expected)
     }
 
-    suspend fun login(username: String, password: String): ApiResult<User> = authenticate {
+    /** Signs in on [serverId], the saved server the person typed this for, as [authenticate] says. */
+    suspend fun login(username: String, password: String, serverId: String? = null): ApiResult<User> = authenticate(serverId) {
         authApi.login(LoginRequest(username, password), it.serverUrl)
     }
 
@@ -221,10 +230,12 @@ class AuthRepository(
      * as the network identity sign-in (silo-server `docs/auth-api.md`,
      * "External sign-in"). [exchange] runs against the active server's saved
      * base URL it is given, and the session lands exactly like a password
-     * sign-in's.
+     * sign-in's. [serverId] as in [login].
      */
-    suspend fun signInWith(exchange: suspend (serverUrl: String) -> ApiResult<LoginResponse>): ApiResult<User> =
-        authenticate { exchange(it.serverUrl) }
+    suspend fun signInWith(
+        serverId: String? = null,
+        exchange: suspend (serverUrl: String) -> ApiResult<LoginResponse>,
+    ): ApiResult<User> = authenticate(serverId) { exchange(it.serverUrl) }
 
     /**
      * Signs in with the one-time code a native OAuth flow returned to the app
@@ -264,7 +275,13 @@ class AuthRepository(
         authApi.signup(SignupRequest(username, email, password, inviteCode), it.serverUrl)
     }
 
-    suspend fun setup(username: String, email: String, password: String): ApiResult<User> = authenticate {
+    /** Creates the first account on [serverId], as in [login]. */
+    suspend fun setup(
+        username: String,
+        email: String,
+        password: String,
+        serverId: String? = null,
+    ): ApiResult<User> = authenticate(serverId) {
         authApi.setup(username, email, password, it.serverUrl)
     }
 

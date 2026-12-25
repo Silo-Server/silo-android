@@ -233,6 +233,9 @@ private const val AddsAccountKey = "addsAccount"
 /** Set on a detail entry that a title's "More like this" rail opened. */
 private const val OpenedFromRelatedRailKey = "openedFromRelatedRail"
 
+/** The [NewServerSignIn] of a sign-in or first-admin form that followed connecting to a server in server setup. */
+private const val NewServerKey = "newServer"
+
 /** The profile picker and its screens, where a prompt has nothing to add. */
 private val ProfilePromptPickerRoutes: Set<String> = setOf(
     Route.ProfileSelection.route,
@@ -1012,6 +1015,52 @@ fun AppNavigation(
         }
     }
 
+    /** [open] shows a sign-in on the server just connected to; it keeps what was open [before] server setup. */
+    fun openNewServer(before: BeforeServerSetup, open: () -> Unit) {
+        open()
+        val serverId = serverRegistry.activeServerId.value ?: return
+        navController.currentBackStackEntry?.savedStateHandle?.set(NewServerKey, NewServerSignIn(serverId, before))
+    }
+
+    // Leaving the sign-in of a server just connected to while another is
+    // saved. The screens below were loaded for the account before it, so the
+    // app starts again on that account instead of popping back to them.
+    val leavingNewServer = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun leaveNewServer(signIn: NewServerSignIn) {
+        if (leavingNewServer.value?.isActive == true) return
+        leavingNewServer.value = navScope.launch {
+            val target = serverRegistry.leaveNewServer(
+                authRepository = authRepository,
+                signIn = signIn,
+                // Time away during the sign-in counts, as on any return.
+                mayReopenProfile = !profileLaunchPreferences.requiresSelectionAfterBackground(),
+                clearActiveProfile = activeProfileReset::clearActiveProfile,
+            )
+            clearSwitchedIdentityCaches()
+            navController.navigate(target) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+            if (target == Route.OnboardingTour.route) hydrateProfileStores()
+        }
+    }
+    fun leaveNewServerFrom(entry: NavBackStackEntry): (() -> Unit)? {
+        val signIn = entry.newServerSignIn?.takeIf { serverRegistry.entries.value.size > 1 } ?: return null
+        return { leaveNewServer(signIn) }
+    }
+
+    // Android can also restore such a sign-in after a launch opened the
+    // account used before it. The form would then belong to that account's
+    // server, so leave it as Back does. A tapped notification opens its own
+    // screens instead.
+    LaunchedEffect(navController) {
+        navController.currentBackStackEntryFlow.first()
+        val signIn = listOf(Route.Login.route, Route.Setup.route)
+            .firstNotNullOfOrNull { navController.entryOrNull(it)?.newServerSignIn } ?: return@LaunchedEffect
+        val opensTile = (pendingExternalRoute?.scope as? ExternalRouteScope.Identity)?.switchesToTile == true
+        if (serverRegistry.activeServerId.value != signIn.serverId && !opensTile) leaveNewServer(signIn)
+    }
+
     // Keyed on request identity, not route text, so delivering the same deep
     // link again after Back still restarts the wait. The back-stack flow emits
     // the current entry immediately, covering both "request arrives on Main"
@@ -1232,9 +1281,11 @@ fun AppNavigation(
     ) {
         // ---- Auth flow ----
         composable(Route.ServerSetup.route) {
+            // Read before a connect saves a server and makes it active.
+            val before = rememberSaveable { serverRegistry.beforeServerSetup(profileOpen = navController.showsOpenProfile()) }
             ServerSetupScreen(
-                onNavigateToSetup = { leaveServerSetup(Route.Setup.route) },
-                onNavigateToLogin = { _ -> leaveServerSetup(Route.Login.route) },
+                onNavigateToSetup = { openNewServer(before) { leaveServerSetup(Route.Setup.route) } },
+                onNavigateToLogin = { _ -> openNewServer(before) { leaveServerSetup(Route.Login.route) } },
                 onNavigateToProfiles = { leaveServerSetup(Route.ProfileSelection.route) },
             )
         }
@@ -1242,16 +1293,21 @@ fun AppNavigation(
             route = Route.ServerSetupPrefilled.ROUTE,
             arguments = listOf(navArgument("url") { type = NavType.StringType }),
         ) { backStackEntry ->
+            val before = rememberSaveable { serverRegistry.beforeServerSetup(profileOpen = navController.showsOpenProfile()) }
             ServerSetupScreen(
                 prefillUrl = backStackEntry.arguments?.getString("url"),
                 onNavigateToSetup = {
-                    navController.navigate(Route.Setup.route) {
-                        popUpTo(Route.ServerSetupPrefilled.ROUTE) { inclusive = true }
+                    openNewServer(before) {
+                        navController.navigate(Route.Setup.route) {
+                            popUpTo(Route.ServerSetupPrefilled.ROUTE) { inclusive = true }
+                        }
                     }
                 },
                 onNavigateToLogin = { _ ->
-                    navController.navigate(Route.Login.route) {
-                        popUpTo(Route.ServerSetupPrefilled.ROUTE) { inclusive = true }
+                    openNewServer(before) {
+                        navController.navigate(Route.Login.route) {
+                            popUpTo(Route.ServerSetupPrefilled.ROUTE) { inclusive = true }
+                        }
                     }
                 },
                 onNavigateToProfiles = {
@@ -1265,6 +1321,7 @@ fun AppNavigation(
             LoginScreen(
                 addsAccount = backStackEntry.savedStateHandle[AddsAccountKey] ?: false,
                 signInAgainAccountId = backStackEntry.savedStateHandle.get<String>(SignInAgainAccountKey),
+                onLeaveNewServer = leaveNewServerFrom(backStackEntry),
                 onNavigateToSignup = {
                     navController.navigate(Route.Signup.route)
                 },
@@ -1293,10 +1350,11 @@ fun AppNavigation(
                 },
             )
         }
-        composable(Route.Setup.route) {
+        composable(Route.Setup.route) { backStackEntry ->
             val activity = androidx.activity.compose.LocalActivity.current
             SetupScreen(
                 onLeave = { navController.leaveForm(activity) },
+                onLeaveNewServer = leaveNewServerFrom(backStackEntry),
                 onNavigateToProfiles = {
                     navController.navigate(Route.ProfileSelection.route) {
                         popUpTo(Route.Setup.route) { inclusive = true }
@@ -1677,12 +1735,28 @@ fun AppNavigation(
             }
         }
         composable(Route.ServerList.route) {
+            // A server connected to from here can have no profile open yet.
+            // The screens below belong to the one before it: choose first,
+            // as on the TV.
+            val coversProfile = remember { navController.showsOpenProfile() }
+            val noProfileOpen = coversProfile && serverRegistry.activeEntry.collectAsState().value?.profileId.isNullOrBlank()
+            val leave: () -> Unit = {
+                if (noProfileOpen) {
+                    val signedIn = serverRegistry.activeAccount.value?.needsSignIn == false
+                    navController.navigate(if (signedIn) Route.ProfileSelection.route else Route.ChangeAccount().route) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                } else {
+                    navController.popBackStack()
+                }
+            }
+            BackHandler(enabled = noProfileOpen, onBack = leave)
             AccountsScreen(
                 onAddServer = { navController.navigate(Route.ServerSetup.route) },
                 onAddAccount = navController::openAddAccount,
                 onOpenAccount = { accountId -> navController.navigate(Route.AccountDetail(accountId).route) },
                 onSwitched = onAccountsSwitched,
-                onBack = { navController.popBackStack() },
+                onBack = leave,
             )
         }
         detailPage(
@@ -3061,6 +3135,18 @@ private fun NavHostController.isDisplayingExactPlayerRoute(
     val requestedTarget = playerRouteIntentOrNull(route) ?: return false
     return currentPlayerTarget?.let(requestedTarget::matches) == true
 }
+
+private val NavBackStackEntry.newServerSignIn: NewServerSignIn? get() = savedStateHandle[NewServerKey]
+
+private fun NavHostController.entryOrNull(route: String): NavBackStackEntry? =
+    runCatching { getBackStackEntry(route) }.getOrNull()
+
+/**
+ * Whether the screens below belong to a profile somebody opened: every stack
+ * of profile screens has a tab at its root, and a picker above it asks again.
+ */
+private fun NavHostController.showsOpenProfile(): Boolean =
+    Tab.entries.any { entryOrNull(it.route) != null } && entryOrNull(Route.ProfileSelection.route) == null
 
 /**
  * Back from an account form: to the screen below it, or out of Silo the way
