@@ -59,6 +59,7 @@ import org.siloserver.silo.repository.ArtworkSurface
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.ProfileRepository
+import org.siloserver.silo.repository.TitleRatings
 import org.siloserver.silo.repository.port.LocalTrackSelection
 import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.UserItemStatePort
@@ -105,8 +106,12 @@ data class TvItemDetailUiState(
     val isTogglingFavorite: Boolean = false,
     val isTogglingWatchlist: Boolean = false,
     val isTogglingWatched: Boolean = false,
+    /** The profile's own rating, 1 to 10; null when unrated. */
     val userRating: Int? = null,
-    val isTogglingRating: Boolean = false,
+    /** The server hasn't accepted [userRating] yet. */
+    val isSavingRating: Boolean = false,
+    /** Why the last rating change was not saved, until the page has shown it. */
+    val ratingFailure: TitleRatings.Failure? = null,
     // Series navigation (only relevant when detail.type == "series").
     val seasons: List<Season> = emptyList(),
     val selectedSeason: Int? = null,
@@ -593,6 +598,7 @@ class TvItemDetailViewModel(
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
     /** Waits for the closed player's stop, which sends its final progress, to finish. */
     private val awaitPlaybackSettled: suspend () -> Unit = {},
+    private val ratings: TitleRatings = TitleRatings(personalDataRepository, catalogRepository),
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
@@ -845,12 +851,12 @@ class TvItemDetailViewModel(
     private suspend fun seedCachedDetail() {
         val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
         if (isTvHiddenMediaType(cached.type)) return
+        ratings.readCached(contentId, cached.userRating)
         _uiState.update {
             it.copy(
                 isLoading = true,
                 detail = cached,
                 isProvisional = false,
-                userRating = cached.userRating,
                 isWatched = cached.userData?.played == true,
                 error = null,
             )
@@ -950,6 +956,7 @@ class TvItemDetailViewModel(
         detailLoadJob = viewModelScope.launch {
             val similarOwner = recommendationRepository?.captureSimilarAuthority()
             trackChoiceOwner = catalogRepository.captureWatchAuthority()
+            val ratingStamp = ratings.beginRead()
             when (val result = catalogRepository.getItemDetail(contentId, libraryId = libraryId, joinWarmup = !afterAccessChange)) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
@@ -966,13 +973,13 @@ class TvItemDetailViewModel(
                     }
                     // Lets Silo Direct get ready before a Play.
                     org.siloserver.silo.common.direct.SiloDirect.detailOpened(detail.type)
+                    ratings.read(contentId, ratingStamp, detail.userRating)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             detail = detail,
                             isProvisional = false,
                             seasonsLoading = (detail.type.lowercase() == "series" && !seasonsStarted) || it.seasonsLoading,
-                            userRating = detail.userRating,
                             isWatched = detail.userData?.played == true,
                             error = null,
                         )
@@ -1269,6 +1276,7 @@ class TvItemDetailViewModel(
             // includes it; a stalled stop only delays the read.
             val settled = playbackReturn == null ||
                 withTimeoutOrNull(PLAYBACK_SETTLE_WAIT_MS) { awaitPlaybackSettled() } != null
+            val ratingStamp = ratings.beginRead()
             when (val result = catalogRepository.getItemDetail(
                 contentId,
                 libraryId = libraryId,
@@ -1294,10 +1302,10 @@ class TvItemDetailViewModel(
                     }
                     if (!isTvHiddenMediaType(detail.type)) {
                         val before = _uiState.value
+                        ratings.read(contentId, ratingStamp, detail.userRating)
                         _uiState.update {
                             it.copy(
                                 detail = detail,
-                                userRating = detail.userRating,
                                 isWatched = detail.userData?.played == true,
                             )
                         }
@@ -1404,16 +1412,11 @@ class TvItemDetailViewModel(
     }
 
     private var watchedMutationOwner: org.siloserver.silo.repository.port.PersonalWriteIntent? = null
-    private var ratingMutationOwner: org.siloserver.silo.repository.port.PersonalWriteIntent? = null
 
     private fun releaseInvalidatedPersonalMutations(generation: Long) {
         if (watchedMutationOwner?.identityGeneration?.let { it < generation } == true) {
             watchedMutationOwner = null
             _uiState.update { it.copy(isTogglingWatched = false) }
-        }
-        if (ratingMutationOwner?.identityGeneration?.let { it < generation } == true) {
-            ratingMutationOwner = null
-            _uiState.update { it.copy(isTogglingRating = false) }
         }
     }
 
@@ -1674,62 +1677,14 @@ class TvItemDetailViewModel(
         if (librarySeasonsChanged && !showsUnavailableSeason()) publishCarousel()
     }
 
-    fun onSetRating(stars: Int) {
-        val current = _uiState.value
-        if (current.isTogglingRating) return
-        val target = stars.coerceIn(1, 5)
-        val previous = current.userRating
-        _uiState.update { it.copy(isTogglingRating = true, userRating = target) }
-        val writeIntent = personalDataRepository.beginRating(contentId, target)
-        ratingMutationOwner = writeIntent
-        viewModelScope.launch {
-            try {
-                val result = personalDataRepository.performPersonalWrite(writeIntent)
-                if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-                if (result !is ApiResult.Success) {
-                    // Roll back on error.
-                    _uiState.update {
-                        it.copy(isTogglingRating = false, userRating = previous)
-                    }
-                } else {
-                    _uiState.update { it.copy(isTogglingRating = false) }
-                }
-            } finally {
-                if (ratingMutationOwner == writeIntent) {
-                    ratingMutationOwner = null
-                    _uiState.update { it.copy(isTogglingRating = false) }
-                }
-            }
-        }
-    }
+    /** Who is rating; take it when the viewer starts an edit. */
+    fun ratingOwner(): TitleRatings.Owner = ratings.owner()
 
-    fun onClearRating() {
-        val current = _uiState.value
-        if (current.isTogglingRating) return
-        val previous = current.userRating ?: return
-        _uiState.update { it.copy(isTogglingRating = true, userRating = null) }
-        val writeIntent = personalDataRepository.beginRating(contentId, null)
-        ratingMutationOwner = writeIntent
-        viewModelScope.launch {
-            try {
-                val result = personalDataRepository.performPersonalWrite(writeIntent)
-                if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-                if (result !is ApiResult.Success) {
-                    // Roll back on error.
-                    _uiState.update {
-                        it.copy(isTogglingRating = false, userRating = previous)
-                    }
-                } else {
-                    _uiState.update { it.copy(isTogglingRating = false) }
-                }
-            } finally {
-                if (ratingMutationOwner == writeIntent) {
-                    ratingMutationOwner = null
-                    _uiState.update { it.copy(isTogglingRating = false) }
-                }
-            }
-        }
-    }
+    /** Rates the title [score] (1 to 10) for [owner], or removes the rating with null. */
+    fun onRate(score: Int?, owner: TitleRatings.Owner) = ratings.rate(contentId, score, owner)
+
+    /** The failure on show was shown. */
+    fun dismissRatingFailure(failure: TitleRatings.Failure) = ratings.dismissFailure(contentId, failure)
 
     /** Picks an edition: Version goes back to Auto within it. */
     fun onEditionSelected(editionId: String) {
@@ -3547,6 +3502,11 @@ class TvItemDetailViewModel(
     }
     // Start observers only after every cache and request field is initialized.
     init {
+        viewModelScope.launch {
+            ratings.rating(contentId).collect { rating ->
+                _uiState.update { it.copy(userRating = rating.score, isSavingRating = rating.isSaving, ratingFailure = rating.failure) }
+            }
+        }
         viewModelScope.launch {
             identityTransitions.transitions.collect { transition ->
                 if (transition.phase == IdentityTransitionPhase.WILL_CHANGE) {

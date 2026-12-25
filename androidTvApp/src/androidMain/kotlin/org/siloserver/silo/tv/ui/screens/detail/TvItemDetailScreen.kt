@@ -145,7 +145,9 @@ import org.siloserver.silo.model.audiobook.AudiobookNarration
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.catalog.RatingScore
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.takesRating
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.common.ui.seasonLabel
@@ -163,6 +165,7 @@ import org.siloserver.silo.tv.ui.navigation.explicitTvSubtitleLaunchSelection
 import org.siloserver.silo.tv.ui.components.TvDialogOption
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvHeroActionPill
+import org.siloserver.silo.tv.ui.components.TvHeroFactToken
 import org.siloserver.silo.tv.ui.components.TvLoadingScreen
 import org.siloserver.silo.tv.ui.components.TvMediaRow
 import org.siloserver.silo.tv.ui.components.TvOptionDialog
@@ -1016,6 +1019,9 @@ private fun TvDetailContent(
         includePlaybackFormats = false,
         librarySeasons = state.seasons.takeIf { isSeriesDetail }.orEmpty(),
     )
+    val ownRatingFacts = RatingScore.of(state.userRating).takeIf { it.isRated && detail.takesRating }
+        ?.let { listOf(TvHeroFactToken.OwnRating(it, isSeries = isSeriesDetail, isSaving = state.isSavingRating)) }
+        .orEmpty()
     val heroArtwork = resolveTvDetailHeroArtwork(detail, state.nextUpEpisode, spoilerPrefs)
     val detailPageTint = rememberAmbientBackdropTintState()
     LaunchedEffect(heroArtwork.url) {
@@ -1270,7 +1276,7 @@ private fun TvDetailContent(
                                 .takeIf { org.siloserver.silo.common.settings.LocalShowAdvisoryAge.current },
                             overview = if (gapHero != null) gapHero.overview else shownHeroOverview,
                             tagline = detail.tagline.takeIf { activeSeriesEpisode == null && gapHero == null },
-                            factsLine = gapHero?.facts ?: heroFactsLine,
+                            factsLine = gapHero?.facts ?: (heroFactsLine + ownRatingFacts),
                             directorText = heroCreditText,
                             translation = when {
                                 gapHero != null -> null
@@ -2131,6 +2137,7 @@ private class TvHeroActionFocus(val play: FocusRequester) {
     val audio = FocusRequester()
     val subtitles = FocusRequester()
     val watchlist = FocusRequester()
+    val rating = FocusRequester()
     val more = FocusRequester()
     var last by mutableStateOf(play)
     var startOverShown by mutableStateOf(false)
@@ -2147,7 +2154,7 @@ private class TvHeroActionFocus(val play: FocusRequester) {
      */
     val target: FocusRequester
         get() = when {
-            !playbackShown && last !== watchlist && last !== more -> watchlist
+            !playbackShown && last !== watchlist && last !== rating && last !== more -> watchlist
             last === startOver && !startOverShown -> play
             last === edition && !editionShown -> version
             else -> last
@@ -2214,6 +2221,7 @@ private fun HeroActionRow(
     // Kept while the menu is open: a translation that lands or fails then
     // must not take away the focused row or move the others.
     val menuTranslationOffer = remember(moreOpen) { translationOffer }
+    val ratingEditor = remember(viewModel, detail.contentId) { TvRatingEditor(owner = viewModel::ratingOwner, save = viewModel::onRate) }
     var playLaunchPending by remember(detail.contentId) { mutableStateOf(false) }
     LaunchedEffect(playLaunchPending) {
         if (playLaunchPending) {
@@ -2548,6 +2556,18 @@ private fun HeroActionRow(
                     titleOnFocus = stringResource(CommonR.string.detail_watchlist),
                 )
 
+                if (detail.takesRating) {
+                    TvRatingActionButton(
+                        current = RatingScore.of(state.userRating),
+                        isSeries = detail.type == "series",
+                        isWatched = state.isWatched,
+                        isReady = !state.isProvisional,
+                        editor = ratingEditor,
+                        focusRequester = focus.rating,
+                        modifier = Modifier.rememberHeroAction(focus, focus.rating),
+                    )
+                }
+
                 TvSquareToggleButton(
                     icon = Icons.Filled.MoreHoriz,
                     iconActive = Icons.Filled.MoreHoriz,
@@ -2557,6 +2577,16 @@ private fun HeroActionRow(
                     onClick = { if (!state.isProvisional) moreOpen = true },
                     modifier = Modifier.rememberHeroAction(focus, focus.more),
                     focusRequester = focus.more,
+                )
+            }
+            if (detail.takesRating) {
+                TvRatingHint(
+                    editor = ratingEditor,
+                    isSeries = detail.type == "series",
+                    isSaving = state.isSavingRating,
+                    failure = state.ratingFailure,
+                    onFailureShown = viewModel::dismissRatingFailure,
+                    modifier = Modifier.align(Alignment.BottomStart),
                 )
             }
         }

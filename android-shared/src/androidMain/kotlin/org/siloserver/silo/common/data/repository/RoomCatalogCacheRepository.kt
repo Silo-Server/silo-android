@@ -135,8 +135,22 @@ class RoomCatalogCacheRepository(
     ) = putArtwork(itemDetailPrefix(contentId), ArtworkSurface.DETAIL, json.encodeToString(detail), lease)
 
     override suspend fun getCachedItemDetail(contentId: String): ItemDetail? =
-        getArtwork(itemDetailPrefix(contentId), ArtworkSurface.DETAIL)
-            ?.let { runCatching { json.decodeFromString<ItemDetail>(it) }.getOrNull() }
+        getArtwork(itemDetailPrefix(contentId), ArtworkSurface.DETAIL)?.let(::decodeItemDetail)
+
+    override suspend fun updateItemDetail(
+        contentId: String,
+        lease: CatalogCacheWriteLease,
+        change: (ItemDetail) -> ItemDetail,
+    ) {
+        val snapshot = snapshotProvider() ?: return
+        val profileId = snapshot.profileId ?: return
+        dao.sizedKeys(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, itemDetailPrefix(contentId)).forEach { key ->
+            get(key)?.let(::decodeItemDetail)?.let { put(key, json.encodeToString(change(it)), lease) }
+        }
+    }
+
+    private fun decodeItemDetail(row: String): ItemDetail? =
+        runCatching { json.decodeFromString<ItemDetail>(row) }.getOrNull()
 
     override suspend fun cacheSeasons(seriesId: String, response: SeasonsResponse) =
         cacheSeasons(seriesId, response, currentWriteLease())

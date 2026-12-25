@@ -36,12 +36,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -80,6 +82,8 @@ import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.catalog.RatingScore
+import org.siloserver.silo.model.catalog.takesRating
 import org.siloserver.silo.playback.detailPlaybackFileId
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
@@ -519,8 +523,19 @@ fun ItemDetailScreen(
     val resources = localizedResources()
     val displayDetail = state.detail?.withSeasonDisplayTitle(resources)
     val detailScroll = remember { DetailScrollState() }
+    val ratingEditor = remember(viewModel) { TitleRatingEditor(owner = viewModel::ratingOwner, save = viewModel::rate) }
+    // Leaving the page, for the player too, saves an open rating as Done does.
+    DisposableEffect(ratingEditor) { onDispose(ratingEditor::commit) }
+    val titleRating = displayDetail?.takeIf { it.takesRating }?.let {
+        TitleRating(
+            saved = RatingScore.of(state.userRating),
+            isSaving = state.isSavingRating,
+            isWatched = it.userData?.played == true,
+            editor = ratingEditor,
+        )
+    }
     val chromeGlass = rememberHazeState()
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize().savesRatingOnOutsideTap(ratingEditor)) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -529,6 +544,7 @@ fun ItemDetailScreen(
         ) {
         CompositionLocalProvider(
             LocalDetailScrollState provides detailScroll,
+            LocalTitleRating provides titleRating,
             LocalDetailActionsReady provides !state.isProvisional,
         ) {
         // Only the initial branch change dissolves; metadata refreshes keep
@@ -1490,6 +1506,13 @@ fun ItemDetailScreen(
                     )
                 }
             },
+        )
+        TitleRatingMessages(
+            editor = ratingEditor,
+            isRated = state.userRating != null,
+            failure = state.ratingFailure,
+            onFailureShown = viewModel::dismissRatingFailure,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
         )
     }
 }

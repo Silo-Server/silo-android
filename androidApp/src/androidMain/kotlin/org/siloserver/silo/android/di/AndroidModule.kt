@@ -567,6 +567,7 @@ val androidModule = module {
         ItemDetailViewModel(
             get(), get(), get(), get(), get(), get(), get(), params.get(),
             getOrNull<org.siloserver.silo.repository.port.UserItemStatePort>() ?: org.siloserver.silo.repository.port.NoOpUserItemStatePort,
+            ratings = get(),
             seriesTrackChoiceWriter = get(),
             profileSettings = get(),
             seriesPlaybackReturns = get(),

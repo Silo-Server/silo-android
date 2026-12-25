@@ -133,7 +133,9 @@ private fun MetadataPlaceholder(shimmer: Float) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(Modifier.fillMaxWidth(0.72f).height(22.dp).skeleton(shimmer))
-        Box(Modifier.fillMaxWidth(0.32f).height(20.dp).skeleton(shimmer))
+        Box(Modifier.fillMaxWidth(0.32f).height(TitleRatingLineHeight), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(20.dp).skeleton(shimmer))
+        }
     }
 }
 
