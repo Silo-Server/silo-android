@@ -39,7 +39,7 @@ class SiloMediaCodecVideoRendererPolicyTest {
             shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
                 codecMimeType = MimeTypes.VIDEO_DOLBY_VISION,
                 codecHardwareAccelerated = true,
-                newFormatIsDolbyVisionProfile8 = true,
+                newBaseLayer = DolbyVisionBaseLayer.PROFILE_8,
                 baseLayerRouteActive = true,
                 codecOpenedForBaseLayerRoute = false,
             ),
@@ -49,7 +49,7 @@ class SiloMediaCodecVideoRendererPolicyTest {
             shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
                 codecMimeType = MimeTypes.VIDEO_H265,
                 codecHardwareAccelerated = false,
-                newFormatIsDolbyVisionProfile8 = true,
+                newBaseLayer = DolbyVisionBaseLayer.PROFILE_8,
                 baseLayerRouteActive = true,
                 codecOpenedForBaseLayerRoute = false,
             ),
@@ -59,7 +59,7 @@ class SiloMediaCodecVideoRendererPolicyTest {
             shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
                 codecMimeType = MimeTypes.VIDEO_H265,
                 codecHardwareAccelerated = true,
-                newFormatIsDolbyVisionProfile8 = true,
+                newBaseLayer = DolbyVisionBaseLayer.PROFILE_8,
                 baseLayerRouteActive = true,
                 codecOpenedForBaseLayerRoute = true,
             ),
@@ -69,21 +69,45 @@ class SiloMediaCodecVideoRendererPolicyTest {
             shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
                 codecMimeType = MimeTypes.VIDEO_H265,
                 codecHardwareAccelerated = true,
-                newFormatIsDolbyVisionProfile8 = true,
+                newBaseLayer = DolbyVisionBaseLayer.PROFILE_8,
                 baseLayerRouteActive = false,
                 codecOpenedForBaseLayerRoute = true,
             ),
         )
-        // Non-DV8 formats are unaffected by the DV8 base-layer reuse veto.
+        // A Profile 10 route needs an AV1 decoder, not the HEVC one Profile 8 uses.
+        listOf(MimeTypes.VIDEO_H265 to true, MimeTypes.VIDEO_AV1 to false).forEach { (mimeType, veto) ->
+            assertEquals(
+                veto,
+                shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
+                    codecMimeType = mimeType,
+                    codecHardwareAccelerated = true,
+                    newBaseLayer = DolbyVisionBaseLayer.PROFILE_10,
+                    baseLayerRouteActive = true,
+                    codecOpenedForBaseLayerRoute = true,
+                ),
+            )
+        }
+        // Formats without a base-layer route are unaffected by the reuse veto.
         assertFalse(
             shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
                 codecMimeType = MimeTypes.VIDEO_H265,
                 codecHardwareAccelerated = true,
-                newFormatIsDolbyVisionProfile8 = false,
+                newBaseLayer = null,
                 baseLayerRouteActive = false,
                 codecOpenedForBaseLayerRoute = true,
             ),
         )
+    }
+
+    @Test
+    fun baseLayerProfileComesFromTheDolbyVisionCodecString() {
+        fun baseLayer(mimeType: String, codecs: String) = DolbyVisionBaseLayer.of(
+            Format.Builder().setSampleMimeType(mimeType).setCodecs(codecs).build(),
+        )
+        assertEquals(DolbyVisionBaseLayer.PROFILE_8, baseLayer(MimeTypes.VIDEO_DOLBY_VISION, "dvhe.08.06"))
+        assertEquals(DolbyVisionBaseLayer.PROFILE_10, baseLayer(MimeTypes.VIDEO_DOLBY_VISION, "dav1.10.06"))
+        assertEquals(null, baseLayer(MimeTypes.VIDEO_DOLBY_VISION, "dvhe.05.06"))
+        assertEquals(null, baseLayer(MimeTypes.VIDEO_AV1, "av01.0.13M.10"))
     }
 
     @Test
