@@ -38,7 +38,7 @@ internal class DolbyVisionColorInfoExtractorsFactory(
     private val expectedDynamicRange: String? = null,
     private val expectedColorRange: String? = null,
     /**
-     * The plan authorised the Profile 8 base-layer route. The Dolby Vision
+     * The plan authorised a base-layer route. The Dolby Vision
      * colour repair then follows [expectedDynamicRange] (the promised base
      * range) instead of assuming a PQ base layer.
      */
@@ -233,7 +233,7 @@ internal fun Format.withValidatedDynamicRangeColorInfo(expectedDynamicRange: Str
 }
 
 /**
- * @param baseLayerRange when the plan authorised the Profile 8 base-layer
+ * @param baseLayerRange when the plan authorised a base-layer
  * route, the promised base range (`hdr10`, `hlg`, `sdr`). A PQ repair is then
  * applied only for `hdr10`; an HLG or SDR base layer is left to the HLG
  * repair above or to the container's own signalling, never rewritten to PQ.
