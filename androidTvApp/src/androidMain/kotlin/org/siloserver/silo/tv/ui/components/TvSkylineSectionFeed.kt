@@ -164,7 +164,6 @@ fun TvSkylineSectionFeed(
     onFirstRowFocusChanged: (Boolean) -> Unit = {},
     onInitialContentFocus: () -> Unit = {},
     iconForSection: (ResolvedSection) -> ImageVector? = { null },
-    onSeeAllClickForSection: (ResolvedSection) -> (() -> Unit)? = { null },
     showProgressForSection: (ResolvedSection) -> Boolean = { it.isTvProgressRow() },
     styleForSection: (ResolvedSection) -> TvRowStyle = {
         if (it.isTvProgressRow()) TvRowStyle.Backdrop else TvRowStyle.Poster
@@ -1166,7 +1165,6 @@ fun TvSkylineSectionFeed(
                                     ?: onItemClick(contentId)
                             },
                             icon = iconForSection(section),
-                            onSeeAllClick = onSeeAllClickForSection(section),
                             showProgress = showProgress,
                             style = styleForSection(section),
                             startPadding = TvSkyline.safeAreaX,
