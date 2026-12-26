@@ -600,7 +600,8 @@ private fun RemotePlaybackTarget(
     devices: RemoteDevices,
 ) {
     val launch = state.launch
-    val session = state.playbackState?.sessionId.takeIf { state.isConnected && !state.isConnecting && !transitioning }
+    val playing = state.isConnected && !state.isConnecting && !transitioning
+    val session = state.playbackState?.sessionId.takeIf { playing }
     val rooms = if (session == null) null else devices.activeRooms(session).firstOrNull()
     val name = rooms?.names() ?: targetName
     val status = when {
@@ -608,14 +609,17 @@ private fun RemotePlaybackTarget(
         transitioning && (launch == null || launch.sawLoading) ->
             listOf(stringResource(CommonR.string.common_loading), targetName).joinToString(" · ")
         transitioning -> stringResourceWithNames(CommonR.string.cast_startingOn, targetName)
-        // At large text sizes, give the toolbar's two lines to the room name.
-        LocalDensity.current.fontScale > 1.5f -> name
         else -> stringResourceWithNames(CommonR.string.cast_playingOn, name)
     }
+    // Only shorten the visible text. Replace its semantics so TalkBack reads the
+    // full status once, leaving the button action and the chip's live region intact.
+    val compact = playing && LocalDensity.current.fontScale > 1.5f
+    val label = if (compact) name else status
+    val labelModifier = if (compact) Modifier.clearAndSetSemantics { contentDescription = status } else Modifier
     if (rooms == null) {
-        RemoteStatusChip(status, transitioning, launch?.isSwitching == true)
+        RemoteStatusChip(label, transitioning, launch?.isSwitching == true, labelModifier)
     } else {
-        RoomsButton(status) { devices.openPicker(session) }
+        RoomsButton(label, labelModifier) { devices.openPicker(session) }
     }
 }
 
@@ -782,7 +786,7 @@ private fun RemoteHeading(title: String, subtitle: String?) {
 }
 
 @Composable
-private fun RemoteStatusChip(status: String, transitioning: Boolean, switching: Boolean) {
+private fun RemoteStatusChip(status: String, transitioning: Boolean, switching: Boolean, labelModifier: Modifier) {
     val color = if (transitioning) RemoteOnSurface else RemoteSecondary
     val fill = if (transitioning) SiloAccent.Blue.copy(alpha = 0.18f) else RemoteOnSurface.copy(alpha = 0.10f)
     Row(
@@ -803,6 +807,7 @@ private fun RemoteStatusChip(status: String, transitioning: Boolean, switching: 
         )
         Text(
             status,
+            modifier = labelModifier,
             style = MaterialTheme.typography.labelMedium,
             color = color,
             maxLines = 2,
@@ -813,10 +818,10 @@ private fun RemoteStatusChip(status: String, transitioning: Boolean, switching: 
 
 /** Says where playback is, and opens the rooms picker to change that. Mirrors silo-apple's `SiloRemoteRoomsButton`. */
 @Composable
-private fun RoomsButton(label: String, onClick: () -> Unit) {
+private fun RoomsButton(label: String, labelModifier: Modifier = Modifier, onClick: () -> Unit) {
     RemoteGlassButton(onClick, onClickLabel = stringResource(CommonR.string.remote_devices_chooseHint)) {
         Icon(RoomsIcon, contentDescription = null, tint = RemoteOnSurface, modifier = Modifier.size(20.dp))
-        RemoteButtonLabel(label, Modifier.weight(1f, fill = false))
+        RemoteButtonLabel(label, Modifier.weight(1f, fill = false).then(labelModifier))
         Icon(
             Icons.Filled.KeyboardArrowDown,
             contentDescription = null,
