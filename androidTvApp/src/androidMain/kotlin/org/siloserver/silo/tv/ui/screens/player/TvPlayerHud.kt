@@ -1768,7 +1768,7 @@ private fun HudSubtitlesMenu(
                     val heightLabel = stringResource(CommonR.string.player_subtitles_move_height)
                     HudFocusedSettingRow(
                         label = heightLabel,
-                        value = position.height.toString(),
+                        value = LocaleFormat.integer(position.height),
                         enabled = enabled,
                         focusRequester = entryFocus(CommonR.string.player_subtitles_move_height),
                         modifier = entryModifier(CommonR.string.player_subtitles_move_height),
@@ -1783,7 +1783,7 @@ private fun HudSubtitlesMenu(
                     val horizontalLabel = stringResource(CommonR.string.player_subtitles_move_horizontal)
                     HudFocusedSettingRow(
                         label = horizontalLabel,
-                        value = (position.placement.x ?: 0).toString(),
+                        value = LocaleFormat.integer(position.placement.x ?: 0),
                         enabled = enabled,
                         onActivate = {
                             onPresentPicker(
@@ -2333,7 +2333,7 @@ private fun HudResetPositionRow(position: SubtitlePositionControls, enabled: Boo
 
 private fun numberPicker(title: String, current: Int, values: IntRange, onSet: (Int) -> Unit) = HudPickerPresentation(
     title = title,
-    options = values.map { HudPickerOption(it.toString(), it.toString()) },
+    options = values.map { HudPickerOption(it.toString(), LocaleFormat.integer(it)) },
     selectedId = current.toString(),
     onSelect = { id -> id.toIntOrNull()?.let(onSet) },
 )

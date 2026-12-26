@@ -108,6 +108,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.appLanguageOptions
@@ -2198,12 +2199,12 @@ private fun TvSubtitleSettingsPane(
                         if (subtitlePosition?.canMove == true) {
                             SettingsValueRow(
                                 label = stringResource(CommonR.string.player_subtitles_move_height),
-                                value = subtitlePosition.placement.shownHeight.toString(),
+                                value = LocaleFormat.integer(subtitlePosition.placement.shownHeight),
                                 onClick = { activePicker = SubtitlePicker.Height },
                             )
                             SettingsValueRow(
                                 label = stringResource(CommonR.string.player_subtitles_move_horizontal),
-                                value = (subtitlePosition.placement.x ?: 0).toString(),
+                                value = LocaleFormat.integer(subtitlePosition.placement.x ?: 0),
                                 onClick = { activePicker = SubtitlePicker.Horizontal },
                             )
                         }
@@ -2622,7 +2623,7 @@ private fun TvNumberPickerSheet(
     onDismiss: () -> Unit,
 ) = TvSettingsPickerSheet(
     title = title,
-    options = values.map { PickerOption(it.toString(), it.toString()) },
+    options = values.map { PickerOption(it.toString(), LocaleFormat.integer(it)) },
     selectedId = current.toString(),
     onSelect = { id -> id.toIntOrNull()?.let(onSelect) },
     onDismiss = onDismiss,

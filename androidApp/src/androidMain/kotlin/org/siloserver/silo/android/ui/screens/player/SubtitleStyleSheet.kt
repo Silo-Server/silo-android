@@ -36,6 +36,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.SubtitlePositionControls
 import org.siloserver.silo.model.settings.SubtitleAppearance
@@ -231,7 +232,7 @@ fun SubtitleStyleSheet(
                     if (position.canMove) {
                         PlayerStepperRow(
                             label = stringResource(CommonR.string.player_subtitles_move_height),
-                            value = position.height.toString(),
+                            value = LocaleFormat.integer(position.height),
                             detail = if (position.fixed) {
                                 stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
                             } else null,
@@ -241,7 +242,7 @@ fun SubtitleStyleSheet(
                         )
                         PlayerStepperRow(
                             label = stringResource(CommonR.string.player_subtitles_move_horizontal),
-                            value = (position.placement.x ?: 0).toString(),
+                            value = LocaleFormat.integer(position.placement.x ?: 0),
                             onDecrease = { position.onChange { it.movedBy(right = -1, up = 0) } },
                             onIncrease = { position.onChange { it.movedBy(right = 1, up = 0) } },
                             enabled = !position.fixed,

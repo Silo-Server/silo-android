@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.toColorInt
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.common.R as CommonR
@@ -361,7 +362,7 @@ fun SubtitleAppearanceControlsSection(
                     value = placement.shownHeight,
                     range = SubtitlePlacement.Y_RANGE,
                     step = 1,
-                    valueText = placement.shownHeight.toString(),
+                    valueText = LocaleFormat.integer(placement.shownHeight),
                     onValueChange = { next -> onMove { it.movedBy(right = 0, up = next - placement.shownHeight) } },
                 )
                 SettingsStepperRow(
@@ -369,7 +370,7 @@ fun SubtitleAppearanceControlsSection(
                     value = placement.x ?: 0,
                     range = SubtitlePlacement.X_RANGE,
                     step = 1,
-                    valueText = (placement.x ?: 0).toString(),
+                    valueText = LocaleFormat.integer(placement.x ?: 0),
                     onValueChange = { next -> onMove { it.movedBy(right = next - (placement.x ?: 0), up = 0) } },
                 )
             }
