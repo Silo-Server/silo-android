@@ -47,6 +47,9 @@ internal object RefreshRateSelector {
             .minWithOrNull(tieBreak)
     }
 
+    /** The same nominal rate, whatever a display adds or takes off for a resolution. */
+    fun isSameRate(a: Display.Mode, b: Display.Mode): Boolean = abs(a.refreshRate - b.refreshRate) <= TIE_TOLERANCE_HZ
+
     private const val TIE_TOLERANCE_HZ = 0.005f
 
     /**

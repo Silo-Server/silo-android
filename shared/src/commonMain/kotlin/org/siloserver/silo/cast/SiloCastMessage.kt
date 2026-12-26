@@ -399,6 +399,8 @@ data class SiloCastPlaybackState(
     val posterUrl: String? = null,
     /** Synopsis of the playing title. Omitted when unknown. */
     val overview: String? = null,
+    /** False while the title plays at one speed only, as a channel does. Older peers ignore it. */
+    val supportsPlaybackSpeed: Boolean? = null,
     val contextActions: List<SiloCastContextAction>? = null,
     val revision: Long? = null,
 )

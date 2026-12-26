@@ -49,6 +49,7 @@ import org.siloserver.silo.common.ui.marquee.MarqueeBackdrop
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.tv.profiles.noAccountOpenButAnotherSignedIn
@@ -63,6 +64,9 @@ import org.siloserver.silo.tv.ui.components.LocalTvCardPlay
 import org.siloserver.silo.tv.ui.components.TvCardPlay
 import org.siloserver.silo.tv.ui.components.TvSelectToShowImeHost
 import org.siloserver.silo.tv.ui.shell.TvMainShell
+import org.siloserver.silo.tv.ui.shell.TvLiveMenuStore
+import org.siloserver.silo.tv.ui.shell.TvLiveNavigation
+import org.siloserver.silo.tv.ui.shell.liveMenuOwner
 import org.siloserver.silo.tv.ui.screens.audiobook.TvAudiobookPlayerScreen
 import org.siloserver.silo.tv.ui.screens.auth.TvLoginScreen
 import org.siloserver.silo.tv.ui.screens.auth.TvPairDeviceScreen
@@ -152,14 +156,6 @@ internal fun tvShouldShowDiagnosticsPrompt(
     currentRoute != TvRoute.DiagnosticsReport.ROUTE && !diagnosticsSurfaceVisible
 
 /**
- * Upper bound on re-navigations for one queued deep link. Arrival-gated
- * consumption (see the collector in [TvAppNavigation]) retries a dropped
- * navigation whenever the back stack settles; a link whose target can never
- * become current must not retry forever.
- */
-private const val MAX_DEEP_LINK_NAV_ATTEMPTS = 3
-
-/**
  * How long the Profile Selection return rule waits for a phone-launched
  * title's playback teardown before ending its identity. Same bound as
  * TvSiloCastReceiver's PLAYBACK_TEARDOWN_TIMEOUT_MS.
@@ -195,6 +191,14 @@ internal fun tvIsAlreadyShowingItemDetail(
 
 /** Destinations that own an active playback session. */
 private val tvPlayerRoutes = setOf(TvRoute.Player.ROUTE, TvRoute.AudiobookPlayer.ROUTE)
+
+// Between scheduled programs the current media player unregisters, but the
+// viewer still owns the screen and the remote can select another station.
+internal fun TvSiloCastReceiver.StandbyState.shouldShowOn(route: String?, viewer: LiveViewer?): Boolean {
+    if (preparing != null || route != TvRoute.LiveTv.route) return true
+    val station = viewer?.channel ?: return true
+    return station.mode == "live"
+}
 
 /**
  * What to do with a playback request given what is already on top.
@@ -825,19 +829,15 @@ fun TvAppNavigation(
         // when the graph settles. The attempt cap keeps a link whose
         // navigation can never stick (e.g. a route that instantly pops) from
         // looping forever.
-        var attemptUri: Uri? = null
-        var attempts = 0
+        val attempts = DeepLinkAttempts()
         kotlinx.coroutines.flow.combine(
             pendingDeepLink,
             navController.currentBackStackEntryFlow,
             // Re-runs a held link once a chosen profile ends the away interval.
             profileLaunchPreferences.state,
         ) { uri, entry, _ -> uri to entry }.collect { (uri, entry) ->
+            attempts.onQueueChanged(uri)
             if (uri == null) return@collect
-            if (uri != attemptUri) {
-                attemptUri = uri
-                attempts = 0
-            }
             // Device-pairing links (`silo://device?token=…` / `?code=…`) carry no
             // path segment — route on the query params instead of a contentId.
             if (uri.host.equals("device", ignoreCase = true)) {
@@ -930,18 +930,18 @@ fun TvAppNavigation(
                 pendingDeepLink.value = null
                 return@collect
             }
-            if (attempts >= MAX_DEEP_LINK_NAV_ATTEMPTS) {
+            val attempt = attempts.next()
+            if (attempt == null) {
                 Log.w(
                     MainTvActivity.DEEP_LINK_TAG,
-                    "deep link dropped after $attempts unarrived attempts: ${uri.host}/$contentId",
+                    "deep link dropped, it never arrived: ${uri.host}/$contentId",
                 )
                 pendingDeepLink.value = null
                 return@collect
             }
-            attempts++
             Log.i(
                 MainTvActivity.DEEP_LINK_TAG,
-                "deep link navigating (attempt $attempts): ${uri.host}/$contentId from $route",
+                "deep link navigating (attempt $attempt): ${uri.host}/$contentId from $route",
             )
             when (uri.host) {
                 "item" -> navController.navigateToTvItemDetail(contentId)
@@ -1009,6 +1009,20 @@ fun TvAppNavigation(
         }
     }
 
+    val liveAccount by serverRegistry.activeAccount.collectAsState()
+    val menuOwner = liveAccount.liveMenuOwner()
+    val liveMenus = androidx.lifecycle.viewmodel.compose.viewModel { TvLiveMenuStore() }
+    val liveNavigation = remember(liveMenus, menuOwner) { liveMenus.navigationFor(menuOwner) }
+    val leaveGuide: (TvLiveNavigation.Target) -> Unit = { target ->
+        liveNavigation.pending = target
+        if (!navController.popBackStack(TvRoute.Main.route, inclusive = false)) {
+            navController.navigate(TvRoute.Main.route) {
+                popUpTo(navController.graph.id)
+                launchSingleTop = true
+            }
+        }
+    }
+
     // The server stopped accepting the active profile's PIN proof (an admin
     // changed the account's access). The recovery has already cleared the
     // stale profile selection, but not the sign-in; send the viewer to the
@@ -1016,13 +1030,20 @@ fun TvAppNavigation(
     // the sign-in screens are not interrupted: the prompt waits until the
     // viewer leaves them (or a remote-playback overlay ends), and is dropped
     // after a sign-out, a server switch, or a profile pick.
+    val livePlayback = remember { MutableStateFlow<LiveViewer?>(null) }
     LaunchedEffect(Unit) {
         // promptChecks re-emits when a remote-playback overlay ends, so a
         // prompt deferred behind it does not wait for the next navigation.
         kotlinx.coroutines.flow.combine(
             profileVerificationRecovery.promptChecks,
             navController.currentBackStackEntryFlow,
-        ) { prompt, entry -> prompt to entry.destination.route }
+            livePlayback,
+        ) { prompt, entry, viewer ->
+            val route = entry.destination.route
+            // A docked player still owns playback. Closing it rechecks the prompt without a route change.
+            val watching = viewer != null && route == TvRoute.LiveTv.route
+            prompt to route.takeUnless { watching }
+        }
             .collect { (prompt, route) ->
                 if (prompt == null) return@collect
                 when (
@@ -1088,7 +1109,7 @@ fun TvAppNavigation(
                 // Phones find this TV by the same name, and people know it by that one.
                 name = org.siloserver.silo.common.pairing.TvDeviceName.current(remoteContext),
                 canOpen = {
-                    canReceive() && (remoteWindow.isWindowFocused || remoteDevices.picker.value) && navController.currentDestination?.route?.let {
+                    canReceive() && livePlayback.value == null && (remoteWindow.isWindowFocused || remoteDevices.picker.value) && navController.currentDestination?.route?.let {
                         it !in preMainAuthRoutes && it !in TvProfilePromptPickerRoutes &&
                             it != TvRoute.Player.ROUTE && it != TvRoute.AudiobookPlayer.ROUTE &&
                             it != TvRoute.WatchPartyLobby.ROUTE && it != TvRoute.WatchPartyHub.ROUTE
@@ -1607,6 +1628,7 @@ fun TvAppNavigation(
             val returnToManageServers =
                 mainEntry.savedStateHandle.get<Boolean>(RETURN_TO_MANAGE_SERVERS_KEY) == true
             TvMainShell(
+                liveNavigation = liveNavigation,
                 returnToManageServers = returnToManageServers,
                 onManageServersReturnFocusConsumed = {
                     mainEntry.savedStateHandle.remove<Boolean>(RETURN_TO_MANAGE_SERVERS_KEY)
@@ -1640,6 +1662,7 @@ fun TvAppNavigation(
                 onOpenWatchParty = {
                     navController.navigateToWatchParty(null, watchPartyRepository, lastPlaybackNavigation)
                 },
+                onOpenLiveTv = { navController.navigate(TvRoute.LiveTv.route) { launchSingleTop = true } },
                 onOpenLibraryCollectionDetail = { libraryId, collectionId, title, libraryType, source, scope ->
                     navController.navigate(
                         TvRoute.LibraryCollectionDetail(libraryId, collectionId, title, libraryType, source, scope).route,
@@ -2207,6 +2230,15 @@ fun TvAppNavigation(
             )
         }
 
+        composable(TvRoute.LiveTv.route) {
+            org.siloserver.silo.tv.ui.screens.livetv.LiveTvDestination(
+                activePlayback = livePlayback,
+                liveNavigation = liveNavigation,
+                onNavigate = leaveGuide,
+                onExit = { navController.popBackStack() },
+                onOpenInLibrary = { contentId -> navController.navigateToTvItemDetail(contentId) },
+            )
+        }
         composable(
             route = TvRoute.AudiobookPlayer.ROUTE,
             arguments = listOf(
@@ -2495,7 +2527,8 @@ fun TvAppNavigation(
     )
 
     org.siloserver.silo.tv.ui.screens.profiles.TvHouseholdReverifyHost(profileRepository)
-    siloCastStandby?.let { state ->
+    val liveViewer by livePlayback.collectAsState()
+    siloCastStandby?.takeIf { it.shouldShowOn(currentEntry?.destination?.route, liveViewer) }?.let { state ->
         TvSiloCastStandbyView(
             state = state,
             onDisconnect = siloCastReceiver::disconnectRemoteControl,

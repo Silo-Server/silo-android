@@ -435,6 +435,19 @@ sealed class Route(val route: String) {
     // --- Calendar / upcoming ---
     data object Calendar : Route("calendar")
 
+    // --- Live TV ---
+    /** The Live TV guide. Shows "not available" when this profile has no Live TV. */
+    data object LiveTv : Route("live_tv")
+
+    /** Watching a channel; with no [channelId], the one this device tuned last. */
+    data class LiveTvChannel(val channelId: String? = null) : Route(
+        channelId?.takeIf { it.isNotBlank() }?.let { "live_tv/watch?channelId=${it.routeEncode()}" } ?: "live_tv/watch",
+    ) {
+        companion object {
+            const val ROUTE = "live_tv/watch?channelId={channelId}"
+        }
+    }
+
     // --- Personal data ---
     data object Favorites : Route("favorites")
     data object Watchlist : Route("watchlist")

@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.clearAfterStop
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.Bind
@@ -188,6 +189,7 @@ import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
 import org.siloserver.silo.common.player.SiloPlaybackService
 import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.SleepTimerState
+import org.siloserver.silo.common.livetv.LocalLiveControlsReachPx
 import org.siloserver.silo.common.player.SubtitleFontsNotice
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
@@ -372,6 +374,10 @@ fun TvPlayerScreen(
         stopPlayback()
         onExit()
     },
+    // Live TV: this player plays one program of a channel. The channel screen
+    // mounts one player per program, supplies its view model, and decides
+    // what follows it.
+    channel: TvChannelPlayback? = null,
     // Scope the ViewModel key by fileId too so switching 4K <-> 1080p on
     // the detail screen and replaying actually spins up a fresh player
     // session instead of reusing the cached one bound to the first fileId.
@@ -449,7 +455,10 @@ fun TvPlayerScreen(
     val segmentSkipState by viewModel.segmentSkipState.collectAsState()
     val segmentSkipCountdownRun by viewModel.segmentSkipCountdownRun.collectAsState()
     val segmentSkipTimerRunning by viewModel.segmentSkipTimerRunning.collectAsState()
-    val bufferingPill by viewModel.bufferingPill.collectAsState()
+    val offeredBufferingPill by viewModel.bufferingPill.collectAsState()
+    // The pill takes the focus when it appears. On a channel that belongs to the
+    // guide or the controls around this player, so none is shown there.
+    val bufferingPill = if (channel == null) offeredBufferingPill else BufferingQualityPill.Hidden
     val bufferingCountdownRun by viewModel.bufferingCountdownRun.collectAsState()
     val bufferingTimerRunning by viewModel.bufferingTimerRunning.collectAsState()
     val bufferingNoticeKind by viewModel.bufferingNotice.collectAsState()
@@ -521,7 +530,9 @@ fun TvPlayerScreen(
     // otherwise does (see tvPlayerRootFocusTarget).
     val errorFocus = remember { FocusRequester() }
     var errorHasFocus by remember { mutableStateOf(false) }
-    val showingError = state.error != null
+    // A channel says itself why nothing plays. An error screen of the player's
+    // would take the focus out of the guide or the channel list around it.
+    val showingError = channel == null && state.error != null
     var exitRequested by remember { mutableStateOf(false) }
     // The open player menu and what Playback shows in its place. Kept while
     // the HUD is closed, so focus can return to the menu's button.
@@ -534,6 +545,7 @@ fun TvPlayerScreen(
     // the inflated subtitleView after the AndroidView factory runs. Mirrors
     // the phone PlayerScreen's `playerViewRef` pattern.
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    val channelControlsReachPx = if (channel != null) LocalLiveControlsReachPx.current else 0
     var surfaceRecoveryGeneration by remember { mutableIntStateOf(0) }
     // Latched on the first rendered frame and kept for this screen's life, so
     // remounts (subtitle changes, recovery) don't repaint the bars.
@@ -731,7 +743,8 @@ fun TvPlayerScreen(
                 )
                 controller.pause()
                 controller.stop()
-                controller.clearMediaItems()
+                // On the player itself: the controller is released with this screen.
+                activePlayerHolder.player.value?.clearAfterStop()
             } ?: viewModel.stopSessionForExitAsync()
             (destination ?: latestOnExit)()
         }
@@ -775,7 +788,7 @@ fun TvPlayerScreen(
             sample.position, sample.duration, sample.isPaused,
             viewModel.currentAudioTrackIndex(sample), viewModel.selectedSubtitleTrackIndex(sample),
             !sample.isLoading && !sample.awaitingFirstFrame, sample.error != null, remotePlayback?.attempt,
-            eligible = watchParty == null && sample.shuffle == null,
+            eligible = watchParty == null && channel == null && sample.shuffle == null,
             buffering = sample.isBuffering,
             advancing = sample.isNextUpTransitioning && sample.error == null,
         )
@@ -788,6 +801,7 @@ fun TvPlayerScreen(
         if (!exitRequested) siloCastReceiver.returnControlToTv()
         stopPlaybackAndExit()
     }
+    if (channel != null) TvChannelPlaybackEffects(channel, viewModel, sessionPlayer)
     val latestOnPlayOnDeckItem by rememberUpdatedState(onPlayOnDeckItem)
     val latestOnStaleCastLaunch by rememberUpdatedState(onStaleCastLaunch)
     // The phone's launch went stale just before this player registered. The
@@ -917,14 +931,16 @@ fun TvPlayerScreen(
     // Subtitles button, so they are read when the file is known, not only
     // when that menu opens.
     LaunchedEffect(state.mediaFileId) {
-        if (state.mediaFileId != null) viewModel.probeSubtitleCapabilities()
+        if (channel == null && state.mediaFileId != null) viewModel.probeSubtitleCapabilities()
     }
 
     // The menu buttons beside the timeline. Audio is gated on the catalog,
     // not on what this stream delivered: a transcode collapses the tracks to
     // one. A Watch Party leaves the subtitle and audio menus as they are.
-    val canSearchSubtitles = state.mediaFileId != null && subtitleSearch.providerAvailable == true
-    val canMakeSubtitles = state.mediaFileId != null &&
+    // A found or generated subtitle is added to the library file, and watching
+    // a channel changes nothing in the library.
+    val canSearchSubtitles = channel == null && state.mediaFileId != null && subtitleSearch.providerAvailable == true
+    val canMakeSubtitles = channel == null && state.mediaFileId != null &&
         (aiTranslate.status.enabled || aiTranslate.status.transcribeEnabled)
     val audioDelayAvailable = audioOutputPath.allowsAudioDelay(
         planClaimsPassthrough = state.playbackPlan?.claims?.audio?.passthrough,
@@ -1353,6 +1369,7 @@ fun TvPlayerScreen(
             stopSessionPlayerOnScreenExit(
                 player = activePlayerHolder.player.value,
                 ownMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                clearsLater = true,
             )
             mediaController?.release()
             mediaController = null
@@ -1382,7 +1399,7 @@ fun TvPlayerScreen(
     // composition and therefore run first. This screen callback owns the
     // remaining player-state ladder on Android 16, where KEYCODE_BACK is no
     // longer dispatched to apps targeting API 36.
-    BackHandler {
+    BackHandler(enabled = channel == null) {
         TvFocusLog.d {
             "player BackHandler hudOpen=${state.hudOpen} showControls=${state.showControls} " +
                 "scrubbing=${state.isScrubbing} menu=$hudMenu detail=$playbackDetail " +
@@ -1832,7 +1849,7 @@ fun TvPlayerScreen(
                 }
             }
         }
-        TvPlayerRemoteKeyBridge.install(handler, inWatchParty = watchParty != null)
+        if (channel == null) TvPlayerRemoteKeyBridge.install(handler, inWatchParty = watchParty != null)
         onDispose { TvPlayerRemoteKeyBridge.clear(handler) }
     }
 
@@ -1857,8 +1874,9 @@ fun TvPlayerScreen(
     // HUD so the new preference takes effect on the already-mounted player
     // (A.3d-hdr).
     // A speed other than 1x plays only on decoded, untunneled audio (see
-    // PlaybackSpeedAudioPolicy). A party ignores the saved speed.
-    val decodedAudioForSpeed = watchParty == null && PlaybackSpeedAudioPolicy.needsDecodedAudio(playbackSpeed)
+    // PlaybackSpeedAudioPolicy). A party and a channel ignore the saved speed.
+    val decodedAudioForSpeed = watchParty == null && channel == null &&
+        PlaybackSpeedAudioPolicy.needsDecodedAudio(playbackSpeed)
     LaunchedEffect(
         mediaController,
         videoBackend,
@@ -1934,7 +1952,8 @@ fun TvPlayerScreen(
     // so we can drive `preferredDisplayModeId` when video size / frame rate
     // becomes known. Released on composition dispose.
     DisposableEffect(context) {
-        (context as? Activity)?.let { hdrDisplayController.attach(it) }
+        // A channel keeps the mode from one player to the next, and never uses this controller.
+        if (channel == null) (context as? Activity)?.let { hdrDisplayController.attach(it) }
         onDispose { hdrDisplayController.restore() }
     }
 
@@ -2149,6 +2168,8 @@ fun TvPlayerScreen(
                     val provenance = playWhenReadyReconciliationGate
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
+                    // A channel hears the viewer's own pause from its remote and media buttons.
+                    if (channel != null) return
                     val pressed = remoteEngine.pressed(playWhenReady)
                     if (watchParty == null && provenance.shouldReconcile &&
                         (pressed == null || devices.transport(viewModel.uiState.value.sessionId, pressed))
@@ -2317,7 +2338,9 @@ fun TvPlayerScreen(
                         // the HDMI mode switch black-screens briefly, so it is
                         // the viewer's choice (QA 2026-07-08).
                         if (viewModel.matchContentFrameRate.value) {
-                            hdrDisplayController.applyForMedia(
+                            if (channel != null) {
+                                channel.display.applyForMedia(videoSize.width, videoSize.height, frameRate)
+                            } else hdrDisplayController.applyForMedia(
                                 videoWidth = videoSize.width,
                                 videoHeight = videoSize.height,
                                 frameRateHz = frameRate,
@@ -2665,7 +2688,7 @@ fun TvPlayerScreen(
     // player menu is open the cue is hidden, so nothing reads through it or
     // peeks past the menu's edge.
     val subtitleDensity = androidx.compose.ui.platform.LocalDensity.current
-    val controlsCoverCues = state.showControls && !state.hudOpen && !state.showNextUp
+    val controlsCoverCues = channel == null && state.showControls && !state.hudOpen && !state.showNextUp
     val cueReachPx = if (controlsCoverCues) with(subtitleDensity) { 216.dp.roundToPx() } else 0
     val latestCueReachPx by rememberUpdatedState(cueReachPx)
     val hideCues = state.hudOpen
@@ -2726,7 +2749,7 @@ fun TvPlayerScreen(
     // remote key press can reach onPreviewKeyEvent. Not under an error screen,
     // which takes focus for its first button.
     LaunchedEffect(state.showControls, showingError) {
-        if (!state.showControls && !showingError) {
+        if (channel == null && !state.showControls && !showingError) {
             // The outer Box must own focus while the overlay is hidden or the
             // first remote press never reaches onPreviewKeyEvent — the viewer
             // presses once, nothing happens, and presses again.
@@ -2787,7 +2810,14 @@ fun TvPlayerScreen(
                 },
             )
             .onGloballyPositioned { playerRootBounds = it.videoViewportBounds() }
-            .tvPlayerRootFocusTarget(rootFocus, showingError) { playerRootHasFocus = it }
+            .then(
+                if (channel == null) {
+                    Modifier.tvPlayerRootFocusTarget(rootFocus, showingError) { playerRootHasFocus = it }
+                } else {
+                    // The channel's own screen holds the focus.
+                    Modifier.focusRequester(rootFocus).onFocusChanged { playerRootHasFocus = it.isFocused }
+                },
+            )
             .onPreviewKeyEvent { event ->
                 if (tvPlayerRootKeyRevealsControls(
                         keyCode = event.nativeKeyEvent.keyCode,
@@ -2802,7 +2832,7 @@ fun TvPlayerScreen(
             },
     ) {
         when {
-            state.error != null -> TvPlayerErrorScreen(
+            state.error != null -> if (showingError) TvPlayerErrorScreen(
                 player = sessionPlayer,
                 ownMountInstanceId = videoBackend?.activeMountInstanceId,
                 message = tvPlayerErrorText(state.error!!, state.errorRes),
@@ -2883,7 +2913,7 @@ fun TvPlayerScreen(
                                 // still flows through the MediaController.
                                 view.player = sessionPlayer
                                 applyPlayerViewVideoFillMode(view, if (state.showNextUp) VideoFillMode.Fit else state.videoFillMode)
-                                subtitleManager.syncSubtitleVideoBounds(view)
+                                subtitleManager.syncSubtitleVideoBounds(view, channelControlsReachPx)
                             },
                             onRelease = { view ->
                                 view.player = null
@@ -2899,7 +2929,7 @@ fun TvPlayerScreen(
                 // with the item's first frame. A player menu opens above the
                 // timeline, so the controls stay under it, out of focus; only
                 // Info, at the top of the screen, hides them.
-                if (!isInPictureInPictureMode && state.showControls && cleanSeekRate == 0 &&
+                if (!isInPictureInPictureMode && state.showControls && channel == null && cleanSeekRate == 0 &&
                     !state.showNextUp && !state.awaitingFirstFrame
                 ) {
                     // In a room, transport authority gates what the local
@@ -3323,7 +3353,7 @@ fun TvPlayerScreen(
             // The session request, the player's own buffering, and an outage
             // the player can't see all wait the same way. An error screen
             // owns the surface, and `fail()` leaves `isBuffering` set.
-            loading = !showRemoteStart && state.error == null &&
+            loading = channel == null && !showRemoteStart && state.error == null &&
                 (state.isLoading || state.isBuffering || sessionState is SessionState.Reconnecting),
             sleepTimerState = sleepTimerState,
             onPlayNextNow = { viewModel.playNextEpisodeNow() },
@@ -3546,7 +3576,8 @@ private fun TvPlayerCommandEffects(
 
     // Apply per-profile playback speed to the MediaController (a Watch Party
     // runs at 1x or the room's correction rate instead).
-    TvPlaybackSpeedEffect(mediaController, watchParty != null, viewModel, playbackSpeed)
+    // A Live TV channel plays at 1x: anything faster would pass the channel's position.
+    TvPlaybackSpeedEffect(mediaController, watchParty != null || viewModel.isChannelPlayback, viewModel, playbackSpeed)
     DecodedAudioRemountEffect(
         backend = videoBackend,
         presetsApplied = decodedAudioPresetsApplied,
@@ -3627,7 +3658,11 @@ private fun TvSiloCastPlayerRegistration(
                     ?.let { viewModel.selectSubtitleOption(it) } != null
             },
             setPlaybackSpeed = { speed ->
-                tvSiloCastPlaybackSpeed(inWatchParty = speedLocked(), requested = speed)?.let { applied ->
+                tvSiloCastPlaybackSpeed(
+                    inWatchParty = speedLocked(),
+                    isChannel = viewModel.isChannelPlayback,
+                    requested = speed,
+                )?.let { applied ->
                     viewModel.onSetPlaybackSpeed(applied)
                     latestSiloCastMediaController?.playbackParameters = PlaybackParameters(applied.toFloat())
                 }
@@ -3671,7 +3706,7 @@ private fun TvSiloCastPlayerRegistration(
                     SiloCastControlCommand.Play, SiloCastControlCommand.Pause, SiloCastControlCommand.PlayPause ->
                         watchParty?.canPlayPause() != false
                     SiloCastControlCommand.Seek -> watchParty?.canSeek() != false
-                    SiloCastControlCommand.SetPlaybackSpeed -> !speedLocked()
+                    SiloCastControlCommand.SetPlaybackSpeed -> !speedLocked() && !viewModel.isChannelPlayback
                     SiloCastControlCommand.PlayNext -> viewModel.uiState.value.let {
                         watchParty == null && it.nextEpisode != null && it.shuffle == null && !it.isLoading &&
                             !it.awaitingFirstFrame && it.error == null
@@ -3694,8 +3729,8 @@ private fun TvSiloCastPlayerRegistration(
             )
             val current = viewModel.uiState.value
             current.toSiloCastPlaybackState(
-                // Keep the reported speed aligned with the active session.
-                playbackSpeed = if (speedLocked()) 1.0 else latestSiloCastPlaybackSpeed,
+                playbackSpeed = latestSiloCastPlaybackSpeed,
+                supportsPlaybackSpeed = !speedLocked() && !viewModel.isChannelPlayback,
                 hdrEnabled = latestSiloCastHdrEnabled,
                 subtitleDelayMs = latestSiloCastSubtitleDelayMs,
                 subtitleAppearance = latestSiloCastSubtitleAppearance,
@@ -4892,6 +4927,7 @@ internal fun applyPlayerViewVideoFillMode(view: PlayerView, mode: VideoFillMode)
 
 private fun TvPlayerViewModel.UiState.toSiloCastPlaybackState(
     playbackSpeed: Double,
+    supportsPlaybackSpeed: Boolean,
     hdrEnabled: Boolean,
     subtitleDelayMs: Int,
     subtitleAppearance: SubtitleAppearance,
@@ -4923,7 +4959,8 @@ private fun TvPlayerViewModel.UiState.toSiloCastPlaybackState(
         qualityOptions = videoQualities.map { it.toSiloCastQualityOption() },
         activeQualityId = siloCastActiveQualityId(videoQualities),
         isQualitySwitching = false,
-        playbackSpeed = playbackSpeed,
+        playbackSpeed = if (supportsPlaybackSpeed) playbackSpeed else 1.0,
+        supportsPlaybackSpeed = supportsPlaybackSpeed,
         // Wire values are tvOS VideoGravity raw values: fit, fill, stretch.
         videoGravity = when (videoFillMode) {
             VideoFillMode.Fit -> "fit"

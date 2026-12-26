@@ -11,6 +11,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -91,4 +96,23 @@ internal fun rememberTvDialogInitialFocus(
     return Modifier
         .onFocusChanged { overlayHasFocus = it.hasFocus }
         .then(mirroredEntry)
+}
+
+private val SelectKeys = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
+
+/**
+ * Swallows what is left of the Select press that opened an overlay. A hold
+ * opens it while Select is still down, and its first row takes focus at once,
+ * so the repeats and the key-up would act on that row as a fresh selection. A
+ * press that begins in the overlay is the viewer's own and ends the wait.
+ */
+@Composable
+internal fun Modifier.ignoreOpeningSelectPress(): Modifier {
+    var awaitingRelease by remember { mutableStateOf(true) }
+    return onPreviewKeyEvent { event ->
+        if (!awaitingRelease || event.key !in SelectKeys) return@onPreviewKeyEvent false
+        val newPress = event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0
+        if (newPress || event.type == KeyEventType.KeyUp) awaitingRelease = false
+        !newPress
+    }
 }

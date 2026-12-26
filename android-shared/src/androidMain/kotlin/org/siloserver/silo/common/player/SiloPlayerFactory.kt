@@ -250,9 +250,7 @@ class SiloPlayerFactory(
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
     )
 
-    private val subtitleFonts = SubtitleFontBundleLoader(sidecarDataSourceFactory) {
-        libassBridge.fontReceiver()::addFont
-    }
+    private val subtitleFonts = SubtitleFontBundleLoader(sidecarDataSourceFactory)
 
     /** Whether the mounted subtitle is waiting for the fonts attached to its video. */
     val loadingSubtitleFonts: Flow<Boolean> = subtitleFonts.loading
@@ -288,15 +286,16 @@ class SiloPlayerFactory(
         authorizedMediaOrigin = { authorizedMediaOrigin },
     )
 
-    private val embeddedSubtitleParserFactory = OffsetSubtitleParserFactory(
+    private fun embeddedSubtitleParserFactory(delegate: SubtitleParser.Factory) = OffsetSubtitleParserFactory(
         offsetUsProvider = subtitleOffsetHolder::getUserOffsetUs,
-        delegate = libassBridge.parserFactory,
+        delegate = delegate,
         signedSampleRelativeStarts = true,
     )
 
-    private val sidecarSubtitleParserFactory = OffsetSubtitleParserFactory(
+    /** Each sidecar gets its own; see [LibassBridge.newParserFactory]. */
+    private fun sidecarSubtitleParserFactory(film: LibassBridge.Film) = OffsetSubtitleParserFactory(
         offsetUsProvider = subtitleOffsetHolder::getOffsetUs,
-        delegate = BitmapAwareSubtitleParserFactory(libassBridge.parserFactory),
+        delegate = BitmapAwareSubtitleParserFactory(libassBridge.newParserFactory(film)),
     )
 
     private class BitmapAwareSubtitleParserFactory(
@@ -322,7 +321,11 @@ class SiloPlayerFactory(
             factoryFor(format).create(format)
     }
 
-    private fun configuredExtractorsFactory() = libassBridge.wrapExtractors(
+    private fun configuredExtractorsFactory(
+        film: LibassBridge.Film,
+        embeddedSubtitleParserFactory: SubtitleParser.Factory,
+    ) = libassBridge.wrapExtractors(
+        film,
         DefaultExtractorsFactory()
             // Media3 1.10 expects parsed cue samples by default. Forcing raw
             // subtitle payloads here makes SRT/ASS tracks crash the text renderer
@@ -341,6 +344,9 @@ class SiloPlayerFactory(
         embeddedSubtitleParserFactory,
     )
 
+    /** HLS carries no ASS, so its parsers need no film. */
+    private val hlsSubtitleParserFactory = embeddedSubtitleParserFactory(DefaultSubtitleParserFactory())
+
     private val hlsExtractorFactory = DefaultHlsExtractorFactory(
         // HLS uses a separate extractor path from progressive TS. Keep the DTS
         // payload-reader flag in both places so Blu-ray-sourced HLS remuxes do
@@ -349,7 +355,7 @@ class SiloPlayerFactory(
         // progressive-TS only.
         DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS,
         /* exposeCea608WhenMissingDeclarations = */ true,
-    ).setSubtitleParserFactory(embeddedSubtitleParserFactory)
+    ).setSubtitleParserFactory(hlsSubtitleParserFactory)
 
     fun createPlayer(
         preferFfmpegAudio: Boolean = FfmpegAudioSupport.isAvailable(),
@@ -530,12 +536,14 @@ class SiloPlayerFactory(
         )
         val progressiveDataSources = mediaLoadErrorHandlingPolicy.trackDirectPlayReads(contentDataSourceFactory)
         fun correctedMediaSourceFactory(
+            film: LibassBridge.Film,
             mode: DolbyVisionTransformMode,
-            expectedDynamicRange: String? = null,
-            expectedColorRange: String? = null,
-            dolbyVisionBaseLayerRoute: Boolean = false,
-            originalMatroska: Boolean = false,
+            expectedDynamicRange: String?,
+            expectedColorRange: String?,
+            dolbyVisionBaseLayerRoute: Boolean,
+            originalMatroska: Boolean,
         ): MediaSource.Factory {
+            val subtitleParserFactory = embeddedSubtitleParserFactory(libassBridge.newParserFactory(film))
             val earlyStart = EarlyStart(
                 parts = filmPartsDataSourceFactory,
                 indexAtEnd = originalMatroska,
@@ -543,7 +551,7 @@ class SiloPlayerFactory(
             return DefaultMediaSourceFactory(
                 context,
                 DolbyVisionColorInfoExtractorsFactory(
-                    earlyStart.extractors(configuredExtractorsFactory()),
+                    earlyStart.extractors(configuredExtractorsFactory(film, subtitleParserFactory)),
                     mode,
                     expectedDynamicRange = expectedDynamicRange,
                     expectedColorRange = expectedColorRange,
@@ -551,21 +559,21 @@ class SiloPlayerFactory(
                 ),
             )
                 .setDataSourceFactory(earlyStart.dataSources(progressiveDataSources))
-                .setSubtitleParserFactory(embeddedSubtitleParserFactory)
-                .setLoadErrorHandlingPolicy(mediaLoadErrorHandlingPolicy)
+                .setSubtitleParserFactory(subtitleParserFactory)
         }
         val hlsMediaSourceFactory = HlsMediaSource.Factory(contentDataSourceFactory)
             .setExtractorFactory(hlsExtractorFactory)
-            .setSubtitleParserFactory(embeddedSubtitleParserFactory)
+            .setSubtitleParserFactory(hlsSubtitleParserFactory)
             .setLoadErrorHandlingPolicy(mediaLoadErrorHandlingPolicy)
         val mediaSourceFactory = SiloMediaSourceFactory(
-            defaultFactory = correctedMediaSourceFactory(DolbyVisionTransformMode.DISABLED),
+            libassBridge = libassBridge,
+            defaultFactory = DefaultMediaSourceFactory(context),
             correctedFactory = ::correctedMediaSourceFactory,
             isOriginalFile = ::isResumableDirectPlayUri,
             hlsFactory = hlsMediaSourceFactory,
             dataSourceFactory = sidecarDataSourceFactory,
             subtitleFonts = subtitleFonts,
-            subtitleParserFactory = sidecarSubtitleParserFactory,
+            newSubtitleParserFactory = ::sidecarSubtitleParserFactory,
             subtitleOffsetProvider = subtitleOffsetHolder::getOffsetUs,
             loadErrorHandlingPolicy = mediaLoadErrorHandlingPolicy,
             newSubtitleLoadErrorHandlingPolicy = ::SidecarSubtitleLoadErrorHandlingPolicy,
@@ -964,8 +972,10 @@ class SiloPlayerFactory(
         resolvePlaybackStreamUrl(serverUrl, streamUrl)
 
     private class SiloMediaSourceFactory(
+        private val libassBridge: LibassBridge,
         private val defaultFactory: MediaSource.Factory,
         private val correctedFactory: (
+            LibassBridge.Film,
             DolbyVisionTransformMode,
             String?,
             String?,
@@ -976,7 +986,7 @@ class SiloPlayerFactory(
         private val hlsFactory: MediaSource.Factory,
         private val dataSourceFactory: DataSource.Factory,
         private val subtitleFonts: SubtitleFontBundleLoader,
-        private val subtitleParserFactory: SubtitleParser.Factory,
+        private val newSubtitleParserFactory: (LibassBridge.Film) -> SubtitleParser.Factory,
         private val subtitleOffsetProvider: () -> Long,
         private var loadErrorHandlingPolicy: LoadErrorHandlingPolicy,
         /**
@@ -1007,7 +1017,10 @@ class SiloPlayerFactory(
 
         override fun getSupportedTypes(): IntArray = defaultFactory.supportedTypes
 
-        override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        override fun createMediaSource(mediaItem: MediaItem): MediaSource =
+            libassBridge.mount { film -> createMediaSource(mediaItem, film) }
+
+        private fun createMediaSource(mediaItem: MediaItem, film: LibassBridge.Film): MediaSource {
             val localConfiguration = mediaItem.localConfiguration
                 ?: return defaultFactory.createMediaSource(mediaItem)
             val subtitleConfigurations = localConfiguration.subtitleConfigurations
@@ -1028,7 +1041,7 @@ class SiloPlayerFactory(
                 val tag = localConfiguration.tag as? SiloMediaTransformTag
                 val originalMatroska = localConfiguration.mimeType == VIDEO_MATROSKA &&
                     isOriginalFile(localConfiguration.uri)
-                mediaSourceFactory(tag, originalMatroska).createMediaSource(contentItem)
+                mediaSourceFactory(film, tag, originalMatroska).createMediaSource(contentItem)
             }
             if (subtitleConfigurations.isEmpty()) return contentSource
 
@@ -1038,13 +1051,18 @@ class SiloPlayerFactory(
             val sources = mutableListOf(contentSource)
             val fontBundles = (localConfiguration.tag as? SiloMediaTransformTag)?.subtitleFontBundles.orEmpty()
             subtitleConfigurations.mapTo(sources) { configuration ->
-                createSubtitleMediaSource(configuration, fontBundles[configuration.uri.toString()])
+                createSubtitleMediaSource(film, configuration, fontBundles[configuration.uri.toString()])
             }
             return FullMediaItemSource(MergingMediaSource(*sources.toTypedArray()), mediaItem)
         }
 
-        private fun mediaSourceFactory(tag: SiloMediaTransformTag?, originalMatroska: Boolean): MediaSource.Factory =
+        private fun mediaSourceFactory(
+            film: LibassBridge.Film,
+            tag: SiloMediaTransformTag?,
+            originalMatroska: Boolean,
+        ): MediaSource.Factory =
             correctedFactory(
+                film,
                 tag?.dolbyVisionMode ?: DolbyVisionTransformMode.DISABLED,
                 tag?.expectedDynamicRange,
                 tag?.expectedColorRange,
@@ -1056,9 +1074,11 @@ class SiloPlayerFactory(
             }
 
         private fun createSubtitleMediaSource(
+            film: LibassBridge.Film,
             configuration: MediaItem.SubtitleConfiguration,
             fontBundle: String?,
         ): MediaSource {
+            val subtitleParserFactory = newSubtitleParserFactory(film)
             val baseFormat = androidx.media3.common.Format.Builder()
                 .setId(configuration.id)
                 .setSampleMimeType(configuration.mimeType)
@@ -1116,7 +1136,11 @@ class SiloPlayerFactory(
                 dataSourceFactory
             }
             val subtitleDataSourceFactory = if (fontBundle != null && configuration.mimeType == MimeTypes.TEXT_SSA) {
-                subtitleFonts.withFonts(fileDataSourceFactory, android.net.Uri.parse(fontBundle))
+                subtitleFonts.withFonts(
+                    fileDataSourceFactory,
+                    android.net.Uri.parse(fontBundle),
+                    libassBridge.fontReceiver(film)::addFont,
+                )
             } else {
                 fileDataSourceFactory
             }

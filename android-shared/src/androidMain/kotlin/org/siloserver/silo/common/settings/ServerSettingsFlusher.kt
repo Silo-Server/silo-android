@@ -1063,7 +1063,7 @@ internal fun encodeSettingWireValue(key: String, raw: String): JsonElement? = wh
     key in SettingKeys.BOOLEAN_KEYS -> raw.toBooleanStrictOrNull()?.let(::JsonPrimitive)
     key in NULLABLE_INT_KEYS ->
         raw.toLongOrNull()?.let { if (it <= 0L) JsonNull else JsonPrimitive(it) }
-    key in SettingKeys.INT_KEYS -> raw.toLongOrNull()?.let(::JsonPrimitive)
+    key in SettingKeys.INT_KEYS || key in PlaybackSettingsKeys.NumberChoiceKeys -> raw.toLongOrNull()?.let(::JsonPrimitive)
     key in SettingKeys.DOUBLE_KEYS -> raw.toDoubleOrNull()?.let(::JsonPrimitive)
     key in SETTING_OBJECT_KEYS ->
         runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject

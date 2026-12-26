@@ -4,6 +4,7 @@ import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TvWatchPartyPlayerTest {
@@ -45,6 +46,17 @@ class TvWatchPartyPlayerTest {
         )
 
         assertEquals(room, start)
+    }
+
+    // ---- Speed ---------------------------------------------------------------
+
+    @Test
+    fun `only library playback accepts a SiloCast speed change`() {
+        assertNull(tvSiloCastPlaybackSpeed(inWatchParty = true, isChannel = false, requested = 1.5))
+        assertNull(tvSiloCastPlaybackSpeed(inWatchParty = false, isChannel = true, requested = 2.0))
+        assertEquals(1.5, tvSiloCastPlaybackSpeed(inWatchParty = false, isChannel = false, requested = 1.5))
+        assertNull(tvSiloCastPlaybackSpeed(inWatchParty = false, isChannel = false, requested = 0.0))
+        assertNull(tvSiloCastPlaybackSpeed(inWatchParty = false, isChannel = false, requested = Double.NaN))
     }
 
     // ---- Buffered positions ------------------------------------------------------

@@ -69,6 +69,10 @@ interface PlayerSettingsStore {
     val bufferingQualityModeSupportedFlow: Flow<Boolean>
         get() = flowOf(true)
 
+    /** `tv.live_buffer_seconds`, or null while nothing says what it is. See [LiveBuffer]. */
+    val liveBufferSecondsFlow: Flow<Int?>
+        get() = flowOf(null)
+
     // Booleans
     /**
      * The deprecated boolean, projected from [introSkipModeFlow] rather than
@@ -270,6 +274,9 @@ interface PlayerSettingsStore {
     // Setters
     suspend fun setIntroSkipMode(value: IntroSkipMode)
     suspend fun setBufferingQualityMode(value: BufferingQualityMode)
+
+    /** [seconds] for this device, or null to let go of its own value. */
+    suspend fun setLiveBufferSeconds(seconds: Int?) = Unit
 
     /**
      * Deprecated shim for the boolean. Routes to [setIntroSkipMode] so a caller

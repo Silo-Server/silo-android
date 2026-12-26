@@ -314,6 +314,8 @@ fun MainScreen(
     val switchTab = org.siloserver.silo.android.ui.navigation.LocalTabSwitch.current
     val reachabilityState by reachabilityMonitor.state.collectAsState()
     val requestsEnabled by requestsFeatureStore.isEnabled.collectAsState()
+    val liveTvStore: org.siloserver.silo.livetv.LiveTvStore = koinInject()
+    val liveTvAvailable by liveTvStore.available.collectAsState()
     val reachabilityScope = rememberCoroutineScope()
     val activeEntry by serverRegistry.activeEntry.collectAsState()
     // Drives the initial load and every re-load. Keyed on the active server,
@@ -446,6 +448,9 @@ fun MainScreen(
         metadataAiFeatureStore.refresh()
         shuffleFeatureStore.reset()
         shuffleFeatureStore.refresh()
+        // A profile switch already dropped the previous profile's Live TV
+        // state (LiveTvForegroundStarter); this reads the entry's answer.
+        liveTvStore.refreshCapability()
     }
 
     fun signOutFromProfileMenu(removeServer: Boolean) {
@@ -616,7 +621,20 @@ fun MainScreen(
                     // Keep curation in the title menu while browsing Home and Libraries.
                     Tab.Home -> CompositionLocalProvider(LocalManagement provides null) {
                         val homeViewModel = koinViewModel<HomeViewModel>()
+                        fun openLiveTv(row: org.siloserver.silo.model.livetv.TvHomeRow?, channelId: String? = null) {
+                            if (!liveTvStore.available.value) return
+                            val route = if (channelId == null) Route.LiveTv.route else Route.LiveTvChannel(channelId).route
+                            navController.navigate(route) { launchSingleTop = true }
+                            if (row != null) {
+                                navController.currentBackStackEntry?.savedStateHandle?.apply {
+                                    set("tvHomeSource", row.source)
+                                    set("tvHomeFilter", row.collectionId ?: row.group)
+                                }
+                            }
+                        }
                         HomeScreen(
+                            onLiveTvClick = if (liveTvAvailable) ({ row -> openLiveTv(row) }) else null,
+                            onLiveChannelClick = { row, channelId -> openLiveTv(row, channelId) },
                             onItemClick = { contentId, libraryId ->
                                 navController.navigate(Route.ItemDetail(contentId, libraryId = libraryId).route)
                             },
@@ -653,6 +671,11 @@ fun MainScreen(
                             )
                         }
                         LibrariesScreen(
+                            onLiveTvClick = if (liveTvAvailable) {
+                                { navController.navigate(Route.LiveTv.route) { launchSingleTop = true } }
+                            } else {
+                                null
+                            },
                             shuffleLauncher = shuffleLauncher,
                             onItemClick = { contentId, libraryId ->
                                 navController.navigate(Route.ItemDetail(contentId, libraryId = libraryId).route)

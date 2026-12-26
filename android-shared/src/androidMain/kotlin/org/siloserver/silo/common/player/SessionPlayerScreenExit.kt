@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.player
 
+import android.os.Handler
 import androidx.media3.common.Player
 
 /**
@@ -22,16 +23,38 @@ import androidx.media3.common.Player
  * the same title (another version, quality or track) is told apart too. The
  * stop runs on the player directly for the same reason: a controller command
  * is delivered later and could land on a mount made in between.
+ *
+ * With [clearsLater] the player stops now and is emptied a moment after
+ * ([clearAfterStop]).
  */
-fun stopSessionPlayerOnScreenExit(player: Player?, ownMountInstanceId: Long?): Boolean {
+fun stopSessionPlayerOnScreenExit(player: Player?, ownMountInstanceId: Long?, clearsLater: Boolean = false): Boolean {
     if (player == null || !player.isOwnedByScreen(ownMountInstanceId)) return false
     runCatching {
         player.pause()
         player.stop()
-        player.clearMediaItems()
+        if (!clearsLater) player.clearMediaItems()
     }
+    if (clearsLater) player.clearAfterStop()
     return true
 }
+
+/**
+ * Empties the session player a moment after a video screen stopped it. On
+ * hearing of the stop, Android 11's Bluetooth service reads the session's
+ * queue twice, and crashes when it is gone the second time. A Bluetooth remote
+ * then does nothing for about five seconds.
+ *
+ * Only the item that is on the player now goes. Another screen may have
+ * mounted its own meanwhile, or the same title again.
+ */
+fun Player.clearAfterStop() {
+    val stopped = currentSiloMountInstanceId() ?: return
+    Handler(applicationLooper).postDelayed({
+        if (currentSiloMountInstanceId() == stopped) runCatching { clearMediaItems() }
+    }, CLEAR_AFTER_STOP_MS)
+}
+
+internal const val CLEAR_AFTER_STOP_MS = 500L
 
 /**
  * Stops and clears [player] for a screen that stays and shows that playback

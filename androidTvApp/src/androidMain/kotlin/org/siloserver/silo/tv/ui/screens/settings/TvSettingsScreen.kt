@@ -124,6 +124,8 @@ import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.UnsavedSettings
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.common.settings.bufferingQualityModeLabel
+import org.siloserver.silo.common.settings.choices
+import org.siloserver.silo.common.settings.label
 import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
 import org.siloserver.silo.common.settings.learnedLimitLabel
 import org.siloserver.silo.common.settings.profileLaunchDescription
@@ -316,6 +318,7 @@ fun TvSettingsScreen(
         onIntroSkipModeChanged = viewModel::onIntroSkipModeChanged,
         onAutoSkipRecapChanged = viewModel::onAutoSkipRecapChanged,
         onBufferingQualityModeChanged = viewModel::onBufferingQualityModeChanged,
+        onLiveBufferSelected = viewModel::onLiveBufferSelected,
         onResetLearnedLimit = viewModel::onResetLearnedLimit,
         onAutoSkipCreditsChanged = viewModel::onAutoSkipCreditsChanged,
         onHideUnwatchedEpisodeImagesChanged = viewModel::setHideUnwatchedEpisodeImages,
@@ -474,6 +477,7 @@ private fun SettingsSplitLayout(
     onIntroSkipModeChanged: (IntroSkipMode) -> Unit,
     onAutoSkipRecapChanged: (Boolean) -> Unit,
     onBufferingQualityModeChanged: (BufferingQualityMode) -> Unit,
+    onLiveBufferSelected: (Int?) -> Unit,
     onResetLearnedLimit: () -> Unit,
     onAutoSkipCreditsChanged: (Boolean) -> Unit,
     onHideUnwatchedEpisodeImagesChanged: (Boolean) -> Unit,
@@ -565,6 +569,7 @@ private fun SettingsSplitLayout(
             onIntroSkipModeChanged = onIntroSkipModeChanged,
             onAutoSkipRecapChanged = onAutoSkipRecapChanged,
             onBufferingQualityModeChanged = onBufferingQualityModeChanged,
+            onLiveBufferSelected = onLiveBufferSelected,
             onResetLearnedLimit = onResetLearnedLimit,
             onAutoSkipCreditsChanged = onAutoSkipCreditsChanged,
             onHideUnwatchedEpisodeImagesChanged = onHideUnwatchedEpisodeImagesChanged,
@@ -845,6 +850,7 @@ private fun SettingsDetailPane(
     onIntroSkipModeChanged: (IntroSkipMode) -> Unit,
     onAutoSkipRecapChanged: (Boolean) -> Unit,
     onBufferingQualityModeChanged: (BufferingQualityMode) -> Unit,
+    onLiveBufferSelected: (Int?) -> Unit,
     onResetLearnedLimit: () -> Unit,
     onAutoSkipCreditsChanged: (Boolean) -> Unit,
     onHideUnwatchedEpisodeImagesChanged: (Boolean) -> Unit,
@@ -940,6 +946,7 @@ private fun SettingsDetailPane(
                         onIntroSkipModeChanged = onIntroSkipModeChanged,
                         onAutoSkipRecapChanged = onAutoSkipRecapChanged,
                         onBufferingQualityModeChanged = onBufferingQualityModeChanged,
+                        onLiveBufferSelected = onLiveBufferSelected,
                         onResetLearnedLimit = onResetLearnedLimit,
                         onAutoSkipCreditsChanged = onAutoSkipCreditsChanged,
                         onHdrEnabledChanged = onHdrEnabledChanged,
@@ -1419,6 +1426,7 @@ private fun TvPlaybackSettingsPane(
     onIntroSkipModeChanged: (IntroSkipMode) -> Unit,
     onAutoSkipRecapChanged: (Boolean) -> Unit,
     onBufferingQualityModeChanged: (BufferingQualityMode) -> Unit,
+    onLiveBufferSelected: (Int?) -> Unit,
     onResetLearnedLimit: () -> Unit,
     onAutoSkipCreditsChanged: (Boolean) -> Unit,
     onHdrEnabledChanged: (Boolean) -> Unit,
@@ -1550,6 +1558,15 @@ private fun TvPlaybackSettingsPane(
                         overridden = overridden(PlaybackSettingsKeys.BufferingQualityMode),
                         caption = stringResource(CommonR.string.settings_bufferingQuality_description),
                         focusRequester = bufferingQualityFocus,
+                    )
+                }
+                state.liveBuffer?.let { buffer ->
+                    SettingsValueRow(
+                        label = stringResource(CommonR.string.settings_liveBuffer_title),
+                        value = buffer.label(),
+                        onClick = { activePicker = PlaybackPicker.LiveBuffer },
+                        overridden = buffer.own,
+                        caption = stringResource(CommonR.string.settings_liveBuffer_help),
                     )
                 }
                 state.learnedLimit.shownIn(state.bufferingQualityMode)?.let { limit ->
@@ -1722,6 +1739,20 @@ private fun TvPlaybackSettingsPane(
                         NoBitrateLimitId -> onMaxBitrateSelected(null)
                         else -> id.toIntOrNull()?.let(onMaxBitrateSelected)
                     }
+                    activePicker = null
+                },
+                onDismiss = { activePicker = null },
+            )
+        }
+        PlaybackPicker.LiveBuffer -> state.liveBuffer?.let { buffer ->
+            TvSettingsPickerSheet(
+                title = stringResource(CommonR.string.settings_liveBuffer_title),
+                options = buffer.choices().map { (seconds, label) ->
+                    PickerOption(seconds?.toString() ?: UseProfileSettingId, label)
+                },
+                selectedId = if (buffer.own) buffer.seconds.toString() else UseProfileSettingId,
+                onSelect = { id ->
+                    onLiveBufferSelected(id.toIntOrNull())
                     activePicker = null
                 },
                 onDismiss = { activePicker = null },
@@ -2554,6 +2585,7 @@ private fun accountSubtitle(state: TvSettingsViewModel.UiState): String {
 private enum class PlaybackPicker {
     Resolution,
     MaxBitrate,
+    LiveBuffer,
     AudioLanguage,
     PassOutThreshold,
 }
