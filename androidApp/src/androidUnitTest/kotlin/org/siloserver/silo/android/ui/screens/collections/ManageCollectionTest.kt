@@ -13,6 +13,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -73,6 +74,23 @@ class ManageCollectionTest {
     }
 
     @Test
+    fun aListReadBeforeARenameDoesNotBringTheOldNameBack() = managing {
+        val release = CompletableDeferred<Unit>()
+        server.holdList = release
+        refresh()
+        await { server.listHeld }
+        openDialog(CollectionDialog.Rename)
+        await { uiState.value.editorReady }
+        setDraftName("Rainy days")
+        rename()
+        await { uiState.value.dialog == null }
+
+        release.complete(Unit)
+        await { !uiState.value.isRefreshing }
+        assertEquals("Rainy days", uiState.value.title)
+    }
+
+    @Test
     fun aCollectionCountsAsDeletedOnlyWhenTheServerSaysSo() = managing {
         openDialog(CollectionDialog.Delete)
         await { uiState.value.editorReady }
@@ -128,6 +146,10 @@ class ManageCollectionTest {
         var dropRequest = false
         var loseAnswer = false
 
+        /** The next answer listing the collections waits for this after it is made. */
+        var holdList: CompletableDeferred<Unit>? = null
+        @Volatile var listHeld = false
+
         private fun json(index: Int) =
             """{"id":"c$index","name":"${names[index]}","collection_type":"manual","creator_profile_id":"viewer"}"""
 
@@ -171,6 +193,11 @@ class ManageCollectionTest {
                         names[0] = nameIn(body)
                         json(0) to HttpStatusCode.OK
                     }
+                }
+                holdList?.takeIf { path == "/api/v2/collections" && request.method == HttpMethod.Get }?.let {
+                    holdList = null
+                    listHeld = true
+                    it.await()
                 }
                 if (loseAnswer && request.method != HttpMethod.Get) {
                     loseAnswer = false

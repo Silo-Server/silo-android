@@ -64,10 +64,13 @@ fun CollectionsScreen(
     // Coming back from a collection renamed or deleted on its page, or after making one.
     // The first load is still running when the page opens; one made during it needs a new load.
     val creating by newCollection.uiState.collectAsState()
+    // An empty page can't be pulled to refresh, so there a failed reload has to show its error and Retry.
     LaunchedEffect(creating.created) {
+        val current = viewModel.uiState.value
+        val empty = current.collections.isEmpty() && current.groups.isEmpty()
         when {
-            !viewModel.uiState.value.isLoading -> viewModel.refresh()
-            creating.created > 0 -> viewModel.loadCollections()
+            creating.created > 0 && (current.isLoading || empty) -> viewModel.loadCollections()
+            !current.isLoading -> viewModel.refresh()
         }
     }
     NewCollectionDialog(creating, newCollection)

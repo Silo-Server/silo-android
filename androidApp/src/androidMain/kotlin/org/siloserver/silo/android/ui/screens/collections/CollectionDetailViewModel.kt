@@ -67,6 +67,9 @@ class CollectionDetailViewModel(
     private var dialogJob: kotlinx.coroutines.Job? = null
     private var editor: CollectionEditor<Collection>? = null
     private var draftEdited = false
+
+    /** Goes up when the dialog reads or saves the name, which a list asked for earlier must not undo. */
+    private var nameReads = 0
     private var collectionId: String = ""
     val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
@@ -146,11 +149,14 @@ class CollectionDetailViewModel(
 
     /** The name and ownership, from the list. Non-fatal: the items can still show without them. */
     private suspend fun loadMetadata() {
+        val readsBefore = nameReads
         val result = collectionRepository.listCollections()
         if (result !is ApiResult.Success) return
         val collection = result.data.collections.find { it.id == collectionId }
         val canManage = collection != null && collectionRepository.isOwn(collection)
         _uiState.update {
+            // The Rename dialog may have read or changed the name since this list was asked for.
+            if (nameReads != readsBefore) return@update it.copy(canManage = canManage)
             it.copy(
                 collection = collection,
                 title = collection?.name,
@@ -369,6 +375,7 @@ class CollectionDetailViewModel(
                     // It may have been renamed elsewhere. An untouched draft follows, so saving
                     // it can't put the old name back; a typed one stays.
                     val name = result.data.value.name
+                    nameReads++
                     _uiState.update {
                         it.copy(title = name, draftName = if (draftEdited) it.draftName else name, editorReady = true)
                     }
@@ -418,6 +425,7 @@ class CollectionDetailViewModel(
 
     private fun finishRename(collection: Collection) {
         editor = null
+        nameReads++
         _uiState.update {
             it.copy(
                 collection = collection,
