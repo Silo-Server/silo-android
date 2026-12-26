@@ -76,6 +76,9 @@ internal data class MobileVideoSessionAllocation(
     val expectedMetadataOwner: org.siloserver.silo.network.AuthScopeSnapshot? = null,
     val allowAlternateVersions: Boolean? = null,
     val allowsLocalRoute: Boolean = false,
+    val progressPersistence: org.siloserver.silo.model.playback.ProgressPersistenceV3 =
+        org.siloserver.silo.model.playback.ProgressPersistenceV3.SERVER,
+    val origin: String? = null,
 )
 
 internal fun interface MobileVideoSessionAllocator {
@@ -304,6 +307,7 @@ internal class MobileVideoPlaybackStarter(
             val configuredAudioLanguage = playerSettingsStore.audioLanguageFlow
                 .first().ifBlank { null }
             val room = request.room
+            val channel = request.channel
             if (request.remoteAttempt != null && watchDetail.versions.none { it.fileId == request.preferredFileId }) {
                 return failure(
                     request.contentId,
@@ -317,6 +321,14 @@ internal class MobileVideoPlaybackStarter(
                     ?: return failure(
                         request.contentId,
                         MobilePlayerStartErrors.WATCH_PARTY_VERSION_UNAVAILABLE,
+                        diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
+                    )
+            } else if (channel != null) {
+                // A channel plays the file its schedule was built from.
+                watchDetail.versions.firstOrNull { it.fileId == channel.fileId }
+                    ?: return failure(
+                        request.contentId,
+                        MobilePlayerStartErrors.NO_VERSIONS,
                         diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
                     )
             } else {
@@ -418,7 +430,7 @@ internal class MobileVideoPlaybackStarter(
             // (roomId — all participants must land on the synced anchor). The same
             // rewound value drives BOTH the server seek and the player start, so
             // a transcode cut and the player position never disagree.
-            val suppressRewind = request.suppressResumeRewind || request.roomId != null || room != null ||
+            val suppressRewind = request.suppressResumeRewind || request.roomId != null || room != null || channel != null ||
                 org.siloserver.silo.model.playback.isExplicitStartOver(request.resumePositionOverride)
             // Per-profile setting (default 7; 0 = off). Read once per start.
             val rewindSeconds = playerSettingsStore.resumeRewindSecondsFlow.first().toDouble()
@@ -431,7 +443,9 @@ internal class MobileVideoPlaybackStarter(
             }
             // A room starts at the room position, including an explicit zero;
             // personal resume never applies.
+            // A channel starts where the channel is when this request is built.
             val startRequestPosition = room?.positionSeconds
+                ?: request.channelStartPosition()
                 ?: request.resumePositionOverride?.takeIf { request.remoteAttempt != null }
                 ?: rewound(
                 resolvePlaybackStartRequestPosition(
@@ -445,6 +459,14 @@ internal class MobileVideoPlaybackStarter(
             // Watch Party playback stays on the saved address, admission included, unless its attempt
             // asks Silo Direct: the shared start decides that, for the request as for the stream.
             val allowsLocalRoute = request.roomId.isNullOrBlank() && room == null
+            // A channel play owns its progress, so the server writes no resume
+            // point, history or watched state for it.
+            val progressPersistence = if (channel != null) {
+                org.siloserver.silo.model.playback.ProgressPersistenceV3.CLIENT
+            } else {
+                org.siloserver.silo.model.playback.ProgressPersistenceV3.SERVER
+            }
+            val origin = org.siloserver.silo.model.playback.PLAYBACK_ORIGIN_TV.takeIf { channel != null }
             // A rung picked in the player on this file keeps the cap that pick played at.
             val maxBitrateKbps = startBandwidthCapKbps(
                 quality = playbackQualityIntent,
@@ -467,6 +489,8 @@ internal class MobileVideoPlaybackStarter(
                         expectedMetadataOwner = expectedMetadataOwner,
                         allowAlternateVersions = allowAlternateVersions,
                         allowsLocalRoute = allowsLocalRoute,
+                        progressPersistence = progressPersistence,
+                        origin = origin,
                     ),
                 ) ?: playbackSessionManager.startVideoSessionV3(
                     fileId = version.fileId,
@@ -482,6 +506,8 @@ internal class MobileVideoPlaybackStarter(
                     allowAlternateVersions = allowAlternateVersions,
                     allowsLocalRoute = allowsLocalRoute,
                     pausedTimeout = true,
+                    progressPersistence = progressPersistence,
+                    origin = origin,
                     headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
                     remoteAttempt = request.remoteAttempt,
@@ -540,6 +566,15 @@ internal class MobileVideoPlaybackStarter(
             val effectiveFileId = resolved.mediaFileId.takeIf { it > 0 }
                 ?: readyV3.plan.effectiveMediaFileId
                 ?: version.fileId
+            if (channel != null && effectiveFileId != channel.fileId) {
+                stopAllocatedButUnpublishedSession(allocatedButUnpublishedSessionId)
+                allocatedButUnpublishedSessionId = null
+                return failure(
+                    request.contentId,
+                    MobilePlayerStartErrors.NO_VERSIONS,
+                    diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
+                )
+            }
             if ((room != null && effectiveFileId != room.fileId) ||
                 (request.remoteAttempt != null && effectiveFileId != request.preferredFileId)
             ) {
@@ -589,6 +624,7 @@ internal class MobileVideoPlaybackStarter(
                 preparingParty = room?.preparation != null,
                 clientPlaybackContext = readyV3.clientPlaybackContext,
                 allowAlternateVersions = allowAlternateVersions,
+                writesProgress = request.channel == null,
             )
             val adopted = if (sessionAdopter != null) {
                 sessionAdopter.adopt(startParams, resolved)
@@ -626,7 +662,8 @@ internal class MobileVideoPlaybackStarter(
             val result = VideoPlaybackStartResult.Ready(
                 contentId = request.contentId,
                 fileId = effectiveFileId,
-                versions = watchDetail.versions,
+                // A channel has one version: the one on air.
+                versions = if (channel != null) listOfNotNull(effectiveVersion) else watchDetail.versions,
                 fileResolution = effectiveVersion?.resolution
                     ?: readyV3.plan.effectiveRecipe.height?.let { "${it}p" },
                 sessionId = resolved.sessionId,
@@ -682,16 +719,18 @@ internal class MobileVideoPlaybackStarter(
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles
                     ?: activeProfile?.showForcedSubtitles
                     ?: true,
-                intro = effectiveVersion?.intro,
-                credits = effectiveVersion?.credits,
-                recap = effectiveVersion?.recap,
-                preview = effectiveVersion?.preview,
-                markerSegments = effectiveVersion?.markerSegments,
-                chapters = effectiveVersion?.chapters.orEmpty(),
-                seriesId = watchDetail.seriesId,
+                // Skip prompts, chapters and the next episode belong to a library
+                // title; a channel moves on by its schedule.
+                intro = effectiveVersion?.intro.takeIf { channel == null },
+                credits = effectiveVersion?.credits.takeIf { channel == null },
+                recap = effectiveVersion?.recap.takeIf { channel == null },
+                preview = effectiveVersion?.preview.takeIf { channel == null },
+                markerSegments = effectiveVersion?.markerSegments.takeIf { channel == null },
+                chapters = effectiveVersion?.chapters.orEmpty().takeIf { channel == null }.orEmpty(),
+                seriesId = watchDetail.seriesId.takeIf { channel == null },
                 seriesTitle = watchDetail.seriesTitle,
-                seasonNumber = watchDetail.seasonNumber,
-                episodeNumber = watchDetail.episodeNumber,
+                seasonNumber = watchDetail.seasonNumber.takeIf { channel == null },
+                episodeNumber = watchDetail.episodeNumber.takeIf { channel == null },
                 watchDetail = watchDetail,
             )
             allocatedButUnpublishedSessionId = null

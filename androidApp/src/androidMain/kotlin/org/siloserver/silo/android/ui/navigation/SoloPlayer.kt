@@ -65,7 +65,9 @@ internal class SoloPlayer(
         context.startActivity(
             Intent(context, PlayerActivity::class.java)
                 .putExtra(PlayerActivity.EXTRA_ROUTE, route)
-                .putExtra(PlayerActivity.EXTRA_REMOTE_COMMAND, remoteCommand),
+                .putExtra(PlayerActivity.EXTRA_REMOTE_COMMAND, remoteCommand)
+                // Opening a video is not leaving Silo, so a Live TV channel under it must not turn small.
+                .addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION),
         )
     }
 

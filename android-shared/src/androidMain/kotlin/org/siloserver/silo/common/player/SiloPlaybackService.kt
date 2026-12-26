@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.BuildConfig
+import org.siloserver.silo.common.livetv.LiveMediaButtons
 import org.siloserver.silo.common.i18n.AppLocales
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
@@ -481,11 +482,12 @@ class SiloPlaybackService : MediaSessionService() {
 
 /**
  * Swallows a media-key pause that reaches the session while the HDMI link is
- * settling after a display mode switch; see [DisplayModeSwitchGuard]. Every
- * other media button falls through to Media3's own handling.
+ * settling after a display mode switch; see [DisplayModeSwitchGuard]. A
+ * scheduled channel handles its other media buttons itself. Every other one
+ * falls through to Media3's own handling.
  */
 @UnstableApi
-private object ModeSwitchMediaButtonCallback : MediaSession.Callback {
+internal object ModeSwitchMediaButtonCallback : MediaSession.Callback {
     override fun onMediaButtonEvent(
         session: MediaSession,
         controllerInfo: MediaSession.ControllerInfo,
@@ -497,6 +499,6 @@ private object ModeSwitchMediaButtonCallback : MediaSession.Callback {
             event = key,
             playWhenReady = session.player.playWhenReady,
             controllerPackage = controllerInfo.packageName,
-        )
+        ) || LiveMediaButtons.scheduled.onMediaButtonEvent(session, controllerInfo, intent)
     }
 }

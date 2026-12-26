@@ -11,8 +11,13 @@ import java.nio.charset.StandardCharsets
  * Routing is by URL host with the content id as the first path segment:
  *
  * - `silo://downloads`          → the Downloads tab
+ * - `silo://live`               → the Live TV guide
+ * - `silo://live/<channelId>`   → watching that channel
  * - `silo://item/<contentId>`   → item detail
  * - `silo://play/<contentId>`   → the player (immediate playback)
+ *
+ * `silo://live-tv` is the older name of `silo://live`. Saved links and
+ * shortcuts still use it, so both work.
  *
  * Auth gating is inherited from the pendingExternalRoute mechanism: a link
  * opened before sign-in stays queued until the authenticated graph shows.
@@ -39,6 +44,9 @@ internal fun contentDeepLinkRouteOrNull(rawUri: String?): String? {
 
     return when (uri.host?.lowercase()) {
         "downloads" -> Route.Downloads.route
+        // The guide, or a channel by id. A profile without Live TV lands on
+        // the screen's own "not available" state.
+        "live", "live-tv" -> if (contentId.isBlank()) Route.LiveTv.route else Route.LiveTvChannel(contentId).route
         "item" -> contentId.takeIf { it.isNotBlank() }?.let { Route.ItemDetail(it).route }
         "play" -> contentId.takeIf { it.isNotBlank() }?.let {
             Route.Player(
@@ -53,7 +61,7 @@ internal fun contentDeepLinkRouteOrNull(rawUri: String?): String? {
     }
 }
 
-private fun URI.queryParameter(name: String): String? = rawQuery
+internal fun URI.queryParameter(name: String): String? = rawQuery
     ?.split('&')
     ?.asSequence()
     ?.map { part -> part.substringBefore('=') to part.substringAfter('=', "") }
