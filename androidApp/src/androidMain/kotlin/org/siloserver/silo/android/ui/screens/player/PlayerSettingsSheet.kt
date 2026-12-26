@@ -54,6 +54,7 @@ private fun SettingsRoute.title(): String = stringResource(
 /** What the menu's Position row shows and does. */
 internal class SubtitlePositionRow(
     val placement: SubtitlePlacement,
+    val height: Int,
     /** The subtitle on screen has a place of its own, so there is nothing to move. */
     val fixed: Boolean,
     val onMove: () -> Unit,
@@ -218,7 +219,7 @@ internal fun PlayerSettingsSheet(
                         if (subtitlePosition != null) {
                             PlayerValueRow(
                                 label = stringResource(CommonR.string.player_subtitles_move_row),
-                                value = subtitlePlacementLabel(subtitlePosition.placement),
+                                value = subtitlePlacementLabel(subtitlePosition.placement, subtitlePosition.height),
                                 detail = if (subtitlePosition.fixed) {
                                     stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
                                 } else null,

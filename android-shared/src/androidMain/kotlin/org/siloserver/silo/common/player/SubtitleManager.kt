@@ -57,6 +57,7 @@ import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.playback.downloadedSubtitleArtifactTrackId
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
@@ -181,6 +182,13 @@ class SubtitleManager(
 
     /** Whether the subtitle on screen is one its author places (ASS or pictures), which nothing here moves. */
     val fixedPlace: StateFlow<Boolean> = _fixedPlace.asStateFlow()
+
+    /**
+     * How high [placement] has the text in [playerView], from 0 to 100: where
+     * it is drawn while no height is chosen, controls aside.
+     */
+    fun heightOf(placement: SubtitlePlacement, playerView: PlayerView?): Int =
+        placement.y ?: playerView?.let(videoRectSyncs::get)?.presetHeight(placement.position) ?: placement.shownHeight
 
     /** Shows or hides every cue in [playerView]'s subtitle layers. */
     fun setCuesVisible(playerView: PlayerView, visible: Boolean) {
@@ -1677,6 +1685,8 @@ private class SubtitleVideoRectSync(
             reforwardLastCues()
         }
 
+    /** The first subtitle's lines on screen that have no place of their own. */
+    private var plainCues: List<Cue> = emptyList()
     private var showsFreeCues = false
     private var appliedFreeCaptionStyle: CaptionStyleCompat? = null
 
@@ -1905,7 +1915,8 @@ private class SubtitleVideoRectSync(
         val stacked = cueStacker.stack(
             neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness, appearance.boxColor())),
         )
-        val freeCues = if (movesFreely(playerView)) stacked.cues.filter(::followsFreePosition) else null
+        plainCues = stacked.cues.filter(::followsFreePosition)
+        val freeCues = plainCues.takeIf { movesFreely(playerView) }
         val primaryCues = remapBitmapCues(
             cueGroup = remapDefaultTextCuePlacements(
                 cueGroup = if (freeCues.isNullOrEmpty()) {
@@ -1992,16 +2003,11 @@ private class SubtitleVideoRectSync(
         }
         layer.setFixedTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
 
-        val canvasHeight = subtitleView.height.takeIf { it > 0 } ?: height
-        val canvasTop = if (subtitleView.height > 0) (contentFrameRef.get()?.top ?: 0) + subtitleView.top else 0
+        val canvasTop = canvasTop(subtitleView)
         val pane = freePane(playerView, subtitleView, canvasTop)
         val layout = FreeSubtitleLayout(width, height, textSizePx, style?.typeface, pane, titleSafeFraction)
-        fun presetTop(preset: SubtitlePositionPreset, stackHeight: Float): Float = when (preset) {
-            SubtitlePositionPreset.Bottom -> height * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION) - stackHeight
-            SubtitlePositionPreset.LowerThird ->
-                canvasTop + canvasHeight * (1f - subtitleBottomPaddingFraction(preset, titleSafeFraction)) - stackHeight
-            SubtitlePositionPreset.Top -> canvasTop + canvasHeight * SUBTITLE_TOP_LINE_FRACTION
-        }
+        fun presetTop(preset: SubtitlePositionPreset, stackHeight: Float): Float =
+            presetTop(preset, stackHeight, height, subtitleView, canvasTop)
         val y = appearance.positionY
         val x = appearance.positionX ?: 0
         fun wantedTop(stackHeight: Float): Float =
@@ -2040,6 +2046,41 @@ private class SubtitleVideoRectSync(
                 ),
             )
         }
+    }
+
+    private fun canvasTop(subtitleView: SubtitleView): Int =
+        if (subtitleView.height > 0) (contentFrameRef.get()?.top ?: 0) + subtitleView.top else 0
+
+    /** Where [preset] puts the top of a block of text, in a player [height] tall. */
+    private fun presetTop(
+        preset: SubtitlePositionPreset, stackHeight: Float, height: Int, subtitleView: SubtitleView, canvasTop: Int,
+    ): Float {
+        val canvasHeight = subtitleView.height.takeIf { it > 0 } ?: height
+        return when (preset) {
+            SubtitlePositionPreset.Bottom -> height * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION) - stackHeight
+            SubtitlePositionPreset.LowerThird ->
+                canvasTop + canvasHeight * (1f - subtitleBottomPaddingFraction(preset, titleSafeFraction)) - stackHeight
+            SubtitlePositionPreset.Top -> canvasTop + canvasHeight * SUBTITLE_TOP_LINE_FRACTION
+        }
+    }
+
+    /** See [SubtitleManager.heightOf]. Measures the line on screen, or a single one between lines. */
+    fun presetHeight(preset: SubtitlePositionPreset): Int? {
+        val playerView = playerViewRef.get() ?: return null
+        val subtitleView = playerView.subtitleView ?: return null
+        val height = playerView.height
+        if (playerView.width <= 0 || height <= 0) return null
+        val canvasTop = canvasTop(subtitleView)
+        val pane = freePane(playerView, subtitleView, canvasTop)
+        val lines = plainCues.ifEmpty { listOf(Cue.Builder().setText("X").build()) }
+        val textSizePx = subtitleTextSizePx(playerView, presentation, appearance.fontSize)
+        val stackHeight = FreeSubtitleLayout(
+            playerView.width, height, textSizePx, captionStyles?.forCues(lines)?.typeface, pane, titleSafeFraction,
+        ).layOut(lines, emptyList(), secondaryBelow = false, secondarySlot = 0f, x = 0) { 0f }.height
+        return freeStackHeight(
+            presetTop(preset, stackHeight, height, subtitleView, canvasTop),
+            stackHeight, pane.top.toFloat(), pane.bottom.toFloat(),
+        )
     }
 
     private fun FreeSubtitleStack.bounds(pane: FreeSubtitlePane, x: Int): Rect {

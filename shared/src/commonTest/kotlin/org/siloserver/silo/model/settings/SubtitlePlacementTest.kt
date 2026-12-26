@@ -37,6 +37,13 @@ class SubtitlePlacementTest {
     }
 
     @Test
+    fun `the first menu step starts from where the text is`() {
+        val top = SubtitlePlacement(SubtitlePositionPreset.Top)
+        assertEquals(65, top.heightStep(up = true, currentHeight = 62).y)
+        assertEquals(35, top.copy(y = 40).heightStep(up = false, currentHeight = 62).y)
+    }
+
+    @Test
     fun `a preset from an older app replaces the free position`() {
         val appearance = SubtitleAppearance(fontColor = "#facc15", positionX = 4, positionY = 60)
 

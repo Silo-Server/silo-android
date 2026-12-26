@@ -2552,6 +2552,7 @@ fun PlayerScreen(
                         onLockTouches = { touchesLocked = true },
                         subtitlesHaveFixedPlace = subtitlesHaveFixedPlace,
                         onMoveSubtitles = { movingSubtitles = true },
+                        subtitleHeightOf = { subtitleManager.heightOf(it, playerViewRef) },
                         onControlsReachChanged = { top, bottom ->
                             controlsTopReach = top
                             controlsReach = bottom

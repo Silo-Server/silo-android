@@ -1527,7 +1527,7 @@ private fun HudSubtitlesMenu(
                             value = if (position.fixed) {
                                 stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
                             } else {
-                                subtitlePlacementLabel(position.placement)
+                                subtitlePlacementLabel(position.placement, position.height)
                             },
                             enabled = enabled && canMove,
                             entryFocusRequester = entryFocusRequester.takeIf { entersAtPosition },
@@ -1766,13 +1766,13 @@ private fun HudSubtitlesMenu(
                     val heightLabel = stringResource(CommonR.string.player_subtitles_move_height)
                     HudFocusedSettingRow(
                         label = heightLabel,
-                        value = position.placement.shownHeight.toString(),
+                        value = position.height.toString(),
                         enabled = enabled,
                         focusRequester = entryFocus(CommonR.string.player_subtitles_move_height),
                         modifier = entryModifier(CommonR.string.player_subtitles_move_height),
                         onActivate = {
                             onPresentPicker(
-                                numberPicker(heightLabel, position.placement.shownHeight, SubtitlePlacement.Y_RANGE step 5) { height ->
+                                numberPicker(heightLabel, position.height, SubtitlePlacement.Y_RANGE step 5) { height ->
                                     position.onChange { it.atHeight(height) }
                                 },
                             )
@@ -2316,6 +2316,8 @@ private fun HudReadOnlyRow(label: String, value: String, maxValueLines: Int = 1)
 /** The subtitles' place as the Subtitles menu shows it, and what its rows do. */
 internal class TvHudSubtitlePosition(
     val placement: SubtitlePlacement,
+    /** The height the text is at, also when none was chosen. */
+    val height: Int,
     /** The subtitle on screen has a place of its own, so there is nothing to move. */
     val fixed: Boolean,
     /** Open the menu with focus on the Position row, where the viewer left it. */

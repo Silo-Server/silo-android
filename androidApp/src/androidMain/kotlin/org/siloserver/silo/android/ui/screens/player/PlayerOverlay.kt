@@ -78,6 +78,7 @@ import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.playbackQualityMenu
 import org.siloserver.silo.model.playback.playbackQualityValueLabel
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.watchtogether.MemberRole
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
 import org.siloserver.silo.watchtogether.RoomTransportIntent
@@ -130,6 +131,7 @@ fun PlayerOverlay(
     /** The subtitle on screen is one its author places, so moving subtitles does nothing to it. */
     subtitlesHaveFixedPlace: Boolean,
     onMoveSubtitles: () -> Unit,
+    subtitleHeightOf: (SubtitlePlacement) -> Int,
     /** How far the controls reach into the picture from the top and the bottom of the window, in pixels. */
     onControlsReachChanged: (top: Int, bottom: Int) -> Unit,
     alwaysShowControls: Boolean = false,
@@ -919,6 +921,9 @@ fun PlayerOverlay(
         val subtitlesFollowSystemCaptions by viewModel.subtitleBrightnessState.matchesDevice.collectAsState()
         val subtitlePlacement = viewModel.subtitlePosition.placement.collectAsState().value
             .takeIf { viewModel.subtitlePosition.supported.collectAsState().value }
+        val subtitleHeight = remember(subtitlePlacement, settingsSheetVisible, subtitleStyleVisible) {
+            subtitlePlacement?.let(subtitleHeightOf) ?: 0
+        }
 
         // Glass-style playback settings sheet (speed / aspect / HDR / auto-skip / auto-play)
         PlayerSettingsSheet(
@@ -977,6 +982,7 @@ fun PlayerOverlay(
             }?.let {
                 SubtitlePositionRow(
                     placement = it,
+                    height = subtitleHeight,
                     fixed = subtitlesHaveFixedPlace ||
                         (state.committedSubtitleIdentity is SubtitleIdentity.ServerBurnIn && liveSubtitles.track == null),
                     onMove = onMoveSubtitles,
@@ -1043,6 +1049,7 @@ fun PlayerOverlay(
             showTextOpacity = viewModel.subtitleTextOpacitySupported.collectAsState().value,
             onUpdate = viewModel::onEditSubtitleAppearance,
             placement = subtitlePlacement,
+            height = subtitleHeight,
             onMove = viewModel.subtitlePosition::move,
             brightness = viewModel.subtitleBrightnessState.let { brightness ->
                 if (!brightness.supported.collectAsState().value) return@let null

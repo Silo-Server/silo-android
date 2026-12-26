@@ -81,6 +81,8 @@ fun SubtitleStyleSheet(
     // Where the subtitles are; null hides the controls, for a server that
     // can't store a free position.
     placement: SubtitlePlacement?,
+    /** The height the text is at, also when none was chosen. */
+    height: Int,
     onMove: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
     // False when the server is known to discard text opacity; the row is
     // hidden rather than offering a value that will not be kept.
@@ -232,9 +234,9 @@ fun SubtitleStyleSheet(
                 PlayerGroup {
                     PlayerStepperRow(
                         label = stringResource(CommonR.string.player_subtitles_move_height),
-                        value = placement.shownHeight.toString(),
-                        onDecrease = { onMove { it.heightStep(up = false) } },
-                        onIncrease = { onMove { it.heightStep(up = true) } },
+                        value = height.toString(),
+                        onDecrease = { onMove { it.heightStep(up = false, height) } },
+                        onIncrease = { onMove { it.heightStep(up = true, height) } },
                     )
                     PlayerStepperRow(
                         label = stringResource(CommonR.string.player_subtitles_move_horizontal),

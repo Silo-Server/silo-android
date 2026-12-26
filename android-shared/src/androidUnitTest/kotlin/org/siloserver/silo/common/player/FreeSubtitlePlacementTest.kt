@@ -19,6 +19,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import androidx.test.core.app.ApplicationProvider
@@ -141,6 +142,7 @@ class FreeSubtitlePlacementTest {
     private val manager = SubtitleManager()
     private var cues: List<Cue> = emptyList()
     private var tracks: Tracks = textTrack(MimeTypes.APPLICATION_SUBRIP)
+    private var videoSize = VideoSize.UNKNOWN
     private val listeners = mutableListOf<Player.Listener>()
 
     private fun textTrack(mimeType: String) = Tracks(
@@ -152,7 +154,7 @@ class FreeSubtitlePlacementTest {
             "getApplicationLooper" -> Looper.getMainLooper()
             "getCurrentTracks" -> tracks
             "getCurrentCues" -> CueGroup(cues, 0L)
-            "getVideoSize" -> VideoSize.UNKNOWN
+            "getVideoSize" -> videoSize
             "getMediaMetadata" -> MediaMetadata.EMPTY
             "getCurrentTimeline" -> Timeline.EMPTY
             "getPlaybackState" -> Player.STATE_READY
@@ -172,8 +174,12 @@ class FreeSubtitlePlacementTest {
 
     private val view = PlayerView(ApplicationProvider.getApplicationContext<Context>()).also {
         it.useController = false
-        it.measure(View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
-        it.layout(0, 0, 1600, 900)
+        size(it, 1600, 900)
+    }
+
+    private fun size(view: View, width: Int, height: Int) {
+        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        view.layout(0, 0, width, height)
     }
 
     private fun show(appearance: SubtitleAppearance, vararg shown: Cue) {
@@ -217,8 +223,7 @@ class FreeSubtitlePlacementTest {
     /** The columns the moved text's background covers on screen. */
     private fun boxColumns(): IntRange {
         val layer = assertNotNull(view.findViewById<SubtitleView>(R.id.free_subtitle_view))
-        view.measure(View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
-        view.layout(0, 0, 1600, 900)
+        size(view, 1600, 900)
         val bitmap = Bitmap.createBitmap(1600, 900, Bitmap.Config.ARGB_8888)
         layer.draw(Canvas(bitmap))
         val row = manager.moveLayout.value!!.text.let { it.top + 2 }
@@ -245,6 +250,27 @@ class FreeSubtitlePlacementTest {
                 if (value == short) assertTrue(box.last - box.first < 400, "x=$x box=$box")
             }
         }
+    }
+
+    @Test
+    fun `a menu starts from the height the text is drawn at, also in the bars around the picture`() {
+        videoSize = VideoSize(1920, 1080)
+        show(SubtitleAppearance(), text("Hello"))
+        view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame).setAspectRatio(16f / 9f)
+        size(view, 900, 1600)
+        manager.syncSubtitleVideoBounds(view)
+        size(view, 900, 1600)
+        for (preset in SubtitlePositionPreset.entries) {
+            manager.moveSample = null
+            show(SubtitleAppearance(position = preset), text("Hello"))
+            val inMenu = manager.heightOf(SubtitlePlacement(preset), view)
+            manager.moveSample = "Sample"
+            assertEquals(manager.moveLayout.value!!.height, inMenu, "$preset")
+        }
+        // The top of a picture in the middle of the screen is nowhere near the top of the screen.
+        val top = manager.heightOf(SubtitlePlacement(SubtitlePositionPreset.Top), view)
+        assertTrue(top in 50..75, "$top")
+        assertEquals(40, manager.heightOf(SubtitlePlacement(SubtitlePositionPreset.Top, y = 40), view))
     }
 
     @Test

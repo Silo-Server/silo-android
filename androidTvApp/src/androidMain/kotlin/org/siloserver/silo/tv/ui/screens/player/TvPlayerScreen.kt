@@ -3150,6 +3150,9 @@ fun TvPlayerScreen(
                             subtitlePosition = if (subtitlesCanMove) {
                                 TvHudSubtitlePosition(
                                     placement = subtitlePlacement,
+                                    height = remember(subtitlePlacement, state.hudOpen) {
+                                        subtitleManager.heightOf(subtitlePlacement, playerViewRef)
+                                    },
                                     fixed = subtitlesHaveFixedPlace ||
                                         (subtitlePresentation.committedIdentity is SubtitleIdentity.ServerBurnIn &&
                                             liveSubtitles.track == null),
