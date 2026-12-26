@@ -157,7 +157,7 @@ internal class FakePlayerSettingsStore : PlayerSettingsStore {
     }
 
     override suspend fun refreshFromServer() {}
-    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {}
+    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean, owner: String?) {}
     override suspend fun resetDeviceSetting(key: String) {}
     override suspend fun resetAllDeviceSettings(): Boolean = true
     override suspend fun importLegacyDeviceSettings(

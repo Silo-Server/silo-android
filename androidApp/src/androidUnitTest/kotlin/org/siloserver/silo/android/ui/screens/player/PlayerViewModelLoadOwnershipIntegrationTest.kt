@@ -2204,7 +2204,7 @@ private class FakePlayerSettingsStore(
     override suspend fun setSubtitleAppearance(value: SubtitleAppearance) = Unit
     override suspend fun flushProjectedSubtitleAppearance() = Unit
     override suspend fun refreshFromServer() = Unit
-    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) = Unit
+    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean, owner: String?) = Unit
     override suspend fun setSubtitleMatchesDevice(enabled: Boolean) = Unit
     override suspend fun setShowAudiobooks(enabled: Boolean) = Unit
     override suspend fun resetDeviceSetting(key: String) = Unit

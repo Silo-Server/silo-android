@@ -121,14 +121,16 @@ class SubtitlePositionEditor(
 
     /**
      * Turns "Only on This Device" on or off. That decides where a save goes, so
-     * a move made before it is saved first.
+     * a move made before it is saved first. Dropped when another profile or
+     * server is active by then.
      */
     fun setDeviceOnly(enabled: Boolean) {
+        val owner = stored.value?.owner ?: return
         pendingSave?.cancel()
         pendingSave = null
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             saveDraft()
-            store.setSubtitleDeviceOverrideEnabled(enabled)
+            store.setSubtitleDeviceOverrideEnabled(enabled, owner)
         }
     }
 

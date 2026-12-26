@@ -547,6 +547,40 @@ class AndroidPlayerSettingsStoreTest {
     }
 
     @Test
+    fun `an edit or device toggle for another profile changes nothing`() = runTest {
+        var profile = "profile-a"
+        val stores = mutableMapOf<String, DataStore<Preferences>>()
+        val store = AndroidPlayerSettingsStore(
+            context = mockContextStub(), legacyCache = fakeLegacyCache,
+            getActiveProfileId = { profile }, getServerUrl = { serverUrl },
+            getDeviceId = { "device" }, serverSettingsFlusher = fakeFlusher,
+            dataStoreFactory = { _, id -> stores.getOrPut(id) {
+                PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "owner_$id.preferences_pb") })
+            } },
+        )
+        val a = store.ownedSubtitleAppearanceFlow.first().owner
+        profile = "profile-b"
+        val b = store.ownedSubtitleAppearanceFlow.first().owner
+        store.setSubtitleDeviceOverrideEnabled(true)
+        fakeFlusher.calls.clear()
+
+        assertFalse(store.updateSubtitleAppearanceOf(a) { it.copy(positionY = 40) })
+        store.setSubtitleDeviceOverrideEnabled(false, a)
+        assertTrue(fakeFlusher.calls.isEmpty(), "${fakeFlusher.calls}")
+        assertEquals(null, store.subtitleAppearanceFlow.first().positionY)
+        assertTrue(store.subtitleUsesDeviceOverrideFlow.first())
+
+        store.setSubtitleDeviceOverrideEnabled(false, b)
+        assertFalse(store.subtitleUsesDeviceOverrideFlow.first())
+        fakeFlusher.calls.clear()
+        store.setSubtitleDeviceOverrideEnabled(true, a)
+        assertFalse(store.subtitleUsesDeviceOverrideFlow.first())
+        assertTrue(fakeFlusher.calls.isEmpty(), "${fakeFlusher.calls}")
+        assertTrue(store.updateSubtitleAppearanceOf(b) { it.copy(positionY = 40) })
+        assertEquals(40, store.subtitleAppearanceFlow.first().positionY)
+    }
+
+    @Test
     fun `a cellular choice made while a reset waits on the server is kept`() = runTest {
         val probing = CompletableDeferred<Unit>()
         val answer = CompletableDeferred<Unit>()

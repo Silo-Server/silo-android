@@ -441,9 +441,10 @@ interface PlayerSettingsStore {
      * deletes this device's subtitle appearance (and, where the server stores
      * timing per profile, its timing) and refetches the profile's values.
      * When true, pins the appearance on screen to this device; later edits
-     * stay on this device.
+     * stay on this device. With [owner] ([OwnedSubtitleAppearance.owner]),
+     * nothing changes when another profile or server is active by then.
      */
-    suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean)
+    suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean, owner: String? = null)
     suspend fun setSubtitleMatchesDevice(enabled: Boolean)
     suspend fun setShowAudiobooks(enabled: Boolean)
 

@@ -1213,8 +1213,9 @@ class AndroidPlayerSettingsStore(
      * `player.subtitle_sync_ms` (where stored per profile) and refreshes from
      * the server so the profile's values apply again.
      */
-    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
+    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean, owner: String?) {
         withScope { scope, store ->
+            if (owner != null && owner != scope.id) return
             val unstored = keysUnstoredBy(scope.serverUrl)
             store.edit {
                 if (enabled) {

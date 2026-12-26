@@ -161,6 +161,23 @@ class SubtitlePositionEditorTest {
     }
 
     @Test
+    fun `a scope change never lands on another profile`() = runTest {
+        for (enabled in listOf(true, false)) {
+            store.deviceOnly = !enabled
+            store.owned.value = OwnedSubtitleAppearance("me", SubtitleAppearance.DEFAULT)
+            val editor = editor()
+            val slow = CompletableDeferred<Unit>().also { store.hold = it }
+            editor.moveTo(30)
+            editor.flush()
+            editor.setDeviceOnly(enabled)
+            store.owned.value = OwnedSubtitleAppearance("other", SubtitleAppearance.DEFAULT)
+            slow.complete(Unit)
+            advanceTimeBy(5_000)
+            assertEquals(!enabled, store.deviceOnly)
+        }
+    }
+
+    @Test
     fun `a move never lands on another profile or server`() = runTest {
         val editor = editor()
         editor.moveTo(50)
@@ -276,8 +293,8 @@ class SubtitlePositionEditorTest {
             return true
         }
 
-        override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
-            deviceOnly = enabled
+        override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean, owner: String?) {
+            if (owner == null || owner == owned.value.owner) deviceOnly = enabled
         }
 
         override suspend fun dismissRefusedSettings(keys: Set<String>) {
