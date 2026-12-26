@@ -530,6 +530,7 @@ fun PlayerScreen(
         uiState.contentId, uiState.showUpNext, uiState.error, castState.isConnected, roomSnapshot?.upNext != null,
         isInPictureInPictureMode,
     ) { mutableStateOf(false) }
+    var subtitleMoveJustEnded by remember { mutableStateOf(false) }
 
     // Leaves the player the way Back does. Runs once.
     fun exitPlayer() {
@@ -2506,6 +2507,7 @@ fun PlayerScreen(
                     barBelowVideo = activeTabletopPaneLayout != null,
                     onDone = {
                         movingSubtitles = false
+                        subtitleMoveJustEnded = true
                         viewModel.showControls()
                     },
                 )
@@ -2638,6 +2640,7 @@ fun PlayerScreen(
                     )
                 }
             }
+            if (subtitleMoveJustEnded) SubtitleMoveJustEnded { subtitleMoveJustEnded = false }
         }
 
         // Party only: after repeated stalls, offer one step down the same

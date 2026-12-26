@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.SubtitleMoveKey
@@ -150,6 +151,22 @@ internal fun SubtitleMoveMode(
                 .padding(12.dp),
         )
     }
+}
+
+/** Two taps this close together are one double tap. */
+private const val DOUBLE_TAP_MS = 400L
+
+/**
+ * Covers the player for a moment after the move: the second tap of a double
+ * tap on Done isn't meant for the controls that come back under it.
+ */
+@Composable
+internal fun SubtitleMoveJustEnded(onOver: () -> Unit) {
+    LaunchedEffect(Unit) {
+        delay(DOUBLE_TAP_MS)
+        onOver()
+    }
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } })
 }
 
 /**
