@@ -1406,6 +1406,11 @@ fun TvPlayerScreen(
     // can reach it before the bridge, so a press held past the window still
     // counts while the bridge has not seen it end.
     val pillAnsweredBackPress = remember { longArrayOf(-1L, -1L, 0L) }
+    fun markBackAnswered(event: KeyEvent, held: Boolean) {
+        pillAnsweredBackPress[0] = event.downTime
+        pillAnsweredBackPress[1] = event.eventTime
+        pillAnsweredBackPress[2] = if (held) 1L else 0L
+    }
     fun consumePillAnsweredBackPress(): Boolean {
         if (pillAnsweredBackPress[0] < 0) return false
         val sinceLastEvent = SystemClock.uptimeMillis() - pillAnsweredBackPress[1]
@@ -1522,9 +1527,7 @@ fun TvPlayerScreen(
                     SubtitleMoveKeys.Action.Done -> {
                         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
                             // The BackHandler may get this press too.
-                            pillAnsweredBackPress[0] = event.downTime
-                            pillAnsweredBackPress[1] = event.eventTime
-                            pillAnsweredBackPress[2] = 0L
+                            markBackAnswered(event, held = false)
                         }
                         finishMovingSubtitles()
                     }
@@ -1701,9 +1704,7 @@ fun TvPlayerScreen(
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     timedSkipPillDismiss()
                     pillBackDownTime = event.downTime
-                    pillAnsweredBackPress[0] = event.downTime
-                    pillAnsweredBackPress[1] = event.eventTime
-                    pillAnsweredBackPress[2] = 1L
+                    markBackAnswered(event, held = true)
                 }
                 return@handler true
             }
@@ -1721,9 +1722,7 @@ fun TvPlayerScreen(
                 if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return@handler true
                 if (viewModel.onBufferingBack()) {
                     pillBackDownTime = event.downTime
-                    pillAnsweredBackPress[0] = event.downTime
-                    pillAnsweredBackPress[1] = event.eventTime
-                    pillAnsweredBackPress[2] = 1L
+                    markBackAnswered(event, held = true)
                     return@handler true
                 }
             }
