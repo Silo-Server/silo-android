@@ -242,11 +242,13 @@ fun SubtitleAppearanceControlsSection(
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
     onSubtitleDeviceOverrideChanged: (Boolean) -> Unit,
     onEditAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
-    // Where the subtitles are; null hides the controls, for a server that
-    // can't store a free position.
+    // Where the subtitles are; null hides the controls: there is nothing to offer.
     placement: SubtitlePlacement?,
+    // False on a server that can't store a free position: only Reset is left.
+    canMove: Boolean,
     moveFailed: Boolean,
     onMove: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
+    onResetPosition: () -> Unit,
     onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit,
     onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
     onResetStyle: () -> Unit,
@@ -353,7 +355,7 @@ fun SubtitleAppearanceControlsSection(
                 )
             }
 
-            if (placement != null) {
+            if (placement != null && canMove) {
                 SettingsStepperRow(
                     label = stringResource(CommonR.string.player_subtitles_move_height),
                     value = placement.shownHeight,
@@ -370,12 +372,14 @@ fun SubtitleAppearanceControlsSection(
                     valueText = (placement.x ?: 0).toString(),
                     onValueChange = { next -> onMove { it.movedBy(right = next - (placement.x ?: 0), up = 0) } },
                 )
+            }
+            if (placement != null) {
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.player_subtitles_move_reset),
                     description = if (moveFailed) stringResource(CommonR.string.player_subtitles_move_saveFailed) else null,
                     value = if (placement.isDefault) subtitlePlacementLabel(placement) else null,
                     enabled = !placement.isDefault,
-                    onClick = { onMove { SubtitlePlacement.DEFAULT } },
+                    onClick = onResetPosition,
                 )
             }
 

@@ -18,10 +18,10 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SleepTimerState
+import org.siloserver.silo.common.player.SubtitlePositionControls
 import org.siloserver.silo.common.player.subtitlePlacementLabel
 import org.siloserver.silo.common.settings.LetterboxExpansion
 import org.siloserver.silo.domain.player.IntroSkipMode
-import org.siloserver.silo.model.settings.SubtitlePlacement
 
 /**
  * Where the settings menu currently is. [Root] is one grouped list — Picture,
@@ -49,16 +49,6 @@ private fun SettingsRoute.title(): String = stringResource(
         SettingsRoute.SkipIntros -> CommonR.string.settings_introSkip_title
         SettingsRoute.Sync -> CommonR.string.player_settings_syncTitle
     },
-)
-
-/** What the menu's Position row shows and does. */
-internal class SubtitlePositionRow(
-    val placement: SubtitlePlacement,
-    val height: Int,
-    /** The subtitle on screen has a place of its own, so there is nothing to move. */
-    val fixed: Boolean,
-    val onMove: () -> Unit,
-    val onReset: () -> Unit,
 )
 
 /** Playback settings menu shared by regular phones and tabletop mode. */
@@ -98,8 +88,8 @@ internal fun PlayerSettingsSheet(
     onLockTouches: () -> Unit,
     subtitleStyleLabel: String = "",
     onOpenSubtitleStyle: () -> Unit = {},
-    // Null hides the rows: subtitles are off, or the server can't store a free position.
-    subtitlePosition: SubtitlePositionRow? = null,
+    // Null hides the rows: subtitles are off, or there is nothing to offer.
+    subtitlePosition: SubtitlePositionControls? = null,
     onOpenSleepTimer: () -> Unit = {},
     stats: PlayerStatsSnapshot = PlayerStatsSnapshot(),
     /** How the title reaches this device: "Direct play". */
@@ -216,7 +206,7 @@ internal fun PlayerSettingsSheet(
                             onClick = { routeOrdinal = SettingsRoute.Sync.ordinal },
                             separator = true,
                         )
-                        if (subtitlePosition != null) {
+                        if (subtitlePosition?.canMove == true) {
                             PlayerValueRow(
                                 label = stringResource(CommonR.string.player_subtitles_move_row),
                                 value = subtitlePlacementLabel(subtitlePosition.placement, subtitlePosition.height),
@@ -224,9 +214,11 @@ internal fun PlayerSettingsSheet(
                                     stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
                                 } else null,
                                 enabled = !subtitlePosition.fixed,
-                                onClick = { handOff(subtitlePosition.onMove) },
+                                onClick = { handOff(subtitlePosition.onMoveOnPicture) },
                                 separator = true,
                             )
+                        }
+                        if (subtitlePosition != null) {
                             PlayerActionRow(
                                 icon = Icons.Rounded.RestartAlt,
                                 label = stringResource(CommonR.string.player_subtitles_move_reset),

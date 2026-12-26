@@ -3,6 +3,10 @@ package org.siloserver.silo.common.player
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -16,9 +20,53 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.model.settings.SubtitlePlacement
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/** What the subtitle menus in the player show about the position, and do with it. */
+class SubtitlePositionControls(
+    val placement: SubtitlePlacement,
+    /** The height the text is at, also when none was chosen. */
+    val height: Int,
+    /** False on a server that can't store a free position: only Reset is left. */
+    val canMove: Boolean,
+    /** The subtitle on screen has a place of its own, so there is nothing to move. */
+    val fixed: Boolean,
+    val onMoveOnPicture: () -> Unit,
+    val onChange: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
+    val onReset: () -> Unit,
+)
+
+/** Null while there is nothing to offer. [menu] is what is open: the height is measured again for each. */
+@Composable
+fun rememberSubtitlePositionControls(
+    editor: SubtitlePositionEditor,
+    menu: Any?,
+    fixed: Boolean,
+    heightOf: (SubtitlePlacement) -> Int,
+    onMoveOnPicture: () -> Unit,
+): SubtitlePositionControls? {
+    val placement by editor.placement.collectAsState()
+    val canMove by editor.supported.collectAsState()
+    val height = remember(placement, menu) { heightOf(placement) }
+    if (!rememberOffersSubtitlePosition(placement, canMove, menu)) return null
+    return SubtitlePositionControls(placement, height, canMove, fixed, onMoveOnPicture, editor::move, editor::reset)
+}
+
+/**
+ * Whether a menu has anything to offer about the position. A server that can't
+ * store a free one still lets the viewer undo an older preset. Stays true for
+ * as long as [menu] does, so Reset doesn't take the focused row away.
+ */
+@Composable
+fun rememberOffersSubtitlePosition(placement: SubtitlePlacement, canMove: Boolean, menu: Any? = Unit): Boolean {
+    val hadPreset = remember(menu) { mutableStateOf(false) }
+    if (placement.position != SubtitlePositionPreset.Bottom) hadPreset.value = true
+    return canMove || hadPreset.value
+}
 
 /** The position in words: "Normal place", "Height 40" or "Height 40, left 5". */
 @Composable

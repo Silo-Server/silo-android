@@ -87,6 +87,7 @@ class SubtitlePositionEditorTest {
 
         store.failure = null
         editor.moveTo(60)
+        runCurrent()
         assertFalse(editor.saveFailed.value)
         advanceTimeBy(500)
         assertEquals(60, editor.placement.value.y)
@@ -222,6 +223,16 @@ class SubtitlePositionEditorTest {
         advanceTimeBy(1_000)
         assertEquals(emptyList(), store.saves)
         assertEquals(SubtitlePlacement.DEFAULT, editor.placement.value)
+    }
+
+    @Test
+    fun `an older preset can be undone on a server that stores no free position`() = runTest {
+        store.subtitleFreePositionSupportedFlow.value = false
+        store.show(SubtitleAppearance(position = SubtitlePositionPreset.Top))
+        val editor = editor()
+        editor.reset()
+        advanceTimeBy(1_000)
+        assertEquals(SubtitleAppearance(), store.current)
     }
 
     private class FakeStore : PlayerSettingsStore by unused {

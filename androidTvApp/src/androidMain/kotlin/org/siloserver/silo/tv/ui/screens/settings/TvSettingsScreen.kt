@@ -115,6 +115,7 @@ import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.network.clientVersionLabel
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.player.rememberOffersSubtitlePosition
 import org.siloserver.silo.common.player.SubtitlePlacementPreview
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.settings.SettingsPage
@@ -2194,7 +2195,7 @@ private fun TvSubtitleSettingsPane(
                                 ),
                             )
                         }
-                        if (subtitlePosition != null) {
+                        if (subtitlePosition?.canMove == true) {
                             SettingsValueRow(
                                 label = stringResource(CommonR.string.player_subtitles_move_height),
                                 value = subtitlePosition.placement.shownHeight.toString(),
@@ -2205,9 +2206,11 @@ private fun TvSubtitleSettingsPane(
                                 value = (subtitlePosition.placement.x ?: 0).toString(),
                                 onClick = { activePicker = SubtitlePicker.Horizontal },
                             )
+                        }
+                        if (subtitlePosition != null) {
                             SettingsActionRow(
                                 label = stringResource(CommonR.string.player_subtitles_move_reset),
-                                onClick = { subtitlePosition.onChange { SubtitlePlacement.DEFAULT } },
+                                onClick = subtitlePosition.onReset,
                             )
                             if (subtitlePosition.saveFailed) {
                                 SettingsFooterText(text = stringResource(CommonR.string.player_subtitles_move_saveFailed))
@@ -2592,18 +2595,22 @@ private fun introSkipModeLabel(mode: IntroSkipMode): Int = when (mode) {
 /** The viewer's subtitle position and how to change it. */
 internal class TvSubtitlePositionSettings(
     val placement: SubtitlePlacement,
+    /** False on a server that can't store a free position: only Reset is left. */
+    val canMove: Boolean,
     val saveFailed: Boolean,
     val onChange: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
+    val onReset: () -> Unit,
 )
 
-/** Null hides the controls, for a server that can't store a free position. */
+/** Null hides the controls: there is nothing to offer. */
 @Composable
 private fun rememberSubtitlePositionSettings(editor: SubtitlePositionEditor): TvSubtitlePositionSettings? {
     DisposableEffect(editor) { onDispose { editor.flush() } }
     val placement by editor.placement.collectAsState()
     val saveFailed by editor.saveFailed.collectAsState()
     val supported by editor.supported.collectAsState()
-    return if (supported) TvSubtitlePositionSettings(placement, saveFailed, editor::move) else null
+    if (!rememberOffersSubtitlePosition(placement, supported)) return null
+    return TvSubtitlePositionSettings(placement, supported, saveFailed, editor::move, editor::reset)
 }
 
 @Composable

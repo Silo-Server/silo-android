@@ -52,6 +52,7 @@ import org.siloserver.silo.android.ui.screens.settings.diagnostics.diagnosticsSe
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.android.ui.util.formatBytes
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.player.rememberOffersSubtitlePosition
 import org.siloserver.silo.common.diagnostics.DiagnosticsConsentMode
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.currentFormatLocale
@@ -658,6 +659,7 @@ private fun SettingsSubtitlesHost(
     val position = viewModel.subtitlePosition
     val placement by position.placement.collectAsState()
     val canMove by position.supported.collectAsState()
+    val offersPosition = rememberOffersSubtitlePosition(placement, canMove)
     val moveFailed by position.saveFailed.collectAsState()
     DisposableEffect(position) { onDispose { position.flush() } }
     val previewBrightness = effectiveSubtitleBrightness(
@@ -704,9 +706,11 @@ private fun SettingsSubtitlesHost(
                 onSubtitleMatchesDeviceChanged = viewModel::setSubtitleMatchesDevice,
                 onSubtitleDeviceOverrideChanged = viewModel::setSubtitleDeviceOverrideEnabled,
                 onEditAppearance = viewModel::editSubtitleAppearance,
-                placement = placement.takeIf { canMove },
+                placement = placement.takeIf { offersPosition },
+                canMove = canMove,
                 moveFailed = moveFailed,
                 onMove = position::move,
+                onResetPosition = position::reset,
                 onBrightnessChanged = viewModel::setSubtitleBrightness,
                 onPreviewRangeChanged = { previewRange = it },
                 onResetStyle = viewModel::resetSubtitleStyle,

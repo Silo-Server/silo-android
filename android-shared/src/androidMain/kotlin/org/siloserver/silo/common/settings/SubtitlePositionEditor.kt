@@ -102,7 +102,8 @@ class SubtitlePositionEditor(
         }
     }
 
-    fun reset() = move { SubtitlePlacement.DEFAULT }
+    /** Back to the usual place. Any server can store that, so an older preset can always be undone. */
+    fun reset() = if (supported.value) move { SubtitlePlacement.DEFAULT } else usePreset(SubtitlePositionPreset.Bottom)
 
     /** A preset from an app that only knows those. It replaces any free position, also a move not saved yet. */
     fun usePreset(position: SubtitlePositionPreset) {

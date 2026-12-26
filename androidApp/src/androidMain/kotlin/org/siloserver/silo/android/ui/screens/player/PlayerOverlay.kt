@@ -78,6 +78,7 @@ import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.playbackQualityMenu
 import org.siloserver.silo.model.playback.playbackQualityValueLabel
+import org.siloserver.silo.common.player.rememberSubtitlePositionControls
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.watchtogether.MemberRole
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
@@ -919,11 +920,14 @@ fun PlayerOverlay(
         }
 
         val subtitlesFollowSystemCaptions by viewModel.subtitleBrightnessState.matchesDevice.collectAsState()
-        val subtitlePlacement = viewModel.subtitlePosition.placement.collectAsState().value
-            .takeIf { viewModel.subtitlePosition.supported.collectAsState().value }
-        val subtitleHeight = remember(subtitlePlacement, settingsSheetVisible, subtitleStyleVisible) {
-            subtitlePlacement?.let(subtitleHeightOf) ?: 0
-        }
+        val subtitlePosition = rememberSubtitlePositionControls(
+            editor = viewModel.subtitlePosition,
+            menu = settingsSheetVisible to subtitleStyleVisible,
+            fixed = subtitlesHaveFixedPlace ||
+                (state.committedSubtitleIdentity is SubtitleIdentity.ServerBurnIn && liveSubtitles.track == null),
+            heightOf = subtitleHeightOf,
+            onMoveOnPicture = onMoveSubtitles,
+        )
 
         // Glass-style playback settings sheet (speed / aspect / HDR / auto-skip / auto-play)
         PlayerSettingsSheet(
@@ -977,18 +981,7 @@ fun PlayerOverlay(
                 settingsSheetVisible = false
                 subtitleStyleVisible = true
             },
-            subtitlePosition = subtitlePlacement?.takeIf {
-                state.selectedSubtitleIndex >= 0 || liveSubtitles.track != null
-            }?.let {
-                SubtitlePositionRow(
-                    placement = it,
-                    height = subtitleHeight,
-                    fixed = subtitlesHaveFixedPlace ||
-                        (state.committedSubtitleIdentity is SubtitleIdentity.ServerBurnIn && liveSubtitles.track == null),
-                    onMove = onMoveSubtitles,
-                    onReset = viewModel.subtitlePosition::reset,
-                )
-            },
+            subtitlePosition = subtitlePosition.takeIf { state.selectedSubtitleIndex >= 0 || liveSubtitles.track != null },
             onOpenSleepTimer = {
                 settingsSheetVisible = false
                 sleepTimerVisible = true
@@ -1048,9 +1041,7 @@ fun PlayerOverlay(
             appearance = viewModel.subtitleAppearance.collectAsState().value,
             showTextOpacity = viewModel.subtitleTextOpacitySupported.collectAsState().value,
             onUpdate = viewModel::onEditSubtitleAppearance,
-            placement = subtitlePlacement,
-            height = subtitleHeight,
-            onMove = viewModel.subtitlePosition::move,
+            position = subtitlePosition,
             brightness = viewModel.subtitleBrightnessState.let { brightness ->
                 if (!brightness.supported.collectAsState().value) return@let null
                 SubtitleBrightnessControls(

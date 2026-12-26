@@ -37,12 +37,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.player.SubtitlePositionControls
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
-import org.siloserver.silo.model.settings.SubtitlePlacement
 
 /**
  * What the sheet's Brightness group shows and edits. [activeRange] is the
@@ -78,12 +78,8 @@ fun SubtitleStyleSheet(
     appearance: SubtitleAppearance,
     onUpdate: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
     onDismiss: () -> Unit,
-    // Where the subtitles are; null hides the controls, for a server that
-    // can't store a free position.
-    placement: SubtitlePlacement?,
-    /** The height the text is at, also when none was chosen. */
-    height: Int,
-    onMove: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
+    // Null hides the position controls: there is nothing to offer.
+    position: SubtitlePositionControls?,
     // False when the server is known to discard text opacity; the row is
     // hidden rather than offering a value that will not be kept.
     showTextOpacity: Boolean = true,
@@ -229,28 +225,30 @@ fun SubtitleStyleSheet(
                 )
             }
 
-            if (placement != null) {
+            if (position != null) {
                 Spacer(Modifier.height(14.dp))
                 PlayerGroup {
-                    PlayerStepperRow(
-                        label = stringResource(CommonR.string.player_subtitles_move_height),
-                        value = height.toString(),
-                        onDecrease = { onMove { it.heightStep(up = false, height) } },
-                        onIncrease = { onMove { it.heightStep(up = true, height) } },
-                    )
-                    PlayerStepperRow(
-                        label = stringResource(CommonR.string.player_subtitles_move_horizontal),
-                        value = (placement.x ?: 0).toString(),
-                        onDecrease = { onMove { it.movedBy(right = -1, up = 0) } },
-                        onIncrease = { onMove { it.movedBy(right = 1, up = 0) } },
-                        separator = true,
-                    )
+                    if (position.canMove) {
+                        PlayerStepperRow(
+                            label = stringResource(CommonR.string.player_subtitles_move_height),
+                            value = position.height.toString(),
+                            onDecrease = { position.onChange { it.heightStep(up = false, position.height) } },
+                            onIncrease = { position.onChange { it.heightStep(up = true, position.height) } },
+                        )
+                        PlayerStepperRow(
+                            label = stringResource(CommonR.string.player_subtitles_move_horizontal),
+                            value = (position.placement.x ?: 0).toString(),
+                            onDecrease = { position.onChange { it.movedBy(right = -1, up = 0) } },
+                            onIncrease = { position.onChange { it.movedBy(right = 1, up = 0) } },
+                            separator = true,
+                        )
+                    }
                     PlayerActionRow(
                         icon = Icons.Rounded.RestartAlt,
                         label = stringResource(CommonR.string.player_subtitles_move_reset),
-                        enabled = !placement.isDefault,
-                        onClick = { onMove { SubtitlePlacement.DEFAULT } },
-                        separator = true,
+                        enabled = !position.placement.isDefault,
+                        onClick = position.onReset,
+                        separator = position.canMove,
                     )
                 }
             }

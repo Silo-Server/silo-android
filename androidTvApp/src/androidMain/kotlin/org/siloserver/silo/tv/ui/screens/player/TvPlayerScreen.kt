@@ -3,6 +3,7 @@
 package org.siloserver.silo.tv.ui.screens.player
 
 import org.siloserver.silo.common.player.SubtitleMoveKeys
+import org.siloserver.silo.common.player.rememberSubtitlePositionControls
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.Bind
@@ -459,7 +460,6 @@ fun TvPlayerScreen(
     var bufferingPillFocusedAction by remember { mutableStateOf<TvBufferingPillAction?>(null) }
     val savedAppearance by viewModel.subtitleAppearance.collectAsState()
     val subtitlePlacement by viewModel.subtitlePosition.placement.collectAsState()
-    val subtitlesCanMove by viewModel.subtitlePosition.supported.collectAsState()
     val subtitleAppearance = savedAppearance.withPlacement(subtitlePlacement)
     val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
     val subtitleTextOpacitySupported by viewModel.subtitleTextOpacitySupported.collectAsState()
@@ -3146,22 +3146,16 @@ fun TvPlayerScreen(
                             onSubtitleDelayChanged = viewModel::onSubtitleDelayChanged,
                             subtitleAppearance = subtitleAppearance,
                             onEditSubtitleAppearance = viewModel::onEditSubtitleAppearance,
-                            subtitlePosition = if (subtitlesCanMove) {
-                                TvHudSubtitlePosition(
-                                    placement = subtitlePlacement,
-                                    height = remember(subtitlePlacement, state.hudOpen) {
-                                        subtitleManager.heightOf(subtitlePlacement, playerViewRef)
-                                    },
-                                    fixed = subtitlesHaveFixedPlace ||
-                                        (subtitlePresentation.committedIdentity is SubtitleIdentity.ServerBurnIn &&
-                                            liveSubtitles.track == null),
-                                    openHere = subtitleMenuAtPosition,
-                                    onMoveOnPicture = ::startMovingSubtitles,
-                                    onChange = viewModel.subtitlePosition::move,
-                                )
-                            } else {
-                                null
-                            },
+                            subtitlePosition = rememberSubtitlePositionControls(
+                                editor = viewModel.subtitlePosition,
+                                menu = state.hudOpen,
+                                fixed = subtitlesHaveFixedPlace ||
+                                    (subtitlePresentation.committedIdentity is SubtitleIdentity.ServerBurnIn &&
+                                        liveSubtitles.track == null),
+                                heightOf = { subtitleManager.heightOf(it, playerViewRef) },
+                                onMoveOnPicture = ::startMovingSubtitles,
+                            ),
+                            openAtSubtitlePosition = subtitleMenuAtPosition,
                             subtitlesFollowSystemCaptions = subtitlesMatchDevice,
                             subtitleTextOpacitySupported = subtitleTextOpacitySupported,
                             subtitleBrightness = if (subtitleBrightnessSupported) {
