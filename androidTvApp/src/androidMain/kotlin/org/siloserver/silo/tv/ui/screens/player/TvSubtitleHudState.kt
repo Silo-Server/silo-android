@@ -178,7 +178,7 @@ internal fun tvSubtitleAppearanceApplicability(
             geometryApplies = true,
             stylingApplies = false,
             brightnessApplies = true,
-            note = CommonR.string.player_subtitles_imageStylingNote,
+            note = CommonR.string.player_subtitles_imageSizeNote,
         )
     else -> TvSubtitleAppearanceApplicability(
         geometryApplies = true,
