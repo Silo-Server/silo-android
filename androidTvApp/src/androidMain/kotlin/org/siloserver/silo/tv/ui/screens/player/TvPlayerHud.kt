@@ -3247,7 +3247,7 @@ internal fun HudPickerDialog(
                 }
                 Text(text = presentation.title, style = TvPlayerType.DialogTitle)
             }
-            // Fully compose this small modal list so every D-pad destination is
+            // Fully compose this modal list, also with a hundred heights, so every D-pad destination is
             // present in the focus graph. A lazy list made below-fold rows look
             // like the end of the modal and either trapped or leaked focus.
             Column(

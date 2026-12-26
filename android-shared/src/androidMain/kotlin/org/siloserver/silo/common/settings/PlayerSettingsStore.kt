@@ -255,7 +255,8 @@ interface PlayerSettingsStore {
     /**
      * [updateSubtitleAppearance], but only while [owner]
      * ([OwnedSubtitleAppearance.owner]) is still the active one. False, with
-     * nothing changed, when another profile or server is.
+     * nothing changed, when another profile or server is. A store that has
+     * only one owner, as this default, doesn't check.
      */
     suspend fun updateSubtitleAppearanceOf(owner: String, transform: (SubtitleAppearance) -> SubtitleAppearance): Boolean {
         updateSubtitleAppearance(transform)
