@@ -1524,16 +1524,13 @@ private fun HudSubtitlesMenu(
                     if (position != null && subtitlesOn) {
                         HudFocusedSettingRow(
                             label = stringResource(CommonR.string.player_subtitles_move_row),
-                            value = if (position.fixed) {
-                                stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
-                            } else {
-                                subtitlePlacementLabel(position.placement, position.height)
-                            },
+                            value = subtitlePlacementLabel(position.placement, position.height),
                             enabled = enabled && canMove,
                             entryFocusRequester = entryFocusRequester.takeIf { entersAtPosition },
                             modifier = if (entersAtPosition) entryModifier else Modifier,
                             onActivate = position.onMoveOnPicture,
                         )
+                        if (position.fixed) HudNote(stringResource(CommonR.string.player_subtitles_move_unavailableTrack))
                         HudResetPositionRow(position, enabled)
                     }
                     if (brightness != null) {
@@ -2326,13 +2323,17 @@ internal class TvHudSubtitlePosition(
     val onChange: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
 )
 
-/** Stays focusable at the usual place: disabling it on its own press would strand focus. */
+/**
+ * Stays focusable at the usual place: disabling it on its own press would
+ * strand focus. Also there for a subtitle that can't be moved: it changes the
+ * setting, not the track.
+ */
 @Composable
 private fun HudResetPositionRow(position: TvHudSubtitlePosition, enabled: Boolean) {
     HudFocusedSettingRow(
         label = stringResource(CommonR.string.player_subtitles_move_reset),
         value = "",
-        enabled = enabled && !position.fixed,
+        enabled = enabled,
         showsChevron = false,
         onActivate = { position.onChange { SubtitlePlacement.DEFAULT } },
     )
@@ -2606,7 +2607,7 @@ private fun HudSubtitlePreview(
             .clip(RoundedCornerShape(HudPreviewCorner))
             // A light veil keeps the sample legible over a bright frame.
             .background(Color.Black.copy(alpha = 0.14f))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(vertical = 7.dp),
     ) {
         val boxed = safe.backgroundStyle == SubtitleBackgroundStylePreset.Box
         Box(

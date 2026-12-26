@@ -2486,7 +2486,8 @@ private fun TvSettingsSubtitlePreview(
                     colors = listOf(Color(0xFF3E4452), Color(0xFF14161D), Color(0xFF0A0B0F)),
                 ),
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            // The placement keeps the side margins, as in the player.
+            .padding(vertical = 8.dp),
     ) {
         Box(
             modifier = Modifier
