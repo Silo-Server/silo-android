@@ -85,6 +85,9 @@ class AndroidPlayerSettingsStore(
     @Volatile private var lastRefreshScopeKey: String? = null
     @Volatile private var lastRefreshElapsedMs: Long = 0L
 
+    /** Counts the times the server's settings were read and applied. */
+    private val syncs = MutableStateFlow(0)
+
     /**
      * Tuple identifying which device-scope settings file applies right now.
      * Mirrors iOS `currentScopeIdentifier` (server | profile | device). The
@@ -1136,7 +1139,7 @@ class AndroidPlayerSettingsStore(
             effective = result.data,
             unlandedKeys = serverSettingsFlusher.pendingKeys(scope.ownerKey),
             isCurrent = isCurrent,
-        )
+        ).also { applied -> if (applied) syncs.update { it + 1 } }
     }
 
     /**
@@ -1401,6 +1404,25 @@ class AndroidPlayerSettingsStore(
             store.edit { it[unconfirmedKeysKey(scope)] = it[unconfirmedKeysKey(scope)].orEmpty() - keys }
         }
         refreshFromServerConfirmed()
+    }
+
+    override suspend fun undoRefusedSubtitleAppearance(owner: String) {
+        val key = PlaybackSettingsKeys.SubtitleAppearance
+        val ownerKey = currentScope()?.takeIf { it.id == owner }?.ownerKey ?: return
+        // An edit queues itself in the transaction that stores it, and that
+        // clears the refusal, so the check holds inside a transaction.
+        fun refused() = key in serverSettingsFlusher.unsaved.value[ownerKey]?.refused.orEmpty()
+        while (refused()) {
+            val seen = syncs.value
+            withScope { scope, store ->
+                if (scope.id != owner) return@withScope
+                val values = settingsRepository?.let { serverValues(it, scope, setOf(key)) } ?: return@withScope
+                if (applyEffectiveLocally(scope, store, values) { refused() && isStillCurrent(scope) }) {
+                    serverSettingsFlusher.dismissRefused(ownerKey, setOf(key))
+                }
+            }
+            if (refused()) syncs.first { it != seen }
+        }
     }
 
     private suspend fun applyEffectiveLocally(

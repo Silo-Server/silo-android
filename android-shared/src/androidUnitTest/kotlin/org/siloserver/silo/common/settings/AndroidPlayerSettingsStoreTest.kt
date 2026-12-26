@@ -28,9 +28,11 @@ import org.siloserver.silo.repository.SettingsRepository
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -546,6 +548,62 @@ class AndroidPlayerSettingsStoreTest {
         assertTrue(PlaybackSettingsKeys.SubtitleSyncMs in deletedKeys)
     }
 
+    private fun refuseAppearance() {
+        fakeFlusher.unsaved.value = mapOf(
+            settingsOwnerKey(activeProfileId, serverUrl, null) to
+                UnsavedSettings(refused = setOf(PlaybackSettingsKeys.SubtitleAppearance)),
+        )
+    }
+
+    private val appearanceOnServer = mapOf(
+        stored(
+            PlaybackSettingsKeys.SubtitleAppearance,
+            Json.parseToJsonElement(SubtitleAppearance(positionY = 10).toJsonString()),
+            SettingScope.PROFILE.wire,
+        ),
+    )
+
+    @Test
+    fun `a refused appearance stays refused until the server's is read, and the next sync tries again`() = runTest {
+        val api = FakeSettingsApi(appearanceOnServer).apply { offline = true }
+        val store = newStore(repository = SettingsRepository(api), deviceId = "device")
+        store.updateSubtitleAppearance { it.copy(positionY = 50) }
+        val owner = store.ownedSubtitleAppearanceFlow.first().owner
+        refuseAppearance()
+        val asked = CompletableDeferred<Unit>()
+        api.onEffective = { asked.complete(Unit) }
+        val undo = launch { store.undoRefusedSubtitleAppearance(owner) }
+        asked.await()
+        store.refreshFromServer()
+        assertTrue(undo.isActive)
+        assertEquals(50, store.subtitleAppearanceFlow.first().positionY)
+        assertEquals(1, fakeFlusher.unsaved.value.size)
+
+        api.offline = false
+        store.refreshFromServer()
+        undo.join()
+        assertEquals(10, store.subtitleAppearanceFlow.first().positionY)
+        assertTrue(fakeFlusher.unsaved.value.isEmpty())
+    }
+
+    @Test
+    fun `a refused appearance is replaced by the server's, but an edit made meanwhile is kept`() = runTest {
+        val api = FakeSettingsApi(appearanceOnServer)
+        val store = newStore(repository = SettingsRepository(api), deviceId = "device")
+        store.updateSubtitleAppearance { it.copy(positionY = 50) }
+        val owner = store.ownedSubtitleAppearanceFlow.first().owner
+        refuseAppearance()
+        store.undoRefusedSubtitleAppearance(owner)
+        assertEquals(10, store.subtitleAppearanceFlow.first().positionY)
+        assertEquals(listOf(PlaybackSettingsKeys.SubtitleAppearance), api.requestedKeys)
+        assertTrue(fakeFlusher.unsaved.value.isEmpty())
+
+        refuseAppearance()
+        api.onEffective = { runBlocking { store.updateSubtitleAppearance { it.copy(positionY = 60) } } }
+        store.undoRefusedSubtitleAppearance(owner)
+        assertEquals(60, store.subtitleAppearanceFlow.first().positionY)
+    }
+
     @Test
     fun `an edit or device toggle for another profile changes nothing`() = runTest {
         var profile = "profile-a"
@@ -769,6 +827,7 @@ private class FakeServerSettingsFlusher : ServerSettingsFlusher {
         scope: SettingWriteScope,
     ) {
         calls.add(Call(profileId, key, value, isDelete = false, serverUrl = serverUrl, scope = scope))
+        unsaved.value -= settingsOwnerKey(profileId, serverUrl, authority)
     }
 
     override fun enqueueDelete(
@@ -779,6 +838,11 @@ private class FakeServerSettingsFlusher : ServerSettingsFlusher {
         onlyWhereStoredPerProfile: Boolean,
     ) {
         calls.add(Call(profileId, key, value = null, isDelete = true, serverUrl = serverUrl))
+    }
+
+    override val unsaved = MutableStateFlow(emptyMap<String, UnsavedSettings>())
+    override fun dismissRefused(ownerKey: String, keys: Set<String>) {
+        unsaved.value -= ownerKey
     }
 
     override suspend fun flushNow() {
@@ -845,6 +909,7 @@ private class FakeSettingsApi(
 
     /** Runs while a request is in flight, before it is answered. */
     var onEffective: () -> Unit = {}
+    var offline = false
 
     override suspend fun getEffectiveValues(
         keys: List<String>,
@@ -855,6 +920,7 @@ private class FakeSettingsApi(
         requestedKeys = keys
         requestedAuthorities += authority
         onEffective()
+        if (offline) return ApiResult.NetworkError(IllegalStateException("offline"))
         // Like the server: answer only the keys this contract knows.
         val entries = keys.mapNotNull { effective[it] }
         return ApiResult.Success(EffectiveSettingValuesResponse(settings = entries, revision = 1))

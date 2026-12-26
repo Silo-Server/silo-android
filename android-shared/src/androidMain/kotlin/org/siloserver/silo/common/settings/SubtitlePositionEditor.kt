@@ -36,7 +36,7 @@ data class OwnedSubtitleAppearance(val owner: String, val appearance: SubtitleAp
  * to the profile and server it was made on. It is dropped rather than saved
  * when another one is active by then. The stored position is the only thing to
  * go back to: for a draft the store didn't take, what is stored; for a move the
- * server refused, what the server has.
+ * server refused, what the server has, as soon as it can be read.
  */
 class SubtitlePositionEditor(
     private val store: PlayerSettingsStore,
@@ -70,6 +70,7 @@ class SubtitlePositionEditor(
      */
     private var lastMove: OwnedSubtitleAppearance? = null
     private var pendingSave: Job? = null
+    private var recovery: Job? = null
     private val saves = Mutex()
 
     init {
@@ -164,15 +165,27 @@ class SubtitlePositionEditor(
     }
 
     /** Shows what the server has again, unless the subtitles were moved or restyled since. */
-    private suspend fun undoRefusedMove() = saves.withLock {
-        val move = lastMove ?: return@withLock
-        // Moved again since: that move gets its own answer.
-        if (draft.value != null || stored.value != move) return@withLock
-        // Another save may have replaced the refused one while this waited for it.
-        if (!store.unsavedSettingsFlow.first().refusedAppearance) return@withLock
-        lastMove = null
-        failedOwner.value = move.owner
-        runCatching { store.dismissRefusedSettings(setOf(PlaybackSettingsKeys.SubtitleAppearance)) }
+    private suspend fun undoRefusedMove() {
+        val owner = saves.withLock {
+            // Moved again since: that move gets its own answer.
+            val move = lastMove?.takeIf { draft.value == null && stored.value == it } ?: return
+            // Another save may have replaced the refused one while this waited for it.
+            if (!store.unsavedSettingsFlow.first().refusedAppearance) return
+            lastMove = null
+            move.owner
+        }
+        failedOwner.value = owner
+        // Reads from the server, so no save or switch waits for it.
+        recovery?.cancel()
+        recovery = scope.launch {
+            try {
+                store.undoRefusedSubtitleAppearance(owner)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The next sync shows what the server has.
+            }
+        }
     }
 
     private val UnsavedSettings.refusedAppearance: Boolean get() = PlaybackSettingsKeys.SubtitleAppearance in refused

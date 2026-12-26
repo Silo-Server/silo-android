@@ -498,6 +498,15 @@ interface PlayerSettingsStore {
 
     /** Shows the server's values again after it refused changes to [keys]. */
     suspend fun dismissRefusedSettings(keys: Set<String>) = Unit
+
+    /**
+     * After the server refused a subtitle appearance of [owner]
+     * ([OwnedSubtitleAppearance.owner]): shows what the server has, and only
+     * then forgets the refusal. While the server can't be read, tries again
+     * after the next sync. Ends without a change once a newer edit has
+     * replaced the refused one.
+     */
+    suspend fun undoRefusedSubtitleAppearance(owner: String) = Unit
 }
 
 /**

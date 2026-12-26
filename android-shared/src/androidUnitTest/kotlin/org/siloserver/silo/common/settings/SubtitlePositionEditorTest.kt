@@ -112,6 +112,28 @@ class SubtitlePositionEditorTest {
     }
 
     @Test
+    fun `nothing waits for the server while a refused move is undone`() = runTest {
+        val editor = editor()
+        val slow = CompletableDeferred<Unit>().also { store.serverRead = it }
+        editor.moveTo(50)
+        advanceTimeBy(500)
+        store.refuse()
+        runCurrent()
+        assertTrue(editor.saveFailed.value)
+        assertEquals(50, editor.placement.value.y, "until the server's place is known")
+
+        editor.setDeviceOnly(true)
+        runCurrent()
+        assertTrue(store.deviceOnly)
+        editor.moveTo(60)
+        advanceTimeBy(500)
+        slow.complete(Unit)
+        runCurrent()
+        assertEquals(60, editor.placement.value.y)
+        assertFalse(editor.saveFailed.value)
+    }
+
+    @Test
     fun `a refusal undoes neither a newer move nor a restyle`() = runTest {
         val editor = editor()
         editor.moveTo(50)
@@ -262,6 +284,7 @@ class SubtitlePositionEditorTest {
         var showsLate = false
         var failure: Exception? = null
         var hold: CompletableDeferred<Unit>? = null
+        var serverRead: CompletableDeferred<Unit>? = null
 
         override val ownedSubtitleAppearanceFlow = owned
         override val subtitleFreePositionSupportedFlow = MutableStateFlow(true)
@@ -297,7 +320,9 @@ class SubtitlePositionEditorTest {
             if (owner == null || owner == owned.value.owner) deviceOnly = enabled
         }
 
-        override suspend fun dismissRefusedSettings(keys: Set<String>) {
+        override suspend fun undoRefusedSubtitleAppearance(owner: String) {
+            serverRead?.await()
+            if (unsavedSettingsFlow.value.refused.isEmpty()) return
             unsavedSettingsFlow.value = UnsavedSettings()
             show(onServer)
         }
