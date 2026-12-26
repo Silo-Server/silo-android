@@ -3,7 +3,9 @@
 package org.siloserver.silo.tv.ui.screens.player
 
 import org.siloserver.silo.common.player.SubtitleMoveKeys
+import org.siloserver.silo.common.player.SubtitlePositionEffects
 import org.siloserver.silo.common.player.rememberSubtitlePositionControls
+import org.siloserver.silo.common.player.step
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.Bind
@@ -977,13 +979,8 @@ fun TvPlayerScreen(
     LaunchedEffect(state.hudOpen) {
         if (!state.hudOpen) subtitleMenuAtPosition = false
     }
-    DisposableEffect(viewModel) { onDispose { viewModel.subtitlePosition.flush() } }
-    LaunchedEffect(viewModel) {
-        viewModel.subtitlePosition.saveFailed.collect { failed ->
-            if (!failed) return@collect
-            Toast.makeText(context, CommonR.string.player_subtitles_move_saveFailed, Toast.LENGTH_LONG).show()
-            viewModel.subtitlePosition.dismissSaveFailed()
-        }
+    SubtitlePositionEffects(subtitleManager, viewModel.subtitlePosition, isInPictureInPictureMode) {
+        Toast.makeText(context, CommonR.string.player_subtitles_move_saveFailed, Toast.LENGTH_LONG).show()
     }
 
     // A track refresh or provider probe can take away the open menu's
@@ -1521,10 +1518,7 @@ fun TvPlayerScreen(
             if (movingSubtitles) {
                 val action = moveKeys.onKey(event)
                 when (action) {
-                    is SubtitleMoveKeys.Action.Move -> viewModel.subtitlePosition.move { placement ->
-                        val height = subtitleManager.moveLayout.value?.height ?: placement.shownHeight
-                        placement.movedBy(action.key.right, action.key.up, height)
-                    }
+                    is SubtitleMoveKeys.Action.Move -> viewModel.subtitlePosition.step(action.key, subtitleManager)
                     SubtitleMoveKeys.Action.Done -> {
                         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
                             // The BackHandler may get this press too.
@@ -2715,9 +2709,6 @@ fun TvPlayerScreen(
     LaunchedEffect(viewModel, subtitleManager) {
         viewModel.liveSubtitleState.liveCueTracks().collect { subtitleManager.coveringTrack = it }
     }
-    LaunchedEffect(subtitleManager, isInPictureInPictureMode) {
-        subtitleManager.freePositionEnabled = !isInPictureInPictureMode
-    }
     LaunchedEffect(viewModel, subtitleManager) {
         viewModel.secondarySubtitleTrack.collect { subtitleManager.secondaryTrack = it }
     }
@@ -3149,9 +3140,9 @@ fun TvPlayerScreen(
                             subtitlePosition = rememberSubtitlePositionControls(
                                 editor = viewModel.subtitlePosition,
                                 menu = state.hudOpen,
-                                fixed = subtitlesHaveFixedPlace ||
-                                    (subtitlePresentation.committedIdentity is SubtitleIdentity.ServerBurnIn &&
-                                        liveSubtitles.track == null),
+                                fixedPlace = subtitlesHaveFixedPlace,
+                                playing = subtitlePresentation.committedIdentity,
+                                hasLiveTrack = liveSubtitles.track != null,
                                 heightOf = { subtitleManager.heightOf(it, playerViewRef) },
                                 onMoveOnPicture = ::startMovingSubtitles,
                             ),

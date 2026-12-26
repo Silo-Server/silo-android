@@ -8,11 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -29,7 +26,7 @@ import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.SubtitleMoveOutlines
-import org.siloserver.silo.common.player.subtitlePlacementLabel
+import org.siloserver.silo.common.player.rememberSubtitleMoveView
 import org.siloserver.silo.common.settings.SubtitlePositionEditor
 
 /**
@@ -52,23 +49,13 @@ internal fun rememberSubtitleMoving(vararg endsWith: Any?): MutableState<Boolean
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun TvSubtitleMoveMode(subtitleManager: SubtitleManager, editor: SubtitlePositionEditor) {
-    val sample = stringResource(CommonR.string.player_subtitles_move_sample)
-    DisposableEffect(subtitleManager, editor, sample) {
-        subtitleManager.moveSample = sample
-        onDispose {
-            subtitleManager.moveSample = null
-            editor.flush()
-        }
-    }
-    val layout by subtitleManager.moveLayout.collectAsState()
-    val placement by editor.placement.collectAsState()
+    val view = rememberSubtitleMoveView(subtitleManager, editor)
     val title = stringResource(CommonR.string.player_subtitles_move_title)
-    val textIsLow = layout?.let { it.text.centerY() > it.pane.centerY() } ?: true
     Box(Modifier.fillMaxSize().semantics { paneTitle = title }) {
-        layout?.let { SubtitleMoveOutlines(it) }
+        view.layout?.let { SubtitleMoveOutlines(it) }
         Column(
             modifier = Modifier
-                .align(if (textIsLow) Alignment.TopCenter else Alignment.BottomCenter)
+                .align(if (view.textIsLow) Alignment.TopCenter else Alignment.BottomCenter)
                 .padding(vertical = 40.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color(0xF2131417))
@@ -77,7 +64,7 @@ internal fun TvSubtitleMoveMode(subtitleManager: SubtitleManager, editor: Subtit
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = subtitlePlacementLabel(placement, placement.y ?: layout?.height ?: placement.shownHeight),
+                text = view.label,
                 style = TvPlayerType.Row,
                 color = Color.White,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },

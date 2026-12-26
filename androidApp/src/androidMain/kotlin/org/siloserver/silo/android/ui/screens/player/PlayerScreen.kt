@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.player
 
 import org.siloserver.silo.common.player.SubtitleMoveOutlines
+import org.siloserver.silo.common.player.SubtitlePositionEffects
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.Bind
@@ -2342,17 +2343,9 @@ fun PlayerScreen(
                 subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
             }
 
-            LaunchedEffect(subtitleManager, isInPictureInPictureMode) {
-                subtitleManager.freePositionEnabled = !isInPictureInPictureMode
-            }
-            DisposableEffect(viewModel) { onDispose { viewModel.subtitlePosition.flush() } }
-            LaunchedEffect(viewModel) {
-                viewModel.subtitlePosition.saveFailed.collect { failed ->
-                    if (!failed) return@collect
-                    val message = strings.getString(CommonR.string.player_subtitles_move_saveFailed)
-                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                    viewModel.subtitlePosition.dismissSaveFailed()
-                }
+            SubtitlePositionEffects(subtitleManager, viewModel.subtitlePosition, isInPictureInPictureMode) {
+                val message = strings.getString(CommonR.string.player_subtitles_move_saveFailed)
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
 
             LaunchedEffect(viewModel, subtitleManager) {

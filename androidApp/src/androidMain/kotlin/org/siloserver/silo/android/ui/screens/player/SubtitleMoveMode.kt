@@ -29,10 +29,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,8 +58,9 @@ import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.SubtitleMoveKey
 import org.siloserver.silo.common.player.SubtitleMoveKeys
 import org.siloserver.silo.common.player.SubtitleMoveLayout
+import org.siloserver.silo.common.player.rememberSubtitleMoveView
+import org.siloserver.silo.common.player.step
 import org.siloserver.silo.common.player.subtitleMoveKey
-import org.siloserver.silo.common.player.subtitlePlacementLabel
 import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import kotlin.math.abs
@@ -81,20 +79,10 @@ internal fun SubtitleMoveMode(
     barBelowVideo: Boolean,
     onDone: () -> Unit,
 ) {
-    val sample = stringResource(CommonR.string.player_subtitles_move_sample)
-    DisposableEffect(subtitleManager, editor, sample) {
-        subtitleManager.moveSample = sample
-        onDispose {
-            subtitleManager.moveSample = null
-            editor.flush()
-        }
-    }
-    val layout by subtitleManager.moveLayout.collectAsState()
-    val placement by editor.placement.collectAsState()
+    val view = rememberSubtitleMoveView(subtitleManager, editor)
     val title = stringResource(CommonR.string.player_subtitles_move_title)
 
-    fun height(): Int = subtitleManager.moveLayout.value?.height ?: editor.placement.value.shownHeight
-    val step = { key: SubtitleMoveKey -> editor.move { it.movedBy(key.right, key.up, height()) } }
+    val step = { key: SubtitleMoveKey -> editor.step(key, subtitleManager) }
 
     // Android's Back, which newer versions don't deliver as a key.
     BackHandler(onBack = onDone)
@@ -138,15 +126,14 @@ internal fun SubtitleMoveMode(
                     }
                 },
         )
-        val textIsLow = layout?.let { it.text.centerY() > it.pane.centerY() } ?: true
         SubtitleMoveBar(
-            value = subtitlePlacementLabel(placement, placement.y ?: layout?.height ?: placement.shownHeight),
-            canReset = !placement.isDefault,
+            value = view.label,
+            canReset = !view.placement.isDefault,
             onStep = step,
             onReset = editor::reset,
             onDone = onDone,
             modifier = Modifier
-                .align(if (textIsLow && !barBelowVideo) Alignment.TopCenter else Alignment.BottomCenter)
+                .align(if (view.textIsLow && !barBelowVideo) Alignment.TopCenter else Alignment.BottomCenter)
                 .safeDrawingPadding()
                 .padding(12.dp),
         )

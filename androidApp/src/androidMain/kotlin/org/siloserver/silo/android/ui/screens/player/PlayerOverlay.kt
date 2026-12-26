@@ -75,7 +75,6 @@ import org.siloserver.silo.domain.player.BufferingQualityNotice
 import org.siloserver.silo.domain.player.BufferingQualityPill
 import org.siloserver.silo.domain.player.IntroAutoSkipState
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
-import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.playbackQualityMenu
 import org.siloserver.silo.model.playback.playbackQualityValueLabel
 import org.siloserver.silo.common.player.rememberSubtitlePositionControls
@@ -923,8 +922,9 @@ fun PlayerOverlay(
         val subtitlePosition = rememberSubtitlePositionControls(
             editor = viewModel.subtitlePosition,
             menu = settingsSheetVisible to subtitleStyleVisible,
-            fixed = subtitlesHaveFixedPlace ||
-                (state.committedSubtitleIdentity is SubtitleIdentity.ServerBurnIn && liveSubtitles.track == null),
+            fixedPlace = subtitlesHaveFixedPlace,
+            playing = state.committedSubtitleIdentity,
+            hasLiveTrack = liveSubtitles.track != null,
             heightOf = subtitleHeightOf,
             onMoveOnPicture = onMoveSubtitles,
         )
