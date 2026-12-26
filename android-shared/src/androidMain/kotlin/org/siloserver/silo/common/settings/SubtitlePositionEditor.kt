@@ -41,7 +41,6 @@ data class OwnedSubtitleAppearance(val owner: String, val appearance: SubtitleAp
 class SubtitlePositionEditor(
     private val store: PlayerSettingsStore,
     private val scope: CoroutineScope,
-    private val saveDelayMs: Long = 400,
 ) {
     private data class Draft(val owner: String, val placement: SubtitlePlacement)
 
@@ -97,7 +96,7 @@ class SubtitlePositionEditor(
         draft.value = Draft(owner, next)
         pendingSave?.cancel()
         pendingSave = scope.launch {
-            delay(saveDelayMs)
+            delay(SAVE_DELAY_MS)
             withContext(NonCancellable) { saveDraft() }
         }
     }
@@ -177,6 +176,7 @@ class SubtitlePositionEditor(
     private val UnsavedSettings.refusedAppearance: Boolean get() = PlaybackSettingsKeys.SubtitleAppearance in refused
 
     private companion object {
+        const val SAVE_DELAY_MS = 400L
         const val STORE_CATCH_UP_MS = 1_000L
     }
 }
