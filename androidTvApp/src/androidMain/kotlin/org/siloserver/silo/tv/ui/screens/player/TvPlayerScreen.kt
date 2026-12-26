@@ -954,7 +954,7 @@ fun TvPlayerScreen(
     // the picture they are on goes away.
     var movingSubtitles by rememberSubtitleMoving(
         state.contentId, state.streamUrl, state.isLoading, state.error, state.showNextUp,
-        isInPictureInPictureMode, roomSnapshot?.upNext != null,
+        isInPictureInPictureMode, roomSnapshot?.upNext != null, showPartyPanel,
     )
     // The Subtitles menu opens on its Position row when a move just ended.
     var subtitleMenuAtPosition by remember { mutableStateOf(false) }
