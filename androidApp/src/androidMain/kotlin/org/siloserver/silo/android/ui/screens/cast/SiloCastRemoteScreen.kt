@@ -1420,8 +1420,6 @@ private fun SubtitleAdjustments(playback: SiloCastPlaybackState, controller: Sil
                 modifier = Modifier.semantics { contentDescription = increase },
             ) { Text("+") }
         }
-    }
-    if (playback.supportsSubtitleDelay == true) {
         SiloMenuHeader(stringResource(CommonR.string.cast_subtitles_title))
     }
 }
