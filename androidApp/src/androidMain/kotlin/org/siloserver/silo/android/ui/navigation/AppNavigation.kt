@@ -583,6 +583,7 @@ fun AppNavigation(
     // the sign-in screens are not interrupted: the prompt waits until the user
     // leaves them (or a remote-playback overlay ends), and is dropped after a
     // sign-out, a server switch, or a profile pick.
+    val livePlayback = remember { kotlinx.coroutines.flow.MutableStateFlow<org.siloserver.silo.common.livetv.LiveViewer?>(null) }
     val profileVerificationRecovery: ProfileVerificationRecovery = koinInject()
     LaunchedEffect(Unit) {
         // promptChecks re-emits when a remote-playback overlay ends, so a
@@ -590,7 +591,8 @@ fun AppNavigation(
         kotlinx.coroutines.flow.combine(
             profileVerificationRecovery.promptChecks,
             shownRoute,
-        ) { prompt, route -> prompt to route }
+            livePlayback,
+        ) { prompt, route, viewer -> prompt to profilePromptRoute(route, viewer != null) }
             .collect { (prompt, route) ->
                 if (prompt == null) return@collect
                 when (
@@ -843,7 +845,10 @@ fun AppNavigation(
         kotlinx.coroutines.flow.combine(
             reachabilityMonitor.state.map { it.status == ServerReachabilityStatus.Reachable }.distinctUntilChanged(),
             shownRoute,
-        ) { reachable, route -> reachable to route }.collect { (reachable, route) ->
+            livePlayback,
+        ) { reachable, route, viewer ->
+            reachable to profilePromptRoute(route, viewer != null)
+        }.collect { (reachable, route) ->
             if (!reachable || route == null || route in ProfilePromptDeferredRoutes || route in ProfileFreeRoutes) {
                 return@collect
             }
@@ -918,7 +923,23 @@ fun AppNavigation(
                     currentContentId = navController.currentBackStackEntry?.displayedDetailContentId(),
                     targetRoute = route,
                 )
+            channelForOpenViewer(
+                currentDestinationRoute = navController.currentBackStackEntry?.destination?.route,
+                targetRoute = route,
+                livePlayback = livePlayback.value != null,
+            )?.let { channelId ->
+                livePlayback.value?.link = channelId
+                return
+            }
+            // A link's page with nothing playing makes way for the next link's.
+            val replaceCurrentChannel = shouldReplaceCurrentChannel(
+                currentDestinationRoute = navController.currentBackStackEntry?.destination?.route,
+                targetRoute = route,
+            )
             navController.navigate(route) {
+                if (replaceCurrentChannel) {
+                    popUpTo(Route.LiveTvChannel.ROUTE) { inclusive = true }
+                }
                 // Decided from the finite external-route producer set,
                 // not punctuation. A route's spelling does not say
                 // whether its arguments identify a distinct request.
@@ -1205,10 +1226,16 @@ fun AppNavigation(
                 .map { (route, _) -> route },
             navigate = { route ->
                 // D5: solo playback from a link asks to leave a party first.
-                if (route.startsWith("player/") && !route.contains("roomId=")) {
+                if (requiresSoloPlaybackGuard(route)) {
                     // The question and the closing party can outlast a profile switch.
                     val askedBy = soloPlayer.viewer()
-                    externalSoloGuard.run { navScope.launch { openExternalVideo(route, askedBy) } }
+                    externalSoloGuard.run {
+                        if (route.startsWith("player/")) {
+                            navScope.launch { openExternalVideo(route, askedBy) }
+                        } else {
+                            navigateExternalRoute(route)
+                        }
+                    }
                 } else {
                     navigateExternalRoute(route)
                 }
@@ -1260,7 +1287,7 @@ fun AppNavigation(
             remoteDevices.foreground(
                 tv = false,
                 canOpen = {
-                    canReceive() && soloPlayer.isFree &&
+                    canReceive() && soloPlayer.isFree && livePlayback.value == null &&
                         !switcherBusy && profileCover.profile == null && navController.currentDestination?.route?.let {
                         it !in ProfileFreeRoutes &&
                             it != Route.Player.ROUTE && it != Route.AudiobookPlayer.ROUTE &&
@@ -2908,6 +2935,33 @@ fun AppNavigation(
         }
         composable(Route.Calendar.route) {
             MainScreen(navController, Tab.Calendar)
+        }
+        composable(Route.LiveTv.route) {
+            org.siloserver.silo.android.ui.screens.livetv.LiveTvDestination(
+                activePlayback = livePlayback,
+                navController = navController,
+                onExit = { if (!navController.popBackStack()) navController.navigate(Route.Home.route) },
+                onOpenInLibrary = { contentId -> navController.navigate(Route.ItemDetail(contentId).route) },
+            )
+        }
+        composable(
+            route = Route.LiveTvChannel.ROUTE,
+            arguments = listOf(
+                navArgument("channelId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+            ),
+        ) { backStackEntry ->
+            org.siloserver.silo.android.ui.screens.livetv.LiveTvDestination(
+                activePlayback = livePlayback,
+                navController = navController,
+                deepLink = true,
+                initialChannel = backStackEntry.arguments?.getString("channelId"),
+                onExit = { if (!navController.popBackStack()) navController.navigate(Route.Home.route) },
+                onOpenInLibrary = { contentId -> navController.navigate(Route.ItemDetail(contentId).route) },
+            )
         }
         composable(Route.History.route) {
             HistoryScreen(

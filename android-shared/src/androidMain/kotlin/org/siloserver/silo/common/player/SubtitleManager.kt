@@ -120,6 +120,13 @@ class SubtitleManager(
             videoRectSyncs.values.forEach { it.brightness = value }
         }
 
+    /** Enlarges phone text in a small inline player; last handed to [applyAppearance]. */
+    private var textScale = 1f
+        set(value) {
+            field = value
+            videoRectSyncs.values.forEach { it.textScale = value }
+        }
+
     /** The text styles [applyAppearance] built; the cue forwarding picks one per cue group. */
     private var captionStyles: SubtitleCaptionStyles? = null
         set(value) {
@@ -335,6 +342,7 @@ class SubtitleManager(
         playerView: PlayerView,
         appearance: SubtitleAppearance,
         brightness: Int = SubtitleBrightness.MAX,
+        textScale: Float = 1f,
     ) {
         val subtitleView = playerView.subtitleView ?: return
         val safeBrightness = brightness.coerceIn(SubtitleBrightness.MIN, SubtitleBrightness.MAX)
@@ -372,7 +380,8 @@ class SubtitleManager(
             arabic = ArabicSubtitleTypeface.forFamily(subtitleView.context, safe.fontFamily)
                 ?.let { captionStyle.withTypeface(it) },
         )
-        applySubtitleTextSize(playerView, presentation, safe.fontSize)
+        this.textScale = textScale
+        applySubtitleTextSize(playerView, presentation, safe.fontSize, textScale)
         // The picture-relative fraction, which is the answer whenever the canvas
         // is the picture and the starting point before there is any geometry to
         // measure. The sync overwrites it from the placed canvas — the
@@ -417,7 +426,7 @@ class SubtitleManager(
      * this after PlayerView/player/resize-mode changes; the installed sync also
      * reacts to later layout and video-size callbacks.
      */
-    fun syncSubtitleVideoBounds(playerView: PlayerView) {
+    fun syncSubtitleVideoBounds(playerView: PlayerView, controlsReachPx: Int? = null, besideDrawer: Boolean? = null) {
         playerView.subtitleView?.let { libassBridge?.attachTo(it) }
         val existing = videoRectSyncs[playerView]
         val sync = if (existing?.isDisposed == true || existing == null) {
@@ -436,11 +445,15 @@ class SubtitleManager(
                 it.coveringTrack = coveringTrack
                 it.secondaryTrack = secondaryTrack
                 it.coveredTopPx = coveredTopPx
+                it.textScale = textScale
                 videoRectSyncs[playerView] = it
             }
         } else {
             existing
         }
+        // An appearance refresh can run during a pause. Keep the current overlay until the host hides it.
+        if (controlsReachPx != null) sync.controlsReachPx = controlsReachPx
+        if (besideDrawer != null) sync.besideDrawer = besideDrawer
         sync.updateAndReconcileAfterLayout()
     }
 
@@ -1113,6 +1126,8 @@ internal fun subtitleBottomPaddingFractionForCanvas(
     canvasHeight: Int,
     canvasBottomInPlayerSpace: Int,
     playerHeight: Int,
+    controlsReachPx: Int = 0,
+    drawerPictureBottom: Int? = null,
 ): Float {
     if (
         position != SubtitlePositionPreset.Bottom ||
@@ -1121,7 +1136,14 @@ internal fun subtitleBottomPaddingFractionForCanvas(
     ) {
         return subtitleBottomPaddingFraction(position, titleSafeFraction)
     }
-    val targetBottom = playerHeight * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION)
+    // Keep the cue canvas at full size. Media3 applies this floor only to text without an authored line.
+    // A side drawer can leave a deep bar under the video. Reserve roughly two lines
+    // in the bar, measuring from the actual picture after letterbox and aspect changes.
+    val targetBottom = minOf(
+        drawerPictureBottom?.let { it + canvasHeight * .10f } ?: playerHeight.toFloat(),
+        playerHeight * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION),
+        playerHeight - controlsReachPx.coerceIn(0, playerHeight / 2).toFloat(),
+    )
     return ((canvasBottomInPlayerSpace - targetBottom) / canvasHeight)
         .coerceIn(MIN_SUBTITLE_BOTTOM_PADDING, 1f)
 }
@@ -1511,6 +1533,9 @@ private class SubtitleVideoRectSync(
     private var pendingCanvasPlacementForced = false
     /** Mirrors the content frame's `clipChildren`, which starts out enabled. */
     private var contentFrameClipped = true
+    var controlsReachPx = 0
+    var besideDrawer = false
+    var textScale = 1f
 
     var letterbox: LetterboxInsets = LetterboxInsets.NONE
         set(value) {
@@ -1854,7 +1879,7 @@ private class SubtitleVideoRectSync(
         val canvas = SubtitleCueCanvas(
             width = subtitleView.width - subtitleView.paddingLeft - subtitleView.paddingRight,
             height = height,
-            textSizePx = subtitleTextSizePx(playerView, presentation, appearance.fontSize),
+            textSizePx = subtitleTextSizePx(playerView, presentation, appearance.fontSize, textScale),
             typeface = captionStyles?.forCues(primary + secondary)?.typeface,
         )
         val primaryUnseen = coveringCues == null &&
@@ -1919,7 +1944,7 @@ private class SubtitleVideoRectSync(
         // Phone text follows the player's width and the window, which change on
         // rotation, folding and picture in picture.
         if (presentation == AndroidSubtitlePresentation.Phone) {
-            applySubtitleTextSize(playerView, presentation, appearance.fontSize)
+            applySubtitleTextSize(playerView, presentation, appearance.fontSize, textScale)
         }
         // The SubtitleView's parent is the content frame, so the player view's
         // bottom edge — the anchor the Bottom preset needs — is that many
@@ -2039,6 +2064,7 @@ private class SubtitleVideoRectSync(
             canvasHeight = rect.height,
             canvasBottomInPlayerSpace = parentTop + rect.top + rect.height,
             playerHeight = playerView.height,
+            drawerPictureBottom = if (besideDrawer) parentTop + pictureRect.top + pictureRect.height else null,
         )
         logSubtitleCanvasGeometry(
             playerView = playerView,
@@ -2061,6 +2087,7 @@ private class SubtitleVideoRectSync(
         canvasHeight: Int,
         canvasBottomInPlayerSpace: Int,
         playerHeight: Int,
+        drawerPictureBottom: Int? = null,
     ) {
         val fraction = subtitleBottomPaddingFractionForCanvas(
             position = position,
@@ -2068,6 +2095,8 @@ private class SubtitleVideoRectSync(
             canvasHeight = canvasHeight,
             canvasBottomInPlayerSpace = canvasBottomInPlayerSpace,
             playerHeight = playerHeight,
+            controlsReachPx = controlsReachPx,
+            drawerPictureBottom = drawerPictureBottom,
         )
         subtitleView.setBottomPaddingFraction(fraction)
         canvasBottomPaddingFraction = fraction

@@ -127,6 +127,8 @@ val networkModule = module {
     single { TasteProfileV2Api(get(), get(), get()) }
     single { DiscoverV2Api(get(), get(), get()) }
     single { ShufflesV2Api(get(), get(), get()) }
+    single { org.siloserver.silo.network.apiv2.LiveTvV2Api(get(), get(), get()) }
+    single<org.siloserver.silo.network.apiv2.LiveTvApi> { get<org.siloserver.silo.network.apiv2.LiveTvV2Api>() }
     single { RecommendationApi(get(), get(), get(), get()) }
     single<RequestsApi> { DefaultRequestsApi(get(), get(), get()) }
     single<MetadataAiApi> { DefaultMetadataAiApi(get(), get(), get()) }

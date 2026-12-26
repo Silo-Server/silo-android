@@ -929,6 +929,13 @@ data class PlaybackStartRequestV3(
      * keeps the server default for solo playback.
      */
     @SerialName("allow_alternate_versions") val allowAlternateVersions: Boolean? = null,
+    /**
+     * [PLAYBACK_ORIGIN_TV] for a play started from a tuned Live TV channel;
+     * null omits the field, which the server reads as `library`. The server
+     * refuses `tv` without [ProgressPersistenceV3.CLIENT], so a channel play
+     * never writes a resume point or profile history.
+     */
+    val origin: String? = null,
     @SerialName("watch_party_preparation") val watchPartyPreparation: WatchPartyPreparation? = null,
     /** Set only by [withMediaTransport], at encode; absent otherwise. */
     @SerialName("media_transport") val mediaTransport: String? = null,
@@ -940,6 +947,8 @@ data class PlaybackStartRequestV3(
      */
     @Transient val watchParty: Boolean = false,
 )
+
+const val PLAYBACK_ORIGIN_TV = "tv"
 
 @Serializable
 data class PlaybackFailureV3(

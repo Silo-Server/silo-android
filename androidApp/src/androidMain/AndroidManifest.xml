@@ -58,11 +58,13 @@
         <receiver
             android:name="org.siloserver.silo.common.downloads.DownloadCancelReceiver"
             android:exported="false" />
+        <!-- Picture in Picture here is Live TV's, which plays inside the app. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|locale|layoutDirection"
             android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -80,6 +82,10 @@
                 <data android:host="item" />
                 <data android:host="play" />
                 <data android:host="downloads" />
+                <!-- Live TV: silo://live (the guide) and silo://live/<channelId>.
+                     live-tv is the older name, kept for saved links. -->
+                <data android:host="live" />
+                <data android:host="live-tv" />
                 <!-- Watch Party invitation: silo://watch-party?server=…&token=… -->
                 <data android:host="watch-party" />
                 <!-- A Roku's pairing link: silo://cast?v=2&host=…&port=…&id=… -->

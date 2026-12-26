@@ -3,6 +3,7 @@ package org.siloserver.silo.common.player
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.model.settings.SeekDirection
@@ -84,9 +85,12 @@ class SeekIntervalForwardingPlayer(
     override fun isCurrentMediaItemLive(): Boolean = false
 
     override fun seekTo(positionMs: Long) {
-        val seconds = positionMs.coerceAtLeast(0L) / 1000.0
+        // A Live TV channel never plays past its own position, whichever
+        // controller asks. [LiveSeekLimit] counts in the stream's time.
+        val streamMs = LiveSeekLimit.clamp(positionMs - offsetMs(), super.getCurrentPosition())
+        val seconds = (streamMs + offsetMs()).coerceAtLeast(0L) / 1000.0
         if (if (routesToAudiobook()) audiobookSeekTo(seconds) else videoSeek(seconds)) return
-        super.seekTo((positionMs - offsetMs()).coerceAtLeast(0L))
+        super.seekTo(streamMs.coerceAtLeast(0L))
     }
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
@@ -127,6 +131,17 @@ class SeekIntervalForwardingPlayer(
 
     override fun getSeekForwardIncrement(): Long =
         activePair()?.forwardMs ?: super.getSeekForwardIncrement()
+
+    // A Live TV channel never plays faster than its own position: a session controller may send a speed
+    // (COMMAND_SET_SPEED_AND_PITCH), and anything above 1x would run a channel
+    // past its own position.
+    override fun setPlaybackSpeed(speed: Float) =
+        super.setPlaybackSpeed(if (LiveSeekLimit.isActive) 1f else speed)
+
+    override fun setPlaybackParameters(playbackParameters: PlaybackParameters) =
+        super.setPlaybackParameters(
+            if (LiveSeekLimit.isActive) PlaybackParameters.DEFAULT else playbackParameters,
+        )
 
     override fun seekBack() {
         if (routesToAudiobook() && activePair() != null && audiobookSeek(SeekDirection.Back)) return

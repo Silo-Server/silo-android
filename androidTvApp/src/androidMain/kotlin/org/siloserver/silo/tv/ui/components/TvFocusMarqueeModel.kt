@@ -181,7 +181,11 @@ data class TvMarqueeContent(
             val unwatchedEpisode = isEpisode && EpisodeSpoilers.isUnwatched(item)
 
             val meta = mutableListOf<TvHeroFactToken>()
-            if (isEpisode) {
+            if (item.type == "live_tv") {
+                item.networks.firstOrNull()?.let { meta += TvHeroFactToken.TextToken(it, truncates = true) }
+                item.genres.firstOrNull { it.isNotBlank() }?.let { meta += TvHeroFactToken.TextToken(it) }
+                if (item.year > 0) meta += TvHeroFactToken.NumberToken(LocaleInteger(item.year))
+            } else if (isEpisode) {
                 episodeToken(item.seasonNumber, item.episodeNumber, item.episodeLabels, item.airDate)?.let { meta += it }
                 if (item.title.isNotBlank()) meta += TvHeroFactToken.TextToken(item.title, truncates = true)
                 lengthText(item.runtime, item.durationSeconds)?.let { meta += it }

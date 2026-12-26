@@ -111,6 +111,10 @@ sealed class TvRoute(val route: String) {
         }
     }
 
+    // --- Live TV (no drawer, immersive) ---
+    /** The Live TV guide. Shows "not available" when this profile has no Live TV. */
+    data object LiveTv : TvRoute("live_tv")
+
     // --- Detail & player (no drawer, immersive) ---
     data class ItemDetail(
         val contentId: String,

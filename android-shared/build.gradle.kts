@@ -49,6 +49,8 @@ android {
             // Default to safe no-op stubs for android.* classes (e.g. android.util.Log.w)
             // so tests can exercise code paths that touch them without requiring Robolectric.
             isReturnDefaultValues = true
+            // One JVM runs the whole suite, which leaves Gradle's default of 512 MB no room.
+            all { it.maxHeapSize = "1g" }
         }
     }
 

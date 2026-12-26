@@ -160,6 +160,7 @@ val playerInfraModule = module {
             network = get(),
             mediaActive = PlayerMediaActivity(
                 holder = get(),
+                live = get(),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             ).active,
             activeServer = registry.activeEntry

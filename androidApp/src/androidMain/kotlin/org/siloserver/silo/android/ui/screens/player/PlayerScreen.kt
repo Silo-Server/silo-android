@@ -123,6 +123,9 @@ import org.siloserver.silo.common.player.playerErrorMountAttribution
 import org.siloserver.silo.common.player.RefreshRateMatcher
 import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
 import org.siloserver.silo.common.player.SessionState
+import org.siloserver.silo.common.livetv.ChannelCaptionPane
+import org.siloserver.silo.common.livetv.LocalChannelCaptionPane
+import org.siloserver.silo.common.livetv.LocalLiveControlsReachPx
 import org.siloserver.silo.common.player.SubtitleFontsNotice
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.subtitle.liveCueTracks
@@ -141,6 +144,7 @@ import org.siloserver.silo.common.pip.SiloPictureInPicturePlaybackState
 import org.siloserver.silo.common.pip.SiloPictureInPictureSurface
 import org.siloserver.silo.common.settings.LetterboxExpansion
 import org.siloserver.silo.common.player.backend.VideoPlaybackBackendFactory
+import org.siloserver.silo.common.player.video.MountedAudioTrack
 import org.siloserver.silo.common.player.video.mountedAudioTracks
 import org.siloserver.silo.common.player.video.selectedMountedAudioOrdinal
 import org.siloserver.silo.common.player.video.PlaybackStartupStallDetector
@@ -236,6 +240,21 @@ private fun PlayerClockScope(
     content(clock)
 }
 
+// Scheduled audio overrides run on the renderer. A delayed controller
+// snapshot can still name the previous track and undo a confirmed switch.
+// Only the renderer supplies a mount token. Other playback keeps using the
+// controller, including backends without a local ExoPlayer.
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun publishMobileAudioSnapshot(
+    tracks: Tracks,
+    channelMount: Long?,
+    rendererMount: Long?,
+    publish: (List<MountedAudioTrack>, Int?) -> Unit,
+) {
+    if (channelMount != rendererMount) return
+    publish(mountedAudioTracks(tracks), selectedMountedAudioOrdinal(tracks))
+}
+
 private fun media3TextTrackSnapshotKey(tracks: androidx.media3.common.Tracks): String? {
     val textGroups = tracks.groups.filter {
         it.type == androidx.media3.common.C.TRACK_TYPE_TEXT
@@ -311,6 +330,9 @@ fun PlayerScreen(
     roomId: String? = null,
     // The running shuffle this item is a pick of (see PlayerViewModel.attachShuffle).
     shuffleId: String? = null,
+    // Live TV: this player plays one program of a channel. The channel screen
+    // mounts one player per program and decides what follows it.
+    channel: MobileChannelPlayback? = null,
     onClose: () -> Unit,
     onOpenPartyHub: () -> Unit,
     onOpenPartyLobby: (roomId: String) -> Unit,
@@ -344,6 +366,8 @@ fun PlayerScreen(
     val startupStallDetector = remember { PlaybackStartupStallDetector() }
     val postResumeStallDetector = remember { PostResumeVideoStallDetector() }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    val channelControlsReachPx = if (channel != null) LocalLiveControlsReachPx.current else 0
+    val captionPane = if (channel != null) LocalChannelCaptionPane.current else ChannelCaptionPane.Standard
     var surfaceRecoveryGeneration by remember { mutableIntStateOf(0) }
     val latestIsInPictureInPictureMode by rememberUpdatedState(isInPictureInPictureMode)
     val castManager: org.siloserver.silo.android.cast.SiloCastSessionManager = koinInject()
@@ -448,7 +472,8 @@ fun PlayerScreen(
     val liveCastState by castManager.castState.collectAsState()
     // Cast stays out of a Watch Party (D7): no button, no pause or resume on
     // connect, no takeover overlay.
-    val castState = if (inRoom) NoCastInWatchParty else liveCastState
+    // Nor on a Live TV channel, which plays on this device only.
+    val castState = if (inRoom || channel != null) NoCastInWatchParty else liveCastState
     val castScope = rememberCoroutineScope()
     var wasCasting by remember { mutableStateOf(false) }
     val tabletopPaneLayout = remember(tabletopPosture, playerRootBounds, density.density) {
@@ -576,7 +601,7 @@ fun PlayerScreen(
             selectedServerAudioTrackIndex(sample.selectedAudioIndex, version?.audioTracks.orEmpty()),
             selectedServerSubtitleTrackIndex(sample.selectedSubtitleIndex, sample.subtitleTracks),
             !sample.isLoading && !sample.awaitingFirstFrame, sample.error != null, remotePlayback?.attempt,
-            eligible = !inRoom && !castState.isConnected && shuffleId == null,
+            eligible = !inRoom && channel == null && !castState.isConnected && shuffleId == null,
             buffering = sample.isBuffering,
             advancing = sample.isNextUpTransitioning && sample.error == null,
         )
@@ -727,7 +752,8 @@ fun PlayerScreen(
 
     // Solo video has its own window with no page of the app behind it, so Back
     // closes that window. Menus and prompts register later and take Back first.
-    BackHandler(enabled = !inRoom) { exitPlayer() }
+    // A channel leaves Back to its viewer, which docks it.
+    BackHandler(enabled = !inRoom && channel == null) { exitPlayer() }
 
     // Back in a party opens the party panel over the retained player; the
     // panel's own actions decide whether the player goes away.
@@ -1027,8 +1053,9 @@ fun PlayerScreen(
     val hdrEnabled by viewModel.hdrEnabled.collectAsState()
     val preferredPlaybackSpeed by viewModel.playbackSpeed.collectAsState()
     // A speed other than 1x plays only on decoded audio (see
-    // PlaybackSpeedAudioPolicy). Groups and parties ignore the saved speed.
-    val decodedAudioForSpeed = !inRoom && !inGroup && PlaybackSpeedAudioPolicy.needsDecodedAudio(preferredPlaybackSpeed)
+    // PlaybackSpeedAudioPolicy). Groups, parties and channels ignore the saved speed.
+    val decodedAudioForSpeed = !inRoom && !inGroup && channel == null &&
+        PlaybackSpeedAudioPolicy.needsDecodedAudio(preferredPlaybackSpeed)
     var presetsDecodedAudioForSpeed by remember(videoBackend) { mutableStateOf(false) }
     val presetsSettle = remember(videoBackend) { TrackSelectionSettle(TrackSelectionSettleMs) }
 
@@ -1110,6 +1137,9 @@ fun PlayerScreen(
         val controller = mediaController ?: return@LaunchedEffect
         if (inRoom || inGroup) {
             controller.setPlaybackSpeed((roomCorrectionRate ?: 1.0).toFloat())
+        } else if (channel != null) {
+            // A channel plays at 1x: anything faster would pass the channel's position.
+            controller.setPlaybackSpeed(1.0f)
         } else if (fastForwardHoldActive) {
             controller.setPlaybackSpeed(2.0f)
         } else {
@@ -1138,13 +1168,14 @@ fun PlayerScreen(
             libraryId = libraryId,
             contentId = contentId,
             preferredFileId = initialFileId,
-            versionChosen = initialVersionChosen,
             preferredQuality = initialQuality,
             initialAudioTrackIndex = initialAudioTrackIndex,
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
             resumePositionOverride = resumePositionOverride,
             routeResumePositionSeconds = resumePositionOverride,
-            suppressResumeRewind = remotePlayback != null,
+            versionChosen = initialVersionChosen || channel != null,
+            suppressResumeRewind = channel != null || remotePlayback != null,
+            channel = channel?.context,
             remoteAttempt = remotePlayback?.attempt,
             subtitlePicked = remotePlayback?.subtitlePicked != false,
             preservePaused = remotePlayback?.paused,
@@ -1152,9 +1183,31 @@ fun PlayerScreen(
         )
     }
 
+    if (channel != null) {
+        val latestChannel by rememberUpdatedState(channel)
+        LaunchedEffect(viewModel) { viewModel.channelEnded.collect { latestChannel.onEnded() } }
+        // A stream that ended short of its file is a play that failed.
+        LaunchedEffect(viewModel) { viewModel.channelBroke.collect { latestChannel.onStartFailed(true) } }
+        // A start that failed, or a play that broke and could not recover:
+        // the channel screen takes over and tries again by its own rules.
+        LaunchedEffect(uiState.error != null && !uiState.isLoading) {
+            if (uiState.error != null && !uiState.isLoading) latestChannel.onStartFailed(viewModel.channelFailureTransient)
+        }
+        LaunchedEffect(viewModel) {
+            viewModel.playbackClock.collect { clock ->
+                val state = viewModel.uiState.value
+                if (!state.awaitingFirstFrame) latestChannel.onPlayback(clock.position, state.isPlaying && !state.isPaused)
+            }
+        }
+        DisposableEffect(viewModel) {
+            latestChannel.onTransport(viewModel::goToLive)
+            onDispose { latestChannel.onTransport(null) }
+        }
+    }
+
     // Immersive mode: hide system bars
     DisposableEffect(activity) {
-        if (activity != null) {
+        if (activity != null && channel == null) {
             val window = activity.window
             val insetsController = WindowCompat.getInsetsController(window, window.decorView)
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
@@ -1208,13 +1261,15 @@ fun PlayerScreen(
     // Request nothing while small. If Android has to turn the window as it leaves Picture in Picture, it
     // can lose the window's surface: a black player that ignores touch. The player resumes once it has left.
     LaunchedEffect(activity, rotation, canRotate, isInPictureInPictureMode) {
+        // The channel screen turns the phone itself.
+        if (channel != null) return@LaunchedEffect
         if (!canRotate || isInPictureInPictureMode) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         } else if (rotation != null) {
             lifecycleOwner.lifecycle.withResumed { activity?.requestedOrientation = rotation.request }
         }
     }
-    if (canRotate && rotation != null) {
+    if (channel == null && canRotate && rotation != null) {
         FollowManualRotation(rotation, landscape) { sessionRotation = null }
     }
 
@@ -1413,6 +1468,12 @@ fun PlayerScreen(
                 ) {
                     val mountToken = eventTime.videoMountToken() ?: return
                     preflight.onTracksForMount(mountToken, tracks)
+                    publishMobileAudioSnapshot(
+                        tracks,
+                        channelMount = if (channel != null) viewModel.uiState.value.mediaMountGeneration else null,
+                        rendererMount = mountToken,
+                        publish = viewModel::onMountedAudioChanged,
+                    )
                 }
 
                 // Runtime errors (decoder init, source, mid-stream IO) walk the
@@ -1523,6 +1584,10 @@ fun PlayerScreen(
                     val provenance = playWhenReadyReconciliationGate
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
+                    if (channel != null) {
+                        viewModel.takeOutsidePlayPause(playWhenReady, provenance)
+                        return
+                    }
                     val pressed = remoteEngine.pressed(playWhenReady)
                     if (watchParty == null && provenance.shouldReconcile &&
                         (pressed == null || devices.transport(viewModel.uiState.value.sessionId, pressed))
@@ -1711,12 +1776,13 @@ fun PlayerScreen(
                 }
 
                 override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-                    // Audio was never published here, so a direct-play file with
-                    // several audio tracks could show the chosen row while the
-                    // renderer stayed on Media3's default.
-                    viewModel.onMountedAudioChanged(
-                        mounted = mountedAudioTracks(tracks),
-                        selectedOrdinal = selectedMountedAudioOrdinal(tracks),
+                    publishMobileAudioSnapshot(
+                        tracks,
+                        channelMount = if (channel != null && sessionPlayer is ExoPlayer) {
+                            viewModel.uiState.value.mediaMountGeneration
+                        } else null,
+                        rendererMount = null,
+                        publish = viewModel::onMountedAudioChanged,
                     )
                     // Re-apply the subtitle selection once track groups resolve:
                     // after the subtitle-refresh rebuild the selection effect has
@@ -2199,7 +2265,7 @@ fun PlayerScreen(
             },
     ) {
         if (uiState.isLoading && uiState.streamUrl == null) {
-            if (spinnerVisible) {
+            if (channel == null && spinnerVisible) {
                 PlayerLoadingSpinner(modifier = Modifier.align(Alignment.Center))
             }
         } else if (uiState.error != null) {
@@ -2324,9 +2390,15 @@ fun PlayerScreen(
             // appearance flow emits a new value. The PlayerView's `subtitleView`
             // is a child added on first inflation, so the apply must happen at
             // least once after the AndroidView factory runs.
-            LaunchedEffect(playerViewRef, subtitleAppearance, subtitleBrightness, sessionPlayer, resizeMode, uiState.selectedSubtitleIndex) {
+            // On narrow phones a 16:9 inline video can be under 200 dp tall. Keep the
+            // user's size ladder readable while leaving room for several caption lines.
+            val captionScale = if (captionPane == ChannelCaptionPane.Inline) {
+                val height = playerRootBounds?.height() ?: 0
+                if (height > 0) (with(density) { 320.dp.toPx() } / height).coerceIn(1f, 1.6f) else 1f
+            } else 1f
+            LaunchedEffect(playerViewRef, subtitleAppearance, subtitleBrightness, sessionPlayer, resizeMode, uiState.selectedSubtitleIndex, captionScale) {
                 val pv = playerViewRef ?: return@LaunchedEffect
-                subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
+                subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness, captionScale)
             }
 
             LaunchedEffect(viewModel, subtitleManager) {
@@ -2400,7 +2472,9 @@ fun PlayerScreen(
                             // callbacks; re-binds automatically when the engine swaps.
                             view.player = sessionPlayer
                             view.resizeMode = resizeMode
-                            subtitleManager.syncSubtitleVideoBounds(view)
+                            subtitleManager.syncSubtitleVideoBounds(
+                                view, channelControlsReachPx, besideDrawer = captionPane == ChannelCaptionPane.BesideChannels,
+                            )
                         },
                         onRelease = { view ->
                             view.player = null
@@ -2431,7 +2505,7 @@ fun PlayerScreen(
             // constrained to the controls pane. Keep playback/reconnection
             // feedback on the video itself instead of showing a spinner below
             // the hinge among the transport controls.
-            if (activeTabletopPaneLayout != null && spinnerVisible) {
+            if (channel == null && activeTabletopPaneLayout != null && spinnerVisible) {
                 Box(
                     modifier = videoSurfaceModifier,
                     contentAlignment = Alignment.Center,
@@ -2474,7 +2548,8 @@ fun PlayerScreen(
                 } else {
                     Modifier.fillMaxSize()
                 }
-                PlayerClockScope(viewModel) { clock ->
+                // Live TV owns the transport across the full player, guide and dock.
+                if (channel == null) PlayerClockScope(viewModel) { clock ->
                     PlayerOverlay(
                         // A player that waits for its group plays as far as its viewer is concerned.
                         state = uiState.withPlaybackClock(clock).let { if (remoteEngine.held) it.copy(isPlaying = true) else it },

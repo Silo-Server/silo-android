@@ -1,6 +1,6 @@
 repository=https://github.com/Silo-Server/silo-server
 path=contracts/settings/v1
-manifest_revision=37
+manifest_revision=39
 fixture_version=1
 
 Both files are byte-identical copies of the server's canonical contract; do not
@@ -10,9 +10,9 @@ the fixture's manifest_revision, the vendored manifest's revision, and the
 generated SettingKeys.REVISION stop agreeing, which is the whole point of
 carrying the pair rather than the fixture alone.
 
-conformance.json commit=dc70f2a05148f08f3e4f8d71dc31173e4ffa612f
-manifest.json    commit=dc70f2a05148f08f3e4f8d71dc31173e4ffa612f
-copied from      commit=dc70f2a05148f08f3e4f8d71dc31173e4ffa612f (Silo-Server/silo-server#6402)
+Revision 39 adds tv.timezone, tv.last_channel, tv.on_screen_logos and
+tv.live_buffer_seconds. It comes with Live TV. Both files are from server commit
+8050e77854ea9c338970dccb3293591790a44186 (main).
 
 manifest.json is vendored whole, including the maintainer `notes` the server
 strips before serving /api/v1/settings/contract. Keeping it byte-identical is

@@ -1,0 +1,660 @@
+package org.siloserver.silo.common.livetv
+
+import android.os.Build
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.livetv.ChannelPhase
+import org.siloserver.silo.livetv.ChannelSessionState
+import org.siloserver.silo.livetv.GuideCell
+import org.siloserver.silo.livetv.GuideRow
+import org.siloserver.silo.livetv.GUIDE_STEP_MS
+import org.siloserver.silo.livetv.GuideView
+import org.siloserver.silo.livetv.LAST_CHANNEL_DWELL_MS
+import org.siloserver.silo.livetv.LiveTvStore
+import org.siloserver.silo.livetv.OnNowEntry
+import org.siloserver.silo.livetv.OnNowList
+import org.siloserver.silo.livetv.OnNowProgram
+import org.siloserver.silo.livetv.find
+import org.siloserver.silo.livetv.nowAndNext
+import org.siloserver.silo.model.livetv.TvChannel
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.apiv2.LiveTvV2Api
+import org.siloserver.silo.network.apiv2.isTvNotFound
+import org.siloserver.silo.util.parseRfc3339ToEpochMillis
+import org.siloserver.silo.util.wallClockMillis
+import org.siloserver.silo.viewmodel.GuideUiState
+import org.siloserver.silo.viewmodel.LiveTvChannelViewModel
+import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
+
+internal sealed interface ChannelLinkState {
+    data object Loading : ChannelLinkState
+    data object Missing : ChannelLinkState
+    data class Failed(val channelId: String?) : ChannelLinkState
+}
+
+/** A change that was refused while another channel played. That one is back, under a notice about [channel]. */
+data class RefusedSwitch(val channel: TvChannel, val why: LiveStop)
+
+/** The guide and the player share a destination. Only a channel change replaces playback. */
+class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : ViewModel() {
+    var channel by mutableStateOf<TvChannel?>(null)
+        private set
+    var docked by mutableStateOf(false)
+        private set
+    var expanded by mutableStateOf(false)
+    var drawer by mutableStateOf(false)
+    // Keep the TV directory's scope through a tune, independently of the guide's filters.
+    internal var drawerFilter: ChannelFilter? = null
+    internal var drawerQuery = ""
+    var returnToPlayer by mutableStateOf(false)
+        private set
+    var refreshRequest by mutableIntStateOf(0)
+        private set
+    var scheduledStatus by mutableStateOf(StreamStatus())
+    var audio by mutableStateOf<List<LiveTrack>>(emptyList())
+    var subtitles by mutableStateOf<List<LiveTrack>>(emptyList())
+    var seek: ((Double) -> Unit)? = null
+    var scheduledToggle: (() -> Unit)? = null
+    var scheduledLive: (() -> Unit)? = null
+
+    /** Ends a scheduled channel's player at once. Composition, which removes it otherwise, rests while the app is away. */
+    var releaseScheduled: (() -> Unit)? = null
+    var refusedSwitch by mutableStateOf<RefusedSwitch?>(null)
+        private set
+
+    /** A link to a channel that arrived while another played. The screen follows it, because only the screen can ask to leave a Watch Party. */
+    var link by mutableStateOf<String?>(null)
+
+    /** Why the last link led nowhere, over the channel that goes on playing. */
+    internal var lostLink by mutableStateOf<ChannelLinkState?>(null)
+        private set
+
+    /** The app left and stopped the picture. It comes back on this channel. */
+    internal var away by mutableStateOf(false)
+        private set
+
+    /** The viewer had the channel paused when the app went away. It comes back paused. */
+    internal var pausedWhenLeft = false
+        private set
+
+    /** The app went away while the channel was in its small window. */
+    internal var leftFromWindow = false
+        private set
+
+    /** A scheduled channel nobody could reach for ten minutes. */
+    internal var scheduledStop by mutableStateOf<LiveStop?>(null)
+
+    /** The live channel stopped and says why. It stays so until the viewer picks a channel or tries again. */
+    internal var liveStopped by mutableStateOf(false)
+
+    /** The last channel that showed a picture, to go back to when a change is refused. */
+    private var shown: TvChannel? = null
+    private var stepping: Job? = null
+
+    /** Counts what the viewer does other than stepping. A press from before it has nothing left to do. */
+    private var picks = 0
+
+    /** The channel that was refused last. The next step counts from it, or the same direction would ask for it again. */
+    private var stepFrom: TvChannel? = null
+    private var stepFromExpiry: Job? = null
+
+    /** Channel keys pass over channels. Only the one they rest on is tuned. */
+    internal var settling = false
+        private set
+    private var directory: OnNowList? = null
+
+    /** The list of channels under or beside the player. It reads only while it is on screen. */
+    fun directory(store: LiveTvStore): OnNowList = directory
+        ?: OnNowList(store, viewModelScope, ::wallClockMillis) { filter, ask -> store.onNow(filter, ask, null) }.also { directory = it }
+
+    private var launchView: GuideView? = null
+    private var opened = false
+
+    /** Android restores this page after killing the app. The channel it was opened with was closed or left by then. */
+    private var initialChannelConsumed: Boolean
+        get() = saved[INITIAL_CHANNEL_CONSUMED] ?: false
+        set(value) {
+            saved[INITIAL_CHANNEL_CONSUMED] = value
+        }
+    private var pending: Job? = null
+
+    internal var linkState by mutableStateOf<ChannelLinkState?>(null)
+        private set
+
+    private fun cancelLookup() {
+        pending?.cancel()
+        pending = null
+        linkState = null
+    }
+
+    // A navigation entry can return to composition after Close, including after a font or
+    // orientation change. Only an explicit new request can restart playback in that entry.
+    fun openInitialChannel(id: String?, store: LiveTvStore, guide: LiveTvGuideViewModel, requestPlay: (() -> Unit) -> Unit) {
+        if (initialChannelConsumed) return
+        initialChannelConsumed = true
+        open(id, store, guide, requestPlay)
+    }
+
+    fun open(id: String?, store: LiveTvStore, guide: LiveTvGuideViewModel, requestPlay: (() -> Unit) -> Unit) {
+        if (opened || channel != null) return
+        opened = true
+        lookup(id, store, guide, requestPlay)
+    }
+
+    internal fun dismissMissingLink() {
+        if (linkState == ChannelLinkState.Missing) linkState = null
+    }
+
+    internal fun retryLink(store: LiveTvStore, guide: LiveTvGuideViewModel, requestPlay: (() -> Unit) -> Unit) {
+        val failed = linkState as? ChannelLinkState.Failed ?: return
+        lookup(failed.channelId, store, guide, requestPlay)
+    }
+
+    /**
+     * A link while a channel plays is a pick like any other: that channel goes on
+     * until the linked one takes its place, and also when the link leads nowhere.
+     */
+    fun followLink(id: String, store: LiveTvStore, guide: LiveTvGuideViewModel, requestPlay: (() -> Unit) -> Unit) {
+        picks++
+        cancelLookup()
+        lostLink = null
+        if (id == channel?.id) return restore()
+        pending = viewModelScope.launch {
+            val answer = store.channel(id)
+            if (!isActive) return@launch
+            if (answer is ApiResult.Success) return@launch watch(answer.data, guide.state.value, requestPlay)
+            refusedSwitch = null
+            lostLink = if (answer.isTvNotFound()) ChannelLinkState.Missing else ChannelLinkState.Failed(id)
+            restore()
+        }
+    }
+
+    private fun lookup(id: String?, store: LiveTvStore, guide: LiveTvGuideViewModel, requestPlay: (() -> Unit) -> Unit) {
+        linkState = ChannelLinkState.Loading
+        pending = viewModelScope.launch {
+            val target = id ?: store.lastChannel() ?: run {
+                store.reloadLineup().join()
+                store.lineup.value.first?.id
+            }
+            if (!isActive) return@launch
+            val answer = target?.let { store.channel(it) }
+            if (!isActive) return@launch
+            pending = null
+            when {
+                store.knownUnavailable.value -> linkState = null
+                answer is ApiResult.Error && answer.error == "identity_changed" -> linkState = null
+                answer is ApiResult.Success -> watch(answer.data, guide.state.value, requestPlay)
+                answer?.isTvNotFound() == true || (target == null && store.lineup.value.loaded) ->
+                    linkState = ChannelLinkState.Missing
+                else -> linkState = ChannelLinkState.Failed(target)
+            }
+        }
+    }
+
+    // Both player types start as soon as channel changes. Keep every selection
+    // behind the destination's Watch Party guard, including a resolved link.
+    fun watch(station: TvChannel, guide: GuideUiState, requestPlay: (() -> Unit) -> Unit) {
+        picks++
+        cancelLookup()
+        requestPlay { select(station, guide) }
+    }
+
+    /**
+     * One press of a channel key. Each press counts from the one before it, and
+     * from a channel that was refused, so quick presses add up and a dead channel can be passed.
+     */
+    internal fun step(
+        by: Int,
+        guide: () -> GuideUiState,
+        requestPlay: (() -> Unit) -> Unit,
+        beside: suspend (channelId: String, by: Int) -> TvChannel?,
+    ) {
+        val earlier = stepping
+        val asked = picks
+        stepping = viewModelScope.launch {
+            earlier?.join()
+            if (asked != picks) return@launch
+            val from = stepFrom ?: channel ?: return@launch
+            val nearest = beside(from.id, by) ?: return@launch
+            // From a refused channel, the one that still plays can be next. Landing there does nothing, so go on.
+            val next = if (nearest.id == channel?.id) beside(nearest.id, by) ?: return@launch else nearest
+            // The player can be closed, or another channel picked, before the answer is here or a Watch Party is left.
+            if (asked == picks) requestPlay { if (asked == picks) select(next, guide(), settle = true) }
+        }
+    }
+
+    /** The viewer's own try of a scheduled channel that stopped. */
+    internal fun retryScheduled() {
+        pausedWhenLeft = false
+        scheduledStop = null
+    }
+
+    internal fun pictureShown(station: TvChannel) {
+        if (channel?.id == station.id) shown = station
+    }
+
+    /** A channel that stopped, or was refused when the viewer came back to it, is none to go back to. */
+    internal fun pictureEnded(station: TvChannel) {
+        if (shown?.id == station.id) shown = null
+    }
+
+    internal fun canGoBackFrom(station: TvChannel): Boolean = shown.let { it != null && it.id != station.id }
+
+    /** Goes back to the channel that was playing. False when there was none, so the refusal itself shows. */
+    internal fun changeRefused(station: TvChannel, why: LiveStop): Boolean {
+        val back = shown?.takeIf { it.id != station.id } ?: return false
+        if (channel?.id != station.id) return false
+        settling = false
+        scheduledStatus = StreamStatus()
+        channel = back
+        refusedSwitch = RefusedSwitch(station, why)
+        lostLink = null
+        countStepsFrom(station)
+        return true
+    }
+
+    /** Any channel the viewer picks or steps to ends it, and so does a minute without a press. */
+    private fun countStepsFrom(station: TvChannel?) {
+        stepFromExpiry?.cancel()
+        stepFrom = station
+        if (station != null) stepFromExpiry = viewModelScope.launch {
+            delay(STEP_FROM_REFUSED_MS)
+            stepFrom = null
+        }
+    }
+
+    internal fun dismissRefusal() {
+        refusedSwitch = null
+        lostLink = null
+    }
+
+    internal fun leftApp(fromWindow: Boolean, paused: Boolean) {
+        away = true
+        pausedWhenLeft = paused
+        leftFromWindow = fromWindow
+        scheduledStatus = StreamStatus()
+    }
+
+    internal fun returnedToApp() {
+        away = false
+        leftFromWindow = false
+    }
+
+    private fun select(station: TvChannel, guide: GuideUiState, settle: Boolean = false) {
+        cancelLookup()
+        settling = settle
+        pausedWhenLeft = false
+        countStepsFrom(null)
+        refusedSwitch = null
+        lostLink = null
+        scheduledStop = null
+        liveStopped = false
+        if (channel?.id != station.id) {
+            scheduledStatus = StreamStatus()
+            // The titles the viewer just saw stay until the station's own row is read.
+            liveRow = directory?.state?.value?.window?.find(station.id)
+                ?: guide.onNow?.find(station.id)
+                ?: guide.guide?.find(station.id)?.entryAt(wallClockMillis() + guide.clockOffsetMs)
+            channel = station
+        }
+        if (docked || launchView == null) launchView = guide.view
+        drawer = false
+        docked = false
+        returnToPlayer = false
+    }
+
+    fun showGuide(guide: LiveTvGuideViewModel) {
+        drawer = false
+        returnToPlayer = true
+        docked = true
+        guide.showView(GuideView.FullGuide)
+        guide.showNow()
+    }
+
+    fun minimize(guide: LiveTvGuideViewModel) {
+        drawer = false
+        returnToPlayer = false
+        docked = true
+        expanded = false
+        launchView?.let { guide.showView(it) }
+    }
+
+    fun restore() {
+        docked = false
+        returnToPlayer = false
+    }
+
+    fun close() {
+        picks++
+        cancelLookup()
+        opened = false
+        channel = null
+        shown = null
+        countStepsFrom(null)
+        refusedSwitch = null
+        lostLink = null
+        scheduledStop = null
+        liveStopped = false
+        away = false
+        leftFromWindow = false
+        drawerFilter = null
+        drawerQuery = ""
+        launchView = null
+        docked = false
+        returnToPlayer = false
+        drawer = false
+        expanded = false
+    }
+
+    /** Reads what the live station has on again now, instead of waiting out a failed read. */
+    internal fun readListingAgain() {
+        refreshRequest++
+    }
+
+    fun retryDirectory() {
+        readListingAgain()
+        directory?.retry()
+    }
+
+    private var liveRow by mutableStateOf<OnNowEntry?>(null)
+
+    private fun listing(station: TvChannel): OnNowEntry? = liveRow?.takeIf { it.channel.id == station.id }
+
+    /** The live station has no guide listing for now, so there is no program to name. */
+    internal fun noListing(station: TvChannel): Boolean = station.mode == "live" && listing(station)?.noListing == true
+
+    internal fun currentProgram(station: TvChannel, schedule: ChannelSessionState, now: Long): OnNowProgram? {
+        val cached = listing(station)?.now?.takeIf { now in it.startMs until it.endMs }
+        // Scheduled playback already follows the server's tune, including unlisted channels.
+        if (station.mode == "live" || schedule.channelId != station.id) return cached
+        val program = schedule.program ?: return cached
+        val start = parseRfc3339ToEpochMillis(program.startAt) ?: return cached
+        val end = schedule.slotEndAtMs ?: parseRfc3339ToEpochMillis(program.endAt) ?: return cached
+        // What was paused keeps its name, also once its time is over.
+        if (now !in start until end && !schedule.paused) return cached
+        return OnNowProgram(program, cached?.takeIf { it.program.id == program.id }?.summary, start, end)
+    }
+
+    /** The tuned station can be missing from the guide the viewer is browsing. */
+    internal fun nextProgram(station: TvChannel, schedule: ChannelSessionState, now: Long): OnNowProgram? {
+        if (station.mode != "live" && schedule.channelId == station.id) {
+            schedule.next?.asProgram()?.let { return it.takeIf { it.startMs > now } }
+        }
+        return listing(station)?.next?.takeIf { it.startMs > now }
+    }
+
+    // Guide cells may be clipped to the requested window.
+    private fun GuideCell.asProgram(): OnNowProgram? = program?.let {
+        OnNowProgram(
+            it, null,
+            parseRfc3339ToEpochMillis(it.startAt) ?: startMs,
+            parseRfc3339ToEpochMillis(it.endAt) ?: endMs,
+        )
+    }
+
+    /** Keeps what the live [station] shows current: its own row, read again when its program ends. */
+    internal suspend fun refreshPrograms(store: LiveTvStore, station: TvChannel) {
+        merge(store.guideReloads, store.clockSteps).onStart { emit(Unit) }.collectLatest {
+            while (true) {
+                val answer = store.onNow(station.id)
+                currentCoroutineContext().ensureActive()
+                if (channel?.id != station.id) return@collectLatest
+                val entry = (answer as? ApiResult.Success)?.data?.items?.firstOrNull()
+                if (entry == null) {
+                    delay(60_000L) // Keep the last titles through a failed read.
+                    continue
+                }
+                liveRow = entry
+                val boundary = entry.changesAtMs ?: (store.serverNow() + GUIDE_STEP_MS)
+                // As in the guide, allow for server rounding and short clips. Recheck
+                // server time after sleep or a clock adjustment from another reader.
+                delay(20_000L)
+                while (true) {
+                    val remaining = boundary + 1_000L - store.serverNow()
+                    if (remaining <= 0) break
+                    delay(minOf(remaining, 30_000L))
+                }
+            }
+        }
+    }
+
+    private fun GuideRow.entryAt(now: Long): OnNowEntry? {
+        if (now !in startMs until endMs) return null
+        val (cell, next) = nowAndNext(this, now)
+        return OnNowEntry(
+            channel, cell?.asProgram(), next?.asProgram(), noListing = cell?.noListing == true,
+            changesAtMs = cell?.asProgram()?.endMs ?: cell?.endMs,
+        )
+    }
+}
+
+/** Only the destination with a tuned channel can defer a pending profile prompt. */
+@Composable
+fun LiveViewer.TrackPlayback(active: MutableStateFlow<LiveViewer?>) {
+    if (channel != null) {
+        DisposableEffect(this, active) {
+            active.value = this@TrackPlayback
+            onDispose { active.compareAndSet(this@TrackPlayback, null) }
+        }
+    }
+}
+
+private const val INITIAL_CHANNEL_CONSUMED = "initialChannelConsumed"
+
+/** How long a channel key rests on a channel before it is tuned. */
+internal const val SETTLE_MS = 300L
+
+/** How long the channel keys remember a refused channel. */
+private const val STEP_FROM_REFUSED_MS = 60_000L
+
+/** Returns once the server could not be reached for ten minutes in a row. */
+private suspend fun Flow<ChannelPhase>.awaitGivenUp() {
+    do {
+        first { it == ChannelPhase.Unreachable }
+        val reached = withTimeoutOrNull(LiveStreamSession.GIVE_UP_MS) {
+            first { it != ChannelPhase.Unreachable && it != ChannelPhase.Tuning }
+        }
+    } while (reached != null)
+}
+
+/**
+ * [onLeft] is for a device that stops for good when the viewer goes Home: it gets the channel that
+ * was on. Without it the channel stays and starts again when the app is back.
+ * [inWindow] is true while the app is in its small window.
+ */
+@Composable
+fun BindLiveViewer(
+    viewer: LiveViewer,
+    stream: LiveStreamPlayer,
+    api: LiveTvV2Api,
+    store: LiveTvStore,
+    scheduled: LiveTvChannelViewModel,
+    owner: LifecycleOwner,
+    onLeft: ((channelId: String) -> Unit)?,
+    inWindow: StateFlow<Boolean>? = null,
+) {
+    val station = viewer.channel
+    val context = LocalContext.current
+    LaunchedEffect(station?.id, viewer.away, viewer.scheduledStop, viewer.liveStopped) {
+        // The picture was stopped as the app left, or after ten minutes of trying.
+        if (viewer.away || viewer.scheduledStop != null) return@LaunchedEffect
+        if (station != null && viewer.settling) delay(SETTLE_MS)
+        if (station?.mode == "live") {
+            scheduled.session.close()
+            if (!viewer.liveStopped) {
+                stream.tune(api, station.id, context, viewer.canGoBackFrom(station), startPaused = viewer.pausedWhenLeft)
+            }
+            stream.state.map { it.live }.distinctUntilChanged().collectLatest { live ->
+                if (live.channelId != station.id) return@collectLatest
+                if (live !is LiveSessionState.Stopped) viewer.liveStopped = false
+                when (live) {
+                    is LiveSessionState.Playing -> {
+                        viewer.pictureShown(station)
+                        // A slow or failed start must not replace the last working station.
+                        delay(LAST_CHANNEL_DWELL_MS)
+                        store.rememberLastChannel(station.id)
+                    }
+                    is LiveSessionState.Stopped -> {
+                        viewer.pictureEnded(station)
+                        // The viewer can have moved on since. What they went on to has not stopped.
+                        if (viewer.channel?.id != station.id) return@collectLatest
+                        val wentBack = !live.started && live.why.refusesChange && viewer.changeRefused(station, live.why)
+                        viewer.liveStopped = !wentBack
+                    }
+                    else -> Unit
+                }
+            }
+        } else {
+            stream.stop()
+            if (station == null) scheduled.session.close() else {
+                scheduled.session.open(station.id, paused = viewer.pausedWhenLeft)
+                launch {
+                    snapshotFlow { viewer.scheduledStatus }.first { !it.loading && !it.failed }
+                    viewer.pictureShown(station)
+                }
+                scheduled.state.map { it.phase }.awaitGivenUp()
+                scheduled.session.close()
+                if (viewer.channel?.id == station.id) viewer.scheduledStop = LiveStop.ServerUnreachable
+            }
+        }
+    }
+    LaunchedEffect(viewer, station != null) {
+        if (station != null) viewer.whileHere {
+            // The channel lists and the lineup hear of it from the store themselves.
+            store.networkReturns.collect {
+                stream.networkReturned()
+                scheduled.session.networkReturned()
+                viewer.readListingAgain()
+            }
+        }
+    }
+    LaunchedEffect(stream, store) { store.endedSessions.collect(stream::sessionEnded) }
+    if (inWindow != null) LaunchedEffect(viewer, inWindow) {
+        // The window is gone while the app is still away: the viewer closed it.
+        inWindow.collect { if (!it && viewer.leftFromWindow) viewer.close() }
+    }
+    val liveRow = station?.takeIf { it.mode == "live" }
+    LaunchedEffect(viewer, store, liveRow?.id, viewer.refreshRequest) {
+        if (liveRow != null) viewer.whileHere { viewer.refreshPrograms(store, liveRow) }
+    }
+    LaunchedEffect(store) {
+        store.knownUnavailable.collect { if (it) viewer.close() }
+    }
+    val left by rememberUpdatedState(onLeft)
+    DisposableEffect(owner, viewer) {
+        val activity = context as? android.app.Activity
+        fun stopPicture() {
+            stream.stop(keepReason = viewer.away)
+            scheduled.session.close()
+            viewer.releaseScheduled?.invoke()
+        }
+        var playing: TvChannel? = null
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) viewer.returnedToApp()
+            if (event == Lifecycle.Event.ON_PAUSE) playing = viewer.channel
+            // On a TV the library's player closes the viewer on the same ON_STOP, before this hears it.
+            val station = viewer.channel ?: playing.takeIf { left != null }
+            if (event != Lifecycle.Event.ON_STOP || station == null || activity?.isChangingConfigurations == true) {
+                return@LifecycleEventObserver
+            }
+            val inFront = (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true
+            val leave = left
+            when {
+                // Another screen of Silo opened over this one.
+                inFront -> viewer.close()
+                leave != null -> {
+                    leave(station.id)
+                    viewer.close()
+                }
+                else -> viewer.leftApp(
+                    fromWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true,
+                    paused = (if (station.mode == "live") stream.state.value else viewer.scheduledStatus).paused,
+                )
+            }
+            stopPicture()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            if (activity?.isChangingConfigurations != true) {
+                viewer.close()
+                stopPicture()
+            }
+        }
+    }
+}
+
+/** Runs [block] while the app is in front, and again when it comes back. Composition rests meanwhile, so it can't. */
+private suspend fun LiveViewer.whileHere(block: suspend () -> Unit) =
+    snapshotFlow { away }.collectLatest { if (!it) block() }
+
+/**
+ * A scheduled channel without a player: it tunes, says why nothing plays, or
+ * waits for the viewer to press Play. [release] lets the last player go.
+ */
+@Composable
+fun ScheduledChannelWaiting(viewer: LiveViewer, scheduled: LiveTvChannelViewModel, release: () -> Unit) {
+    val state by scheduled.state.collectAsState()
+    // Playing without a player: the next program's is about to come.
+    val tuning = state.phase == ChannelPhase.Tuning || state.phase == ChannelPhase.Playing || state.channelId != viewer.channel?.id
+    val paused = tuning && state.paused
+    DisposableEffect(viewer, scheduled, paused) {
+        if (paused) {
+            // Without a player, Play and "Go to live" are the same.
+            val play = { scheduled.session.setPaused(false) }
+            viewer.scheduledToggle = play
+            viewer.scheduledLive = play
+        }
+        onDispose {
+            if (paused) {
+                viewer.scheduledToggle = null
+                viewer.scheduledLive = null
+            }
+        }
+    }
+    SideEffect {
+        release()
+        viewer.scheduledStatus =
+            if (paused) StreamStatus(loading = false, paused = true) else StreamStatus(loading = tuning, failed = !tuning)
+    }
+}
+
+/** Tells the channel about the viewer's pause. A player whose session is gone also stands still, and nobody asked for that. */
+@Composable
+fun ReportScheduledPause(scheduled: LiveTvChannelViewModel, paused: Boolean, playerSessionId: String?) {
+    LaunchedEffect(scheduled, paused, playerSessionId) {
+        if (!paused || playerSessionId != null) scheduled.session.setPaused(paused)
+    }
+}

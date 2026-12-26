@@ -195,6 +195,15 @@ class TvVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
                 )
             }
+            val channel = request.channel
+            // A channel plays the file its schedule was built from.
+            if (channel != null && watchDetail.versions.none { it.fileId == channel.fileId }) {
+                return failure(
+                    request.contentId,
+                    TvPlayerErrors.NO_VERSIONS,
+                    diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
+                )
+            }
             // A file selected on the phone can disappear while the TV picker is open.
             // Its resume point and track indices cannot be applied to a substitute.
             if (room == null && request.versionChosen && request.preferredFileId != null &&
@@ -209,7 +218,7 @@ class TvVideoPlaybackStarter(
             val allowAlternateVersions = request.allowAlternateVersions()
             val resolvedEpisodeSelection = resolveTvPlaybackStartSelection(
                 // A room plays exactly its file; never a preferred or remembered one.
-                preferredFileId = room?.fileId ?: request.preferredFileId,
+                preferredFileId = room?.fileId ?: channel?.fileId ?: request.preferredFileId,
                 episodeSelectionHandoff = request.episodeSelectionHandoff,
                 targetVersions = watchDetail.versions,
                 targetLastFileId = watchDetail.userData?.lastFileId,
@@ -291,7 +300,7 @@ class TvVideoPlaybackStarter(
             // Suppressed for Start Over / retry (request flag) and Watch Together
             // (roomId); the one rewound value drives both the server seek and the
             // player start so a transcode cut and the player position never disagree.
-            val suppressRewind = request.suppressResumeRewind || request.roomId != null || room != null ||
+            val suppressRewind = request.suppressResumeRewind || request.roomId != null || room != null || channel != null ||
                 org.siloserver.silo.model.playback.isExplicitStartOver(request.resumePositionOverride)
             // Per-profile setting (default 7; 0 = off). Read once per start.
             val rewindSeconds = playerSettingsStore.resumeRewindSecondsFlow.first().toDouble()
@@ -304,7 +313,9 @@ class TvVideoPlaybackStarter(
             }
             // A room starts at the room position, including an explicit zero;
             // personal resume never applies.
+            // A channel starts where the channel is when this request is built.
             val startRequestPosition = room?.positionSeconds
+                ?: request.channelStartPosition()
                 ?: request.resumePositionOverride?.takeIf { request.remoteAttempt != null }
                 ?: rewound(
                 resolvePlaybackStartRequestPosition(
@@ -350,6 +361,14 @@ class TvVideoPlaybackStarter(
                     // asks Silo Direct: the shared start decides that, for the request as for the stream.
                     allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
                     pausedTimeout = true,
+                    // A channel play owns its progress, so the server writes no
+                    // resume point, history or watched state for it.
+                    progressPersistence = if (channel != null) {
+                        org.siloserver.silo.model.playback.ProgressPersistenceV3.CLIENT
+                    } else {
+                        org.siloserver.silo.model.playback.ProgressPersistenceV3.SERVER
+                    },
+                    origin = org.siloserver.silo.model.playback.PLAYBACK_ORIGIN_TV.takeIf { channel != null },
                     headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
                     remoteAttempt = request.remoteAttempt,
@@ -407,6 +426,15 @@ class TvVideoPlaybackStarter(
             val effectiveFileId = resolved.mediaFileId.takeIf { it > 0 }
                 ?: readyV3.plan.effectiveMediaFileId
                 ?: version.fileId
+            if (channel != null && effectiveFileId != channel.fileId) {
+                discardUnpublishedSession(unpublishedSessionId, lifecycleAdopted)
+                unpublishedSessionId = null
+                return failure(
+                    request.contentId,
+                    TvPlayerErrors.NO_VERSIONS,
+                    diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
+                )
+            }
             if ((room != null && effectiveFileId != room.fileId) ||
                 (request.remoteAttempt != null && effectiveFileId != request.preferredFileId)
             ) {
@@ -472,6 +500,7 @@ class TvVideoPlaybackStarter(
                         preparingParty = room?.preparation != null,
                         clientPlaybackContext = readyV3.clientPlaybackContext,
                         allowAlternateVersions = allowAlternateVersions,
+                        writesProgress = request.channel == null,
                     ),
                     session = resolved,
                     deferPublication = true,
@@ -501,7 +530,8 @@ class TvVideoPlaybackStarter(
             val result = VideoPlaybackStartResult.Ready(
                 contentId = request.contentId,
                 fileId = effectiveFileId,
-                versions = watchDetail.versions,
+                // A channel has one version: the one on air.
+                versions = if (channel != null) listOfNotNull(effectiveVersion) else watchDetail.versions,
                 fileResolution = effectiveVersion?.resolution
                     ?: readyV3.plan.effectiveRecipe.height?.let { "${it}p" },
                 sessionId = resolved.sessionId,
@@ -543,18 +573,20 @@ class TvVideoPlaybackStarter(
                     ?: activeProfile?.showForcedSubtitles
                     ?: true,
                 preferredSubtitleTrackSignature = watchDetail.effectiveSubtitleTrackSignature,
-                intro = effectiveVersion?.intro,
-                credits = effectiveVersion?.credits,
-                recap = effectiveVersion?.recap,
-                preview = effectiveVersion?.preview,
-                markerSegments = effectiveVersion?.markerSegments,
-                chapters = effectiveVersion?.chapters.orEmpty(),
-                seriesId = watchDetail.seriesId,
+                // Skip prompts, chapters and the next episode belong to a library
+                // title; a channel moves on by its schedule.
+                intro = effectiveVersion?.intro.takeIf { channel == null },
+                credits = effectiveVersion?.credits.takeIf { channel == null },
+                recap = effectiveVersion?.recap.takeIf { channel == null },
+                preview = effectiveVersion?.preview.takeIf { channel == null },
+                markerSegments = effectiveVersion?.markerSegments.takeIf { channel == null },
+                chapters = effectiveVersion?.chapters.orEmpty().takeIf { channel == null }.orEmpty(),
+                seriesId = watchDetail.seriesId.takeIf { channel == null },
                 seriesTitle = watchDetail.seriesTitle,
                 year = watchDetail.year,
                 contentType = watchDetail.type,
-                seasonNumber = watchDetail.seasonNumber,
-                episodeNumber = watchDetail.episodeNumber,
+                seasonNumber = watchDetail.seasonNumber.takeIf { channel == null },
+                episodeNumber = watchDetail.episodeNumber.takeIf { channel == null },
                 episodeLabels = watchDetail.episodeLabels,
                 airDate = watchDetail.airDate,
                 watchDetail = watchDetail,

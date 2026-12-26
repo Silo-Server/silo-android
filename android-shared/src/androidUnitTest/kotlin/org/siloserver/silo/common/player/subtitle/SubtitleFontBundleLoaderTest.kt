@@ -45,8 +45,14 @@ class SubtitleFontBundleLoaderTest {
             }
         },
         timeoutMs = timeoutMs,
-        fontReceiver = { { name, data -> events += name; fonts[name] = data; true } },
     )
+
+    private fun SubtitleFontBundleLoader.withFonts() =
+        withFonts(script, Uri.parse("https://silo.example/1/fonts")) { name, data ->
+            events += name
+            fonts[name] = data
+            true
+        }
 
     /** Reads as Media3's subtitle extractor does: to the end it was told, or else until nothing is left. */
     private fun DataSource.Factory.readScript(knownLength: Boolean = true) = createDataSource().run {
@@ -76,7 +82,7 @@ class SubtitleFontBundleLoaderTest {
                 """{"name":"Signs \"Bold\" \u00e9.ttf","data":"${base64(signs)}"}""",
                 """{"index":4,"tags":{"a":["]",1]},"data":"${base64(dialogue)}","name":"dialogue.otf"}""",
             )
-        }.withFonts(script, Uri.parse("https://silo.example/1/fonts"))
+        }.withFonts()
 
         // The player closes a script it is still reading when it picks the track.
         scripts.createDataSource().run { open(DataSpec(Uri.parse("https://silo.example/1.ass"))); close() }
@@ -98,7 +104,7 @@ class SubtitleFontBundleLoaderTest {
                 requestedDuringTheWait.set(scriptRequested.await(10, TimeUnit.SECONDS))
                 while (runCatching { fontsArrive.await() }.isFailure) Unit
                 json("""{"name":"late.ttf","data":"${base64(ByteArray(9))}"}""")
-            }.withFonts(script, Uri.parse("https://silo.example/1/fonts"))
+            }.withFonts()
 
             scripts.readScript(knownLength)
             val fontThreads = Thread.getAllStackTraces().keys.filter { it.name == "SubtitleFonts" }

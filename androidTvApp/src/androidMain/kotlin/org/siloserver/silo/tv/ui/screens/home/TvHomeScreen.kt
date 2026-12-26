@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -22,11 +24,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.livetv.rememberLiveTvFormat
+import org.siloserver.silo.common.livetv.rememberLiveTvHomeRows
+import org.siloserver.silo.livetv.LiveTvHomeRow
+import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionCollectionCard
 import org.siloserver.silo.model.section.SectionItem
@@ -41,12 +52,10 @@ import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.screens.livetv.TvOnNowCard
+import org.siloserver.silo.tv.ui.shell.TvLiveNavigation
 import org.siloserver.silo.viewmodel.HomeDismissal
 import org.siloserver.silo.viewmodel.HomeViewModel
-import androidx.compose.ui.res.stringResource
-import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.i18n.UiText
-import org.siloserver.silo.common.i18n.text
 
 internal fun shouldShowHomeEmptyState(
     isLoading: Boolean,
@@ -95,17 +104,41 @@ fun TvHomeScreen(
      * [withTvShownCollections].
      */
     homeCollectionLibraryIds: Set<Int>? = null,
+    liveNavigation: TvLiveNavigation? = null,
+    onOpenLiveRow: () -> Unit = {},
+    /** See [TvSkylineSectionFeed]. */
+    viewerMoved: () -> Boolean = { false },
     viewModel: HomeViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     // The server already orders and hides rows for this profile, so Home
     // shows its populated rows in that order. A split-off Continue Listening
     // row sits right after the row it came from.
-    val visibleSections = remember(state.sections, homeCollectionLibraryIds) {
+    val catalogSections = remember(state.sections, homeCollectionLibraryIds) {
         state.sections.normalizeTvHomeSections()
             .withTvShownCollections(homeCollectionLibraryIds)
             .filter { it.hasCards }
     }
+
+    val liveStore: LiveTvStore = org.koin.compose.koinInject()
+    val generation = liveStore.homeRowsGeneration.collectAsState().value
+    val live = rememberLiveTvHomeRows(liveStore, liveNavigation, catalogSections.map { it.id }) {
+        liveNavigation?.takeHomeRows(it).orEmpty()
+    }
+    val placements = live.placements
+    val liveBySection = remember(placements) { placements.values.flatten().associateBy { LIVE_HOME_PREFIX + it.row.id } }
+    val openLiveRow: (TvLiveNavigation.HomeRequest) -> Unit = { request ->
+        if (liveNavigation != null && liveStore.homeRowsAvailable.value && liveStore.homeRowsGeneration.value == generation) {
+            liveNavigation.openFromHome(request, liveBySection.values, generation)
+            onOpenLiveRow()
+        }
+    }
+    val onNow = stringResource(CommonR.string.tv_view_onNow)
+    val offAir = stringResource(CommonR.string.tv_onNow_offAir)
+    val visibleSections = remember(catalogSections, placements, onNow, offAir) {
+        catalogSections.withLiveRows(placements, onNow, offAir)
+    }
+    val zone by liveStore.chosenTimeZone.collectAsState()
 
     // TV has no pull-to-refresh, so ON_RESUME is the only manual freshness
     // path — refresh quietly whenever the user returns to Home (e.g. after
@@ -144,13 +177,21 @@ fun TvHomeScreen(
             )
         else -> TvHomeContent(
             sections = visibleSections,
+            liveRows = liveBySection,
+            liveRowsPending = live.pending,
+            viewerMoved = viewerMoved,
+            zone = zone,
+            onOpenLiveRow = openLiveRow,
             sectionsFullyResolved = state.sectionsFullyResolved,
             onItemClick = onItemClick,
             onItemDetailSelection = onItemDetailSelection,
             onPlayItem = onPlayItem,
             onSeeAll = onSeeAll,
             onOpenForYou = onOpenForYou,
-            onExploreSection = onExploreSection,
+            onExploreSection = { section ->
+                val live = liveBySection[section.id]
+                if (live != null) openLiveRow(TvLiveNavigation.HomeRequest(live.row)) else onExploreSection?.invoke(section)
+            },
             onInitialContentFocus = onInitialContentFocus,
             focusRequest = focusRequest,
             detailReturnFocusRequest = detailReturnFocusRequest,
@@ -239,6 +280,11 @@ private fun TvHomeEmptyState(
 
 @Composable
 private fun TvHomeContent(
+    liveRows: Map<String, LiveTvHomeRow>,
+    liveRowsPending: Boolean,
+    viewerMoved: () -> Boolean,
+    zone: String?,
+    onOpenLiveRow: (TvLiveNavigation.HomeRequest) -> Unit,
     sections: List<ResolvedSection>,
     onItemClick: (contentId: String, libraryId: Int?) -> Unit,
     onItemDetailSelection: (String, Int?, String?, Int?) -> Unit,
@@ -262,7 +308,37 @@ private fun TvHomeContent(
     sectionsFullyResolved: Boolean = true,
     onMarqueeTranslated: () -> Unit = {},
 ) {
+    // Only composed station cards read this clock. Ticks never invalidate Home's network requests.
+    var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    if (liveRows.isNotEmpty()) LaunchedEffect(Unit) {
+        while (true) {
+            clock = System.currentTimeMillis()
+            delay(15_000)
+        }
+    }
     TvSkylineSectionFeed(
+        customCardForSection = { section, armReturn ->
+            val live = liveRows[section.id]
+            if (live == null) null else { item, modifier ->
+                val entry = live.onNow.items.first { LIVE_HOME_PREFIX + it.channel.id == item.contentId }
+                val format = rememberLiveTvFormat(zone, live.onNow.utcOffsets)
+                TvOnNowCard(
+                    entry = entry, playing = false, format = format,
+                    nowMs = clock + live.onNow.clockOffsetMs,
+                    modifier = modifier.width(196.dp),
+                    onWatch = {
+                        armReturn(item)
+                        onOpenLiveRow(TvLiveNavigation.HomeRequest(live.row, watchId = entry.channel.id))
+                    },
+                    onDetails = {
+                        armReturn(item)
+                        onOpenLiveRow(TvLiveNavigation.HomeRequest(live.row, details = entry))
+                    },
+                )
+            }
+        },
+        firstRowPending = liveRowsPending,
+        viewerMoved = viewerMoved,
         onMarqueeTranslated = onMarqueeTranslated,
         onCollectionClick = onCollectionClick,
         surfaceKey = "home",

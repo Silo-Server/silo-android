@@ -17,13 +17,16 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.settings.ConnectionSpeedUiState
+import org.siloserver.silo.common.settings.LiveBuffer
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.common.settings.bufferingQualityModeLabel
+import org.siloserver.silo.common.settings.choices
 import org.siloserver.silo.common.settings.connectionRateLabel
 import org.siloserver.silo.common.settings.connectionSpeedLabel
 import org.siloserver.silo.common.settings.connectionSpeedMessageLabel
 import org.siloserver.silo.common.settings.connectionSpeedSkipLabel
 import org.siloserver.silo.common.settings.directSpeedLabel
+import org.siloserver.silo.common.settings.label
 import org.siloserver.silo.common.settings.learnedLimitLabel
 import org.siloserver.silo.common.settings.rememberMinuteClock
 import org.siloserver.silo.domain.player.BufferingQualityMode
@@ -52,7 +55,8 @@ private fun passOutThresholdLabel(count: Int) =
 
 /**
  * Playback → Video quality: Resolution, Max bitrate, Cellular quality,
- * Lower quality when buffering (inline pills), conditional Buffering limit + Reset,
+ * Lower quality when buffering (inline pills), Live TV buffer where there are
+ * live channels, conditional Buffering limit + Reset,
  * a note when the account has its most devices on Silo Direct
  * ([directDeviceLimitReached]), and conditional Connection speed + Test with
  * the Silo Direct connection speed under it while the account has a Direct
@@ -66,6 +70,7 @@ fun PlaybackVideoQualitySection(
     cellularMaxBitrateKbps: Int?,
     bufferingQualityMode: BufferingQualityMode,
     bufferingQualityModeSupported: Boolean,
+    liveBuffer: LiveBuffer?,
     learnedLimit: PlaybackLearnedLimitV2?,
     learnedLimitResetFailed: Boolean,
     connectionSpeed: ConnectionSpeedUiState?,
@@ -75,6 +80,7 @@ fun PlaybackVideoQualitySection(
     onMaxBitrateSelected: (Int?) -> Unit,
     onCellularPresetSelected: (String) -> Unit,
     onBufferingQualityModeChanged: (BufferingQualityMode) -> Unit,
+    onLiveBufferSelected: (Int?) -> Unit,
     onResetLearnedLimit: () -> Unit,
     onTestSpeed: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
@@ -152,6 +158,19 @@ fun PlaybackVideoQualitySection(
                 selectedIndex = modes.indexOf(bufferingQualityMode).coerceAtLeast(0),
                 overridden = overridden(PlaybackSettingsKeys.BufferingQualityMode),
                 onIndexSelected = { onBufferingQualityModeChanged(modes[it]) },
+            )
+        }
+
+        if (liveBuffer != null) {
+            val choices = liveBuffer.choices()
+            SettingsIndexedDropdownRow(
+                label = stringResource(CommonR.string.settings_liveBuffer_title),
+                description = stringResource(CommonR.string.settings_liveBuffer_help),
+                value = liveBuffer.label(),
+                options = choices.map { it.second },
+                selectedIndex = choices.indexOfFirst { it.first == liveBuffer.seconds.takeIf { liveBuffer.own } },
+                overridden = liveBuffer.own,
+                onIndexSelected = { onLiveBufferSelected(choices[it].first) },
             )
         }
 

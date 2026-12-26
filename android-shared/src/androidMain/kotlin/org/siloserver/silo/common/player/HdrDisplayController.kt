@@ -41,8 +41,9 @@ class HdrDisplayController {
     private var originalModeId: Int = 0
     private var lastAppliedSignature: String? = null
 
+    /** [ownModeId] is the mode to give back, where the caller knows it better than the display does right now. */
     @MainThread
-    fun attach(activity: Activity) {
+    fun attach(activity: Activity, ownModeId: Int? = null) {
         window = activity.window
         // activity.display requires API 30+; fall back to the deprecated
         // getter below API 30.
@@ -52,7 +53,7 @@ class HdrDisplayController {
             @Suppress("DEPRECATION")
             activity.windowManager.defaultDisplay
         }
-        originalModeId = display?.mode?.modeId ?: 0
+        originalModeId = ownModeId ?: display?.mode?.modeId ?: 0
     }
 
     /**
@@ -69,6 +70,10 @@ class HdrDisplayController {
      *    then the largest, so SD or cropped HD content keeps a 4K TV at
      *    3840x2160 instead of dropping to 480p.
      *
+     * With [keepsResolution], the mode asked for before stays when it has the
+     * rate this would pick and holds the video: only another rate, or a larger
+     * picture, is worth the seconds a TV goes black for.
+     *
      * No-op if no window is attached, the display doesn't enumerate modes, or
      * the computed signature matches the last apply.
      */
@@ -77,6 +82,7 @@ class HdrDisplayController {
         videoWidth: Int,
         videoHeight: Int,
         frameRateHz: Float,
+        keepsResolution: Boolean = false,
     ) {
         val w = window ?: return
         val display = defaultDisplay(w) ?: return
@@ -88,7 +94,11 @@ class HdrDisplayController {
 
         val best = pickBestMode(supported, videoWidth, videoHeight, frameRateHz) ?: return
         val params = w.attributes
-        if (params.preferredDisplayModeId == best.modeId) {
+        val asked = supported.firstOrNull { it.modeId == params.preferredDisplayModeId }
+        val askedIsEnough = keepsResolution && asked != null &&
+            asked.physicalWidth >= videoWidth && asked.physicalHeight >= videoHeight &&
+            RefreshRateSelector.isSameRate(asked, best)
+        if (params.preferredDisplayModeId == best.modeId || askedIsEnough) {
             lastAppliedSignature = signature
             return
         }

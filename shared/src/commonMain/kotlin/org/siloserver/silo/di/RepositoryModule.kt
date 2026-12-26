@@ -146,6 +146,31 @@ val repositoryModule = module {
     single { org.siloserver.silo.model.feature.MetadataAiFeatureStore(get()) }
     single { org.siloserver.silo.model.feature.RatingSourcesStore(get()) }
     single { org.siloserver.silo.model.feature.ShuffleFeatureStore(get()) }
+    // Live TV: the acting profile's channels, guide state and events. Main,
+    // like the shells and channel screens that drive it.
+    single {
+        val settings = get<SettingsRepository>()
+        val socket = get<org.siloserver.silo.network.apiv2.EventsSocketV2Api>()
+        org.siloserver.silo.livetv.LiveTvStore(
+            api = get(),
+            settings = object : org.siloserver.silo.livetv.LiveTvSettings {
+                override suspend fun effective(keys: List<String>) = settings.getEffectiveValues(keys)
+                override suspend fun writeLastChannel(channelId: String) =
+                    when (val result = settings.setProfileDeviceValue(
+                        org.siloserver.silo.model.settings.SettingKeys.TV_LAST_CHANNEL,
+                        kotlinx.serialization.json.JsonPrimitive(channelId),
+                    )) {
+                        is org.siloserver.silo.network.ApiResult.Success -> org.siloserver.silo.network.ApiResult.Success(Unit)
+                        is org.siloserver.silo.network.ApiResult.Error -> result
+                        is org.siloserver.silo.network.ApiResult.NetworkError -> result
+                    }
+            },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            now = { org.siloserver.silo.util.wallClockMillis() },
+            frames = { socket.frames(listOf(org.siloserver.silo.livetv.TV_EVENTS_CHANNEL)) },
+            parsing = Dispatchers.Default,
+        )
+    }
     single { org.siloserver.silo.repository.HomeRealtimeCoordinator(get(), get(), getOrNull()) }
     single { SettingsRepository(get()) }
     // Profile-scoped canonical settings, shared by the phone and TV screens so
