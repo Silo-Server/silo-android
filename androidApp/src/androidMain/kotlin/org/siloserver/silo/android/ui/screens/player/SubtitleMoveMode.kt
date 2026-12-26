@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -58,6 +59,7 @@ import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.SubtitleMoveKey
 import org.siloserver.silo.common.player.SubtitleMoveKeys
 import org.siloserver.silo.common.player.SubtitleMoveLayout
+import org.siloserver.silo.common.player.longestSubtitlePlacementLabels
 import org.siloserver.silo.common.player.rememberSubtitleMoveView
 import org.siloserver.silo.common.player.step
 import org.siloserver.silo.common.player.subtitleMoveKey
@@ -211,15 +213,19 @@ internal fun SubtitleMoveBar(
                     }
                 }
             }
-            Text(
-                text = value,
-                style = PlayerType.Value.copy(color = PlayerChrome.Paper),
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .widthIn(min = 128.dp)
-                    .padding(horizontal = 8.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-            )
+            // As wide as the longest place, or the arrows would slip from under
+            // the finger that taps them.
+            Box(Modifier.widthIn(min = 128.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                longestSubtitlePlacementLabels().forEach {
+                    Text(it, style = PlayerType.Value, modifier = Modifier.alpha(0f).clearAndSetSemantics { })
+                }
+                Text(
+                    text = value,
+                    style = PlayerType.Value.copy(color = PlayerChrome.Paper),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             MoveBarButton(stringResource(CommonR.string.player_subtitles_move_reset), onReset, enabled = canReset)
             MoveBarButton(stringResource(CommonR.string.common_done), onDone)
         }

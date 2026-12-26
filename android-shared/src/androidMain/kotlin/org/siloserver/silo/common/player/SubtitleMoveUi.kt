@@ -148,6 +148,17 @@ fun subtitlePlacementLabel(placement: SubtitlePlacement, height: Int = placement
 }
 
 /**
+ * The longest labels [subtitlePlacementLabel] gives. Room kept for all of them
+ * keeps what is beside the label from moving while it changes.
+ */
+@Composable
+fun longestSubtitlePlacementLabels(): List<String> = listOf(
+    SubtitlePlacement.DEFAULT,
+    SubtitlePlacement(x = SubtitlePlacement.X_RANGE.first, y = SubtitlePlacement.Y_RANGE.last),
+    SubtitlePlacement(x = SubtitlePlacement.X_RANGE.last, y = SubtitlePlacement.Y_RANGE.last),
+).map { subtitlePlacementLabel(it) }
+
+/**
  * Outlines the text being moved and, faintly, its usual place. Goes over the
  * player view, at the same size.
  */
