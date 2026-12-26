@@ -414,31 +414,32 @@ fun PlayerScreen(
     var pictureInPictureSourceRect by remember { mutableStateOf<Rect?>(null) }
     var nextUpVideoBounds by remember { mutableStateOf<Rect?>(null) }
     var playerRootBounds by remember { mutableStateOf<Rect?>(null) }
-    val originalWindowBrightness = remember(activity) {
+    // The player's own level once it has set one, else the system's.
+    fun currentBrightness(): Float = (
         activity?.window?.attributes?.screenBrightness
-    }
-    var playerBrightnessFraction by remember(activity, originalWindowBrightness) {
-        mutableFloatStateOf(
-            (
-                originalWindowBrightness
-                    ?.takeIf { it >= 0f }
-                    ?: runCatching {
-                        Settings.System.getInt(
-                            context.contentResolver,
-                            Settings.System.SCREEN_BRIGHTNESS,
-                        ) / 255f
-                    }.getOrDefault(0.5f)
-                ).coerceIn(0f, 1f),
-        )
+            ?.takeIf { it >= 0f }
+            ?: runCatching {
+                Settings.System.getInt(
+                    context.contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS,
+                ) / 255f
+            }.getOrDefault(0.5f)
+        ).coerceIn(0f, 1f)
+    var playerBrightnessFraction by remember(activity) {
+        mutableFloatStateOf(currentBrightness())
     }
 
-    DisposableEffect(activity, originalWindowBrightness) {
-        onDispose {
-            val window = activity?.window ?: return@onDispose
-            val attributes = window.attributes
-            attributes.screenBrightness = originalWindowBrightness ?: -1f
-            window.attributes = attributes
-        }
+    fun setWindowBrightness(level: Float) {
+        val window = activity?.window ?: return
+        val attributes = window.attributes
+        attributes.screenBrightness = level
+        window.attributes = attributes
+    }
+
+    // Always back to the phone's own level, never to a level read on entry:
+    // when one player replaces another, that is still the old player's level.
+    DisposableEffect(activity) {
+        onDispose { setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) }
     }
 
     // Google Cast (Chromecast). Distinct from the NSD/mDNS SiloCast device
@@ -449,6 +450,18 @@ fun PlayerScreen(
     // Cast stays out of a Watch Party (D7): no button, no pause or resume on
     // connect, no takeover overlay.
     val castState = if (inRoom) NoCastInWatchParty else liveCastState
+    // A small window would hold the whole phone at the player's level, and the
+    // Cast screen has no brightness gesture to undo it. Both give the phone its
+    // own brightness back until the video fills the player again. Below the
+    // effect above, so leaving the player still ends on the phone's level.
+    val videoElsewhere = isInPictureInPictureMode || castState.isConnected
+    DisposableEffect(activity, videoElsewhere) {
+        val window = activity?.window
+        if (!videoElsewhere || window == null) return@DisposableEffect onDispose {}
+        val playerLevel = window.attributes.screenBrightness
+        setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE)
+        onDispose { setWindowBrightness(playerLevel) }
+    }
     val castScope = rememberCoroutineScope()
     var wasCasting by remember { mutableStateOf(false) }
     val tabletopPaneLayout = remember(tabletopPosture, playerRootBounds, density.density) {
@@ -2518,14 +2531,10 @@ fun PlayerScreen(
                             with(density) { layout.controlsHeightPx.toDp() }
                         },
                         brightnessFraction = playerBrightnessFraction,
+                        currentBrightness = ::currentBrightness,
                         onSetBrightness = { fraction ->
-                            val appliedBrightness = fraction.coerceIn(0.02f, 1f)
-                            playerBrightnessFraction = appliedBrightness
-                            activity?.window?.let { window ->
-                                val attributes = window.attributes
-                                attributes.screenBrightness = appliedBrightness
-                                window.attributes = attributes
-                            }
+                            playerBrightnessFraction = fraction
+                            setWindowBrightness(fraction)
                         },
                         spinnerVisible = spinnerVisible && activeTabletopPaneLayout == null,
                         // One Cast session at a time, so the rooms wait until it ends.
