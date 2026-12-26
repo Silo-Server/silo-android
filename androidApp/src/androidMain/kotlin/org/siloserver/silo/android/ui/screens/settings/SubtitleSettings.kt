@@ -96,7 +96,24 @@ fun PinnedSubtitlePreview(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
+        // Beside the picture, not on it: the text can be anywhere in there.
+        Box(
+            modifier = Modifier
+                .align(Alignment.End)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .border(BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)), RoundedCornerShape(6.dp))
+                .padding(horizontal = 7.dp, vertical = 2.dp),
+        ) {
+            Text(
+                text = stringResource(CommonR.string.settings_subtitles_percent, brightness),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TheatreGlassColors.PrimaryText.copy(alpha = 0.85f),
+            )
+        }
+
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
@@ -105,29 +122,12 @@ fun PinnedSubtitlePreview(
                         colors = listOf(Color(0xFF282C36), Color(0xFF12141B), Color(0xFF0A0B0F)),
                     ),
                 )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
         ) {
-            // Reserve the badge’s actual height so a wrapped preview cannot cover it.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .border(BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = stringResource(CommonR.string.settings_subtitles_percent, brightness),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TheatreGlassColors.PrimaryText.copy(alpha = 0.85f),
-                )
-            }
-
             // Room to show the height; more of it for larger text.
             SubtitlePlacementPreview(
                 placement = safe.placement,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height((96 * LocalDensity.current.fontScale).dp),
+                modifier = Modifier.fillMaxWidth().height((96 * LocalDensity.current.fontScale).dp),
             ) {
                 Box(
                     modifier = Modifier
