@@ -9,8 +9,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +31,18 @@ import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.SubtitleMoveOutlines
 import org.siloserver.silo.common.player.subtitlePlacementLabel
 import org.siloserver.silo.common.settings.SubtitlePositionEditor
+
+/**
+ * Whether the remote is moving the subtitles. A change of any of [endsWith]
+ * ends the move. One state for as long as the screen is up, never a new one
+ * per title: the remote's key handler keeps the one it was installed with.
+ */
+@Composable
+internal fun rememberSubtitleMoving(vararg endsWith: Any?): MutableState<Boolean> {
+    val moving = remember { mutableStateOf(false) }
+    LaunchedEffect(*endsWith) { moving.value = false }
+    return moving
+}
 
 /**
  * What shows while the remote moves the subtitles: the outlined text and a

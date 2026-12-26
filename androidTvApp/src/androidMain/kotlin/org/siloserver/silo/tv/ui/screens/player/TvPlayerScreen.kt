@@ -953,11 +953,10 @@ fun TvPlayerScreen(
 
     // Moving the subtitles takes the remote until Select or Back, or until
     // the picture they are on goes away.
-    var movingSubtitles by remember(
+    var movingSubtitles by rememberSubtitleMoving(
         state.contentId, state.streamUrl, state.isLoading, state.error, state.showNextUp,
         isInPictureInPictureMode, roomSnapshot?.upNext != null,
-    ) { mutableStateOf(false) }
-    val latestMovingSubtitles by rememberUpdatedState(movingSubtitles)
+    )
     // The Subtitles menu opens on its Position row when a move just ended.
     var subtitleMenuAtPosition by remember { mutableStateOf(false) }
     fun startMovingSubtitles() {
@@ -976,7 +975,6 @@ fun TvPlayerScreen(
     LaunchedEffect(subtitlesHaveFixedPlace) {
         if (subtitlesHaveFixedPlace) movingSubtitles = false
     }
-    val latestFinishMoving by rememberUpdatedState(::finishMovingSubtitles)
     LaunchedEffect(state.hudOpen) {
         if (!state.hudOpen) subtitleMenuAtPosition = false
     }
@@ -1521,7 +1519,7 @@ fun TvPlayerScreen(
             ) {
                 return@handler true
             }
-            if (latestMovingSubtitles) {
+            if (movingSubtitles) {
                 val action = moveKeys.onKey(event)
                 when (action) {
                     is SubtitleMoveKeys.Action.Move -> viewModel.subtitlePosition.move { placement ->
@@ -1535,7 +1533,7 @@ fun TvPlayerScreen(
                             pillAnsweredBackPress[1] = event.eventTime
                             pillAnsweredBackPress[2] = 0L
                         }
-                        latestFinishMoving()
+                        finishMovingSubtitles()
                     }
                     SubtitleMoveKeys.Action.Nothing -> Unit
                     null -> Unit
