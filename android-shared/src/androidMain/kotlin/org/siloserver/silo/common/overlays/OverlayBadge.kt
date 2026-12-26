@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.IntrinsicMeasurable
 import androidx.compose.ui.layout.IntrinsicMeasureScope
@@ -569,13 +570,18 @@ private class BadgeFrame(
         } else {
             null
         }
-        val shadow = BoxShadowImage.of(outer, size, listOfNotNull(boxShadow))
-        onDrawBehind {
-            shadow?.draw(this)
-            if (background.alpha > 0f) drawPath(outer, background)
-            if (ring != null && border != null) drawPath(ring, border)
-            if (bar != null && accentBar != null) drawPath(bar, accentBar)
+        // Bare text (minimal, edge band) has no box to draw.
+        val box: (DrawScope.() -> Unit)? = if (background.alpha > 0f || ring != null) {
+            {
+                if (background.alpha > 0f) drawPath(outer, background)
+                if (ring != null && border != null) drawPath(ring, border)
+                if (bar != null && accentBar != null) drawPath(bar, accentBar)
+            }
+        } else {
+            null
         }
+        val image = BoxShadowImage.of(outer, size, listOfNotNull(boxShadow), box)
+        onDrawBehind { image?.draw(this) }
     }
 }
 
