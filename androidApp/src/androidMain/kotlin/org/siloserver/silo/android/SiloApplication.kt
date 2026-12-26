@@ -21,6 +21,7 @@ import org.siloserver.silo.common.direct.SiloDirectStarter
 import org.siloserver.silo.common.diagnostics.DiagnosticsCoordinator
 import org.siloserver.silo.common.diagnostics.DiagnosticsStartup
 import org.siloserver.silo.common.diagnostics.diagnosticsModule
+import org.siloserver.silo.iptv.di.iptvModule // IPTV-HOOK: register Live TV DI module
 import org.siloserver.silo.common.downloads.DownloadWorker
 import org.siloserver.silo.di.sharedModules
 import kotlinx.coroutines.launch
@@ -54,7 +55,7 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
         org.siloserver.silo.common.i18n.EnglishText.install(this)
         val koinApp = startKoin {
             androidContext(this@SiloApplication)
-            modules(sharedModules() + playerModule + playerInfraModule + marqueeModule + watchPartyModule + androidModule + diagnosticsModule)
+            modules(sharedModules() + playerModule + playerInfraModule + marqueeModule + watchPartyModule + androidModule + diagnosticsModule + iptvModule) // IPTV-HOOK: register Live TV DI module
         }
         DiagnosticsStartup.startCoordinator { koinApp.koin.get<DiagnosticsCoordinator>() }
         // Account-scoped preferences and local state: adopt pre-account values

@@ -13,6 +13,9 @@ sealed class TvRootDestination {
     /** A library content-type tab (Movies / Series / Music / Audiobooks). */
     data class LibraryType(val type: TvLibraryTabType) : TvRootDestination()
 
+    /** Standalone Live TV (IPTV) tab, positioned between library tabs and For You. */
+    data object Iptv : TvRootDestination() // IPTV-HOOK: Live TV root destination
+
     /** Personal recommendations ("For You") — tvOS `.recommendations`. */
     data object ForYou : TvRootDestination()
 

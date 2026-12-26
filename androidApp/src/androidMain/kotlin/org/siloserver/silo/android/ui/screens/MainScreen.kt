@@ -374,7 +374,10 @@ fun MainScreen(
         visibleMobileTabs(
             capabilities = mediaCapabilities,
             showDownloads = hasAnyDownload,
-        )
+        ).let { base -> // IPTV-HOOK: insert Live TV tab between Libraries and For You
+            val idx = base.indexOf(Tab.ForYou)
+            if (idx >= 0) base.toMutableList().apply { add(idx, Tab.LiveTv) } else base + Tab.LiveTv
+        }
     }
 
     // For You and Downloads scroll beneath the same floating header.
@@ -679,6 +682,9 @@ fun MainScreen(
                             onSettingsClick = { navController.navigate(Route.Settings.route) },
                             onSignOutClick = ::signOutFromProfileMenu,
                         )
+                    }
+                    Tab.LiveTv -> { // IPTV-HOOK: Live TV tab surface
+                        org.siloserver.silo.android.iptv.IptvPhoneRootScreen()
                     }
                     Tab.ForYou -> CompositionLocalProvider(LocalTabHeaderScrim provides headerScrim) {
                         RecommendationsScreen(

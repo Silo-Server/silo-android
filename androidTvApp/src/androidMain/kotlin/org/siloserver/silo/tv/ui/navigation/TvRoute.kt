@@ -435,6 +435,9 @@ sealed class TvMainRoute(val route: String) {
     /** Upcoming releases by week — opened from the profile menu. */
     data object Calendar : TvMainRoute("main/calendar")
 
+    /** Standalone Live TV (IPTV) tab. */
+    data object Iptv : TvMainRoute("main/iptv") // IPTV-HOOK: Live TV route
+
     /** Global cross-library catalog browse — opened from Settings. */
     data object Browse : TvMainRoute("main/browse")
 

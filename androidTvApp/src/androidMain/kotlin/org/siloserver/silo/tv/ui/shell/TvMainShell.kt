@@ -345,8 +345,9 @@ fun TvMainShell(
         showAudiobooksTabResolved = true
     }
     val visibleRoots = remember(libraries, showAudiobooksTab) {
-        visibleTvRoots(libraries, showAudiobooks = showAudiobooksTab)
+        visibleTvRoots(libraries, showAudiobooks = showAudiobooksTab).withIptvTab() // IPTV-HOOK: add Live TV tab
     }
+    var iptvFullScreenPlayer by remember { mutableStateOf(false) } // IPTV-HOOK: hide top bar during live playback
 
     // In-session scope/pill selections per library type. Scope selections are
     // also persisted via TvLibraryScopeStore; pill selections are session-only
@@ -1677,6 +1678,15 @@ fun TvMainShell(
                         onContentUpFallbackChanged = onContentUpFallback,
                     )
                 }
+                shellComposable(TvMainRoute.Iptv.route) { // IPTV-HOOK: Live TV destination
+                    org.siloserver.silo.tv.iptv.IptvTvRootScreen(
+                        contentTopInset = TvTopMenuLayout.contentTopInset,
+                        onRequestTopMenuFocus = {
+                            focusState.requestMenuFocus(TvTopMenuPanel.Root(TvRootDestination.Iptv))
+                        },
+                        onFullScreenPlayerChanged = { full -> iptvFullScreenPlayer = full },
+                    )
+                }
                 shellComposable(TvMainRoute.Browse.route) {
                     TvBrowseScreen(
                         onOpenItemDetail = openContentItemDetail,
@@ -1764,7 +1774,8 @@ fun TvMainShell(
                 (calendarFocusHandoffPending && currentRoute == TvMainRoute.Calendar.route) ||
                 (requestsFocusHandoffPending && currentRoute == TvMainRoute.Requests.route) ||
                 currentRoute == TvMainRoute.Settings.route ||
-                currentRoute == TvMainRoute.RequestDetail.ROUTE,
+                currentRoute == TvMainRoute.RequestDetail.ROUTE ||
+                (currentRoute == TvMainRoute.Iptv.route && iptvFullScreenPlayer), // IPTV-HOOK: suppress bar focus in live player
             focusRequest = focusState.menuFocusRequest,
             focusRequestTarget = focusState.menuFocusTarget,
             focusRequestSuppressesDwell = focusState.menuFocusSuppressesDwell,
@@ -1775,7 +1786,10 @@ fun TvMainShell(
             isSearchActive = currentRoute == TvMainRoute.Search.route,
             // Request detail is a full detail page like a library title's,
             // which has no bar either (tvOS pushes it over the tab).
-            visibility = if (currentRoute == TvMainRoute.Settings.route || currentRoute == TvMainRoute.RequestDetail.ROUTE) {
+            visibility = if (currentRoute == TvMainRoute.Settings.route ||
+                currentRoute == TvMainRoute.RequestDetail.ROUTE ||
+                (currentRoute == TvMainRoute.Iptv.route && iptvFullScreenPlayer) // IPTV-HOOK: hide bar in live player
+            ) {
                 0f
             } else {
                 menuVisibility.value
@@ -2081,6 +2095,7 @@ private fun mapRouteToRoot(route: String): TvRootDestination? = when (route) {
     TvMainRoute.Music.route -> TvRootDestination.LibraryType(TvLibraryTabType.Music)
     TvMainRoute.Audiobooks.route -> TvRootDestination.LibraryType(TvLibraryTabType.Audiobooks)
     TvMainRoute.Calendar.route -> TvRootDestination.Calendar
+    TvMainRoute.Iptv.route -> TvRootDestination.Iptv // IPTV-HOOK: map Live TV route to root
     TvMainRoute.ForYou.route -> TvRootDestination.ForYou
     // Search maps to null so no top tab is highlighted (trailing icon).
     // Request detail/Settings/Audio/Libraries are likewise non-tab.
@@ -2103,6 +2118,7 @@ private fun TvRootDestination.toRoute(): String = when (this) {
     TvRootDestination.Home -> TvMainRoute.Home.route
     TvRootDestination.ForYou -> TvMainRoute.ForYou.route
     TvRootDestination.Calendar -> TvMainRoute.Calendar.route
+    TvRootDestination.Iptv -> TvMainRoute.Iptv.route // IPTV-HOOK: map Live TV root to route
     is TvRootDestination.LibraryType -> when (type) {
         TvLibraryTabType.Movies -> TvMainRoute.Movies.route
         TvLibraryTabType.Series -> TvMainRoute.Series.route

@@ -194,6 +194,7 @@ sealed class Route(val route: String) {
     // Recommendations back the other media tabs.
     data object Home : Route("home")
     data object Libraries : Route("libraries")
+    data object LiveTv : Route("livetv") // IPTV-HOOK: Phone Live TV tab route
     data object Recommendations : Route("recommendations")
     data object Inbox : Route("inbox")
 
