@@ -766,7 +766,13 @@ fun MainScreen(
                     onWatchPartyClick = watchPartyMenuAction,
                     onSettingsClick = { navController.navigate(Route.Settings.route) },
                     onSignOutClick = ::signOutFromProfileMenu,
-                    sectionMenu = { if (forYou != null) ForYouSectionMenu(forYou) },
+                    sectionMenu = {
+                        if (forYou != null) {
+                            ForYouSectionMenu(forYou) {
+                                navController.navigate(Route.Collections.route) { launchSingleTop = true }
+                            }
+                        }
+                    },
                     leadingContent = {
                         if (forYou != null) {
                             ForYouHeader(forYou)

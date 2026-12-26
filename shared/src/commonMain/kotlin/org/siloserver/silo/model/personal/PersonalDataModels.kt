@@ -22,7 +22,6 @@ data class Collection(
     @SerialName("collection_type") val collectionType: String = "manual",
     @SerialName("is_shared") val isShared: Boolean = false,
     @SerialName("allowed_profile_ids") val allowedProfileIds: List<String> = emptyList(),
-    @SerialName("query_definition") val queryDefinition: QueryDefinition? = null,
     @SerialName("sort_config") val sortConfig: Map<String, JsonElement>? = null,
     @SerialName("sort_order") val sortOrder: Int = 0,
     @SerialName("group_id") val groupId: String? = null,

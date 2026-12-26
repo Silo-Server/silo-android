@@ -1,13 +1,16 @@
 package org.siloserver.silo.android.ui.screens.collections
 
+import org.siloserver.silo.common.collections.mayHaveApplied
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.common.i18n.detailedErrorText
+import org.siloserver.silo.common.i18n.uiText
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.personal.Collection
+import org.siloserver.silo.model.personal.UpdateCollectionRequest
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
@@ -36,11 +39,18 @@ data class CollectionDetailUiState(
     val loadMoreError: UiText? = null,
     val hasMore: Boolean = false,
     val total: Int = 0,
-    val showDeleteConfirm: Boolean = false,
-    val isDeleting: Boolean = false,
+    /** The active profile made this collection, so it can rename or delete it. */
+    val canManage: Boolean = false,
+    val dialog: CollectionDialog? = null,
+    val draftName: String = "",
+    /** The collection's current version is loaded, so the open dialog can write. */
+    val editorReady: Boolean = false,
+    val isSaving: Boolean = false,
+    val dialogError: UiText? = null,
     val deleted: Boolean = false,
-    val canManage: Boolean = true,
 )
+
+enum class CollectionDialog { Rename, Delete }
 
 class CollectionDetailViewModel(
     private val collectionRepository: CollectionRepository,
@@ -54,7 +64,12 @@ class CollectionDetailViewModel(
     private var pagingJob: kotlinx.coroutines.Job? = null
     private var libraryContinuation: CatalogContinuationV2? = null
     private var continuation: CollectionContinuation? = null
-    private var deleteEditor: CollectionEditor<Collection>? = null
+    private var dialogJob: kotlinx.coroutines.Job? = null
+    private var editor: CollectionEditor<Collection>? = null
+    private var draftEdited = false
+
+    /** Goes up when the dialog reads or saves the name, which a list asked for earlier must not undo. */
+    private var nameReads = 0
     private var collectionId: String = ""
     val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
@@ -102,23 +117,9 @@ class CollectionDetailViewModel(
 
         pagingJob?.cancel()
         pagingJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null, canManage = true) }
+            _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null, canManage = false) }
 
-            // Load collection metadata from the list
-            when (val collectionsResult = collectionRepository.listCollections()) {
-                is ApiResult.Success -> {
-                    val collection = collectionsResult.data.collections.find { it.id == collectionId }
-                    _uiState.update {
-                        it.copy(
-                            collection = collection,
-                            title = collection?.name,
-                        )
-                    }
-                }
-                is ApiResult.Error, is ApiResult.NetworkError -> {
-                    // Non-fatal: we can still show items
-                }
-            }
+            loadMetadata()
 
             // Load items
             when (val result = collectionRepository.getItems(collectionId, limit = pageSize).map { continuation = it.continuation; it.catalog }) {
@@ -143,6 +144,24 @@ class CollectionDetailViewModel(
                     }
                 }
             }
+        }
+    }
+
+    /** The name and ownership, from the list. Non-fatal: the items can still show without them. */
+    private suspend fun loadMetadata() {
+        val readsBefore = nameReads
+        val result = collectionRepository.listCollections()
+        if (result !is ApiResult.Success) return
+        val collection = result.data.collections.find { it.id == collectionId }
+        val canManage = collection != null && collectionRepository.isOwn(collection)
+        _uiState.update {
+            // The Rename dialog may have read or changed the name since this list was asked for.
+            if (nameReads != readsBefore) return@update it.copy(canManage = canManage)
+            it.copy(
+                collection = collection,
+                title = collection?.name,
+                canManage = canManage,
+            )
         }
     }
 
@@ -284,6 +303,7 @@ class CollectionDetailViewModel(
         pagingJob?.cancel()
         pagingJob = viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, isLoadingMore = false, loadMoreError = null) }
+            loadMetadata()
             when (val result = collectionRepository.getItems(collectionId, limit = pageSize).map { continuation = it.continuation; it.catalog }) {
                 is ApiResult.Success -> {
                     _uiState.update {
@@ -320,36 +340,111 @@ class CollectionDetailViewModel(
         }
     }
 
-    fun showDeleteConfirm() {
-        if (libraryId != null) return
-        viewModelScope.launch {
-            when (val result = collectionRepository.getCollection(collectionId)) {
-                is ApiResult.Success -> {
-                    deleteEditor = result.data
-                    _uiState.update { it.copy(showDeleteConfirm = true, error = null) }
+    fun openDialog(dialog: CollectionDialog) {
+        val state = _uiState.value
+        if (!state.canManage || state.dialog != null) return
+        draftEdited = false
+        _uiState.update { it.copy(dialog = dialog, draftName = it.title.orEmpty()) }
+        loadEditor()
+    }
+
+    fun closeDialog() {
+        // A write already sent must report its result here.
+        if (_uiState.value.isSaving) return
+        dialogJob?.cancel()
+        editor = null
+        _uiState.update { it.copy(dialog = null, editorReady = false, dialogError = null) }
+    }
+
+    fun setDraftName(name: String) {
+        draftEdited = true
+        _uiState.update { it.copy(draftName = name) }
+    }
+
+    /** Reads the version a write must match. Keeps the typed name when retried after a conflict. */
+    fun loadEditor() {
+        if (_uiState.value.dialog == null || _uiState.value.isSaving) return
+        dialogJob?.cancel()
+        editor = null
+        _uiState.update { it.copy(editorReady = false, dialogError = null) }
+        dialogJob = viewModelScope.launch {
+            val result = collectionRepository.getCollection(collectionId)
+            when {
+                result is ApiResult.Success -> {
+                    editor = result.data
+                    // It may have been renamed elsewhere. An untouched draft follows, so saving
+                    // it can't put the old name back; a typed one stays.
+                    val name = result.data.value.name
+                    nameReads++
+                    _uiState.update {
+                        it.copy(title = name, draftName = if (draftEdited) it.draftName else name, editorReady = true)
+                    }
                 }
-                else -> _uiState.update { it.copy(error = result.errorText(CommonR.string.collections_error_load)) }
+                result.isGone() -> finishDelete()
+                else -> _uiState.update { it.copy(dialogError = result.errorText(CommonR.string.collections_error_load)) }
             }
         }
     }
 
-    fun hideDeleteConfirm() {
-        _uiState.update { it.copy(showDeleteConfirm = false) }
+    fun rename() {
+        val current = editor ?: return
+        val name = _uiState.value.draftName.trim()
+        if (name.isEmpty() || _uiState.value.isSaving) return
+        if (name == current.value.name) {
+            finishRename(current.value)
+            return
+        }
+        write(CommonR.string.catalog_error_unknown) {
+            collectionRepository.updateCollection(collectionId, UpdateCollectionRequest(name = name), current)
+                .also { if (it is ApiResult.Success) finishRename(it.data) }
+        }
     }
 
     fun deleteCollection() {
-        if (libraryId != null) return
-        val editor = deleteEditor ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isDeleting = true) }
-            when (val result = collectionRepository.deleteCollection(collectionId, editor)) {
-                is ApiResult.Success -> {
-                    _uiState.update { it.copy(isDeleting = false, deleted = true, showDeleteConfirm = false) }
-                }
-                is ApiResult.Error, is ApiResult.NetworkError -> {
-                    _uiState.update { it.copy(isDeleting = false, error = result.errorText(CommonR.string.collections_error_delete)) }
-                }
-            }
+        val current = editor ?: return
+        if (_uiState.value.isSaving) return
+        write(CommonR.string.collections_error_delete) {
+            collectionRepository.deleteCollection(collectionId, current)
+                .also { if (it is ApiResult.Success) finishDelete() }
+        }
+    }
+
+    private fun write(fallback: Int, send: suspend () -> ApiResult<*>) {
+        _uiState.update { it.copy(isSaving = true, dialogError = null) }
+        dialogJob = viewModelScope.launch {
+            val result = send()
+            if (result.isGone()) finishDelete()
+            if (_uiState.value.dialog == null) return@launch
+            val changed = result is ApiResult.Error && result.code == 412
+            val reload = changed || result.mayHaveApplied()
+            if (reload) editor = null
+            val error = if (changed) uiText(CommonR.string.error_precondition_failed) else result.errorText(fallback)
+            _uiState.update { it.copy(isSaving = false, editorReady = !reload, dialogError = error) }
+        }
+    }
+
+    private fun finishRename(collection: Collection) {
+        editor = null
+        nameReads++
+        _uiState.update {
+            it.copy(
+                collection = collection,
+                title = collection.name,
+                dialog = null,
+                editorReady = false,
+                isSaving = false,
+                dialogError = null,
+            )
+        }
+    }
+
+    private fun finishDelete() {
+        editor = null
+        _uiState.update {
+            it.copy(dialog = null, editorReady = false, isSaving = false, dialogError = null, canManage = false, deleted = true)
         }
     }
 }
+
+/** The server's own answer. A proxy's bare 404 during a restart doesn't mean the collection is gone. */
+private fun ApiResult<*>.isGone() = this is ApiResult.Error && code == 404 && error == "not_found"

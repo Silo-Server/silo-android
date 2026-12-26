@@ -21,12 +21,20 @@ explicit caller action. Order snapshots with `has_more` cannot be submitted as a
 complete order. Moving to Ungrouped sends an explicit JSON null. PATCH no longer
 sends the create-only `collection_type` field.
 
-The phone and TV collection screens currently render browsing grids and do not
-wire up their ViewModels' deletion handlers. Those existing handlers now fetch a
-canonical snapshot before opening confirmation and retain confirmation on failure.
-The phone removal handler removes the displayed item only after success. No new
-management controls were added. Future controls must offer explicit reload after a
-conflict and gate optional management actions with collection capabilities.
+The phone Collections page, opened from the For You menu, makes empty manual
+collections. If a create loses its response, the list is read again before another
+create. A new collection with the same name counts as the one just made. This makes
+a duplicate less likely but can't rule one out: the create may still finish after
+that read, and v2 has no request ID to match it by.
+
+The phone collection page offers Rename and Delete when the active profile made
+the collection. Each dialog fetches a canonical snapshot before it can write. After
+a conflict or a lost response, it keeps the typed name and offers Retry, which
+fetches a new snapshot before another write. The server's `not_found` counts as
+deleted; a bare 404, such as a proxy's during a restart, does not. Collections shared by another profile, server collections, and
+collections opened from a library's Collections tab have no management actions.
+The TV collection page stays browse-only: its deletion handler is not wired up.
+Future optional actions must be gated with collection capabilities.
 
 Hydrated personal collection browsing uses `/api/v2/catalog` with
 `source=user_collection`, the collection ID, a bounded limit, and opaque cursor
@@ -42,8 +50,8 @@ No mutation adds automatic replay or fallback to v1. The existing authentication
 refresh behavior is unchanged. Successful empty 204 responses are accepted by the
 shared v2 decoder as Unit.
 
-Validation uses `CollectionsV2Test`, plus Kotlin compilation for phone and TV. The
-tests cover a create that is never sent twice, edits kept to the viewer's own manual
+Validation uses `CollectionsV2Test` and the phone's `ManageCollectionTest`, plus Kotlin
+compilation for phone and TV. The tests cover a create that is never sent twice, edits kept to the viewer's own manual
 collections, canonical ETags and conflict preservation, missing validators, oversized
 order refusal and lost-viewer rejection. Live server/device interaction is not verified
 by these mock-transport tests.

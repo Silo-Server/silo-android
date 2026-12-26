@@ -72,6 +72,12 @@ fun CollectionDetailScreen(
         viewModel.initialize(collectionId)
     }
 
+    LaunchedEffect(state.deleted) {
+        if (state.deleted) onBackClick()
+    }
+
+    ManageCollectionDialog(state, viewModel)
+
     var pickerItem by remember(viewModel, collectionId) { mutableStateOf<MetadataTarget?>(null) }
     pickerItem?.let { item ->
         AddToCollectionDialog(
@@ -131,6 +137,7 @@ fun CollectionDetailScreen(
                             Icon(Icons.Filled.Shuffle, contentDescription = stringResource(CommonR.string.shuffle_action))
                         }
                     }
+                    if (state.canManage) ManageCollectionMenu(viewModel::openDialog)
                 },
             )
         },
