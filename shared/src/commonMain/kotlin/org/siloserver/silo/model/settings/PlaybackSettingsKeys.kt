@@ -237,6 +237,17 @@ object PlaybackSettingsKeys {
      */
     const val AppPackedAudioPassthrough = "player.app_packed_audio_passthrough"
 
+    /**
+     * Local-only per-profile TV setting ("Surround Passthrough"), a
+     * [SurroundPassthroughMode] value. For a sound system that claims a format
+     * it can't play: DTS-HD through a TV with plain HDMI ARC is reported as
+     * supported and comes out silent (silo-android#1185), and nothing the app
+     * can query shows the ARC hop. Like [AppPackedAudioPassthrough] it
+     * describes the attached equipment, so it never syncs through
+     * [DeviceSettings].
+     */
+    const val SurroundPassthrough = "player.surround_passthrough"
+
     val DeviceSettings = listOf(
         PreferredQuality,
         MaxBitrateKbps,

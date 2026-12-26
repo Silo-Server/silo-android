@@ -26,6 +26,8 @@ import org.siloserver.silo.common.player.audio.AppPackedPassthroughCapabilities
 import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
 import org.siloserver.silo.common.player.audio.DtsSupport
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
+import org.siloserver.silo.common.player.audio.SurroundPassthroughLimit
+import org.siloserver.silo.common.player.audio.limitedTo
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.AudioPassthroughEntry
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,6 +109,8 @@ class AudioCapabilityManager(
      * capabilities published here are exactly what the route probe reports.
      */
     private val appPackedPassthrough: AppPackedPassthroughSwitch = AppPackedPassthroughSwitch(),
+    /** The viewer's Surround Passthrough choice; what is published never exceeds it. */
+    private val surroundPassthrough: SurroundPassthroughLimit = SurroundPassthroughLimit(),
 ) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -444,6 +448,7 @@ class AudioCapabilityManager(
         // TV app sets it from another thread at launch, and a change landing
         // between that read and a later registration would never republish.
         appPackedPassthrough.addListener { scheduleRouteRefresh(audio = true, probeCapabilities = true) }
+        surroundPassthrough.addListener { scheduleRouteRefresh(audio = true, probeCapabilities = true) }
         synchronized(stateLock) {
             latestReceivedCapabilities = initialCapabilities
             publishAudioCapabilitiesLocked(mapCapabilitiesLocked(initialCapabilities))
@@ -455,7 +460,10 @@ class AudioCapabilityManager(
         }
     }
 
-    private fun mapCapabilitiesLocked(caps: AudioCapabilities): AudioPassthroughCapabilities {
+    private fun mapCapabilitiesLocked(caps: AudioCapabilities): AudioPassthroughCapabilities =
+        mapRouteLocked(caps).limitedTo(surroundPassthrough.mode)
+
+    private fun mapRouteLocked(caps: AudioCapabilities): AudioPassthroughCapabilities {
         // A toggle or removal can invalidate even the first read of the port.
         val switchGeneration = appPackedPassthrough.generationIfEnabled()
         // The platform can accept DTS for a sink that does not decode it (an

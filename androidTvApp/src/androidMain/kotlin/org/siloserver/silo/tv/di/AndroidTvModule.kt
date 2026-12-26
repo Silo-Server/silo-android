@@ -218,7 +218,7 @@ val androidTvModule = module {
             subtitleManager = get(),
         )
     }
-    single { AudioCapabilityManager(androidContext(), appPackedPassthrough = get()) }
+    single { AudioCapabilityManager(androidContext(), appPackedPassthrough = get(), surroundPassthrough = get()) }
     single { PlaybackCapabilityDetector(androidContext(), get(), get(), get()) }
     single(AUDIOBOOK_PLAYBACK_SESSION_MANAGER_QUALIFIER) {
         PlaybackSessionManager(

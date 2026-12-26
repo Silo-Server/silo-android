@@ -162,17 +162,26 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Bandwidth probe scheduler init failed: ${it::class.simpleName}")
         }
-        // Direct HD Audio Passthrough (#823): the player's audio output and
-        // the capability manager read one switch; the profile's setting drives
-        // it. Guarded: without it the switch stays off, as before.
+        // Direct HD Audio Passthrough (#823) and Surround Passthrough (#1185):
+        // the player's audio output and the capability manager read the same
+        // two objects; the profile's settings drive them. Guarded: without it
+        // the switch stays off and the limit stays Automatic, as before.
         runCatching {
             val appPackedPassthrough =
                 koinApp.koin.get<org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch>()
+            val surroundPassthrough =
+                koinApp.koin.get<org.siloserver.silo.common.player.audio.SurroundPassthroughLimit>()
             val playerSettings = koinApp.koin.get<org.siloserver.silo.common.settings.PlayerSettingsStore>()
             kotlinx.coroutines.CoroutineScope(
                 kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
             ).launch {
-                playerSettings.appPackedAudioPassthroughFlow
+                kotlinx.coroutines.flow.combine(
+                    playerSettings.appPackedAudioPassthroughFlow,
+                    playerSettings.surroundPassthroughFlow,
+                ) { packs, surround ->
+                    // With Surround Passthrough off, nothing goes out undecoded.
+                    surround to (packs && surround != org.siloserver.silo.model.settings.SurroundPassthroughMode.Off)
+                }
                     .retryWhen { e, attempt ->
                         // An unreadable profile store must not crash launch:
                         // keep the switch off, as before the setting existed,
@@ -186,7 +195,8 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
                         delay(minOf(60_000L, 1_000L shl attempt.toInt().coerceAtMost(6)))
                         true
                     }
-                    .collect { enabled ->
+                    .collect { (surround, enabled) ->
+                    surroundPassthrough.set(surround)
                     if (enabled != appPackedPassthrough.enabled) {
                         android.util.Log.i(
                             org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG,

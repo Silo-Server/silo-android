@@ -54,8 +54,11 @@ import org.siloserver.silo.common.player.audio.AppPackedAudioOutputProvider
 import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.audio.DirectPassthroughAudioOutputProvider
+import org.siloserver.silo.common.player.audio.DtsCoreAudioSink
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
 import org.siloserver.silo.common.player.audio.PassthroughSuppressingAudioSink
+import org.siloserver.silo.common.player.audio.SurroundPassthroughLimit
+import org.siloserver.silo.model.settings.SurroundPassthroughMode
 import org.siloserver.silo.common.player.subtitle.OffsetSubtitleParserFactory
 import org.siloserver.silo.common.player.subtitle.PgsSupExtractor
 import org.siloserver.silo.common.player.subtitle.SecondarySubtitleLoader
@@ -130,6 +133,8 @@ class SiloPlayerFactory(
     sidecarSubtitleHttpDataSourceFactory: HttpDataSource.Factory = httpDataSourceFactory,
     /** Opt-in app-packed IEC 61937 passthrough for TrueHD and DTS (#823). */
     private val appPackedPassthrough: AppPackedPassthroughSwitch = AppPackedPassthroughSwitch(),
+    /** The viewer's Surround Passthrough choice, which the capability manager also applies. */
+    private val surroundPassthrough: SurroundPassthroughLimit = SurroundPassthroughLimit(),
     /**
      * Builds the transport that reads remote original video over parallel
      * ranges ([parallelRangeFactory]). Each open supplies its own credential binding.
@@ -403,12 +408,13 @@ class SiloPlayerFactory(
             .build()
 
         val audioSink: AudioSink = PassthroughSuppressingAudioSink(
-            defaultAudioSink,
+            DtsCoreAudioSink(defaultAudioSink) { surroundPassthrough.mode == SurroundPassthroughMode.DtsCore },
             audioCapabilities = { audioOutputProvider.audioCapabilities },
             forceDecode = { format ->
                 val decodeWithFfmpeg = preferFfmpegAudio &&
                     HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, format.sampleMimeType)
                 decodeWithFfmpeg ||
+                    limitForcesDecode(format.sampleMimeType) && canDecodeAudioLocally(format) ||
                     PlaybackSpeedAudioPolicy.shouldDecode(format, decodedAudioForSpeed, ::canDecodeAudioLocally)
             },
         )
@@ -506,7 +512,13 @@ class SiloPlayerFactory(
                     // MIME, so on such a sink it is left without a local
                     // decoder and goes back to the server, which beats silence.
                     preferFfmpegAudio && !requiresSecureDecoder &&
-                        HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, mimeType) -> emptyList()
+                        (HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, mimeType) ||
+                            // The viewer says the sink's report is wrong, so it
+                            // can't vouch for these decoders either.
+                            limitForcesDecode(mimeType) &&
+                            HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(
+                                mimeType, FfmpegAudioSupport::supportsMimeType, keepPlatform = { false },
+                            )) -> emptyList()
                     else -> infos
                 }
             }
@@ -730,6 +742,15 @@ class SiloPlayerFactory(
                 inputFormat = playbackAnalytics.audioInputFormat,
                 canDecodeLocally = ::canDecodeAudioLocally,
             )
+
+    /** Whether the viewer's Surround Passthrough choice keeps [mimeType] from going out undecoded. */
+    private fun limitForcesDecode(mimeType: String?): Boolean = when (surroundPassthrough.mode) {
+        SurroundPassthroughMode.Automatic -> false
+        // DTS Express has no core, and Media3 sends it as DTS-HD.
+        SurroundPassthroughMode.DtsCore -> mimeType == MimeTypes.AUDIO_DTS_EXPRESS
+        // PCM is what the decoder hands back, so it always passes.
+        SurroundPassthroughMode.Off -> mimeType != MimeTypes.AUDIO_RAW
+    }
 
     /**
      * Whether a platform decoder or the FFmpeg renderer can turn [format] into
