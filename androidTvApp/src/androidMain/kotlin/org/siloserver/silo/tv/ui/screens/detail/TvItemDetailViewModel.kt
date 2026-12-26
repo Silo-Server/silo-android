@@ -59,6 +59,7 @@ import org.siloserver.silo.repository.ArtworkSurface
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.ProfileRepository
+import org.siloserver.silo.repository.TitleRatings
 import org.siloserver.silo.repository.port.LocalTrackSelection
 import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.UserItemStatePort
@@ -105,8 +106,12 @@ data class TvItemDetailUiState(
     val isTogglingFavorite: Boolean = false,
     val isTogglingWatchlist: Boolean = false,
     val isTogglingWatched: Boolean = false,
+    /** The profile's own rating, 1 to 10; null when unrated. */
     val userRating: Int? = null,
-    val isTogglingRating: Boolean = false,
+    /** The server hasn't accepted [userRating] yet. */
+    val isSavingRating: Boolean = false,
+    /** Why the last rating change was not saved, until the page has shown it. */
+    val ratingFailure: TitleRatings.Failure? = null,
     // Series navigation (only relevant when detail.type == "series").
     val seasons: List<Season> = emptyList(),
     val selectedSeason: Int? = null,
@@ -121,6 +126,14 @@ data class TvItemDetailUiState(
     val entryEpisodeSelectionApplied: Boolean = false,
     val seasonsLoading: Boolean = false,
     val episodesLoading: Boolean = false,
+    /**
+     * The last read of the season list failed. Like [failedSeason] it stays
+     * set while a retry runs, so the page keeps its error and Retry until the
+     * retry has an answer.
+     */
+    val seasonsLoadFailed: Boolean = false,
+    /** The season whose episodes the viewer asked for and could not be read. */
+    val failedSeason: Int? = null,
     // Version selection for multi-file items.
     val selectedFileId: Int? = null,
     // Pre-playback track selection (null = use server/auto default). Subtitle
@@ -585,6 +598,7 @@ class TvItemDetailViewModel(
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
     /** Waits for the closed player's stop, which sends its final progress, to finish. */
     private val awaitPlaybackSettled: suspend () -> Unit = {},
+    private val ratings: TitleRatings = TitleRatings(personalDataRepository, catalogRepository),
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
@@ -650,6 +664,10 @@ class TvItemDetailViewModel(
             delayMs = { kotlinx.coroutines.delay(it) },
         )
     val translatingSeasonContentId: StateFlow<String?> = episodeTranslation.translatingContentId
+
+    /** The phase of the newest episode translation, and the season it is for. */
+    val seasonTranslationPhase: StateFlow<org.siloserver.silo.metadata.DescriptionTranslationPhase> = episodeTranslation.phase
+    val seasonTranslationContentId: StateFlow<String?> = episodeTranslation.runningContentId
 
 
     /**
@@ -833,12 +851,12 @@ class TvItemDetailViewModel(
     private suspend fun seedCachedDetail() {
         val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
         if (isTvHiddenMediaType(cached.type)) return
+        ratings.readCached(contentId, cached.userRating)
         _uiState.update {
             it.copy(
                 isLoading = true,
                 detail = cached,
                 isProvisional = false,
-                userRating = cached.userRating,
                 isWatched = cached.userData?.played == true,
                 error = null,
             )
@@ -938,6 +956,7 @@ class TvItemDetailViewModel(
         detailLoadJob = viewModelScope.launch {
             val similarOwner = recommendationRepository?.captureSimilarAuthority()
             trackChoiceOwner = catalogRepository.captureWatchAuthority()
+            val ratingStamp = ratings.beginRead()
             when (val result = catalogRepository.getItemDetail(contentId, libraryId = libraryId, joinWarmup = !afterAccessChange)) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
@@ -954,13 +973,13 @@ class TvItemDetailViewModel(
                     }
                     // Lets Silo Direct get ready before a Play.
                     org.siloserver.silo.common.direct.SiloDirect.detailOpened(detail.type)
+                    ratings.read(contentId, ratingStamp, detail.userRating)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             detail = detail,
                             isProvisional = false,
                             seasonsLoading = (detail.type.lowercase() == "series" && !seasonsStarted) || it.seasonsLoading,
-                            userRating = detail.userRating,
                             isWatched = detail.userData?.played == true,
                             error = null,
                         )
@@ -1075,7 +1094,7 @@ class TvItemDetailViewModel(
         val seriesReturned = applySeriesPlaybackReturn()
         routePaused = false
         quietRefresh(afterPlayback = nextUpPlayed || seriesReturned)
-        resumeTranslation()
+        resumeTranslations()
         // A list that settled off screen waits for the season read just
         // started, or runs now when there is none.
         reconcilePendingUnavailableSelection()
@@ -1098,6 +1117,28 @@ class TvItemDetailViewModel(
         selectPendingReturnEpisode()
         return true
     }
+
+    /**
+     * The playback over this page was started from an episode's card, so
+     * closing it puts focus back on the episode rail instead of Play, as on
+     * tvOS. Lives here, not in saved state: after process death the page
+     * opens on Play.
+     */
+    var returnsToEpisodeCard = false
+        private set
+
+    fun onPlaybackStarted(fromEpisodeCard: Boolean) {
+        returnsToEpisodeCard = fromEpisodeCard
+    }
+
+    /** Focus is back on the rail, went to Play instead, or the viewer moved on. */
+    fun onEpisodeCardReturnEnded() {
+        returnsToEpisodeCard = false
+    }
+
+    /** The episode a return selected, or null while its season is still loading. */
+    val returnEpisodeId: String?
+        get() = activeSeriesEpisodeContentId.takeIf { pendingReturnEpisodeId == null }
 
     /** Selects [pendingReturnEpisodeId] once its season is on the page. */
     private fun selectPendingReturnEpisode() {
@@ -1235,6 +1276,7 @@ class TvItemDetailViewModel(
             // includes it; a stalled stop only delays the read.
             val settled = playbackReturn == null ||
                 withTimeoutOrNull(PLAYBACK_SETTLE_WAIT_MS) { awaitPlaybackSettled() } != null
+            val ratingStamp = ratings.beginRead()
             when (val result = catalogRepository.getItemDetail(
                 contentId,
                 libraryId = libraryId,
@@ -1260,10 +1302,10 @@ class TvItemDetailViewModel(
                     }
                     if (!isTvHiddenMediaType(detail.type)) {
                         val before = _uiState.value
+                        ratings.read(contentId, ratingStamp, detail.userRating)
                         _uiState.update {
                             it.copy(
                                 detail = detail,
-                                userRating = detail.userRating,
                                 isWatched = detail.userData?.played == true,
                             )
                         }
@@ -1318,7 +1360,9 @@ class TvItemDetailViewModel(
 
     /**
      * Quietly re-reads the season list (series page) and the selected season's
-     * episodes. [fresh]: see [CatalogRepository.getEpisodes].
+     * episodes. [fresh]: see [CatalogRepository.getEpisodes]. A page still
+     * without its season list opens it in full instead: a quiet read would add
+     * the tabs and select none of them.
      */
     private fun refreshEpisodeRails(current: ItemDetail, fresh: Boolean) {
         val seriesId = when (current.type.lowercase()) {
@@ -1326,7 +1370,12 @@ class TvItemDetailViewModel(
             "season", "episode" -> current.seriesId?.takeIf { it.isNotBlank() }
             else -> null
         }
-        val season = _uiState.value.selectedSeason
+        val state = _uiState.value
+        if (seriesId != null && (state.seasonsLoading || state.seasonsLoadFailed)) {
+            if (!state.seasonsLoading) reloadSeasons(seriesId)
+            return
+        }
+        val season = state.selectedSeason
         // Coming back from an episode's own screen: the favourite may have been
         // toggled in there, and this view model still holds the old answer. Only
         // the items actually changed are re-asked about.
@@ -1363,16 +1412,11 @@ class TvItemDetailViewModel(
     }
 
     private var watchedMutationOwner: org.siloserver.silo.repository.port.PersonalWriteIntent? = null
-    private var ratingMutationOwner: org.siloserver.silo.repository.port.PersonalWriteIntent? = null
 
     private fun releaseInvalidatedPersonalMutations(generation: Long) {
         if (watchedMutationOwner?.identityGeneration?.let { it < generation } == true) {
             watchedMutationOwner = null
             _uiState.update { it.copy(isTogglingWatched = false) }
-        }
-        if (ratingMutationOwner?.identityGeneration?.let { it < generation } == true) {
-            ratingMutationOwner = null
-            _uiState.update { it.copy(isTogglingRating = false) }
         }
     }
 
@@ -1633,62 +1677,14 @@ class TvItemDetailViewModel(
         if (librarySeasonsChanged && !showsUnavailableSeason()) publishCarousel()
     }
 
-    fun onSetRating(stars: Int) {
-        val current = _uiState.value
-        if (current.isTogglingRating) return
-        val target = stars.coerceIn(1, 5)
-        val previous = current.userRating
-        _uiState.update { it.copy(isTogglingRating = true, userRating = target) }
-        val writeIntent = personalDataRepository.beginRating(contentId, target)
-        ratingMutationOwner = writeIntent
-        viewModelScope.launch {
-            try {
-                val result = personalDataRepository.performPersonalWrite(writeIntent)
-                if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-                if (result !is ApiResult.Success) {
-                    // Roll back on error.
-                    _uiState.update {
-                        it.copy(isTogglingRating = false, userRating = previous)
-                    }
-                } else {
-                    _uiState.update { it.copy(isTogglingRating = false) }
-                }
-            } finally {
-                if (ratingMutationOwner == writeIntent) {
-                    ratingMutationOwner = null
-                    _uiState.update { it.copy(isTogglingRating = false) }
-                }
-            }
-        }
-    }
+    /** Who is rating; take it when the viewer starts an edit. */
+    fun ratingOwner(): TitleRatings.Owner = ratings.owner()
 
-    fun onClearRating() {
-        val current = _uiState.value
-        if (current.isTogglingRating) return
-        val previous = current.userRating ?: return
-        _uiState.update { it.copy(isTogglingRating = true, userRating = null) }
-        val writeIntent = personalDataRepository.beginRating(contentId, null)
-        ratingMutationOwner = writeIntent
-        viewModelScope.launch {
-            try {
-                val result = personalDataRepository.performPersonalWrite(writeIntent)
-                if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-                if (result !is ApiResult.Success) {
-                    // Roll back on error.
-                    _uiState.update {
-                        it.copy(isTogglingRating = false, userRating = previous)
-                    }
-                } else {
-                    _uiState.update { it.copy(isTogglingRating = false) }
-                }
-            } finally {
-                if (ratingMutationOwner == writeIntent) {
-                    ratingMutationOwner = null
-                    _uiState.update { it.copy(isTogglingRating = false) }
-                }
-            }
-        }
-    }
+    /** Rates the title [score] (1 to 10) for [owner], or removes the rating with null. */
+    fun onRate(score: Int?, owner: TitleRatings.Owner) = ratings.rate(contentId, score, owner)
+
+    /** The failure on show was shown. */
+    fun dismissRatingFailure(failure: TitleRatings.Failure) = ratings.dismissFailure(contentId, failure)
 
     /** Picks an edition: Version goes back to Auto within it. */
     fun onEditionSelected(editionId: String) {
@@ -2007,6 +2003,56 @@ class TvItemDetailViewModel(
      * so focus can't land on them.
      */
     fun onSeasonSelected(seasonNumber: Int, unavailable: Boolean = false) {
+        _uiState.update { it.copy(failedSeason = null) }
+        selectSeason(seasonNumber, unavailable)
+    }
+
+    /**
+     * Reads again whatever could not be read: the season list, or the season
+     * the viewer asked for, which a failed switch left for the one on screen.
+     */
+    fun retrySeasonLoad() {
+        val state = _uiState.value
+        if (state.seasonsLoading || state.episodesLoading) return
+        val seriesContentId = state.detail?.seriesContentId() ?: return
+        val failedSeason = state.failedSeason
+        when {
+            state.seasonsLoadFailed -> reloadSeasons(seriesContentId)
+            failedSeason == null -> Unit
+            failedSeason == state.selectedSeason -> loadEpisodes(seriesContentId, failedSeason)
+            else -> selectSeason(failedSeason)
+        }
+    }
+
+    /** Reads the season list again after it failed, and opens the season the page was meant to open on. */
+    private fun reloadSeasons(seriesContentId: String) {
+        val state = _uiState.value
+        loadSeasons(seriesContentId, preferredSeasonNumber = state.selectedSeason ?: state.detail?.seasonNumber)
+    }
+
+    /**
+     * Retry had focus and its error is gone: focus moves to the episode the
+     * rail opens on. False when the rail has none.
+     */
+    fun focusEpisodeRail(): Boolean {
+        val state = _uiState.value
+        if (state.detail?.type?.lowercase() != "series") return false
+        val rowId = EpisodeRange.rowIdFor(state.episodes, state.nextUpEpisode?.contentId)
+            ?.takeIf { id -> state.episodes.any { it.contentId == id } }
+            ?: return false
+        _uiState.update {
+            it.copy(carouselJump = TvEpisodeCarouselJump(rowId, ++carouselJumpRevision, requestFocus = true))
+        }
+        return true
+    }
+
+    private fun ItemDetail.seriesContentId(): String? = when (type.lowercase()) {
+        "series" -> contentId
+        "season", "episode" -> seriesId
+        else -> null
+    }?.takeIf { it.isNotBlank() }
+
+    private fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
         val current = _uiState.value
         if (current.selectedSeason == seasonNumber && !current.awaitsGainedSeasonEpisodes()) {
             // A focused gap selects its season but keeps the Play target in
@@ -2037,13 +2083,7 @@ class TvItemDetailViewModel(
                 nextUpTargetReady = false,
             )
         }
-        val detail = _uiState.value.detail ?: return
-        val seriesContentId = when (detail.type.lowercase()) {
-            "series" -> detail.contentId
-            "season" -> detail.seriesId
-            "episode" -> detail.seriesId
-            else -> null
-        } ?: return
+        val seriesContentId = _uiState.value.detail?.seriesContentId() ?: return
         loadEpisodes(seriesContentId, seasonNumber)
     }
 
@@ -2108,6 +2148,7 @@ class TvItemDetailViewModel(
                 selectedSeason = seasonNumber,
                 episodes = episodeWindow.get(seasonNumber).orEmpty(),
                 episodesLoading = false,
+                failedSeason = null,
             )
         }
     }
@@ -2246,6 +2287,13 @@ class TvItemDetailViewModel(
                     val edge = episodeWindow.snapshot(live.seasons, live.selectedSeason ?: return@launch)
                     if (distance <= 2 || season == edge.previousSeason || season == edge.nextSeason) {
                         episodeWindow.put(season, episodes)
+                        // Reached along the rail after all. While the season is
+                        // being read again, that read decides: clearing the error
+                        // now would end Retry with the old episodes on screen.
+                        _uiState.update {
+                            val beingRetried = it.selectedSeason == season && it.episodesLoading
+                            if (it.failedSeason == season && !beingRetried) it.copy(failedSeason = null) else it
+                        }
                         publishCarousel()
                         // Empty seasons are traversed, never mistaken for the end of the series.
                         if (episodes.isEmpty()) {
@@ -2287,22 +2335,26 @@ class TvItemDetailViewModel(
                     } else {
                         plan.selectedSeasonNumber
                     }
+                    val gainsSeason = keepsUnavailableSeason && plan.seasons.any { it.seasonNumber == currentSelection }
+                    val readsEpisodes = selectedSeasonNumber != null && (!preservesNewerSelection || gainsSeason)
                     _uiState.update {
                         it.copy(
                             seasonsLoading = false,
+                            // A retried list is only half the answer: the error
+                            // stays until the episodes are in too.
+                            seasonsLoadFailed = it.seasonsLoadFailed && readsEpisodes,
                             seasons = plan.seasons,
                             selectedSeason = selectedSeasonNumber,
                             episodesLoading = it.episodesLoading || (!preservesNewerSelection && selectedSeasonNumber != null),
                         )
                     }
-                    val gainsSeason = keepsUnavailableSeason && plan.seasons.any { it.seasonNumber == currentSelection }
-                    if (!preservesNewerSelection || gainsSeason) {
+                    if (readsEpisodes) {
                         selectedSeasonNumber?.let { seasonNumber ->
                             loadEpisodes(seriesContentId, seasonNumber)
                         }
                     }
                 }
-                else -> _uiState.update { it.copy(seasonsLoading = false) }
+                else -> _uiState.update { it.copy(seasonsLoading = false, seasonsLoadFailed = true) }
             }
         }
     }
@@ -2405,7 +2457,8 @@ class TvItemDetailViewModel(
     /**
      * Loads a season's episodes. [quiet] suppresses the loading spinner and is
      * used by [refreshOnReturn], whose contract is a no-flash background refresh
-     * of the season already on screen.
+     * of the season already on screen. One that replaces a read the page is
+     * still waiting for reports a failure as that read would have.
      */
     private fun loadEpisodes(
         seriesContentId: String,
@@ -2425,6 +2478,7 @@ class TvItemDetailViewModel(
         episodeLoadRequestGeneration += 1
         val requestGeneration = episodeLoadRequestGeneration
         val descriptionRevision = episodeDescriptionRevisions[seasonNumber] ?: 0L
+        val reportsFailure = !quiet || _uiState.value.episodesLoading
         episodeLoadJob?.cancel()
         episodeLoadJob = viewModelScope.launch {
             fun ownsRequest(): Boolean =
@@ -2456,7 +2510,12 @@ class TvItemDetailViewModel(
                         val rows = if (descriptionRevision != (episodeDescriptionRevisions[seasonNumber] ?: 0L)) {
                             episodes.map { row -> current[row.contentId]?.let(row::withTranslatedDescription) ?: row }
                         } else episodes
-                        state.copy(episodesLoading = false, episodes = rows)
+                        state.copy(
+                            episodesLoading = false,
+                            episodes = rows,
+                            seasonsLoadFailed = false,
+                            failedSeason = state.failedSeason.takeIf { it != seasonNumber },
+                        )
                     }
                     val publishedEpisodes = _uiState.value.episodes
                     refreshNextUp(publishedEpisodes)
@@ -2478,10 +2537,13 @@ class TvItemDetailViewModel(
                     // kills the hero Play button and the rail). Keep what's shown
                     // and revert the optimistic season selection to the season the
                     // loaded episodes actually belong to, so the chips and the
-                    // rail stay in agreement.
+                    // rail stay in agreement. A read the viewer is waiting for
+                    // says so and offers Retry.
                     _uiState.update {
                         it.copy(
                             episodesLoading = false,
+                            seasonsLoadFailed = !reportsFailure && it.seasonsLoadFailed,
+                            failedSeason = if (reportsFailure) seasonNumber else it.failedSeason,
                             selectedSeason = loadedSeason ?: it.selectedSeason,
                         )
                     }
@@ -3099,24 +3161,21 @@ class TvItemDetailViewModel(
     }
 
     /**
-     * `auto` on-view mode for a series page's episode rail: start the shown
-     * season's translation once per (season, language) when its episode rows
-     * report a missing description, re-reading the rail until none does. The
-     * season detail's pending language covers its episodes, so it is the
-     * completion signal.
+     * Translates the shown season's episode descriptions when its rows report
+     * one missing, re-reading the rail until none does. [auto], the server's
+     * `auto` on-view mode, starts it once per (season, language).
      */
-    fun translateShownSeasonEpisodes() {
+    fun translateShownSeasonEpisodes(auto: Boolean = true) {
         val state = _uiState.value
         val detail = state.detail ?: return
         if (!detail.type.equals("series", ignoreCase = true)) return
         val seasonNumber = state.selectedSeason ?: return
-        val season = state.seasons.firstOrNull { it.seasonNumber == seasonNumber } ?: return
-        val target = state.episodes
-            .filter { it.seasonNumber == seasonNumber }
-            .pendingEpisodeTranslationLanguage() ?: return
+        val (season, target) = state.missingSeasonTranslation() ?: return
         // A season switched to while another season's job polls is retried
         // when that job ends (below), rather than latched as already fired.
-        if (!episodeTranslation.claimAutoFire(season.contentId, target)) return
+        if (auto && !episodeTranslation.claimAutoFire(season.contentId, target)) return
+        // A request made here beats the job of a season the viewer has left.
+        if (!auto && episodeTranslation.translatingContentId.value != season.contentId) episodeTranslation.stop()
         episodeTranslation.resetFailure()
         viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             episodeTranslation.translate(
@@ -3127,9 +3186,23 @@ class TvItemDetailViewModel(
                 },
                 onTranslated = {},
                 onQuiet = ::translateDeferredSeason,
+                asked = !auto,
             )
             translateDeferredSeason()
         }
+    }
+
+    /** The shown season, and the language its rows still lack a description in. */
+    private fun TvItemDetailUiState.missingSeasonTranslation(): Pair<Season, String>? {
+        val season = seasons.firstOrNull { it.seasonNumber == selectedSeason } ?: return null
+        val language = episodes.filter { it.seasonNumber == selectedSeason }.pendingEpisodeTranslationLanguage()
+        return language?.let { season to it }
+    }
+
+    /** The Translate action: the title's own description and the shown season's episodes, whichever is missing. */
+    fun translateDescriptions() {
+        translateDescription()
+        if (_uiState.value.detail?.type == "series") translateShownSeasonEpisodes(auto = false)
     }
 
     /** The season switched to while another season's job still showed its status. */
@@ -3139,7 +3212,7 @@ class TvItemDetailViewModel(
 
     /**
      * The page is away: stop reading for translations. When it is back, the
-     * page starts an automatic one again, and [resumeTranslation] one the
+     * page starts an automatic one again, and [resumeTranslations] one the
      * viewer asked for.
      */
     private fun stopTranslations() {
@@ -3147,10 +3220,14 @@ class TvItemDetailViewModel(
         episodeTranslation.stop()
     }
 
-    private fun resumeTranslation() {
+    private fun resumeTranslations() {
         val detail = _uiState.value.detail ?: return
+        val season = _uiState.value.missingSeasonTranslation()
         viewModelScope.launch {
             if (descriptionTranslation.takeInterrupted(detail.contentId, detail.pendingTranslationLanguage)) translateDescription()
+            if (season != null && episodeTranslation.takeInterrupted(season.first.contentId, season.second)) {
+                translateShownSeasonEpisodes(auto = false)
+            }
         }
     }
 
@@ -3426,6 +3503,11 @@ class TvItemDetailViewModel(
     // Start observers only after every cache and request field is initialized.
     init {
         viewModelScope.launch {
+            ratings.rating(contentId).collect { rating ->
+                _uiState.update { it.copy(userRating = rating.score, isSavingRating = rating.isSaving, ratingFailure = rating.failure) }
+            }
+        }
+        viewModelScope.launch {
             identityTransitions.transitions.collect { transition ->
                 if (transition.phase == IdentityTransitionPhase.WILL_CHANGE) {
                     releaseInvalidatedPersonalMutations(transition.generation)
@@ -3519,6 +3601,8 @@ private fun BrowseItem.toSectionItem(): SectionItem = SectionItem(
     ratingImdb = ratingImdb,
     ratingTmdb = ratingTmdb,
     contentRating = contentRating,
+    showStatus = showStatus,
+    lastAirDate = lastAirDate,
     overlaySummary = overlaySummary,
     overview = overview,
     posterUrl = posterUrl,

@@ -10,7 +10,10 @@ advertise `party_upgrades`.
 
 - The picker offers an exact episode with **See all episodes** alongside the
   primary action. A prior shared pick takes priority over the choosing
-  profile's usual season and episode. Continue Together uses shared history.
+  profile's usual season and episode. All episodes open inside the picker,
+  with what each member has seen. In a Host picks lobby one press stages an
+  episode; a suggestion or a change during playback is confirmed first.
+  Continue Together uses shared history.
   Continue Watching uses the viewer's Home data. Hide for me and Undo affect
   the corresponding party row only.
 - Host picks defaults to automatic episode advancement. **Wait for host**
@@ -22,6 +25,10 @@ advertise `party_upgrades`.
   routes that cap loading. The server schedules play. The host can play
   early, cancel, or change titles. Change title opens the picker once the
   server confirms the lobby. An unplayed preparation sends no progress.
+- While a title plays, a host picking titles can press **Choose something
+  else** in the party panel. The picker opens over the player and the party
+  goes straight to the new title. The button is off while the party
+  reconnects. Guests and voting rooms don't see it.
 - Everyone grants play, pause, seek and manual intro and recap skips. A
   previously saved play and pause grant stays limited until the host chooses
   Everyone. Activity cards use committed room events and show other members'

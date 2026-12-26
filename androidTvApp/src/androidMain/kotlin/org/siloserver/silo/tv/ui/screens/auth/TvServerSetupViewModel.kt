@@ -6,6 +6,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.discovery.DiscoveredServer
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.network.CleartextConsentStore
+import org.siloserver.silo.common.network.SecureOriginResolver
 import org.siloserver.silo.common.network.ServerSetupScheme
 import org.siloserver.silo.common.network.ServerSetupValidationException
 import org.siloserver.silo.common.network.buildServerSetupCandidateUrls
@@ -19,11 +20,17 @@ import org.siloserver.silo.network.apiv2.ApiV2ProbeResult
 import org.siloserver.silo.repository.CONTRACT_PROVEN_BY_V2_RESPONSE
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.AuthRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class TvServerSetupUiState(
     val serverUrl: String = "",
@@ -32,6 +39,8 @@ data class TvServerSetupUiState(
     val port: String = "",
     val showsAdvancedOptions: Boolean = false,
     val isLoading: Boolean = false,
+    /** The server answered and is being saved: too late to cancel. */
+    val isSaving: Boolean = false,
     val error: UiText? = null,
     /** Destination after a successful server probe; consumed by the screen. */
     val navigateTo: TvServerSetupDestination? = null,
@@ -100,6 +109,8 @@ class TvServerSetupViewModel(
     },
     /** Whether the now-active server already has a signed-in session. */
     private val hasSession: suspend () -> Boolean = { false },
+    /** The HTTPS address a plain-HTTP one redirects to, if any ([SecureOriginResolver.secureOrigin]). */
+    private val secureOrigin: suspend (String) -> String? = { null },
     private val candidateUrls: (TvServerSetupUiState) -> List<String> = {
         buildServerSetupCandidateUrls(it.serverUrl, it.selectedScheme, it.port)
     },
@@ -108,6 +119,7 @@ class TvServerSetupViewModel(
     private val _uiState = MutableStateFlow(TvServerSetupUiState())
     val uiState: StateFlow<TvServerSetupUiState> = _uiState.asStateFlow()
     private var pendingCleartextConnection: PendingTvCleartextConnection? = null
+    private var connectJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -167,7 +179,7 @@ class TvServerSetupViewModel(
     }
 
     private fun connect(candidates: List<String>, found: DiscoveredServer?) {
-        viewModelScope.launch {
+        connectJob = viewModelScope.launch {
             pendingCleartextConnection = null
             _uiState.update {
                 it.copy(
@@ -179,12 +191,12 @@ class TvServerSetupViewModel(
                 )
             }
 
-            when (val result = probeTvServerSetupCandidates(
-                candidates = candidates,
-                getSetupStatus = getSetupStatus,
-                getSignupStatus = getSignupStatus,
-                probeContract = probeContract,
-            )) {
+            val answered = probe(candidates)
+            // Reads follow a proxy's redirect to HTTPS, but sign-in stops at
+            // it: the address the redirect leads to is the one to save, so it
+            // is probed itself.
+            val secure = (answered as? TvServerSetupProbeResult.Success)?.let { secureOrigin(it.serverUrl) }
+            when (val result = if (secure == null) answered else probe(listOf(secure))) {
                 is TvServerSetupProbeResult.Success -> {
                     handleSuccessfulConnection(result.serverUrl, result.destination, result.contract)
                 }
@@ -206,7 +218,20 @@ class TvServerSetupViewModel(
                     }
                 }
             }
+        }.apply {
+            invokeOnCompletion { cause ->
+                if (cause is CancellationException) _uiState.update { it.copy(isLoading = false) }
+            }
         }
+    }
+
+    /**
+     * Stops the running attempt without an error; what was typed stays. The
+     * screen keeps its connecting state until the attempt has ended. Not
+     * offered once the server is being saved: the app goes on to it.
+     */
+    fun cancelConnect() {
+        connectJob?.cancel()
     }
 
     fun confirmCleartextConnection() {
@@ -231,6 +256,13 @@ class TvServerSetupViewModel(
     fun onNavigationConsumed() {
         _uiState.update { it.copy(navigateTo = null) }
     }
+
+    private suspend fun probe(candidates: List<String>) = probeTvServerSetupCandidates(
+        candidates = candidates,
+        getSetupStatus = getSetupStatus,
+        getSignupStatus = getSignupStatus,
+        probeContract = probeContract,
+    )
 
     private suspend fun handleSuccessfulConnection(
         serverUrl: String,
@@ -277,6 +309,17 @@ class TvServerSetupViewModel(
         destination: TvServerSetupDestination,
         contract: ServerContract?,
     ) {
+        currentCoroutineContext().ensureActive()
+        _uiState.update { it.copy(isSaving = true) }
+        // Stopping partway would leave the server saved but not active.
+        withContext(NonCancellable) { saveAndNavigate(serverUrl, destination, contract) }
+    }
+
+    private suspend fun saveAndNavigate(
+        serverUrl: String,
+        destination: TvServerSetupDestination,
+        contract: ServerContract?,
+    ) {
         authRepository.setServerUrl(serverUrl, contract)
         // A saved server that is still signed in goes straight to its
         // profiles; only a server without a session needs sign-in.
@@ -289,6 +332,7 @@ class TvServerSetupViewModel(
             it.copy(
                 serverUrl = serverUrl,
                 isLoading = false,
+                isSaving = false,
                 pendingCleartextUrl = null,
                 navigateTo = next,
             )

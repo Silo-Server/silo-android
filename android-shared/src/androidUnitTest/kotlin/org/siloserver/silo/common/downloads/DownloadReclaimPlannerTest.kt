@@ -12,6 +12,7 @@ class DownloadReclaimPlannerTest {
                 row(id = "unwatched", status = "completed", bytes = 200, completed = false),
                 row(id = "downloading", status = "downloading", bytes = 300, completed = true),
                 row(id = "failed", status = "failed", bytes = 400, completed = true),
+                row(id = "playing", status = "completed", bytes = 500, completed = true, inUse = true),
             ),
         )
 
@@ -22,11 +23,13 @@ class DownloadReclaimPlannerTest {
 
     private fun row(
         id: String,
+        inUse: Boolean = false,
         status: String,
         bytes: Long,
         completed: Boolean,
     ) = DownloadReclaimCandidate(
         recordId = id,
+        inUse = inUse,
         contentId = "content-$id",
         mediaFileId = id.hashCode(),
         title = id,

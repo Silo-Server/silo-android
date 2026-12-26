@@ -45,5 +45,6 @@ internal fun AppLanguageSettingsRow(
         },
         showDivider = showDivider,
     )
+    if (state.saveRefused) SettingsProse(body = stringResource(CommonR.string.settings_appLanguage_saveFailed))
     return true
 }

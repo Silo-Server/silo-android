@@ -35,10 +35,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.ui.components.rememberProfileServerUrl
+import org.siloserver.silo.common.watchparty.WatchPartyPreviews
 import org.siloserver.silo.model.watchtogether.MemberRole
 import org.siloserver.silo.model.watchtogether.RoomPhase
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
+import org.siloserver.silo.model.watchtogether.SetSelectionRequest
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.WatchPartySelection
 import org.siloserver.silo.repository.WatchTogetherRepository
 import org.siloserver.silo.tv.ui.components.rememberTvDialogInitialFocus
 import org.siloserver.silo.tv.ui.focus.TvRestoreFocusOnModalDismiss
@@ -46,10 +49,12 @@ import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.focus.tvModalFocusBoundary
 import org.siloserver.silo.tv.ui.screens.watchparty.PARTY_KEY_OPTIONS
 import org.siloserver.silo.tv.ui.screens.watchparty.TvPartyNotice
+import org.siloserver.silo.tv.ui.screens.watchparty.TvPartyPickMode
 import org.siloserver.silo.tv.ui.screens.watchparty.TvPartyRoomActions
 import org.siloserver.silo.tv.ui.screens.watchparty.TvWatchPartyConfirmDialog
 import org.siloserver.silo.tv.ui.screens.watchparty.TvWatchPartyInvitePage
 import org.siloserver.silo.tv.ui.screens.watchparty.TvWatchPartyOptionsOverlay
+import org.siloserver.silo.tv.ui.screens.watchparty.TvWatchPartyPicker
 import org.siloserver.silo.tv.ui.screens.watchparty.TvWatchPartyRoomView
 import org.siloserver.silo.tv.ui.screens.watchparty.rememberTvPartyFocus
 import org.siloserver.silo.tv.ui.screens.watchparty.rememberTvStagedPreview
@@ -59,6 +64,8 @@ import org.siloserver.silo.tv.ui.screens.watchparty.tvWatchPartyLeftBehind
 import org.siloserver.silo.tv.ui.screens.watchparty.tvWatchPartyNameList
 import org.siloserver.silo.tv.ui.screens.watchparty.tvWatchPartyWaitingFor
 import org.siloserver.silo.tv.ui.theme.DarkBackground
+import org.siloserver.silo.viewmodel.WatchPartyItem
+import org.siloserver.silo.viewmodel.memberState
 import org.siloserver.silo.watchtogether.WatchPartyAvailabilityRepository
 import org.siloserver.silo.watchtogether.watchPartyEligibility
 import org.siloserver.silo.watchtogether.watchPartyErrorText
@@ -85,6 +92,7 @@ internal fun TvWatchPartyPlayerOverlays(
     /** The player's terminal exit; it leaves the party on the way out. */
     exit: () -> Unit,
     repository: WatchTogetherRepository = koinInject(),
+    previews: WatchPartyPreviews = koinInject(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -94,8 +102,10 @@ internal fun TvWatchPartyPlayerOverlays(
         TvWatchPartyStatusOverlay(watchParty = watchParty, room = room, repository = repository)
     }
     if (!isInPictureInPictureMode && panelOpen) {
+        val titleFinished by watchParty.playback.titleFinished.collectAsState()
         TvWatchPartyPanel(
             room = room,
+            playbackEnded = titleFinished,
             repository = repository,
             onClose = { onPanelOpenChange(false) },
             onReturnToLobby = {
@@ -106,6 +116,22 @@ internal fun TvWatchPartyPlayerOverlays(
                         Toast.makeText(
                             context,
                             watchPartyErrorText(result, uiText(CommonR.string.player_watchParty_stopFailed)).text(context),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+            onReplaceTitle = { item, playing ->
+                previews.put(item)
+                scope.launch {
+                    val result = repository.replaceSelection(
+                        SetSelectionRequest(item.contentId, item.fileId, item.libraryId),
+                        playing,
+                    )
+                    if (result !is ApiResult.Success) {
+                        Toast.makeText(
+                            context,
+                            watchPartyErrorText(result, uiText(CommonR.string.watchParty_error_switchPartyTo, item.title)).text(context),
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
@@ -221,9 +247,12 @@ private fun TvWatchPartyStatusOverlay(
 @Composable
 private fun TvWatchPartyPanel(
     room: RoomSnapshot?,
+    playbackEnded: Boolean,
     repository: WatchTogetherRepository,
     onClose: () -> Unit,
     onReturnToLobby: () -> Unit,
+    /** The host picked another title for the party to play now. */
+    onReplaceTitle: (WatchPartyItem, playing: WatchPartySelection) -> Unit,
     onLeave: () -> Unit,
     onEndForEveryone: () -> Unit,
     availability: WatchPartyAvailabilityRepository = koinInject(),
@@ -256,17 +285,22 @@ private fun TvWatchPartyPanel(
     var inviteOpen by remember { mutableStateOf(false) }
     var confirmEnd by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
-    val modalOpen = optionsOpen || inviteOpen || confirmEnd || confirmLeave
+    // The picker replaces the title it was opened over, and closes when the party moves on from it.
+    val playing = WatchPartySelection(connection.generation, room?.selectionRevision ?: 0L)
+    var pickerOpen by remember(playing) { mutableStateOf(false) }
+    val modalOpen = pickerOpen || optionsOpen || inviteOpen || confirmEnd || confirmLeave
     var opener by remember { mutableStateOf<String?>(null) }
     fun openModal(open: () -> Unit) {
         opener = focus.focusedKey
         open()
     }
-    val anchor = room?.let { tvPartyAnchorKey(it, features, suggestions) } ?: PARTY_KEY_OPTIONS
+    val anchor = room
+        ?.let { tvPartyAnchorKey(it, features, suggestions, staged?.unavailable == true, playbackEnded) }
+        ?: PARTY_KEY_OPTIONS
     // The focusable popup hands focus to its first control (the code pill)
     // on its own, so put it on Return to playback once the room is laid out.
     LaunchedEffect(anchor, room != null) {
-        if (room == null || optionsOpen || inviteOpen || confirmEnd || confirmLeave) return@LaunchedEffect
+        if (room == null || modalOpen) return@LaunchedEffect
         requestFocusUntilObserved(
             maxAttempts = PANEL_FOCUS_ATTEMPTS,
             awaitAttempt = { withFrameNanos { } },
@@ -306,13 +340,32 @@ private fun TvWatchPartyPanel(
                     actions = TvPartyRoomActions(
                         onInvite = { openModal { inviteOpen = true } },
                         onOptions = { openModal { optionsOpen = true } },
+                        onChooseTitle = { openModal { pickerOpen = true } },
                         onReturnToPlayback = onClose,
+                        onReturnToLobby = onReturnToLobby,
                     ),
+                    playbackEnded = playbackEnded,
                 )
             }
         }
     }
 
+    if (pickerOpen && room != null) {
+        TvWatchPartyPicker(
+            mode = TvPartyPickMode.Replace,
+            members = room.members,
+            memberState = if (features?.memberState == true) {
+                { contentId -> repository.memberState(contentId, features) }
+            } else {
+                null
+            },
+            onPick = { item ->
+                pickerOpen = false
+                onReplaceTitle(item, playing)
+            },
+            onDismiss = { pickerOpen = false },
+        )
+    }
     if (optionsOpen && room != null) {
         fun submit(change: suspend () -> ApiResult<Unit>) {
             scope.launch {

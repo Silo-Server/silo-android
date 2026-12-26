@@ -476,6 +476,8 @@ internal fun PlayerTrackRow(
     chips: List<String> = emptyList(),
     maxLines: Int = 2,
     enabled: Boolean = true,
+    /** False in a list's second section, so the list opens on the choice in its first. */
+    revealSelected: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
 ) {
     // A long list opens with the current choice on screen, not row one, and
@@ -484,7 +486,7 @@ internal fun PlayerTrackRow(
     val revealRequester = remember { BringIntoViewRequester() }
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
     val revealContextPx = with(LocalDensity.current) { 96.dp.toPx() }
-    if (selected && rowSize != IntSize.Zero) {
+    if (selected && revealSelected && rowSize != IntSize.Zero) {
         LaunchedEffect(Unit) {
             revealRequester.bringIntoView(
                 Rect(0f, 0f, rowSize.width.toFloat(), rowSize.height + revealContextPx),

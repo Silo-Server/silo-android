@@ -227,12 +227,16 @@ fun TvRecommendationsScreen(
         when {
             savedListSelection == SavedListSelection.Watchlist -> TvWatchlistInline(
                 onItemClick = onSavedListItemClick,
+                entrySequence = entryRequest.sequence,
                 firstItemFocusRequester = savedListFocusRequester,
+                onReturnFocusRestored = onInitialContentFocus,
                 modifier = Modifier.padding(top = savedListTopInset),
             )
             savedListSelection == SavedListSelection.Favorites -> TvFavoritesInline(
                 onItemClick = onSavedListItemClick,
+                entrySequence = entryRequest.sequence,
                 firstItemFocusRequester = savedListFocusRequester,
+                onReturnFocusRestored = onInitialContentFocus,
                 modifier = Modifier.padding(top = savedListTopInset),
             )
             awaitingRows -> TvLoadingScreen(

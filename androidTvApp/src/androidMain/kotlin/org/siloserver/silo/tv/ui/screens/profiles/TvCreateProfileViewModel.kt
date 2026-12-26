@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.ui.components.FarmAvatar
+import org.siloserver.silo.model.profile.AdvisoryAgeSupport
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.CreateProfileRequest
 import org.siloserver.silo.model.profile.ProfileAccessLimits
@@ -43,6 +44,7 @@ data class TvCreateProfileUiState(
      * sends it. Null until the household list has been read.
      */
     val requestsAllowedSupported: Boolean? = null,
+    val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
     val isLoading: Boolean = false,
     val error: UiText? = null,
     val createSuccess: Boolean = false,
@@ -54,6 +56,9 @@ class TvCreateProfileViewModel(
 
     private val _uiState = MutableStateFlow(TvCreateProfileUiState())
     val uiState: StateFlow<TvCreateProfileUiState> = _uiState.asStateFlow()
+
+    /** The management session this form was opened in; it saves in no other. */
+    private val managementSession = profileRepository.householdManagement.generation
 
     /** Existing profiles, loaded for the duplicate-name pre-check. Best
      *  effort: if the load fails the server still enforces the rule. */
@@ -81,6 +86,7 @@ class TvCreateProfileViewModel(
                     profileLoadFailed = false,
                     farmAvatarsSupported = result.data.farmAvatarsSupported,
                     requestsAllowedSupported = result.data.requestsAllowedSupported,
+                    advisoryAgeSupport = result.data.advisoryAgeSupport,
                 )
             }
         } else {
@@ -110,7 +116,19 @@ class TvCreateProfileViewModel(
     }
 
     fun onContentRatingSelected(rating: String?) {
-        _uiState.update { it.copy(access = it.access.withContentRating(rating)) }
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withContentRating(rating)) }
+    }
+
+    fun onMaxAdvisoryAgeSelected(age: Int?) {
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withMaxAdvisoryAge(age)) }
+    }
+
+    fun onRequireAdvisoryAgeToggled(required: Boolean) {
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withRequireAdvisoryAge(required)) }
+    }
+
+    fun onMaxPlaybackQualitySelected(quality: String?) {
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withMaxPlaybackQuality(quality)) }
     }
 
     fun onRequestsAllowedToggled(allowed: Boolean) {
@@ -118,11 +136,11 @@ class TvCreateProfileViewModel(
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
-        _uiState.update { it.copy(access = it.access.withLibraryRestrictions(enabled), error = null) }
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withLibraryRestrictions(enabled), error = null) }
     }
 
     fun onLibraryToggled(libraryId: Int, allowed: Boolean) {
-        _uiState.update { it.copy(access = it.access.withLibrary(libraryId, allowed), error = null) }
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withLibrary(libraryId, allowed), error = null) }
     }
 
     fun onPinToggled(enabled: Boolean) {
@@ -195,9 +213,13 @@ class TvCreateProfileViewModel(
                 avatar = current.selectedAvatar,
                 pin = if (current.pinEnabled) current.pin else null,
                 subtitleMode = current.subtitleMode,
-            ).withAccessLimits(current.access, requestsAllowedSupported)
+            ).withAccessLimits(
+                current.access,
+                requestsAllowedSupported = requestsAllowedSupported,
+                advisoryAgeSupport = _uiState.value.advisoryAgeSupport,
+            )
 
-            when (val result = profileRepository.createProfile(request)) {
+            when (val result = profileRepository.createProfile(request, managementSession)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isLoading = false, createSuccess = true) }
                 }

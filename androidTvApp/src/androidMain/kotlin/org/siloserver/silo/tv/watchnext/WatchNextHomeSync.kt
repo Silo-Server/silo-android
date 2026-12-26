@@ -61,6 +61,7 @@ internal suspend fun syncWatchNextHome(
         // default), not the capped Home list's; keep the cards a Home row draws.
         // An empty row is the server's answer, even when hide-watched filtering
         // left total_count above zero.
+        val rowFields = mutableListOf<WatchNextProgramFields>()
         for (item in read.data.items.take(SECTION_ROW_MAX_ITEMS)) {
             var mapped = WatchNextProgramMapper.map(item, row.sectionType, resolvedPrefs)
             if (mapped == null && item.type.equals("episode", ignoreCase = true) &&
@@ -77,12 +78,28 @@ internal suspend fun syncWatchNextHome(
                     mapped = WatchNextProgramMapper.map(item, row.sectionType, resolvedPrefs, artworkBySeries[seriesId])
                 }
             }
-            mapped?.let(fields::add)
+            mapped?.let(rowFields::add)
         }
+        fields += rowFields.withEngagementTimes()
     }
     if (!current()) return true
     apply(fields, run, ::authority)
     return true
+}
+
+/**
+ * A next-up card has no watched time of its own, and a launcher leaves out a
+ * card without one. The server lists a row newest first, so such a card takes
+ * the time just before the card it follows. Cards ahead of the first known time
+ * stay without one (see [WatchNextProgramFields.lastEngagementTimeMs]).
+ */
+internal fun List<WatchNextProgramFields>.withEngagementTimes(): List<WatchNextProgramFields> {
+    var previous: Long? = null
+    return map { fields ->
+        val time = fields.lastEngagementTimeMs ?: previous?.minus(1)
+        previous = time
+        fields.copy(lastEngagementTimeMs = time)
+    }
 }
 
 /** The Home rows the launcher's Watch Next row mirrors. */

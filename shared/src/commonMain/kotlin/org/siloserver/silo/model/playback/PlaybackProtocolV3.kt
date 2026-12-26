@@ -797,9 +797,10 @@ data class PlaybackSubtitleInventoryItemV3(
     val unplayable: Boolean = false,
     val url: String? = null,
     /**
-     * Not read on Android yet. A font bundle is media (Silo rule 4): whoever
-     * reads this fetches it as the player fetches [url], so on a Direct-only
-     * device only over Silo Direct or the Local route its stream is on (rule 5).
+     * The fonts attached to the video, for drawing this ASS track from [url].
+     * A font bundle is media (Silo rule 4), so the player fetches it as it
+     * fetches [url]: on a Direct-only device only over Silo Direct or the
+     * Local route its stream is on (rule 5).
      */
     @SerialName("font_bundle_url") val fontBundleUrl: String? = null,
     /**

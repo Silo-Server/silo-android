@@ -5,11 +5,13 @@ import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.ui.components.FarmAvatar
+import org.siloserver.silo.model.profile.AdvisoryAgeSupport
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.UpdateProfileRequest
 import org.siloserver.silo.model.profile.canonicalProfileQualityPreference
+import org.siloserver.silo.model.profile.canHaveAllowances
 import org.siloserver.silo.model.profile.hasProfileNamed
 import org.siloserver.silo.model.profile.needsProfileReload
 import org.siloserver.silo.model.profile.withAccessLimits
@@ -40,12 +42,15 @@ data class TvEditProfileUiState(
     val selectedAvatarUrl: String? = null,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
+    /** The stored profile has a limit that titles can be allowed above. */
+    val canHaveAllowances: Boolean = false,
     val pinEnabled: Boolean = false,
     val pin: String = "",
     val qualityPreference: String? = null,
     val subtitleMode: String? = null,
     /** Null until we have both the profile and its server capabilities. */
     val requestsAllowedSupported: Boolean? = null,
+    val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val error: UiText? = null,
@@ -59,6 +64,9 @@ class TvEditProfileViewModel(
 
     private val _uiState = MutableStateFlow(TvEditProfileUiState(profileId = profileId))
     val uiState: StateFlow<TvEditProfileUiState> = _uiState.asStateFlow()
+
+    /** The management session this form was opened in; it saves in no other. */
+    private val managementSession = profileRepository.householdManagement.generation
 
     /** All profiles from [loadProfile], kept for the rename duplicate check. */
     private var existingProfiles: List<Profile> = emptyList()
@@ -100,11 +108,13 @@ class TvEditProfileViewModel(
                                 selectedAvatar = profile.avatar,
                                 selectedAvatarUrl = profile.avatarUrl,
                                 access = loadedAccess,
+                                canHaveAllowances = profile.canHaveAllowances,
                                 pinEnabled = profile.hasPin,
                                 pin = "",
                                 qualityPreference = profile.qualityPreference,
                                 subtitleMode = profile.subtitleMode,
                                 requestsAllowedSupported = result.data.requestsAllowedSupported,
+                                advisoryAgeSupport = result.data.advisoryAgeSupport,
                             )
                         }
                     } else {
@@ -153,7 +163,19 @@ class TvEditProfileViewModel(
     }
 
     fun onContentRatingSelected(rating: String?) {
-        _uiState.update { it.copy(access = it.access.withContentRating(rating)) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withContentRating(rating)) }
+    }
+
+    fun onMaxAdvisoryAgeSelected(age: Int?) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withMaxAdvisoryAge(age)) }
+    }
+
+    fun onRequireAdvisoryAgeToggled(required: Boolean) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withRequireAdvisoryAge(required)) }
+    }
+
+    fun onMaxPlaybackQualitySelected(quality: String?) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withMaxPlaybackQuality(quality)) }
     }
 
     fun onRequestsAllowedToggled(allowed: Boolean) {
@@ -161,11 +183,11 @@ class TvEditProfileViewModel(
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
-        _uiState.update { it.copy(access = it.access.withLibraryRestrictions(enabled), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withLibraryRestrictions(enabled), error = null) }
     }
 
     fun onLibraryToggled(libraryId: Int, allowed: Boolean) {
-        _uiState.update { it.copy(access = it.access.withLibrary(libraryId, allowed), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withLibrary(libraryId, allowed), error = null) }
     }
 
     fun onPinToggled(enabled: Boolean) {
@@ -239,9 +261,10 @@ class TvEditProfileViewModel(
                 loadedAccess,
                 current.libraries.ids,
                 requestsAllowedSupported = requestsAllowedSupported,
+                advisoryAgeSupport = current.advisoryAgeSupport,
             )
 
-            when (val result = profileRepository.updateProfile(current.profileId, request)) {
+            when (val result = profileRepository.updateProfile(current.profileId, request, managementSession)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
                 }

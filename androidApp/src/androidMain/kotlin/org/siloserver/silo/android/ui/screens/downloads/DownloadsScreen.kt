@@ -2,21 +2,20 @@ package org.siloserver.silo.android.ui.screens.downloads
 
 import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
+import org.siloserver.silo.android.ui.navigation.SmallVideoEndedEffect
 import org.siloserver.silo.android.ui.components.ReportTabHeaderScrim
-import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
-import org.siloserver.silo.android.ui.components.SiloDialogAction
-import org.siloserver.silo.android.ui.components.SiloDialog
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.util.formatBytes
 import android.content.Context
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,7 +37,6 @@ import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.ScaffoldDefaults
@@ -54,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.siloserver.silo.android.downloads.rememberLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import org.siloserver.silo.common.R as CommonR
@@ -78,6 +78,7 @@ import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
+import org.siloserver.silo.model.download.DownloadStatus
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
@@ -99,28 +100,28 @@ fun DownloadsScreen(
     showTopBar: Boolean = false,
     onBackClick: (() -> Unit)? = null,
     contentTopPadding: Dp = 0.dp,
+    onMonitoredClick: () -> Unit = {},
     viewModel: DownloadsViewModel = koinViewModel(),
+    monitoredViewModel: MonitoredSeriesViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val monitored = monitoredViewModel.shown(monitoredViewModel.state.collectAsStateWithLifecycle().value).orEmpty()
+    val canMonitor by monitoredViewModel.canMonitor.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(viewModel) { viewModel.refreshLocalUserState() }
-    DisposableEffect(lifecycleOwner, viewModel) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshLocalUserState()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    LaunchedEffect(viewModel, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.followWatchState() }
     }
+    SmallVideoEndedEffect(viewModel::refreshLocalUserState)
 
     // Multi-select delete (mirrors iOS's edit-mode selection). Selection unit
     // is a top-level entry — selecting a series selects all its episodes.
     var isSelecting by remember { mutableStateOf(false) }
     var selectedEntryIds by remember { mutableStateOf(emptySet<String>()) }
-    var pendingBulkDelete by remember { mutableStateOf<Pair<List<String>, Long>?>(null) }
+    var pendingDelete by remember { mutableStateOf<PendingDelete?>(null) }
+    var isReviewingWatched by rememberSaveable { mutableStateOf(false) }
     val topLevelEntries = state.sections.flatMap { it.entries }
     val selectedEntries = topLevelEntries.filter { it.id in selectedEntryIds }
-    val selectedRecordIds = selectedEntries.flatMap { it.recordIds }
     val selectedBytes = selectedEntries.sumOf { it.totalBytesUsed }
     // Prune selections whose entries were deleted or refreshed away.
     LaunchedEffect(state.sections) {
@@ -173,10 +174,11 @@ fun DownloadsScreen(
                     ),
                 )
             }
-            state.isEmpty && state.subscriptions.isEmpty() -> {
+            state.isEmpty && monitored.isEmpty() -> {
                 val online = rememberOnlineState()
                 DownloadsEmptyState(
                     isOnline = online,
+                    canMonitor = canMonitor,
                     modifier = Modifier.padding(
                         top = padding.calculateTopPadding() + contentTopPadding,
                     ),
@@ -204,32 +206,33 @@ fun DownloadsScreen(
                     item(contentType = "downloads-total") {
                         DownloadsTotalCard(
                             totalBytesUsed = state.totalBytesUsed,
-                            sectionCount = state.sections.size,
+                            mediaTypeCount = state.sections.count { it.mediaType != null },
                         )
                     }
 
-                    item(contentType = "downloads-actions") {
-                        DownloadsActionRow(
-                            hasMonitoredDownloads = state.subscriptions.isNotEmpty(),
-                            isRunningMonitoredDownloads = state.isRunningMonitoredDownloads,
-                            isReclaiming = state.isReclaiming,
-                            showReclaimWatched = !state.keepWatchedDownloads,
-                            onRunMonitoredDownloads = viewModel::runMonitoredDownloadsNow,
-                            onReclaimWatched = viewModel::calculateReclaimWatched,
-                        )
+                    if (!state.keepWatchedDownloads && state.reclaimable.isNotEmpty()) {
+                        item(contentType = "downloads-reclaim") {
+                            ReclaimWatchedCard(
+                                items = state.reclaimable,
+                                enabled = !state.isReclaiming,
+                                onReview = {
+                                    isReviewingWatched = true
+                                    viewModel.refreshReclaimable()
+                                },
+                            )
+                        }
                     }
 
-                    item(contentType = "downloads-monitored") {
-                        MonitoredDownloadsCard(
-                            subscriptions = state.subscriptions,
-                            isRunning = state.isRunningMonitoredDownloads,
-                            onRunNow = viewModel::runMonitoredDownloadsNow,
-                        )
+                    // An existing monitor stays reachable where the server no longer offers new ones.
+                    if (!isSelecting && (canMonitor || monitored.isNotEmpty())) {
+                        item(contentType = "downloads-monitored") {
+                            MonitoredEntryRow(monitored, onMonitoredClick)
+                        }
                     }
 
                     renderNeedsAttention(
                         items = state.needsAttention,
-                        retryingIds = state.retryingIds,
+                        busyIds = state.busyIds,
                         onRetry = { item -> withDownloadPermission { viewModel.retryDownload(item) } },
                         onDelete = { item -> viewModel.removeDownload(item.id) },
                     )
@@ -257,6 +260,7 @@ fun DownloadsScreen(
                     state.sections.forEach { section ->
                         renderSection(
                             section = section,
+                            monitoredSeriesIds = monitored.mapTo(mutableSetOf()) { it.monitor.seriesId },
                             onItemClick = onItemClick,
                             onReadEbook = { item -> onReadEbook(item.contentId, item.fileId) },
                             onOpenExternalDownload = { item ->
@@ -266,9 +270,19 @@ fun DownloadsScreen(
                                     }
                                 }
                             },
-                            onDeleteSingle = { item -> viewModel.removeDownload(item.id) },
-                            onDeleteEntry = { entry -> viewModel.removeEntry(entry) },
-                            onDeleteSection = { sec -> viewModel.removeSection(sec) },
+                            onDeleteSingle = { item ->
+                                // A failed download has no saved file to lose, so it goes at once, as on iOS.
+                                if (item.isFailed) viewModel.removeDownload(item.id)
+                                else pendingDelete = PendingDelete(listOf(item))
+                            },
+                            onDeleteEntry = { entry -> pendingDelete = PendingDelete(entry.items()) },
+                            onDeleteSection = { sec -> pendingDelete = PendingDelete(sec.entries.flatMap { it.items() }) },
+                            bytesPerSecond = viewModel::bytesPerSecond,
+                            transfers = DownloadTransferActions(
+                                busyIds = state.busyIds,
+                                onPause = viewModel::pauseDownload,
+                                onResume = { item -> withDownloadPermission { viewModel.resumeDownload(item) } },
+                            ),
                             selecting = isSelecting,
                             selectedIds = selectedEntryIds,
                             onToggleSelect = { entry ->
@@ -292,7 +306,7 @@ fun DownloadsScreen(
 
                 if (isSelecting && selectedEntryIds.isNotEmpty()) {
                     Button(
-                        onClick = { pendingBulkDelete = selectedRecordIds to selectedBytes },
+                        onClick = { pendingDelete = PendingDelete(selectedEntries.flatMap { it.items() }, endsSelection = true) },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(
@@ -309,49 +323,92 @@ fun DownloadsScreen(
         }
     }
 
-    pendingBulkDelete?.let { (ids, _) ->
+    pendingDelete?.let { pending ->
+        DeleteDownloadsDialog(
+            pending = pending,
+            onConfirm = {
+                // The list can change while the question is up: skip what has left it,
+                // and keep a download that was still running then and has finished since.
+                // One that failed meanwhile has moved to the downloads that need attention.
+                val current = (state.sections.flatMap { it.entries }.flatMap { it.items() } + state.needsAttention)
+                    .associateBy { it.id }
+                val deletable = pending.items.filter { asked ->
+                    val now = current[asked.id]
+                    now != null && (asked.isComplete || !now.isComplete)
+                }
+                viewModel.removeDownloadIds(
+                    ids = deletable.map { it.id },
+                    unlessFinished = deletable.filter { it.status != DownloadStatus.Completed }.mapTo(mutableSetOf()) { it.id },
+                )
+                pendingDelete = null
+                if (pending.endsSelection) exitSelectMode()
+            },
+            onDismiss = { pendingDelete = null },
+        )
+    }
+
+    if (isReviewingWatched) {
+        // Restored after the app was closed in the background: nothing has been asked yet.
+        // Also when another profile became active under the open sheet: theirs hasn't been asked about.
+        val unasked = state.reviewCheck == null
+        LaunchedEffect(unasked) { if (unasked) viewModel.refreshReclaimable() }
+        DownloadReclaimSheet(
+            items = state.reclaimable,
+            check = state.reviewCheck ?: ReviewCheck.Checking,
+            confirmedIds = state.reviewConfirmedIds,
+            onCheckAgain = viewModel::refreshReclaimable,
+            onDelete = { ids ->
+                isReviewingWatched = false
+                viewModel.reclaimWatched(ids)
+            },
+            onDismiss = { isReviewingWatched = false },
+        )
+    }
+}
+
+/** A delete the user has asked for and not yet confirmed. */
+private data class PendingDelete(
+    /** The downloads as they were when the question opened. */
+    val items: List<DownloadItem>,
+    val endsSelection: Boolean = false,
+)
+
+/**
+ * Asks before a delete that costs a saved file or a running transfer: fetching
+ * it again is slow, and impossible offline.
+ */
+@Composable
+private fun DeleteDownloadsDialog(
+    pending: PendingDelete,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // Stopping one running download loses what it has fetched, not a saved file.
+    val running = pending.items.singleOrNull()?.takeIf { !it.isComplete && !it.isFailed }
+    if (running != null) {
+        val bytes = running.fileSizeBytes
+        SiloConfirmDialog(
+            title = if (bytes > 0) {
+                stringResource(CommonR.string.downloads_cancelPrompt_discard, formatBytes(bytes, currentFormatLocale()))
+            } else {
+                stringResource(CommonR.string.detail_cancelDownload_title)
+            },
+            body = stringResource(CommonR.string.detail_cancelDownload_body),
+            confirmLabel = stringResource(CommonR.string.detail_cancelDownload_discard),
+            dismissLabel = stringResource(CommonR.string.detail_cancelDownload_keep),
+            onConfirm = onConfirm,
+            onDismiss = onDismiss,
+        )
+    } else {
+        val count = pending.items.size
         SiloConfirmDialog(
             title = stringResource(CommonR.string.downloads_bulk_title),
             // English never prints the count, but Croatian and Ukrainian do: their
             // `one` form also covers 21, 31, ..., so the count goes in as an argument.
-            body = pluralStringResource(CommonR.plurals.downloads_bulk_body, ids.size, ids.size),
-            confirmLabel = pluralStringResource(CommonR.plurals.downloads_bulk_confirm, ids.size, ids.size, LocaleFormat.integer(ids.size)),
-            onConfirm = {
-                viewModel.removeDownloadIds(ids)
-                pendingBulkDelete = null
-                exitSelectMode()
-            },
-            onDismiss = { pendingBulkDelete = null },
-        )
-    }
-
-    state.reclaimPlan?.let { plan ->
-        SiloDialog(
-            title = stringResource(CommonR.string.downloads_reclaim_watched),
-            message = if (plan.count == 0) {
-                stringResource(CommonR.string.downloads_reclaim_none)
-            } else {
-                pluralStringResource(CommonR.plurals.downloads_reclaim_message, plan.count, plan.count, formatBytes(plan.totalBytes), LocaleFormat.integer(plan.count))
-            },
-            onDismissRequest = viewModel::clearReclaimPlan,
-            actions = buildList {
-                if (plan.count > 0) {
-                    add(
-                        SiloDialogAction(
-                            label = stringResource(CommonR.string.downloads_reclaim_confirm),
-                            onClick = viewModel::reclaimWatched,
-                            style = SiloDialogActionStyle.Destructive,
-                            enabled = !state.isReclaiming,
-                        ),
-                    )
-                }
-                add(
-                    SiloDialogAction(
-                        stringResource(if (plan.count == 0) CommonR.string.downloads_reclaim_close else CommonR.string.common_cancel),
-                        viewModel::clearReclaimPlan,
-                    ),
-                )
-            },
+            body = pluralStringResource(CommonR.plurals.downloads_bulk_body, count, count),
+            confirmLabel = pluralStringResource(CommonR.plurals.downloads_bulk_confirm, count, count, LocaleFormat.integer(count)),
+            onConfirm = onConfirm,
+            onDismiss = onDismiss,
         )
     }
 }
@@ -365,7 +422,7 @@ fun DownloadsScreen(
 @Composable
 private fun DownloadsTotalCard(
     totalBytesUsed: Long,
-    sectionCount: Int,
+    mediaTypeCount: Int,
 ) {
     Row(
         modifier = Modifier
@@ -383,9 +440,9 @@ private fun DownloadsTotalCard(
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 16.sp,
             )
-            if (sectionCount > 0) {
+            if (mediaTypeCount > 0) {
                 Text(
-                    text = pluralStringResource(CommonR.plurals.downloads_total_mediaTypes, sectionCount, sectionCount),
+                    text = pluralStringResource(CommonR.plurals.downloads_total_mediaTypes, mediaTypeCount, mediaTypeCount),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp,
                 )
@@ -437,113 +494,34 @@ private fun DownloadsSelectBar(
     }
 }
 
+/** "Free up 5.2 GB / 3 watched", and Review to choose what goes. */
 @Composable
-private fun DownloadsActionRow(
-    hasMonitoredDownloads: Boolean,
-    isRunningMonitoredDownloads: Boolean,
-    isReclaiming: Boolean,
-    showReclaimWatched: Boolean,
-    onRunMonitoredDownloads: () -> Unit,
-    onReclaimWatched: () -> Unit,
-) {
+private fun ReclaimWatchedCard(items: List<DownloadItem>, enabled: Boolean, onReview: () -> Unit) {
+    val reviewHint = pluralStringResource(CommonR.plurals.downloads_reclaim_reviewHint, items.size, items.size, LocaleFormat.integer(items.size))
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        OutlinedButton(
-            onClick = onRunMonitoredDownloads,
-            enabled = hasMonitoredDownloads && !isRunningMonitoredDownloads,
-            modifier = Modifier.weight(1f),
-        ) {
-            Text(
-                stringResource(
-                    if (isRunningMonitoredDownloads) CommonR.string.downloads_monitored_checking else CommonR.string.downloads_monitored_checkAll,
-                ),
-            )
-        }
-        if (showReclaimWatched) {
-            Button(
-                onClick = onReclaimWatched,
-                enabled = !isReclaiming,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    stringResource(
-                        if (isReclaiming) CommonR.string.downloads_reclaim_reclaiming else CommonR.string.downloads_reclaim_watched,
-                    ),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MonitoredDownloadsCard(
-    subscriptions: List<DownloadSubscriptionUiItem>,
-    isRunning: Boolean,
-    onRunNow: () -> Unit,
-) {
-    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+            .clickable(enabled = enabled, onClickLabel = reviewHint, onClick = onReview)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(CommonR.string.downloads_monitored_title),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                )
-                Text(
-                    text = if (subscriptions.isEmpty()) {
-                        stringResource(CommonR.string.downloads_monitored_none)
-                    } else {
-                        pluralStringResource(CommonR.plurals.downloads_monitored_active, subscriptions.size, subscriptions.size)
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                )
-            }
-            TextButton(
-                onClick = onRunNow,
-                enabled = subscriptions.isNotEmpty() && !isRunning,
-            ) {
-                Text(
-                    stringResource(
-                        if (isRunning) CommonR.string.downloads_monitored_checking else CommonR.string.downloads_monitored_checkNow,
-                    ),
-                )
-            }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(CommonR.string.downloads_reclaim_freeUp, formatBytes(items.sumOf { it.fileSizeBytes }, currentFormatLocale())),
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp,
+            )
+            Text(
+                text = pluralStringResource(CommonR.plurals.downloads_seriesRow_watchedCount, items.size, items.size, LocaleFormat.integer(items.size)),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+            )
         }
-
-        subscriptions.take(3).forEach { subscription ->
-            Column {
-                Text(
-                    text = subscription.title,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-                Text(
-                    text = subscription.lastError ?: subscription.subtitle,
-                    color = if (subscription.lastError == null) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    },
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
-            }
-        }
+        TextButton(onClick = onReview, enabled = enabled) { Text(stringResource(CommonR.string.downloads_reclaim_review)) }
     }
 }
 
@@ -570,6 +548,7 @@ private fun SectionHeader(label: String) {
 @Composable
 private fun DownloadsEmptyState(
     isOnline: Boolean,
+    canMonitor: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val icon: ImageVector
@@ -579,7 +558,8 @@ private fun DownloadsEmptyState(
     if (isOnline) {
         icon = Icons.Outlined.DownloadForOffline
         title = stringResource(CommonR.string.downloads_empty_title)
-        subtitle = stringResource(CommonR.string.downloads_empty_body)
+        subtitle = stringResource(CommonR.string.downloads_empty_body) +
+            if (canMonitor) " " + stringResource(CommonR.string.downloads_manager_emptyMonitorHintTap) else ""
         accent = MaterialTheme.colorScheme.primary
     } else {
         icon = Icons.Outlined.CloudOff

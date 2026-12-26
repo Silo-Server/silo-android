@@ -9,6 +9,7 @@ import org.siloserver.silo.repository.WatchPartyEnded
 import org.siloserver.silo.repository.WatchTogetherRepository
 import org.siloserver.silo.watchtogether.RoomPlaybackBinding
 import org.siloserver.silo.watchtogether.RoomPlaybackNotice
+import org.siloserver.silo.watchtogether.RoomPlayerObservation
 import org.siloserver.silo.watchtogether.RoomPlayerPort
 import org.siloserver.silo.watchtogether.RoomSession
 import org.siloserver.silo.watchtogether.RoomTransportIntent
@@ -20,9 +21,12 @@ import org.siloserver.silo.watchtogether.roomTransportAuthorized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlin.math.abs
 
 /**
@@ -76,6 +80,10 @@ class WatchPartyPlayback(
 
     /** Where a relative skip starts: the pending seek target, else [liveSeconds]. */
     fun relativeSeekOrigin(liveSeconds: Double): Double = binding.relativeSeekOrigin(liveSeconds)
+
+    /** This device's player sits at the end of the title the room is playing. */
+    val titleFinished: StateFlow<Boolean> = combine(player.observations, repository.roomSnapshot, RoomPlayerObservation::finished)
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     /**
      * The playback the player must be prepared for. It changes only when the

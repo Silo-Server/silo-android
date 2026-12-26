@@ -5,11 +5,13 @@ import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.ui.components.FarmAvatar
+import org.siloserver.silo.model.profile.AdvisoryAgeSupport
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.UpdateProfileRequest
 import org.siloserver.silo.model.profile.canonicalProfileQualityPreference
+import org.siloserver.silo.model.profile.canHaveAllowances
 import org.siloserver.silo.model.profile.hasProfileNamed
 import org.siloserver.silo.model.profile.needsProfileReload
 import org.siloserver.silo.model.profile.withAccessLimits
@@ -29,17 +31,22 @@ data class EditProfileUiState(
     val profileId: String = "",
     val name: String = "",
     val farmAvatarsSupported: Boolean = false,
+    val avatarUploadEnabled: Boolean = false,
     val originalAvatar: String? = null,
     val selectedAvatar: String? = null,
     /**
-     * Server-supplied URL for the avatar this profile was LOADED with, so an
-     * uploaded avatar renders in the editor preview instead of falling back to
-     * initials. Cleared the moment the user picks a different avatar, because
-     * the URL only describes the stored one.
+     * Server-supplied URL for [selectedAvatar], loaded with the profile or taken
+     * from the chosen drawing or the uploaded photo. Only for showing it: a save
+     * never sends it.
      */
     val selectedAvatarUrl: String? = null,
+    /** A picked photo, as the JPEG a save uploads. It stands in for [selectedAvatar] until then. */
+    val photo: ByteArray? = null,
+    val isReadingPhoto: Boolean = false,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
+    /** The stored profile has a limit that titles can be allowed above. */
+    val canHaveAllowances: Boolean = false,
     val pinEnabled: Boolean = false,
     val pin: String = "",
     val qualityPreference: String? = null,
@@ -48,11 +55,15 @@ data class EditProfileUiState(
     val subtitleMode: String? = null,
     /** Null until we have both the profile and its server capabilities. */
     val requestsAllowedSupported: Boolean? = null,
+    val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val error: UiText? = null,
     val saveSuccess: Boolean = false,
-)
+) {
+    /** There is a picture to take away, which leaves the initials. */
+    val canUseInitials: Boolean get() = photo != null || !selectedAvatar.isNullOrEmpty()
+}
 
 class EditProfileViewModel(
     private val profileRepository: ProfileRepository,
@@ -60,6 +71,9 @@ class EditProfileViewModel(
 
     private val _uiState = MutableStateFlow(EditProfileUiState())
     val uiState: StateFlow<EditProfileUiState> = _uiState.asStateFlow()
+
+    /** The management session this form was opened in; it saves in no other. */
+    private val managementSession = profileRepository.householdManagement.generation
 
     /** All profiles from [loadProfile], kept for the rename duplicate check. */
     private var existingProfiles: List<Profile> = emptyList()
@@ -74,7 +88,11 @@ class EditProfileViewModel(
 
     /** The loaded profile's limits; the save sends only the ones that changed. */
     private var loadedAccess = ProfileAccessLimits()
+
+    /** The form as [loadProfile] filled it in, to tell whether anything was changed. */
+    private var loadedForm = EditProfileUiState()
     private var libraryLoad: Job? = null
+    private var photoRead: Job? = null
 
     /**
      * Loads the profile by ID. Called once from the composable via LaunchedEffect.
@@ -84,7 +102,7 @@ class EditProfileViewModel(
     fun loadProfile(profileId: String) {
         loadLibraries()
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, profileId = profileId, requestsAllowedSupported = null, error = null) }
+            _uiState.update { it.copy(isLoading = true, profileId = profileId, requestsAllowedSupported = null, photo = null, error = null) }
 
             when (val result = profileRepository.householdProfiles()) {
                 is ApiResult.Success -> {
@@ -98,10 +116,12 @@ class EditProfileViewModel(
                                 isLoading = false,
                                 name = profile.name,
                                 farmAvatarsSupported = result.data.farmAvatarsSupported,
+                                avatarUploadEnabled = result.data.avatarUploadEnabled,
                                 originalAvatar = profile.avatar,
                                 selectedAvatar = profile.avatar,
                                 selectedAvatarUrl = profile.avatarUrl,
                                 access = loadedAccess,
+                                canHaveAllowances = profile.canHaveAllowances,
                                 pinEnabled = profile.hasPin,
                                 pin = "",
                                 qualityPreference = profile.qualityPreference,
@@ -109,8 +129,10 @@ class EditProfileViewModel(
                                 subtitleLanguage = profile.subtitleLanguage,
                                 subtitleMode = profile.subtitleMode,
                                 requestsAllowedSupported = result.data.requestsAllowedSupported,
+                                advisoryAgeSupport = result.data.advisoryAgeSupport,
                             )
                         }
+                        loadedForm = _uiState.value
                     } else {
                         _uiState.update {
                             it.copy(isLoading = false, error = UiText.Res(CommonR.string.profiles_error_notFound))
@@ -148,10 +170,38 @@ class EditProfileViewModel(
         _uiState.update { it.copy(name = value, error = null) }
     }
 
+    /** Picks a drawing, or the initials when [preset] is null. */
     fun onAvatarSelected(preset: FarmAvatar?) {
+        // A save ends by showing the picture it stored, which would replace this one.
+        if (_uiState.value.isSaving) return
+        photoRead?.cancel()
         // Replace the loaded avatar's URL too: it points at the stored image,
         // which is no longer what the preview should show.
-        _uiState.update { it.copy(selectedAvatar = preset?.ref.orEmpty(), selectedAvatarUrl = preset?.url) }
+        _uiState.update {
+            it.copy(
+                selectedAvatar = preset?.ref.orEmpty(),
+                selectedAvatarUrl = preset?.url,
+                photo = null,
+                isReadingPhoto = false,
+            )
+        }
+    }
+
+    /** [read] gives the picked photo as a JPEG, or null when it isn't a picture. A cloud photo can take a while. */
+    fun onPhotoPicked(read: suspend () -> ByteArray?) {
+        photoRead?.cancel()
+        _uiState.update { it.copy(isReadingPhoto = true, error = null) }
+        photoRead = viewModelScope.launch {
+            val jpeg = read()
+            ensureActive()
+            _uiState.update {
+                it.copy(
+                    isReadingPhoto = false,
+                    photo = jpeg ?: it.photo,
+                    error = if (jpeg == null) UiText.Res(CommonR.string.profiles_edit_photoError) else it.error,
+                )
+            }
+        }
     }
 
     fun onChildToggled(checked: Boolean) {
@@ -159,7 +209,19 @@ class EditProfileViewModel(
     }
 
     fun onContentRatingSelected(rating: String?) {
-        _uiState.update { it.copy(access = it.access.withContentRating(rating)) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withContentRating(rating)) }
+    }
+
+    fun onMaxAdvisoryAgeSelected(age: Int?) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withMaxAdvisoryAge(age)) }
+    }
+
+    fun onRequireAdvisoryAgeToggled(required: Boolean) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withRequireAdvisoryAge(required)) }
+    }
+
+    fun onMaxPlaybackQualitySelected(quality: String?) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withMaxPlaybackQuality(quality)) }
     }
 
     fun onRequestsAllowedToggled(allowed: Boolean) {
@@ -167,11 +229,11 @@ class EditProfileViewModel(
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
-        _uiState.update { it.copy(access = it.access.withLibraryRestrictions(enabled), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withLibraryRestrictions(enabled), error = null) }
     }
 
     fun onLibraryToggled(libraryId: Int, allowed: Boolean) {
-        _uiState.update { it.copy(access = it.access.withLibrary(libraryId, allowed), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withLibrary(libraryId, allowed), error = null) }
     }
 
     fun onPinToggled(enabled: Boolean) {
@@ -208,7 +270,7 @@ class EditProfileViewModel(
 
     fun onSaveClick() {
         val current = _uiState.value
-        if (current.isSaving) return
+        if (current.isSaving || current.isReadingPhoto) return
         val requestsAllowedSupported = current.requestsAllowedSupported ?: return
 
         if (current.name.isBlank()) {
@@ -228,51 +290,105 @@ class EditProfileViewModel(
             return
         }
 
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSaving = true, error = null) }
+
+            val request = updateRequest(current, requestsAllowedSupported)
+            // The photo goes first: a new PIN in the update can end the proof that
+            // lets the manager upload it.
+            if (current.photo != null) {
+                if (!uploadPhoto(current.profileId, current.photo)) return@launch
+                // The update carries every field, so sending it with nothing changed
+                // could undo an edit made on another device since the form opened.
+                if (request == updateRequest(loadedForm, requestsAllowedSupported)) {
+                    _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
+                    return@launch
+                }
+            }
+
+            when (val result = profileRepository.updateProfile(current.profileId, request, managementSession)) {
+                is ApiResult.Success -> {
+                    _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
+                }
+
+                is ApiResult.Error, is ApiResult.NetworkError -> {
+                    val reload = result.needsProfileReload()
+                    _uiState.update {
+                        it.copy(
+                            isSaving = false,
+                            requestsAllowedSupported = requestsAllowedSupported.takeUnless { reload },
+                            error = when {
+                                current.photo == null -> result.errorText(CommonR.string.profiles_error_updateFailed)
+                                reload -> UiText.Res(CommonR.string.profiles_edit_photoUnconfirmed)
+                                else -> UiText.Res(CommonR.string.profiles_edit_photoOnly)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** The update that saves [form]. A picked photo isn't part of it: that uploads on its own. */
+    private fun updateRequest(form: EditProfileUiState, requestsAllowedSupported: Boolean): UpdateProfileRequest {
         // Map the PIN state onto the wire value the server expects:
         //  - a freshly entered 4-digit PIN sets/replaces the PIN;
         //  - turning a PIN off on a profile that had one sends an explicit ""
         //    so the server clears it (a null would be omitted and ignored);
         //  - otherwise omit the field (null) to leave the PIN unchanged.
         val pinValue = when {
-            current.pinEnabled && current.pin.isNotEmpty() -> current.pin
-            !current.pinEnabled && loadedHasPin -> ""
+            form.pinEnabled && form.pin.isNotEmpty() -> form.pin
+            !form.pinEnabled && loadedHasPin -> ""
             else -> null
         }
+        return UpdateProfileRequest(
+            name = form.name,
+            avatar = form.selectedAvatar.takeUnless { form.photo != null || it == form.originalAvatar },
+            pin = pinValue,
+            qualityPreference = form.qualityPreference,
+            language = form.language,
+            subtitleLanguage = form.subtitleLanguage,
+            subtitleMode = form.subtitleMode,
+        ).withAccessLimits(
+            form.access,
+            loadedAccess,
+            form.libraries.ids,
+            requestsAllowedSupported = requestsAllowedSupported,
+            advisoryAgeSupport = form.advisoryAgeSupport,
+        )
+    }
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, error = null) }
-
-            val request = UpdateProfileRequest(
-                name = current.name,
-                avatar = current.selectedAvatar.takeUnless { it == current.originalAvatar },
-                pin = pinValue,
-                qualityPreference = current.qualityPreference,
-                language = current.language,
-                subtitleLanguage = current.subtitleLanguage,
-                subtitleMode = current.subtitleMode,
-            ).withAccessLimits(
-                current.access,
-                loadedAccess,
-                current.libraries.ids,
-                requestsAllowedSupported = requestsAllowedSupported,
-            )
-
-            when (val result = profileRepository.updateProfile(current.profileId, request)) {
-                is ApiResult.Success -> {
-                    _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
-                }
-
-                is ApiResult.Error, is ApiResult.NetworkError -> {
-                    _uiState.update {
-                        it.copy(
-                            isSaving = false,
-                            requestsAllowedSupported = requestsAllowedSupported.takeUnless { result.needsProfileReload() },
-                            error = result.errorText(CommonR.string.profiles_error_updateFailed),
-                        )
-                    }
-                }
+    /**
+     * Uploads the picked photo and makes it the form's stored avatar, so another
+     * save doesn't send it again. Returns false, with the error shown, when it
+     * didn't get there. After a lost reply the profile is read again first.
+     */
+    private suspend fun uploadPhoto(profileId: String, jpeg: ByteArray): Boolean {
+        val result = profileRepository.uploadAvatar(profileId, jpeg, managementSession)
+        if (result is ApiResult.Success) {
+            _uiState.update {
+                it.copy(
+                    photo = null,
+                    originalAvatar = result.data.avatar,
+                    selectedAvatar = result.data.avatar,
+                    selectedAvatarUrl = result.data.avatarUrl,
+                )
             }
+            return true
         }
+        val reload = result.needsProfileReload()
+        _uiState.update {
+            it.copy(
+                isSaving = false,
+                requestsAllowedSupported = it.requestsAllowedSupported.takeUnless { reload },
+                error = if (reload) {
+                    UiText.Res(CommonR.string.profiles_edit_unconfirmed)
+                } else {
+                    result.errorText(CommonR.string.profiles_error_updateFailed)
+                },
+            )
+        }
+        return false
     }
 
     fun onSaveSuccessConsumed() {

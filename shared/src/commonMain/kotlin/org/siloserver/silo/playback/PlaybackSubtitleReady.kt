@@ -74,6 +74,7 @@ fun applyAuthoritativeSubtitleReadyTrack(
         serverTrackId = item.trackId,
         serverDelivery = item.delivery,
         syncKey = item.syncKey,
+        fontBundleUrl = item.fontBundleUrl,
         unplayable = item.isUnplayableSubtitle(),
     )
     val rows = (existing.filterNot {

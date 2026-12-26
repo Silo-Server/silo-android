@@ -32,6 +32,8 @@ data class SectionBrowseUiState(
     val items: List<BrowseItem> = emptyList(),
     val isLoading: Boolean = true,
     val isLoadingMore: Boolean = false,
+    /** The viewer pulled the page down; its titles stay until the new first page arrives. */
+    val isRefreshing: Boolean = false,
     val hasMore: Boolean = false,
     /** The first page failed; the page shows this with a retry. */
     val error: UiText? = null,
@@ -67,6 +69,12 @@ class SectionBrowseViewModel(
 
     fun retry() = load(reset = true)
 
+    /** Read the row again from its first page. As on Home, a failed read leaves the titles as they were. */
+    fun refresh() {
+        if (state.value.isLoading || state.value.isRefreshing) return
+        load(reset = true, keepTitles = true)
+    }
+
     fun loadMore() {
         val current = state.value
         if (current.isLoading || current.isLoadingMore || !current.hasMore || current.unavailable) return
@@ -77,13 +85,17 @@ class SectionBrowseViewModel(
     private fun keep(item: BrowseItem) =
         matchesLibraryMediaScope(item.type, args.mediaScope) && itemFilter(item)
 
-    private fun load(reset: Boolean) {
+    private fun load(reset: Boolean, keepTitles: Boolean = false) {
         if (reset) {
             generation++
             job?.cancel()
-            continuation = null
-            owner = null
-            state.value = SectionBrowseUiState(isLoading = true)
+            if (keepTitles) {
+                state.update { it.copy(isRefreshing = true, isLoadingMore = false) }
+            } else {
+                continuation = null
+                owner = null
+                state.value = SectionBrowseUiState(isLoading = true)
+            }
         } else {
             state.update { it.copy(isLoadingMore = true, loadMoreError = null) }
         }
@@ -92,7 +104,7 @@ class SectionBrowseViewModel(
             val scope = owner ?: repository.captureHomeAuthority()
             if (requestGeneration != generation) return@launch
             if (scope == null) {
-                state.update { it.copy(isLoading = false, isLoadingMore = false, error = UiText.Key(SharedString.RowSignedOut)) }
+                state.update { it.copy(isLoading = false, isLoadingMore = false, isRefreshing = false, error = UiText.Key(SharedString.RowSignedOut)) }
                 return@launch
             }
             owner = scope
@@ -105,17 +117,20 @@ class SectionBrowseViewModel(
                         val page = result.data
                         val added = page.items.filter(::keep)
                         cursor = page.continuation
-                        continuation = cursor
+                        // A refresh that fails later must still page on from the old titles.
+                        if (!keepTitles) continuation = cursor
                         val more = page.hasMore && cursor != null
                         // A filtered page can come back empty; read on until a
                         // card matches or the row ends, since neither grid can
                         // page past a load that added nothing.
                         if (more && added.isEmpty()) continue
+                        continuation = cursor
                         state.update { current ->
                             current.copy(
                                 items = (if (reset) added else current.items + added).distinctBy { it.contentId },
                                 isLoading = false,
                                 isLoadingMore = false,
+                                isRefreshing = false,
                                 hasMore = more,
                                 error = null,
                                 loadMoreError = null,
@@ -128,7 +143,8 @@ class SectionBrowseViewModel(
                         val message = result.errorText(SharedString.RowLoadFailed)
                         state.update { current ->
                             when {
-                                notFound -> current.copy(isLoading = false, isLoadingMore = false, hasMore = false, unavailable = true)
+                                notFound -> current.copy(isLoading = false, isLoadingMore = false, isRefreshing = false, hasMore = false, unavailable = true)
+                                keepTitles -> current.copy(isRefreshing = false)
                                 reset -> current.copy(isLoading = false, error = message)
                                 else -> current.copy(isLoadingMore = false, loadMoreError = message)
                             }

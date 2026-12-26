@@ -207,12 +207,21 @@ class AuthRepository(
      */
     private fun staleSession() = ApiResult.Error(0, "identity_changed", "The account or server changed. Start sign-in again.")
 
-    private suspend fun authenticate(call: suspend (AccountSessionExpectation) -> ApiResult<LoginResponse>): ApiResult<User> {
+    /**
+     * [serverId] is the saved server the credentials are meant for. Nothing is
+     * sent when another one is active by now. Null: whichever is active.
+     */
+    private suspend fun authenticate(
+        serverId: String? = null,
+        call: suspend (AccountSessionExpectation) -> ApiResult<LoginResponse>,
+    ): ApiResult<User> {
         val expected = tokenManager.captureAccountSessionExpectation() ?: return staleSession()
+        if (serverId != null && (expected.serverId ?: serverRegistry?.activeServerId?.value ?: serverId) != serverId) return staleSession()
         return persistSession(call(expected), expected.serverId, expected.serverUrl.takeIf { expected.serverId == null }, expected)
     }
 
-    suspend fun login(username: String, password: String): ApiResult<User> = authenticate {
+    /** Signs in on [serverId], the saved server the person typed this for, as [authenticate] says. */
+    suspend fun login(username: String, password: String, serverId: String? = null): ApiResult<User> = authenticate(serverId) {
         authApi.login(LoginRequest(username, password), it.serverUrl)
     }
 
@@ -221,10 +230,12 @@ class AuthRepository(
      * as the network identity sign-in (silo-server `docs/auth-api.md`,
      * "External sign-in"). [exchange] runs against the active server's saved
      * base URL it is given, and the session lands exactly like a password
-     * sign-in's.
+     * sign-in's. [serverId] as in [login].
      */
-    suspend fun signInWith(exchange: suspend (serverUrl: String) -> ApiResult<LoginResponse>): ApiResult<User> =
-        authenticate { exchange(it.serverUrl) }
+    suspend fun signInWith(
+        serverId: String? = null,
+        exchange: suspend (serverUrl: String) -> ApiResult<LoginResponse>,
+    ): ApiResult<User> = authenticate(serverId) { exchange(it.serverUrl) }
 
     /**
      * Signs in with the one-time code a native OAuth flow returned to the app
@@ -264,7 +275,13 @@ class AuthRepository(
         authApi.signup(SignupRequest(username, email, password, inviteCode), it.serverUrl)
     }
 
-    suspend fun setup(username: String, email: String, password: String): ApiResult<User> = authenticate {
+    /** Creates the first account on [serverId], as in [login]. */
+    suspend fun setup(
+        username: String,
+        email: String,
+        password: String,
+        serverId: String? = null,
+    ): ApiResult<User> = authenticate(serverId) {
         authApi.setup(username, email, password, it.serverUrl)
     }
 
@@ -336,6 +353,21 @@ class AuthRepository(
 
     suspend fun getSignupStatus(serverUrl: String): ApiResult<SignupStatusResponse> =
         authApi.getSignupStatus(serverUrl)
+
+    /**
+     * Whether sign-in on [serverUrl] can offer "Forgot password?": false on a
+     * server without resets, null when it couldn't say right now.
+     */
+    suspend fun passwordResetAvailable(serverUrl: String): Boolean? =
+        when (val result = authApi.passwordResetAvailable(serverUrl)) {
+            is ApiResult.Success -> result.data
+            is ApiResult.Error -> if (result.code >= 500 || result.code == 429) null else false
+            is ApiResult.NetworkError -> null
+        }
+
+    /** Asks the server at [serverUrl] to email a reset link to the account [login] names. */
+    suspend fun requestPasswordReset(login: String, serverUrl: String): ApiResult<Unit> =
+        authApi.requestPasswordReset(login, serverUrl)
 
     /** Fetches the currently authenticated user. */
     suspend fun getCurrentUser(): ApiResult<User> =
@@ -440,8 +472,12 @@ class AuthRepository(
      *
      * When a [ServerRegistry] is wired in, this upserts the URL into the
      * registry and switches to it (creating a new entry the first time, or
-     * reactivating an existing one). The auth/profile/token state for that
+     * reactivating an existing one). The auth/token state, but no profile, for that
      * server (if any) is restored automatically.
+     *
+     * Returns once the server is active. Its display name (branding, then
+     * health) follows in [backgroundScope] and is never awaited; without a
+     * scope it is read inline.
      */
     suspend fun setServerUrl(url: String, contract: ServerContract? = null) {
         if (serverRegistry != null) {
@@ -450,7 +486,9 @@ class AuthRepository(
             tokenManager.switchActiveServer(id)
             // The connect path already probed the candidate; record that
             // verdict instead of probing twice. Other callers probe now.
-            refreshActiveServerName(knownContract = contract)
+            if (contract != null) recordServerContract(id, contract) else refreshServerContract()
+            val scope = backgroundScope
+            if (scope == null) refreshActiveServerDisplayName(id) else scope.launch { refreshActiveServerDisplayName(id) }
         } else {
             tokenManager.setServerUrl(url)
         }
@@ -489,15 +527,18 @@ class AuthRepository(
      * background scope torn down mid-activation releases the caller too.
      * Without a scope everything runs inline in the caller and is cancelled
      * with it.
+     *
+     * [keepsProfile] as in [ServerRegistry.switchToAccount].
      */
-    suspend fun switchToServer(serverId: String) = activateServer(serverId) { it.switchTo(serverId) }
+    suspend fun switchToServer(serverId: String, keepsProfile: Boolean = false) =
+        activateServer(serverId) { it.switchTo(serverId, keepsProfile) }
 
     /**
      * [switchToServer] for one saved account on [serverId] (a picker tile), or
      * for no account when [accountId] is null (a sign-in for a new account).
      */
-    suspend fun switchToAccount(serverId: String, accountId: String?) =
-        activateServer(serverId) { it.switchToAccount(serverId, accountId) }
+    suspend fun switchToAccount(serverId: String, accountId: String?, keepsProfile: Boolean = false) =
+        activateServer(serverId) { it.switchToAccount(serverId, accountId, keepsProfile) }
 
     private suspend fun activateServer(serverId: String, select: suspend (ServerRegistry) -> Unit) {
         val registry = serverRegistry ?: return

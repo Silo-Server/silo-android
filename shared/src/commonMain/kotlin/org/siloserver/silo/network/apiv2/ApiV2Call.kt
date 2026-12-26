@@ -2,6 +2,7 @@ package org.siloserver.silo.network.apiv2
 
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
 import kotlinx.io.IOException
@@ -74,8 +75,16 @@ internal suspend fun HttpResponse.toApiV2Error(): ApiResult.Error {
         },
         detail = detail,
         text = PASSWORD_CHANGE_REQUIRED_TEXT.takeIf { code == PASSWORD_CHANGE_REQUIRED },
+        retryAfterSeconds = retryAfterSeconds(),
     )
 }
+
+/**
+ * The `Retry-After` seconds of an answer. Delta-seconds only, which is what the
+ * server sends: an HTTP date reads as none.
+ */
+internal fun HttpResponse.retryAfterSeconds(): Long? =
+    headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
 
 /** How much of a captured [AuthScopeSnapshot] must still match the active one for a call to be owned. */
 enum class OwnerPolicy {

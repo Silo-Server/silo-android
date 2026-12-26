@@ -126,6 +126,12 @@ class IntroAutoSkipController(
     /** Whether the controls are up, as last observed; decides whether a timed-out offer returns. */
     private var controlsVisible: Boolean = false
 
+    /** The range the position is in, as last observed; null outside one. */
+    private var currentKey: String? = null
+
+    /** Ranges that no longer skip on their own; see [keepCurrentRange]. */
+    private val kept = mutableSetOf<String>()
+
     private var timerJob: Job? = null
     private var activeKey: String? = null
     private var activeRange: TimeRange? = null
@@ -190,7 +196,9 @@ class IntroAutoSkipController(
     /**
      * Drives the recap and credits pill: the recap occurrence playing, else
      * the credits one, offered under the `ask` table whatever the intro mode
-     * is. It never seeks on its own.
+     * is. It moves playback on its own only for a range kind the viewer set
+     * to skip ([autoSkipRecap], [autoSkipCredits]): once per range, through
+     * [onSeek] with the range's end, and without an undo pill.
      *
      * Each range is keyed by its kind as well as its bounds, so a recap and a
      * credits range with the same bounds are decided separately. The range
@@ -208,16 +216,18 @@ class IntroAutoSkipController(
         playbackActive: Flow<Boolean> = flowOf(true),
         controlsVisible: Flow<Boolean> = flowOf(false),
         autoSkipRecap: Flow<Boolean> = flowOf(false),
+        autoSkipCredits: Flow<Boolean> = flowOf(false),
         allowAutoSkip: () -> Boolean = { true },
         onSeek: suspend (toSeconds: Double) -> Unit = {},
     ): Job {
-        val inputs = combine(position, markers, playbackKey, playbackActive, autoSkipRecap) {
-                pos, timeline, prefix, playing, skipRecap ->
+        val autoSkips = combine(autoSkipRecap, autoSkipCredits) { recap, credits -> recap to credits }
+        val inputs = combine(position, markers, playbackKey, playbackActive, autoSkips) {
+                pos, timeline, prefix, playing, (skipRecap, skipCredits) ->
             val recap = timeline.active(MarkerKind.Recap, pos)
             val (kind, range, autoSkipSilent) = if (recap != null) {
                 Triple(MarkerKind.Recap, recap, skipRecap)
             } else {
-                Triple(MarkerKind.Credits, timeline.active(MarkerKind.Credits, pos), false)
+                Triple(MarkerKind.Credits, timeline.active(MarkerKind.Credits, pos), skipCredits)
             }
             Inputs(
                 position = pos,
@@ -289,9 +299,19 @@ class IntroAutoSkipController(
         return true
     }
 
+    /**
+     * The viewer closed what covered the pill and stays with the range playing
+     * now: once uncovered it offers its pill, but does not skip on its own.
+     */
+    fun keepCurrentRange() {
+        currentKey?.let(kept::add)
+    }
+
     /** Clears all per-intro state, for when playback moves to different content. */
     fun reset() {
         resolved.clear()
+        kept.clear()
+        currentKey = null
         clearExpired()
         lastMode = null
         clearPrompt()
@@ -330,6 +350,7 @@ class IntroAutoSkipController(
         }
 
         val inside = range != null && key != null && pos >= range.start && pos < range.end
+        currentKey = key.takeIf { inside }
         if (!inside) {
             // Leaving the range clears the timed-out marker, so seeking back in
             // re-offers with a full timer. It does not clear `resolved`.
@@ -356,7 +377,7 @@ class IntroAutoSkipController(
             return
         }
 
-        if (autoSkipSilent && allowAutoSkip) {
+        if (autoSkipSilent && allowAutoSkip && safeKey !in kept) {
             if (!playbackActive) return
             resolved.add(safeKey)
             clearExpired()

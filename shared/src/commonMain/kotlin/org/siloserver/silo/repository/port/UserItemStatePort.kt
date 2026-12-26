@@ -1,5 +1,7 @@
 package org.siloserver.silo.repository.port
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import org.siloserver.silo.network.AuthScopeSnapshot
 
 data class PlaybackWriteScope(
@@ -242,6 +244,16 @@ interface UserItemStatePort {
 
     /** Local writes that must take precedence over a server read started at [sinceMs]. */
     suspend fun contentIdsWithPendingOrNewerUserState(contentIds: List<String>, sinceMs: Long): Set<String> = emptySet()
+
+    /** Whether the open profile marked anything watched or unwatched here since [sinceMs], a whole season or series included. */
+    suspend fun hasWatchedMarkSince(sinceMs: Long): Boolean = false
+
+    /**
+     * Downloads the open profile played to the end here and the server doesn't know about yet.
+     * One leaves once the server has the play, or when it's marked watched or unwatched here.
+     * True for one that has been started again since.
+     */
+    fun finishedPlaysWaiting(): Flow<Map<String, Boolean>> = flowOf(emptyMap())
 }
 
 /**
@@ -259,7 +271,13 @@ data class LocalContentState(
     val favorite: Boolean?,
     val watchedPending: Boolean = false,
     val watchedAtMs: Long? = null,
-)
+) {
+    /**
+     * Whether [watched] still replaces what the server said in a read that started at [readAtMs], or null when it was
+     * never read: until the server has the mark and has been read since. The one rule for cards and for downloads.
+     */
+    fun markStands(readAtMs: Long?): Boolean = readAtMs == null || watchedPending || (watchedAtMs ?: 0L) >= readAtMs
+}
 
 /** Local per-file track choices; null fields mean "no local override". */
 data class LocalTrackSelection(val audioFingerprint: String?, val subtitleFingerprint: String?)

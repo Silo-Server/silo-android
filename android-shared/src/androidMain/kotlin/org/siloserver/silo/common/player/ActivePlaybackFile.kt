@@ -17,6 +17,15 @@ object ActivePlaybackFile {
     private val _fileId = MutableStateFlow<Int?>(null)
     val fileId: StateFlow<Int?> = _fileId.asStateFlow()
 
+    private val _audiobookId = MutableStateFlow<String?>(null)
+
+    /** The book open in the audiobook player, playing or paused. It goes on behind any screen, from one part to the next. */
+    val audiobookId: StateFlow<String?> = _audiobookId.asStateFlow()
+
+    fun setAudiobook(contentId: String?) {
+        _audiobookId.value = contentId
+    }
+
     fun set(fileId: Int?) {
         _fileId.value = fileId
     }

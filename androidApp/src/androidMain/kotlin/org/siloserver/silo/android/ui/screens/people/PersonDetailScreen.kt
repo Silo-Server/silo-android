@@ -64,6 +64,7 @@ import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import org.siloserver.silo.android.ui.components.MediaCard
+import org.siloserver.silo.android.ui.components.posterGridMinWidth
 import org.siloserver.silo.android.ui.components.rememberBrowseItemCardActions
 import org.siloserver.silo.android.ui.navigation.rememberDetailGridState
 import org.siloserver.silo.android.ui.theme.SiloOnSurface
@@ -71,11 +72,11 @@ import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.android.ui.theme.SiloSurfaceVariant
 import org.siloserver.silo.android.ui.theme.PillShape
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.catalog.cardYears
 import org.siloserver.silo.model.catalog.personInitials
 import org.siloserver.silo.model.catalog.personMetadataBadges
 import org.siloserver.silo.model.catalog.personWorksCountLabel
@@ -194,7 +195,7 @@ private fun PersonDetailContent(
     LazyVerticalGrid(
         // Filmography cards only — the person portrait keeps its fixed size.
         columns = GridCells.Adaptive(
-            minSize = 110.dp * LocalCardPresentation.current.posterSize.posterScale,
+            minSize = posterGridMinWidth(phoneMinimum = 110.dp),
         ),
         state = gridState,
         contentPadding = PaddingValues(
@@ -266,7 +267,7 @@ private fun PersonDetailContent(
                     posterThumbhash = item.posterThumbhash,
                     detailBackdropUrl = item.backdropUrl,
                     detailBackdropThumbhash = item.backdropThumbhash,
-                    year = item.year.takeIf { it > 0 },
+                    subtitle = item.cardYears()?.text(),
                     type = item.type,
                     userState = userState,
                     onClick = {

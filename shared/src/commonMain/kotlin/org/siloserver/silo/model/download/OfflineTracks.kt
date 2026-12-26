@@ -20,6 +20,8 @@ import org.siloserver.silo.playback.orNullIfBlank
  */
 @Serializable
 data class OfflineManifestTracks(
+    /** The file this manifest describes. A string in the v2 API; a bare number decodes too. */
+    @SerialName("media_file_id") val mediaFileId: String? = null,
     @SerialName("delivery_format") val deliveryFormat: String? = null,
     @SerialName("selected_audio_track_index") val selectedAudioTrackIndex: Int? = null,
     @SerialName("audio_tracks") val audioTracks: List<AudioTrack> = emptyList(),
@@ -73,6 +75,12 @@ data class OfflineTrackInfo(
      * it counts as watched. Null on downloads captured before this existed.
      */
     val endCreditsStartSeconds: Double? = null,
+    /**
+     * The downloaded file's intro, recap, credits and preview, for the skip
+     * buttons with no network. Empty when the server listed none, and null on
+     * downloads captured before this existed.
+     */
+    val markers: List<MarkerSegment>? = null,
 ) {
     /** The default audio position: the manifest's pick, else the default flag, else the first. */
     fun defaultAudioPosition(): Int {
@@ -148,6 +156,7 @@ fun decodeOfflineManifestTracks(body: String): OfflineManifestTracks? =
 fun OfflineManifestTracks.toOfflineTrackInfo(
     savedSubtitles: List<OfflineSubtitleFile>,
     endCreditsStartSeconds: Double? = null,
+    markers: List<MarkerSegment>? = null,
 ): OfflineTrackInfo =
     OfflineTrackInfo(
         audioTracks = audioTracks,
@@ -155,29 +164,40 @@ fun OfflineManifestTracks.toOfflineTrackInfo(
         subtitles = savedSubtitles,
         audioByPosition = !deliveryFormat.equals(DELIVERY_FORMAT_ORIGINAL, ignoreCase = true),
         endCreditsStartSeconds = endCreditsStartSeconds,
+        markers = markers,
     )
 
-/** The manifest fields that say where the downloaded file's end credits start. */
+/** The manifest fields that place the downloaded file's markers. */
 @Serializable
-private data class OfflineManifestCredits(
+private data class OfflineManifestMarkers(
     @SerialName("episode_id") val episodeId: String? = null,
     @SerialName("duration_seconds") val durationSeconds: Double? = null,
+    val intro: TimeRange? = null,
     val credits: TimeRange? = null,
+    val recap: TimeRange? = null,
+    val preview: TimeRange? = null,
     @SerialName("marker_segments") val markerSegments: List<MarkerSegment>? = null,
-)
+) {
+    val timeline: MarkerTimeline
+        get() = MarkerTimeline.resolve(markerSegments, intro, credits, recap, preview)
+}
 
 /**
- * Where the manifest's file ends its credits ([MarkerTimeline.endCreditsStart]),
- * or null. Decoded apart from the tracks, so markers the client can't read never
- * cost the download its audio and subtitle data.
+ * Decoded apart from the tracks, so markers the client can't read never cost
+ * the download its audio and subtitle data.
  */
+private fun decodeMarkers(body: String): OfflineManifestMarkers? =
+    runCatching { offlineManifestJson.decodeFromString(OfflineManifestMarkers.serializer(), body) }.getOrNull()
+
+/** The markers of the manifest's file, or null when they can't be read. */
+fun decodeOfflineManifestMarkers(body: String): List<MarkerSegment>? = decodeMarkers(body)?.timeline?.toSegments()
+
+/** Where the manifest's file ends its credits ([MarkerTimeline.endCreditsStart]), or null. */
 fun decodeOfflineManifestEndCreditsStart(body: String): Double? {
-    val manifest = runCatching { offlineManifestJson.decodeFromString(OfflineManifestCredits.serializer(), body) }
-        .getOrNull() ?: return null
+    val manifest = decodeMarkers(body) ?: return null
     val duration = manifest.durationSeconds ?: return null
-    val timeline = MarkerTimeline.resolve(manifest.markerSegments, intro = null, credits = manifest.credits, recap = null, preview = null)
     // The server bounds a file linked to an episode as an episode, and anything else as a movie.
-    return timeline.endCreditsStart(duration, isEpisode = !manifest.episodeId.isNullOrBlank())
+    return manifest.timeline.endCreditsStart(duration, isEpisode = !manifest.episodeId.isNullOrBlank())
 }
 
 private const val DELIVERY_FORMAT_ORIGINAL = "original"

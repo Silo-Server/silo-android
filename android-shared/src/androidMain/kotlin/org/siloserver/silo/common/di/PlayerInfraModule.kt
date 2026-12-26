@@ -36,6 +36,9 @@ import org.siloserver.silo.common.settings.SettingsContractRevision
 import org.siloserver.silo.common.settings.DefaultTitleArtStore
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.ServerSettingsFlusher
+import org.siloserver.silo.common.settings.SharedPreferencesSettingsWriteJournal
+import org.siloserver.silo.domain.settings.ProfileSettingsController
+import org.siloserver.silo.domain.settings.ProfileSettingsQueue
 import org.siloserver.silo.domain.player.IntroAutoSkipController
 import org.siloserver.silo.domain.settings.SeekIntervalController
 import org.siloserver.silo.domain.settings.TitleArtController
@@ -67,6 +70,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import org.koin.android.ext.koin.androidContext
+import org.koin.dsl.binds
 import org.koin.dsl.module
 
 /** The entry's id while it is signed in with a profile: what the bandwidth probe measures. */
@@ -256,6 +260,7 @@ val playerInfraModule = module {
     // Shares the active session Player with the in-process UI so the video
     single { ActivePlayerHolder() }
     single { org.siloserver.silo.common.player.AudiobookSeekRouter() }
+    single { org.siloserver.silo.common.player.VideoSeekRouter() }
 
     single {
         val seekIntervalStore = get<SeekIntervalStore>()
@@ -319,7 +324,7 @@ val playerInfraModule = module {
 
     // Long-lived application-scope flusher: debounced server writes survive
     // ViewModel teardown. Uses Dispatchers.IO since flushOne does network work.
-    single<ServerSettingsFlusher> {
+    single {
         DefaultServerSettingsFlusher(
             settingsApi = get(),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
@@ -329,8 +334,10 @@ val playerInfraModule = module {
             getServerUrl = { get<TokenManager>().getServerUrl() },
             getAuthScope = { get<TokenManager>().snapshotCurrentScope() },
             contractRevision = get(),
+            journal = SharedPreferencesSettingsWriteJournal(androidContext()),
+            onProfileValueSaved = { key, owner -> get<ProfileSettingsController>().onSaved(key, owner) },
         )
-    }
+    } binds arrayOf(ServerSettingsFlusher::class, ProfileSettingsQueue::class)
 
     // Manual audio and subtitle choices remembered per series on the server.
     // App-scoped so a retry outlives the player that made the choice.

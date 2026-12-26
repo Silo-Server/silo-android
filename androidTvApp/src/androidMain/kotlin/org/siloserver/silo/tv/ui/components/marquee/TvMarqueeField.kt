@@ -46,7 +46,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
@@ -54,6 +53,7 @@ import androidx.tv.material3.Text
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.tv.ui.components.tvShowImeOnSelect
+import org.siloserver.silo.tv.ui.theme.fromLayoutStart
 
 /**
  * TV text field in the first-run look: glass at rest, white with black ink
@@ -98,8 +98,7 @@ fun TvMarqueeField(
             color = ink,
             fontSize = TvMarqueeMetrics.FieldFont,
             textDirection = TextDirection.Content,
-            textAlign = TextAlign.Left,
-        ),
+        ).fromLayoutStart(),
         cursorBrush = SolidColor(if (focused) Color.Black else MarqueeColors.Ink),
         visualTransformation = if (isSecure && !revealed) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = KeyboardOptions(

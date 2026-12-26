@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -65,6 +66,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.components.marquee.MarqueeButton
+import org.siloserver.silo.android.ui.components.marquee.MarqueeButtonKind
 import org.siloserver.silo.android.ui.components.marquee.MarqueeErrorHaptic
 import org.siloserver.silo.android.ui.components.marquee.MarqueeErrorText
 import org.siloserver.silo.android.ui.components.marquee.MarqueeHeadline
@@ -72,6 +74,7 @@ import org.siloserver.silo.android.ui.components.marquee.MarqueeMetrics
 import org.siloserver.silo.android.ui.components.marquee.MarqueeSeparator
 import org.siloserver.silo.android.ui.components.marquee.MarqueeStage
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTextField
+import org.siloserver.silo.android.ui.components.marquee.MarqueeTopBarSpacer
 import org.siloserver.silo.android.ui.components.marquee.MarqueeWordmark
 import org.siloserver.silo.android.ui.components.marquee.marqueePressHaptic
 import org.siloserver.silo.common.i18n.text
@@ -169,7 +172,24 @@ fun ServerSetupScreen(
     MarqueeStage(
         scrim = MarqueeScrimStyle.Bottom,
         frostStart = 0.30f,
-        topBar = { MarqueeWordmark() },
+        onBack = viewModel::cancelConnect.takeIf { state.isLoading },
+        topBar = {
+            MarqueeWordmark()
+            MarqueeTopBarSpacer()
+            // Always as tall as Cancel, so the wordmark stays put when it appears.
+            Box(Modifier.height(44.dp)) {
+                if (state.isLoading && !state.isActivating) {
+                    MarqueeButton(
+                        text = stringResource(CommonR.string.common_cancel),
+                        onClick = viewModel::cancelConnect,
+                        kind = MarqueeButtonKind.Plain,
+                        fullWidth = false,
+                        // The label, not the button's padding, meets the column's edge.
+                        modifier = Modifier.offset(x = MarqueeMetrics.ButtonPadding),
+                    )
+                }
+            }
+        },
     ) {
         MarqueeHeadline(title = stringResource(CommonR.string.setup_connectHeadline), lead = stringResource(CommonR.string.setup_body))
 

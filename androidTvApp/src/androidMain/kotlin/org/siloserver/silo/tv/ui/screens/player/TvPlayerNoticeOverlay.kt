@@ -52,8 +52,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.common.R as CommonR
@@ -103,10 +105,11 @@ fun TvPlayerNoticeOverlay(
     onBufferingRestore: () -> Unit = {},
     onBufferingPillFocusChanged: (TvBufferingPillAction?) -> Unit = {},
 ) {
+    val startSide = if (LocalLayoutDirection.current == LayoutDirection.Rtl) 1 else -1
     Column(modifier = modifier) {
         AnimatedVisibility(
             visible = notice != null,
-            enter = fadeIn() + slideInHorizontally { -it / 2 },
+            enter = fadeIn() + slideInHorizontally { startSide * it / 2 },
             exit = fadeOut(),
         ) {
             // Crossfade when transitioning between two non-null notices (e.g.

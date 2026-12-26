@@ -26,7 +26,7 @@ class MetadataCurationApiTest {
             val body = when (request.url.encodedPath) {
                 "/api/v2/account/me" -> """{"id":"1","username":"demo","email":"","role":"$role","permissions":$grants}"""
                 "/api/v2/profiles" -> """{"items":[{"id":"$profile","name":"A","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","is_primary":$primary}]}"""
-                "/api/v2/admin/catalog/capabilities" -> """{"episode_stills":true,"image_slot_locks":true}"""
+                "/api/v2/admin/catalog/capabilities" -> """{"episode_stills":true,"image_slot_locks":true,"lock_changes":true}"""
                 else -> error("Unexpected request")
             }
             respond(body, HttpStatusCode.OK)
@@ -35,7 +35,9 @@ class MetadataCurationApiTest {
             val api = api(client)
             assertNull(api.connect(owner))
             profile = "p"
-            assertTrue(assertNotNull(api.connect(owner)).admin)
+            val admin = assertNotNull(api.connect(owner))
+            assertTrue(admin.admin)
+            assertTrue(assertNotNull(admin.capabilities()).lockChanges)
             primary = false
             assertNull(api.connect(owner))
             role = "user"

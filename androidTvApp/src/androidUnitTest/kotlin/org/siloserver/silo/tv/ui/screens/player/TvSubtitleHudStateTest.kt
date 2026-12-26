@@ -71,7 +71,7 @@ class TvSubtitleHudStateTest {
                 listOf("off", "server:0", "server:1", "player:4")),
         )
         for (case in cases) {
-            val options = buildTvSubtitleHudOptions(case.rows, case.tracks, resources)
+            val options = buildTvSubtitleHudOptions(case.rows, case.tracks, null, resources)
             val keys = options.map { option ->
                 when (val identity = option.identity) {
                     SubtitleIdentity.Off -> "off"
@@ -85,7 +85,7 @@ class TvSubtitleHudStateTest {
         // and picking that row keeps the player track instead of replanning it.
         val picked = mutableListOf<SubtitleIdentity>()
         val presentation = buildTvSubtitleHudPresentation(
-            options = buildTvSubtitleHudOptions(listOf(english, spanish), listOf(englishTrack, spanishTrack), resources),
+            options = buildTvSubtitleHudOptions(listOf(english, spanish), listOf(englishTrack, spanishTrack), null, resources),
             committedIdentity = tvSubtitleIdentity(spanishTrack),
             pendingIdentity = null,
             hudOpen = true,

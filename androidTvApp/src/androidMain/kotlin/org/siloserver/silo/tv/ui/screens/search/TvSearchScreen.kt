@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.search
 
+import androidx.compose.ui.platform.LocalLayoutDirection
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
@@ -101,6 +102,7 @@ import org.siloserver.silo.tv.ui.screens.requests.filterTvRequestResults
 import org.siloserver.silo.tv.ui.shell.TvTopMenuLayout
 import org.siloserver.silo.tv.ui.theme.ElevatedSurface
 import org.siloserver.silo.tv.ui.theme.Spacing
+import org.siloserver.silo.tv.ui.theme.inLayout
 import org.siloserver.silo.viewmodel.RequestSearchViewModel
 import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
@@ -974,7 +976,7 @@ private fun TvRequestSearchSection(
 }
 
 /**
- * Lets a scrolling row extend [amount] to the left of the slot it was given,
+ * Lets a scrolling row extend [amount] before the start of the slot it was given,
  * so content padded back in by the same amount can overflow (scale, glow)
  * into that space without being clipped by the row's own bounds.
  */
@@ -986,7 +988,7 @@ internal fun Modifier.bleedStart(amount: Dp): Modifier = layout { measurable, co
     )
     val placeable = measurable.measure(widened)
     layout((placeable.width - extra).coerceAtLeast(0), placeable.height) {
-        placeable.place(-extra, 0)
+        placeable.placeRelative(-extra, 0)
     }
 }
 
@@ -1045,6 +1047,7 @@ private fun SearchStage(
     onKeyboardOpenChanged: (Boolean) -> Unit,
     peopleRow: @Composable () -> Unit = {},
 ) {
+    val layoutDirection = LocalLayoutDirection.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val mediaTypes = availableMediaTypes
     val fieldShape = RoundedCornerShape(14.dp)
@@ -1159,7 +1162,7 @@ private fun SearchStage(
                             // the same reason as DOWN: the read-only field would
                             // spend it moving the caret through the query.
                             event.type == KeyEventType.KeyDown &&
-                                event.key == Key.DirectionRight &&
+                                event.key.inLayout(layoutDirection) == Key.DirectionRight &&
                                 !isKeyboardOpen &&
                                 fieldRightFocusRequester != null -> {
                                 fieldRightFocusRequester.claimFocusOrReport(
@@ -1207,8 +1210,8 @@ private fun SearchStage(
                     modifier = Modifier
                         .focusRequester(voiceButtonFocusRequester)
                         .focusProperties {
-                            left = searchFieldFocusRequester
-                            if (canClear) right = clearButtonFocusRequester
+                            start = searchFieldFocusRequester
+                            if (canClear) end = clearButtonFocusRequester
                         },
                     downFocusRequester = firstFilterChipFocusRequester,
                 )
@@ -1224,7 +1227,7 @@ private fun SearchStage(
                     modifier = Modifier
                         .focusRequester(clearButtonFocusRequester)
                         .focusProperties {
-                            left = if (showVoice) voiceButtonFocusRequester else searchFieldFocusRequester
+                            start = if (showVoice) voiceButtonFocusRequester else searchFieldFocusRequester
                         },
                     downFocusRequester = firstFilterChipFocusRequester,
                 )
@@ -1433,19 +1436,18 @@ private fun searchStatusText(
  * TvRequestsScreen); a private duplicate here collided with it.
  */
 
+/** Only movies and series can be requested, so Audiobooks offers both, as All does. */
 private fun TvSearchMediaType.toRequestMediaType(): String = when (this) {
-    TvSearchMediaType.All -> RequestMediaType.All
+    TvSearchMediaType.All, TvSearchMediaType.Audiobooks -> RequestMediaType.All
     TvSearchMediaType.Movies -> RequestMediaType.Movie
     TvSearchMediaType.Series -> RequestMediaType.Series
-    TvSearchMediaType.Audiobooks -> RequestMediaType.Audiobook
 }
 
 private fun TvSearchMediaType.allowsRequestResult(item: RequestMediaResult): Boolean =
     when (this) {
-        TvSearchMediaType.All -> true
+        TvSearchMediaType.All, TvSearchMediaType.Audiobooks -> true
         TvSearchMediaType.Movies -> item.mediaType == RequestMediaType.Movie
         TvSearchMediaType.Series -> item.mediaType == RequestMediaType.Series
-        TvSearchMediaType.Audiobooks -> item.mediaType == RequestMediaType.Audiobook
     }
 
 /**

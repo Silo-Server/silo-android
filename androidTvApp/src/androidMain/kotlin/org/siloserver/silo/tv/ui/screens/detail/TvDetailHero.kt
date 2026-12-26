@@ -31,7 +31,6 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -52,6 +51,8 @@ import org.siloserver.silo.tv.ui.components.TvFactsRow
 import org.siloserver.silo.tv.ui.components.TvHeroFactToken
 import org.siloserver.silo.tv.ui.components.bidiIsolated
 import org.siloserver.silo.tv.ui.components.hasRightToLeftScript
+import org.siloserver.silo.tv.ui.theme.fromLayoutStart
+import org.siloserver.silo.tv.ui.theme.mirrored
 
 /**
  * Approved tvOS detail hero, mapped onto Android TV's half-scale layout
@@ -128,7 +129,7 @@ internal fun TvDetailHero(
         val artworkWidth = maxWidth * ARTWORK_WIDTH_FRACTION
         val artworkHeight = maxWidth * 9f / 16f * ARTWORK_HEIGHT_FRACTION
 
-        // Crisp artwork in the top-right. DstIn multiplies the horizontal and
+        // Crisp artwork in the top corner, across from the text. DstIn multiplies the horizontal and
         // vertical alpha ramps without painting black over the sampled page.
         if (!backdropUrl.isNullOrEmpty() || !backdropThumbhash.isNullOrEmpty()) {
             ThumbhashImage(
@@ -148,14 +149,16 @@ internal fun TvDetailHero(
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                     .drawWithContent {
                         drawContent()
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0.00f to Color.Transparent,
-                                0.68f to Color.Black,
-                                1.00f to Color.Black,
-                            ),
-                            blendMode = BlendMode.DstIn,
-                        )
+                        mirrored {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0.00f to Color.Transparent,
+                                    0.68f to Color.Black,
+                                    1.00f to Color.Black,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
                         drawRect(
                             brush = Brush.verticalGradient(
                                 0.00f to Color.Black,
@@ -322,7 +325,7 @@ private fun EditorialColumn(
                         if ((episodeTabs != null || namesEpisodeWithoutSynopsis) && isCombinedSeriesEpisode && title.isNotBlank()) {
                             Text(
                                 text = title,
-                                style = TvSynopsisPreviewStyle,
+                                style = TvSynopsisPreviewStyle.fromLayoutStart(),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -426,15 +429,14 @@ private fun HeroTextTitle(title: String) {
     ) {
         Text(
             text = parts.first.uppercase(),
-            style = heroDisplayHero,
+            style = heroDisplayHero.fromLayoutStart(),
             color = Color.White,
-            textAlign = TextAlign.Start,
             maxLines = 2,
         )
         parts.second?.let { sub ->
             Text(
                 text = sub.uppercase(),
-                style = heroDisplayHero.copy(
+                style = heroDisplayHero.fromLayoutStart().copy(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 20.sp,
                     lineHeight = 22.sp,
@@ -442,7 +444,6 @@ private fun HeroTextTitle(title: String) {
                     letterSpacing = 0.75.sp,
                 ),
                 color = Color.White.copy(alpha = 0.95f),
-                textAlign = TextAlign.Start,
                 maxLines = 2,
             )
         }
@@ -468,15 +469,14 @@ private fun EpisodeHierarchyTitle(
         ) {
             Text(
                 text = seriesTitle.uppercase(),
-                style = heroDisplayHero,
+                style = heroDisplayHero.fromLayoutStart(),
                 color = Color.White,
-                textAlign = TextAlign.Start,
                 maxLines = 2,
             )
         }
         Text(
             text = episodeTitle,
-            style = heroDisplayHero.copy(
+            style = heroDisplayHero.fromLayoutStart().copy(
                 fontWeight = FontWeight.ExtraBold,
                 // The episode hierarchy shares the compact Series hero with
                 // its persistent actions. A slightly smaller two-line title
@@ -486,7 +486,6 @@ private fun EpisodeHierarchyTitle(
                 lineHeight = 22.sp,
             ),
             color = Color.White.copy(alpha = 0.94f),
-            textAlign = TextAlign.Start,
             maxLines = 2,
         )
     }
@@ -645,7 +644,6 @@ private val heroDisplayHero = TextStyle(
     lineHeight = 46.sp,
     letterSpacing = 0.sp,
     textDirection = TextDirection.Content,
-    textAlign = TextAlign.Left,
     // Apple shadows the hero title (black@0.55, r16, y4) for legibility on
     // bright backdrops. Inherited by the subtitle/episode `.copy()` variants.
     shadow = Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 4f), blurRadius = 16f),

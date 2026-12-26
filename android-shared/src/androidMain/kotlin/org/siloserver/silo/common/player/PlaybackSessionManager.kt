@@ -3776,7 +3776,7 @@ open class PlaybackSessionManager(
     }
 
     /** Reopens the active V3 transport at a new source-time origin. */
-    suspend fun reanchorActiveVideoSession(
+    open suspend fun reanchorActiveVideoSession(
         positionSeconds: Double,
         diagnostics: Map<String, String> = emptyMap(),
         /**

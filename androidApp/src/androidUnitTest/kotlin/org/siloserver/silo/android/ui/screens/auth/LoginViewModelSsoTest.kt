@@ -36,6 +36,7 @@ import org.siloserver.silo.model.auth.OAuthHandshakeCapabilities
 import org.siloserver.silo.model.auth.SignInProvider
 import org.siloserver.silo.model.auth.SignInProviders
 import org.siloserver.silo.model.auth.User
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -95,7 +96,8 @@ class LoginViewModelSsoTest {
         val tokens = TokenManagerImpl()
         val registry = OneServerRegistry(ServerEntry(id = "a", url = serverUrl))
         val store = InMemoryPendingNativeSignInStore()
-        val coordinator = NativeSignInCoordinator(store, SignsIn(), scope, InMemoryAccountChoiceStore())
+        val completer = SignsIn()
+        val coordinator = NativeSignInCoordinator(store, completer, scope, InMemoryAccountChoiceStore())
         private val http = HttpClient(MockEngine { respondError(HttpStatusCode.ServiceUnavailable) })
         val authRepository = AuthRepository(AuthApi(http, ApiV2Gate.Unrestricted), tokens)
 
@@ -131,7 +133,7 @@ class LoginViewModelSsoTest {
             override suspend fun connections(scope: AuthScopeSnapshot): ServerConnections? = null
         }
 
-        suspend fun viewModel(): LoginViewModel {
+        suspend fun viewModel(addsAccount: Boolean = false): LoginViewModel {
             tokens.setServerUrl(registry.activeEntry.value!!.url)
             return LoginViewModel(
                 authRepository = authRepository,
@@ -140,6 +142,7 @@ class LoginViewModelSsoTest {
                 serverIdentities = ServerIdentityRepository(registry, identityApi),
                 nativeSignIn = coordinator,
                 tokenManager = tokens,
+                addsAccount = addsAccount,
             )
         }
 
@@ -206,6 +209,55 @@ class LoginViewModelSsoTest {
         vm.close(); f.close()
     }
 
+    // --- Adding an account while another is open ---
+
+    /**
+     * The browser sign-in is left open, Back returns to the open account, and
+     * the browser finishes: nobody signs in behind that account's screens.
+     */
+    @Test
+    fun aBrowserSignInFinishedAfterBackSignsNobodyIn() = runTest(dispatcher) {
+        val f = fixture()
+        f.registry.activeAccountId.value = "alex"
+        val vm = f.viewModel(addsAccount = true)
+        advanceUntilIdle()
+        vm.onProviderClick(keycloak)
+        advanceUntilIdle()
+        val redirect = NativeSignInCallback(
+            code = "c",
+            state = vm.uiState.value.browserLaunch!!.substringAfter("app_state=").substringBefore('&'),
+            server = "srv-1", error = null, link = false, iss = "https://silo.example.test",
+        )
+        vm.onBrowserLaunchHandled(opened = true)
+
+        vm.onLeave()
+        vm.onUsernameChanged("sam")
+        vm.onPasswordChanged("pw")
+        vm.onLoginClick()
+        assertFalse(vm.uiState.value.isLoading, "the closing form takes nothing more")
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.left)
+
+        assertFalse(f.coordinator.finish(redirect))
+        assertEquals(0, f.completer.signIns)
+        vm.close(); f.close()
+    }
+
+    /** The browser finished first: its account is open, so the screen goes on instead of back. */
+    @Test
+    fun backJustAfterTheBrowserSignedInDoesNotLeave() = runTest(dispatcher) {
+        val f = fixture()
+        f.registry.activeAccountId.value = "alex"
+        val vm = f.viewModel(addsAccount = true)
+        advanceUntilIdle()
+        f.registry.activeAccountId.value = "sam"
+        vm.onLeave()
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.left)
+        assertFalse(vm.uiState.value.leaving)
+        vm.close(); f.close()
+    }
+
     // --- Network identity ("Continue as …") ---
 
     /**
@@ -240,8 +292,11 @@ class LoginViewModelSsoTest {
 
     /** Signs in whatever it is given; the tests look at routing, not redemption. */
     private class SignsIn : NativeSignInCompleter {
-        override suspend fun signIn(pending: PendingNativeSignIn, code: String): ApiResult<User> =
-            ApiResult.Success(User("1", "alice", "a@example.test", "user"))
+        var signIns = 0
+        override suspend fun signIn(pending: PendingNativeSignIn, code: String): ApiResult<User> {
+            signIns++
+            return ApiResult.Success(User("1", "alice", "a@example.test", "user"))
+        }
         override suspend fun link(pending: PendingNativeSignIn, code: String): ApiResult<Unit> = ApiResult.Success(Unit)
     }
 
@@ -250,6 +305,8 @@ class LoginViewModelSsoTest {
         override val entries: StateFlow<List<ServerEntry>> = MutableStateFlow(listOf(entry))
         override val activeServerId = MutableStateFlow<String?>(entry.id)
         override val activeEntry: StateFlow<ServerEntry?> = active
+        override val activeAccountId = MutableStateFlow<String?>(null)
+        override val activeAccount = MutableStateFlow<AccountEntry?>(null)
         override suspend fun addOrUpdate(url: String, fetchedName: String?): String = active.value!!.id
         override suspend fun rename(serverId: String, userOverrideName: String?) = Unit
         override suspend fun setFetchedName(serverId: String, fetchedName: String?) = Unit

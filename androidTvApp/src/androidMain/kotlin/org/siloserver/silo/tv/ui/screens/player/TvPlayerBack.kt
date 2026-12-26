@@ -26,7 +26,7 @@ internal data class TvPlayerBackState(
     val bufferingPillVisible: Boolean,
     val qualityOffered: Boolean,
     val showNextUp: Boolean,
-    /** Up Next covers an item that can still play on: not after its end, nor once the next one is starting. */
+    /** Up Next covers an item that can still play on: not after its end, nor once the next one is starting or failed to. */
     val nextUpKeepsWatching: Boolean,
     val hudOpen: Boolean,
     val partyPanelOpen: Boolean,

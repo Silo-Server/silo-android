@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.map
 import org.siloserver.silo.network.api.CollectionContinuation
 import org.siloserver.silo.network.api.CollectionEditor
@@ -39,6 +40,8 @@ class TvCollectionDetailViewModel(
         val hasMore: Boolean = false,
         val total: Int = 0,
         val error: UiText? = null,
+        /** A later page failed; the titles stay and paging can be retried. */
+        val loadMoreError: UiText? = null,
         val showDeleteConfirm: Boolean = false,
         val isDeleting: Boolean = false,
         val deleteError: UiText? = null,
@@ -62,7 +65,7 @@ class TvCollectionDetailViewModel(
     fun loadMore() {
         val state = _uiState.value
         if (state.isLoading || state.isLoadingMore || !state.hasMore || state.error != null) return
-        load(reset = false)
+        load(reset = continuation == null)
     }
 
     fun retry() = load(reset = true)
@@ -103,14 +106,23 @@ class TvCollectionDetailViewModel(
         }
     }
 
+    private fun showError(message: UiText, firstPage: Boolean) = _uiState.update {
+        it.copy(
+            isLoading = false,
+            isLoadingMore = false,
+            error = if (firstPage) message else it.error,
+            loadMoreError = message.takeUnless { firstPage },
+        )
+    }
+
     private fun load(reset: Boolean) {
         if (reset) continuation = null
         pagingJob?.cancel()
         pagingJob = viewModelScope.launch {
             val state = _uiState.value
             _uiState.update {
-                if (reset) it.copy(isLoading = true, isLoadingMore = false, error = null)
-                else it.copy(isLoadingMore = true)
+                if (reset) it.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null)
+                else it.copy(isLoadingMore = true, loadMoreError = null)
             }
             when (val r = collectionRepository.getItems(collectionId, continuation, pageSize).map { continuation = it.continuation; it.catalog }) {
                 is ApiResult.Success -> _uiState.update {
@@ -124,20 +136,11 @@ class TvCollectionDetailViewModel(
                         error = null,
                     )
                 }
-                is ApiResult.Error -> _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        isLoadingMore = false,
-                        error = r.errorText(CommonR.string.collections_error_loadFailed),
-                    )
+                is ApiResult.Error -> {
+                    if (r.isExpiredCursor) continuation = null
+                    showError(r.errorText(CommonR.string.collections_error_loadFailed), firstPage = reset)
                 }
-                is ApiResult.NetworkError -> _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        isLoadingMore = false,
-                        error = r.detailedErrorText(),
-                    )
-                }
+                is ApiResult.NetworkError -> showError(r.detailedErrorText(), firstPage = reset)
             }
         }
     }

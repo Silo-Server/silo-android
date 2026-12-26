@@ -59,7 +59,6 @@ fun WatchPartyLobbyScreen(
     onPartyEnded: () -> Unit,
     /** This device left (Leave, End, or elsewhere). */
     onLeft: () -> Unit,
-    onOpenDetail: (contentId: String) -> Unit,
     viewModel: WatchPartyLobbyViewModel = koinViewModel(parameters = { parametersOf(roomId) }),
 ) {
     val state by viewModel.state.collectAsState()
@@ -254,7 +253,6 @@ fun WatchPartyLobbyScreen(
                 handoff.rememberPreview(item)
                 if (mode == WatchPartyPickMode.Stage) viewModel.stage(item) else viewModel.suggest(item)
             },
-            onOpenSeries = onOpenDetail,
             onDismiss = { pickerMode = null },
         )
     }

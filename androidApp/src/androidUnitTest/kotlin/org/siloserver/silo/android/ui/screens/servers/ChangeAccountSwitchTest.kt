@@ -50,7 +50,7 @@ class ChangeAccountSwitchTest {
     private class Registry(private val beforeSelection: suspend () -> Unit) : ServerRegistry {
         override val activeServerId = MutableStateFlow<String?>("server")
         override val activeAccountId = MutableStateFlow<String?>("old")
-        override suspend fun switchToAccount(serverId: String, accountId: String?) {
+        override suspend fun switchToAccount(serverId: String, accountId: String?, keepsProfile: Boolean) {
             beforeSelection()
             activeAccountId.value = accountId
         }

@@ -121,6 +121,7 @@ val repositoryModule = module {
     single { RecommendationRepository(get(), get()) }
     single { org.siloserver.silo.repository.HomeLayoutChanges(get()) }
     single { org.siloserver.silo.repository.ProfileHomeLayoutRepository(get(), get(), legacy = getOrNull(), sections = get()) }
+    single { org.siloserver.silo.repository.RowSources(get(), get(), get()) }
     single {
         RequestsRepository(
             api = get(),
@@ -140,6 +141,7 @@ val repositoryModule = module {
     }
     single { ActiveProfileStore(get()) }
     single { org.siloserver.silo.repository.NotInterestedActions(get(), get(), get(), get<PersonalDataRepository>().memberships) }
+    single { org.siloserver.silo.repository.TitleRatings(get(), get()) }
     single { org.siloserver.silo.repository.MetadataAiRepository(get()) }
     single { org.siloserver.silo.model.feature.MetadataAiFeatureStore(get()) }
     single { org.siloserver.silo.model.feature.RatingSourcesStore(get()) }
@@ -154,6 +156,7 @@ val repositoryModule = module {
             get(), get(),
             captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
             invalidateCatalogMetadata = { get<CatalogRepository>().invalidateLocalizedMetadata() },
+            queue = getOrNull(),
         )
     }
     single { LibraryPlaybackPrefsRepository(get()) }

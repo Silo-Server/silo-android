@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.model.auth.isPasswordChangeRequired
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.authorizedProfileToken
@@ -56,6 +57,8 @@ data class ProfileSelectionUiState(
     /** The profile this session is signed in as — deleting it needs a
      *  stronger warning and clears the local selection first. */
     val activeProfileId: String? = null,
+    /** The open account's profile last opened on this device, open or not. */
+    val lastUsedProfileId: String? = null,
     /** Manage mode just started for "Add profile"; the screen opens the add form and consumes this. */
     val openAddProfile: Boolean = false,
     /**
@@ -92,6 +95,7 @@ class ProfileSelectionViewModel(
     private val registry: ServerRegistry? = null,
     private val tokenManager: TokenManager? = null,
     private val profilesRefresher: AccountProfilesRefresher? = null,
+    private val launchPreferences: ProfileLaunchPreferences? = null,
     private val rearmSkipsSingleProfile: () -> Unit = { SignInHandoff.skipsSingleProfilePicker = true },
 ) : ViewModel() {
 
@@ -185,7 +189,7 @@ class ProfileSelectionViewModel(
         viewModelScope.launch {
             profileRepository.householdManagement.isActive.collect { active ->
                 if (!active && _uiState.value.isManageMode) {
-                    _uiState.update { it.copy(isManageMode = false, deleteDialogProfile = null) }
+                    _uiState.update { it.copy(isManageMode = false, openAddProfile = false, deleteDialogProfile = null) }
                 }
             }
         }
@@ -222,6 +226,10 @@ class ProfileSelectionViewModel(
      */
     private var gridScope: AuthScopeSnapshot? = null
 
+    /** The device remembers one profile across all accounts: null when it is another account's. */
+    private fun lastUsedProfileId(): String? =
+        launchPreferences?.lastTile?.value?.takeIf { it.accountId == registry?.activeAccountId?.value }?.profileId
+
     /**
      * @param clearError false keeps an existing error banner (e.g. a failed
      * delete's explanation) visible across the follow-up list refresh, which
@@ -250,7 +258,12 @@ class ProfileSelectionViewModel(
                 return@launch
             }
             _uiState.update {
-                it.copy(isLoading = true, error = if (clearError) null else it.error, requiresPasswordChange = false)
+                it.copy(
+                    isLoading = true,
+                    error = if (clearError) null else it.error,
+                    requiresPasswordChange = false,
+                    lastUsedProfileId = lastUsedProfileId(),
+                )
             }
 
             val loadAccountId = registry?.activeAccountId?.value
@@ -457,6 +470,7 @@ class ProfileSelectionViewModel(
 
             // Pin the answer to the identity that was asked, not just to the
             // dialog target: the active scope can move underneath us.
+            val managementSession = profileRepository.householdManagement.generation
             val scope = profileRepository.captureIdentityScope()
             val result = profileRepository.verifyPin(profile.id, pin)
             // The user can cancel (or tap a different profile) while the round
@@ -471,7 +485,10 @@ class ProfileSelectionViewModel(
                     if (token != null && forManagement) {
                         // An account or server change during the round trip
                         // voids this answer; the reload shows the new identity.
-                        if (!profileRepository.identityScopeUnchanged(scope)) {
+                        // So does a return that asks who's watching.
+                        if (!profileRepository.identityScopeUnchanged(scope) ||
+                            profileRepository.householdManagement.generation != managementSession
+                        ) {
                             dismissPinDialog()
                             loadProfiles()
                             return@launch

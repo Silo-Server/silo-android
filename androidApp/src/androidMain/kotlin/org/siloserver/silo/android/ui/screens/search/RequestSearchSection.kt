@@ -27,8 +27,6 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.screens.requests.RequestMediaCard
 import org.siloserver.silo.common.requests.rememberRequestRouter
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
-import org.siloserver.silo.model.request.RequestMediaResult
-import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.withoutLibraryTitles
 import org.siloserver.silo.viewmodel.RequestSearchViewModel
 import androidx.compose.ui.res.stringResource
@@ -37,7 +35,6 @@ import org.siloserver.silo.common.R as CommonR
 @Composable
 fun RequestSearchSection(
     query: String,
-    selectedMediaType: MobileSearchMediaType,
     requestsEnabled: Boolean,
     onRequestMediaClick: (mediaType: String, tmdbId: Int) -> Unit,
     onRequestLibraryItemClick: (String) -> Unit,
@@ -47,21 +44,17 @@ fun RequestSearchSection(
     val state by viewModel.uiState.collectAsState()
     val router = rememberRequestRouter(koinInject(), onRequestLibraryItemClick, onRequestMediaClick)
     val trimmedQuery = query.trim()
-    val requestMediaType = selectedMediaType.toRequestMediaType()
-    val matchingResults = state.results.filter { result ->
-        selectedMediaType.allowsRequestResult(result)
-    }
-    val visibleResults = matchingResults.withoutLibraryTitles()
+    val visibleResults = state.results.withoutLibraryTitles()
     // Every match is already in the library results, so there is nothing to say here.
-    val onlyLibraryMatches = matchingResults.isNotEmpty() && visibleResults.isEmpty()
+    val onlyLibraryMatches = state.results.isNotEmpty() && visibleResults.isEmpty()
 
-    LaunchedEffect(requestsEnabled, trimmedQuery, requestMediaType) {
-        if (!requestsEnabled || requestMediaType == null || trimmedQuery.length < 2) {
+    // Whatever library filter is on: only movies and series can be requested.
+    LaunchedEffect(requestsEnabled, trimmedQuery) {
+        if (!requestsEnabled || trimmedQuery.length < 2) {
             viewModel.onQueryChanged("")
             return@LaunchedEffect
         }
         delay(300)
-        viewModel.onMediaTypeChanged(requestMediaType)
         viewModel.onQueryChanged(trimmedQuery)
         viewModel.search()
     }
@@ -138,18 +131,3 @@ private fun RequestSearchFeedback(
         }
     }
 }
-
-private fun MobileSearchMediaType.toRequestMediaType(): String? = when (this) {
-    MobileSearchMediaType.All -> RequestMediaType.All
-    MobileSearchMediaType.Video -> RequestMediaType.All
-    MobileSearchMediaType.Audio -> RequestMediaType.Audiobook
-    MobileSearchMediaType.Reading -> RequestMediaType.Ebook
-}
-
-private fun MobileSearchMediaType.allowsRequestResult(item: RequestMediaResult): Boolean =
-    when (this) {
-        MobileSearchMediaType.All -> true
-        MobileSearchMediaType.Video -> item.mediaType == RequestMediaType.Movie || item.mediaType == RequestMediaType.Series
-        MobileSearchMediaType.Audio -> item.mediaType == RequestMediaType.Audiobook
-        MobileSearchMediaType.Reading -> item.mediaType == RequestMediaType.Ebook
-    }

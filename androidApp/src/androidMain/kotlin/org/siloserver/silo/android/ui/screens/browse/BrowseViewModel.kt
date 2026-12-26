@@ -14,6 +14,7 @@ import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
 import org.siloserver.silo.viewmodel.withLocalContentState
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.port.LocalContentState
@@ -46,6 +47,8 @@ data class BrowseUiState(
     /** The server's title for the page; null shows the default Browse title. */
     val title: String? = null,
     val error: UiText? = null,
+    /** A later page failed; the titles stay and paging can be retried. */
+    val loadMoreError: UiText? = null,
 )
 
 /**
@@ -138,13 +141,22 @@ class BrowseViewModel(
         _uiState.update { it.copy(catalogDensity = density) }
     }
 
+    private fun showError(message: UiText, firstPage: Boolean) = _uiState.update {
+        it.copy(
+            isLoading = false,
+            isLoadingMore = false,
+            error = if (firstPage) message else it.error,
+            loadMoreError = message.takeUnless { firstPage },
+        )
+    }
+
     /**
      * Loads the next page of items for infinite scroll.
      */
     fun loadMore() {
         val current = _uiState.value
         if (current.error != null || current.isLoading || current.isLoadingMore || !current.hasMore) return
-        loadItems(reset = false)
+        loadItems(reset = continuation == null)
     }
 
     /**
@@ -206,8 +218,8 @@ class BrowseViewModel(
             val currentState = _uiState.value
             val cursor = if (reset) null else continuation
             _uiState.update {
-                if (reset) it.copy(isLoading = true, error = null)
-                else it.copy(isLoadingMore = true, error = null)
+                if (reset) it.copy(isLoading = true, error = null, loadMoreError = null)
+                else it.copy(isLoadingMore = true, loadMoreError = null)
             }
 
             val filters = currentState.filterState
@@ -227,6 +239,7 @@ class BrowseViewModel(
                 onCached = { readAtMs = 0L },
             )
 
+            if (result.isExpiredCursor) continuation = null
             when (result) {
                 is ApiResult.Success -> {
                     val response = result.data
@@ -269,24 +282,8 @@ class BrowseViewModel(
                         )
                     }
                 }
-                is ApiResult.Error -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            isLoadingMore = false,
-                            error = result.errorText(CommonR.string.library_error_loadCatalog),
-                        )
-                    }
-                }
-                is ApiResult.NetworkError -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            isLoadingMore = false,
-                            error = UiText.Res(CommonR.string.catalog_error_network),
-                        )
-                    }
-                }
+                is ApiResult.Error -> showError(result.errorText(CommonR.string.library_error_loadCatalog), firstPage = reset)
+                is ApiResult.NetworkError -> showError(UiText.Res(CommonR.string.catalog_error_network), firstPage = reset)
             }
         }
     }

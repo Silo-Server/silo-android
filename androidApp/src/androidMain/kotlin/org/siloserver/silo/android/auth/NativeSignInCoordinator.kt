@@ -4,9 +4,13 @@ import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -117,6 +121,10 @@ class NativeSignInCoordinator(
      * (a new one began, a sign-in or sign-out discarded it) reports nothing.
      */
     private var flowGeneration = 0L
+
+    /** The claimed flow whose code is being redeemed. Claimed under [mutex]. */
+    @Volatile
+    private var redeeming: PendingNativeSignIn? = null
 
     /** The latest flow's outcome until the screen that started it [consume]s it. */
     val result: StateFlow<NativeSignInResult?> = _result.asStateFlow()
@@ -245,6 +253,59 @@ class NativeSignInCoordinator(
         }
     }
 
+    /**
+     * The sign-in screen for [serverEntryId] is being left: a sign-in it still
+     * has open in the browser ends, so its redirect can't open an account
+     * behind the screens that come next. False, changing nothing, once that
+     * redirect is being redeemed: its session may already be saving, so the
+     * screen stays for the outcome.
+     */
+    suspend fun endSignIn(serverEntryId: String): Boolean = mutex.withLock {
+        val isThisSignIn = { flow: PendingNativeSignIn? ->
+            flow?.purpose == NativeSignInPurpose.SignIn && flow.serverEntryId == serverEntryId
+        }
+        if (isThisSignIn(redeeming)) return@withLock false
+        if (isThisSignIn(store.load())) {
+            flowGeneration++
+            store.clear()
+        }
+        true
+    }
+
+    /**
+     * Follows the sign-in page ([pageId], null while there is none) for as
+     * long as this runs: a browser sign-in belongs to the page it was started
+     * on. A launch that asks who's watching, a notification for another
+     * profile, or an invitation that leads to a new sign-in page replaces every
+     * screen without going through Back ([endSignIn]). A sign-in still open in
+     * the browser is then retired, whatever replaced the page.
+     *
+     * A redirect that had already come back, as when it is what started Silo
+     * again, may have opened its account by now. [onSignedInWithoutPage] then
+     * shows that account, as the page would have.
+     */
+    suspend fun followSignInPage(pageId: Flow<String?>, onSignedInWithoutPage: () -> Unit) {
+        var followed: String? = null
+        pageId.distinctUntilChanged().collectLatest { page ->
+            // A page that opens where there was none ends nothing: Silo may
+            // just have started again on the one the browser was opened from.
+            if (followed != null || page == null) retireSignIn()
+            // Only once that is saved, or a page that comes meanwhile has to do it.
+            followed = page
+            if (page != null) return@collectLatest
+            result.filterIsInstance<NativeSignInResult.SignedIn>().collect {
+                consume(it)
+                onSignedInWithoutPage()
+            }
+        }
+    }
+
+    /** A sign-in still open in the browser ends as one whose account changed when its redirect comes. */
+    private suspend fun retireSignIn() = mutex.withLock {
+        val pending = store.load() ?: return@withLock
+        if (pending.purpose == NativeSignInPurpose.SignIn) store.save(pending.copy(retired = true))
+    }
+
     /** [handleCallback]'s work, run inline. Returns whether the callback answered the pending flow. */
     suspend fun finish(callback: NativeSignInCallback): Boolean {
         val (pending, generation) = mutex.withLock {
@@ -256,8 +317,18 @@ class NativeSignInCoordinator(
             if (!constantTimeEquals(callback.state, pending.appState)) return false
             // The flow is spent from here on, whatever the outcome.
             store.clear()
+            redeeming = pending
             pending to flowGeneration
         }
+        try {
+            redeem(pending, callback, generation)
+        } finally {
+            if (redeeming === pending) redeeming = null
+        }
+        return true
+    }
+
+    private suspend fun redeem(pending: PendingNativeSignIn, callback: NativeSignInCallback, generation: Long) {
         val failure = when {
             // RFC 9207: the server names where the native start first arrived,
             // which must be the saved origin the app opened it on. A relay
@@ -267,13 +338,14 @@ class NativeSignInCoordinator(
             callback.server == null || !constantTimeEquals(callback.server, pending.verifiedServerId) ->
                 NativeSignInMessages.WRONG_SERVER
             callback.error != null -> callback.error
+            pending.retired -> NativeSignInMessages.ACCOUNT_CHANGED
             callback.code == null -> "login_failed"
             callback.link != (pending.purpose == NativeSignInPurpose.Link) -> "login_failed"
             else -> null
         }
         if (failure != null) {
             publishFor(generation, failed(pending, failure))
-            return true
+            return
         }
         val code = checkNotNull(callback.code)
         publishFor(generation, NativeSignInResult.Finishing(pending.purpose, pending.serverEntryId, pending.providerName))
@@ -299,7 +371,6 @@ class NativeSignInCoordinator(
             failed(pending, "login_failed")
         }
         publishFor(generation, outcome)
-        return true
     }
 
     /** The screen has shown [result]; a later flow's result replaces it anyway. */

@@ -63,6 +63,9 @@ internal fun JsonObject.string(key: String) = get(key)?.jsonPrimitive?.contentOr
 private fun JsonObject.locks() = get("locked_fields")?.takeUnless { it == JsonNull }
     ?.jsonArray?.map { it.jsonPrimitive.int }?.toSet().orEmpty()
 
+private fun JsonObjectBuilder.putLocks(key: String, locks: Set<Int>) =
+    put(key, JsonArray(locks.sorted().map(::JsonPrimitive)))
+
 internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolean) {
     val type = original.string("type")
     private val parent = type in setOf("movie", "series")
@@ -118,6 +121,9 @@ internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolea
     }
     val invalid get() = edits.keys.firstOrNull { it.parse(text(it)) == null }
     private val automatic get() = changed.keys.mapNotNull { it.lock }.toSet()
+    // Turning off an automatic lock means nothing once its edit is undone.
+    private val removed get() = overrides.filterValues { !it }.keys.filter { it in initialLocks || it in automatic }.toSet()
+    private val added get() = automatic + overrides.filterValues { it }.keys - removed
     val locks: Set<Int> get() = mergeLocks(initialLocks)
     val pending = mutableStateMapOf<Field, String>()
     val dirty get() = pending.values.any { it.isNotBlank() } || invalid != null || changed.isNotEmpty() || locks != initialLocks
@@ -129,16 +135,25 @@ internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolea
 
     // Rebase only this draft's intent. Other clients can add locks, including
     // newer ids this build has no control for, while the editor is open.
-    private fun mergeLocks(latest: Set<Int>): Set<Int> = (latest + automatic + overrides.filterValues { it }.keys) -
-        overrides.filterValues { !it }.keys
+    private fun mergeLocks(latest: Set<Int>): Set<Int> = latest + added - removed
 
-    fun patch(latest: JsonObject): JsonObject {
-        require(invalid == null && latest.string("content_id") == original.string("content_id") && latest.string("type") == type)
-        val current = latest.locks()
-        val merged = mergeLocks(current)
+    /**
+     * With no [latest], sends single lock changes, for servers that take them.
+     * Otherwise replaces the lock list, merged with the one in [latest].
+     */
+    fun patch(latest: JsonObject?): JsonObject {
+        require(invalid == null)
         return buildJsonObject {
             changed.forEach { (field, value) -> put(field.key, value) }
-            if (merged != current) put("locked_fields", JsonArray(merged.sorted().map(::JsonPrimitive)))
+            if (latest == null) {
+                if (added.isNotEmpty()) putLocks("lock_fields", added)
+                if (removed.isNotEmpty()) putLocks("unlock_fields", removed)
+            } else {
+                require(latest.string("content_id") == original.string("content_id") && latest.string("type") == type)
+                val current = latest.locks()
+                val merged = mergeLocks(current)
+                if (merged != current) putLocks("locked_fields", merged)
+            }
         }
     }
 }

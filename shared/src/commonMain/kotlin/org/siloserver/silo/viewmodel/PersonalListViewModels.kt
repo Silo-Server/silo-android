@@ -61,6 +61,9 @@ data class PersonalListUiState(
     val effectiveSort: CatalogEffectiveSort? = null,
 )
 
+/** The largest page [CatalogRepository.browse] accepts. */
+private const val MaxPageSize = 100
+
 /**
  * Abstract base for personal-data list ViewModels. Subclasses provide the
  * repository fetch function; everything else (pagination, refresh, state
@@ -100,6 +103,9 @@ abstract class PersonalListViewModel(
 
     private var continuation: CatalogContinuationV2? = null
 
+    /** The page size [continuation] was read with. It only continues at that size. */
+    private var continuationLimit = pageSize
+
     protected abstract suspend fun fetchPage(
         offset: Int,
         limit: Int,
@@ -121,8 +127,9 @@ abstract class PersonalListViewModel(
         query = newQuery
         // The old query's rows must not stand in for the new one — not while
         // it loads, and not if it fails (the grid would silently keep showing
-        // cards that do not match the selected sort/filters).
-        _uiState.update { it.copy(query = newQuery, items = emptyList(), total = 0, hasMore = false) }
+        // cards that do not match the selected sort/filters). Loading starts in
+        // the same update, or the cleared list would show as an empty one first.
+        _uiState.update { it.copy(query = newQuery, items = emptyList(), total = 0, hasMore = false, isLoading = true) }
         load(reset = true)
     }
 
@@ -166,16 +173,43 @@ abstract class PersonalListViewModel(
 
     fun retry() = load(reset = true)
 
+    /**
+     * Pages of [limit] from the top until [count] items are read, as one
+     * response. One failed page fails the read, so a refresh keeps the list it
+     * had. Stops early when a newer request replaces [generation].
+     */
+    private suspend fun fetchPages(count: Int, limit: Int, generation: Int): ApiResult<CatalogResponse> {
+        val requestQuery = query
+        var read = fetchPage(0, limit, requestQuery, null)
+        while (generation == contentGeneration) {
+            if (read !is ApiResult.Success) break
+            val soFar = read.data
+            if (!soFar.hasMore || soFar.items.size >= count) break
+            val next = fetchPage(soFar.items.size, limit, requestQuery, soFar.continuation)
+            read = if (next is ApiResult.Success) {
+                // An empty page would never reach the count.
+                if (next.data.items.isEmpty()) break
+                ApiResult.Success(next.data.copy(items = soFar.items + next.data.items))
+            } else {
+                next
+            }
+        }
+        return read
+    }
+
     fun refresh() {
         // Claimed synchronously, for the same reason as load().
         val generation = ++contentGeneration
         val requestId = ++requestSequence
         refreshingOwner = requestId
+        // Page one alone would cut the list off above a viewer further down.
+        val shown = _uiState.value.items.size
+        // Large pages, so a long list takes one or two requests.
+        val limit = if (shown > pageSize) MaxPageSize else pageSize
         _uiState.update { it.copy(isRefreshing = true, error = null) }
         viewModelScope.launch {
-            val offset = 0
             val membershipWitnesses = memberships?.readWitnesses().orEmpty()
-            val result = fetchPage(offset, pageSize, query, null)
+            val result = fetchPages(shown, limit, generation)
             // A newer replacement started while this refresh was in flight.
             // Release isRefreshing unless a newer REFRESH has re-claimed it —
             // a superseding reset owns isLoading instead and would not clear
@@ -189,6 +223,7 @@ abstract class PersonalListViewModel(
             when (val r = result) {
                 is ApiResult.Success -> {
                     continuation = r.data.continuation
+                    continuationLimit = limit
                     // A refresh that publishes content has loaded once, whatever
                     // the initial load did. Screens gate their resume re-fetch
                     // on this flag, so leaving it false when a refresh overtakes
@@ -235,9 +270,10 @@ abstract class PersonalListViewModel(
         // page's items describe a different list from the one it asked for.
         val requestQuery = query
         val cursor = if (reset) null else continuation
+        val limit = if (reset) pageSize else continuationLimit
         viewModelScope.launch {
             val membershipWitnesses = memberships?.readWitnesses().orEmpty()
-            val result = fetchPage(offset, pageSize, requestQuery, cursor)
+            val result = fetchPage(offset, limit, requestQuery, cursor)
             // Superseded WHILE IN FLIGHT: something replaced the list, so this
             // page's offset no longer describes anything. Checked here rather
             // than before the fetch — before it, there is nothing to be stale
@@ -261,6 +297,7 @@ abstract class PersonalListViewModel(
             when (val r = result) {
                 is ApiResult.Success -> {
                     continuation = r.data.continuation
+                    continuationLimit = limit
                     hasLoadedOnce = true
                     _uiState.update {
                         it.copy(

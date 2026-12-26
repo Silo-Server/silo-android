@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
@@ -64,8 +65,9 @@ fun rememberReduceMotion(): Boolean {
  * Brand light plus the server or profile tint. Place it once behind the
  * first-run navigation and keep screens transparent over it.
  *
- * @param mirrored TV copy sits on the left under the darkest scrim, so the
- *   light pools on the right, behind the card.
+ * @param mirrored TV copy sits at the start under the darkest scrim, so the
+ *   light pools at the end, behind the card. The light is drawn pooling on the
+ *   left, so a right-to-left layout needs no mirroring.
  */
 @Composable
 fun MarqueeBackdrop(modifier: Modifier = Modifier, mirrored: Boolean = false) {
@@ -108,7 +110,7 @@ fun MarqueeBackdrop(modifier: Modifier = Modifier, mirrored: Boolean = false) {
         Canvas(Modifier.fillMaxSize()) {
             drawRect(Color.Black)
             val image = light.render(stage.value, phaseSeconds)
-            if (mirrored) {
+            if (mirrored && layoutDirection == LayoutDirection.Ltr) {
                 scale(scaleX = -1f, scaleY = 1f) {
                     drawImage(image, dstSize = IntSize(size.width.toInt(), size.height.toInt()), filterQuality = FilterQuality.Low)
                 }
@@ -277,7 +279,7 @@ enum class MarqueeScrimStyle {
     /** Profiles and PIN: lighter, ambient. */
     Ambient,
 
-    /** TV: copy on the left, the card on the right. */
+    /** TV: copy at the start, the card at the end. */
     Leading,
 }
 
@@ -316,6 +318,7 @@ fun MarqueeScrim(style: MarqueeScrimStyle, modifier: Modifier = Modifier, frostS
                 ),
             )
             MarqueeScrimStyle.Leading -> {
+                val copyEdge = if (layoutDirection == LayoutDirection.Rtl) size.width else 0f
                 drawRect(
                     Brush.horizontalGradient(
                         0f to Color.Black.copy(alpha = 0.8f),
@@ -323,6 +326,8 @@ fun MarqueeScrim(style: MarqueeScrimStyle, modifier: Modifier = Modifier, frostS
                         0.58f to Color.Black.copy(alpha = 0.2f),
                         0.8f to Color.Black.copy(alpha = 0.1f),
                         1f to Color.Black.copy(alpha = 0.3f),
+                        startX = copyEdge,
+                        endX = size.width - copyEdge,
                     ),
                 )
                 drawRect(

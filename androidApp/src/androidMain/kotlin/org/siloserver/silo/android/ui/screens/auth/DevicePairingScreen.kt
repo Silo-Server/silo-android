@@ -119,6 +119,11 @@ fun DevicePairingScreen(
      * the login screen starts that sign-in by itself.
      */
     onSwitchAccount: (serverId: String?, code: String?, accountId: String?, startSignIn: Boolean) -> Unit,
+    /**
+     * "Sign in" for the account chosen under "Not you?" (`accountId`), which
+     * `serverId`'s server turned down, keeping `code` for afterwards.
+     */
+    onSignInAgain: (serverId: String?, code: String?, accountId: String) -> Unit,
     viewModel: DevicePairingViewModel = koinViewModel(
         parameters = { parametersOf(token to code, serverId, lockServer) },
     ),
@@ -152,7 +157,7 @@ fun DevicePairingScreen(
     val signIn = {
         val (server, typed) = state.signInRequest()
         val chosen = state.approvingAccountId
-        if (chosen != null) onSwitchAccount(server, typed, chosen, false) else onSignIn(server, typed)
+        if (chosen != null) onSignInAgain(server, typed, chosen) else onSignIn(server, typed)
     }
 
     AuthStage {

@@ -22,8 +22,8 @@ private data class AiCreationReceipt(
 /**
  * Foreground creation, never resent once its outcome is uncertain. The request names the
  * playback session it came from, so the server can attach the job to it; when the server
- * can't find the session, the job runs as a background job instead. Android polls persisted
- * jobs and ignores the live cues the server streams to the session.
+ * can't find the session, the job runs as a background job instead. The player shows the live
+ * cues the server streams to the session; polling the persisted job decides how it ends.
  */
 class SubtitleAiCreateV2Api(
     private val client: HttpClient,

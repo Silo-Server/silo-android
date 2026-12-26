@@ -218,6 +218,19 @@ class DevicePairingServerChoiceTest {
     }
 
     @Test
+    fun anAccountWithABlankNameIsNotNamedSoItNeverApproves() = runTest {
+        accounts["sam-local"] = "  "
+        val api = ScopedApi(mapOf("48217730" to "a"))
+        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "48217730", servers(home, cabin))
+
+        vm.useAccount("sam-local")
+        assertNull(vm.uiState.value.accountName)
+        assertEquals(false, vm.uiState.value.canApprove)
+        vm.approve()
+        assertEquals(emptyList(), api.approvedOn)
+    }
+
+    @Test
     fun anotherServerOrCodeGoesBackToTheAccountInUse() = runTest {
         accounts["sam-local"] = "sam"
         val api = ScopedApi(mapOf("48217730" to "a"))

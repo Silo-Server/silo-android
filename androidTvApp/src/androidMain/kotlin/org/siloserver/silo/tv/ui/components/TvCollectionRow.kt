@@ -145,6 +145,8 @@ internal fun TvCollectionRow(
     restoreFocusRequest: Int = 0,
     /** Off where the host draws its own heading, as a title page does. */
     showHeader: Boolean = true,
+    /** Whether any of the row's cards has focus, as [TvMediaRow]'s. */
+    onRowFocusChanged: ((Boolean) -> Unit)? = null,
     /** Up from any card, as [TvMediaRow]'s: return true to consume it. */
     onDirectionUp: (() -> Boolean)? = null,
 ) {
@@ -183,6 +185,13 @@ internal fun TvCollectionRow(
                     .then(
                         if (rowContainerFocusRequester != null) {
                             Modifier.focusRequester(rowContainerFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .then(
+                        if (onRowFocusChanged != null) {
+                            Modifier.onFocusChanged { onRowFocusChanged(it.hasFocus) }
                         } else {
                             Modifier
                         },

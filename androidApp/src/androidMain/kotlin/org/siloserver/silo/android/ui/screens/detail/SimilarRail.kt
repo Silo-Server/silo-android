@@ -18,6 +18,8 @@ import org.siloserver.silo.android.ui.components.MediaCard
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.model.catalog.cardYears
+import org.siloserver.silo.common.i18n.text
 
 /**
  * "More Like This" section — header plus a horizontal poster rail —
@@ -74,7 +76,8 @@ private fun SimilarRailContent(
                 posterThumbhash = item.posterThumbhash,
                 detailBackdropUrl = item.backdropUrl,
                 detailBackdropThumbhash = item.backdropThumbhash,
-                year = item.year?.takeIf { it > 0 },
+                subtitle = item.cardYears()?.text(),
+                subtitleMaxLines = 1,
                 type = item.type,
                 userState = null,
                 progress = null,

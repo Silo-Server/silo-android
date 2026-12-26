@@ -12,22 +12,25 @@ import androidx.compose.ui.focus.FocusRequester
 import org.siloserver.silo.common.player.SleepTimerChoice
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
+import org.siloserver.silo.common.audiobook.AudiobookText
 
-// Apple's set: Off / 15 / 30 / 60 minutes only — no end-of-chapter /
-// end-of-book boundary (SleepTimerChoice was trimmed to Off / Minutes). Matches
-// the phone AudiobookSleepTimerSheet.
+// Apple's set, as on the phone's AudiobookSleepTimerSheet. End of chapter only
+// while a chapter has time left.
 private val SLEEP_OPTIONS = listOf(
     SleepTimerChoice.Off,
     SleepTimerChoice.Minutes(15),
     SleepTimerChoice.Minutes(30),
     SleepTimerChoice.Minutes(60),
+    SleepTimerChoice.EndOfChapter,
 )
 
 @Composable
 private fun SleepTimerChoice.label(): String = when (this) {
     SleepTimerChoice.Off -> stringResource(CommonR.string.audiobook_sleepTimer_off)
     is SleepTimerChoice.Minutes -> pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, minutes, minutes)
+    SleepTimerChoice.EndOfChapter -> stringResource(CommonR.string.web_player_sleepTimer_endOfChapter)
 }
 
 /** Focusable sleep-timer overlay mapping rows to the shared VM's
@@ -35,13 +38,16 @@ private fun SleepTimerChoice.label(): String = when (this) {
 @Composable
 fun TvAudiobookSleepPanel(
     currentChoice: SleepTimerChoice,
+    /** Listening time left in the chapter playing; null when there is none, and the choice is not offered. */
+    chapterSecondsLeft: Double?,
     onSelectSleep: (SleepTimerChoice) -> Unit,
     modifier: Modifier = Modifier,
     onFocusAcquisitionFailed: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val focusRequester = remember { FocusRequester() }
-    val focusIndex = SLEEP_OPTIONS.indexOfFirst { it == currentChoice }.coerceAtLeast(0)
+    val options = SLEEP_OPTIONS.filter { it != SleepTimerChoice.EndOfChapter || chapterSecondsLeft != null }
+    val focusIndex = options.indexOfFirst { it == currentChoice }.coerceAtLeast(0)
     // Scroll only; the scaffold retries until focus is observed on the row.
     LaunchedEffect(Unit) { listState.scrollToItem(focusIndex) }
 
@@ -57,10 +63,12 @@ fun TvAudiobookSleepPanel(
                 .fillMaxWidth()
                 .weight(1f),
         ) {
-            itemsIndexed(SLEEP_OPTIONS) { i, choice ->
+            itemsIndexed(options) { i, choice ->
                 TvAudiobookOverlayRow(
                     label = choice.label(),
                     isCurrent = choice == currentChoice,
+                    trailing = AudiobookText.timeLeft(LocalResources.current, chapterSecondsLeft)
+                        .takeIf { choice == SleepTimerChoice.EndOfChapter },
                     focusRequester = if (i == focusIndex) focusRequester else null,
                     onSelect = { onSelectSleep(choice) },
                     modifier = Modifier.fillMaxWidth(),

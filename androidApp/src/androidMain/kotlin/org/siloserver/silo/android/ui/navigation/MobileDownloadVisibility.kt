@@ -24,7 +24,8 @@ fun hasLocalDownloadsForScope(
 fun shouldShowDownloadsTab(
     serverRecordCount: Int,
     activeScopeLocalBytes: Long,
-): Boolean = serverRecordCount > 0 || activeScopeLocalBytes > 0L
+    monitoredSeriesCount: Int = 0,
+): Boolean = serverRecordCount > 0 || activeScopeLocalBytes > 0L || monitoredSeriesCount > 0
 
 fun shouldStartOnDownloads(
     hasLocalDownloads: Boolean,

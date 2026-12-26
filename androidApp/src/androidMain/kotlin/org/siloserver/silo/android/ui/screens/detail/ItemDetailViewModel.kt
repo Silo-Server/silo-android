@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import android.util.Log
 import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.withMembership
 import org.siloserver.silo.model.catalog.withoutNotInterested
@@ -7,13 +8,16 @@ import org.siloserver.silo.playback.hasResumePoint
 import org.siloserver.silo.playback.selectDetailPlaybackVersion
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.common.i18n.errorText
 import kotlinx.coroutines.flow.stateIn
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.android.ui.screens.downloads.downloadItemDisplayStatus
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
+import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.model.catalog.withEpisodeDescription
 import org.siloserver.silo.model.catalog.withTranslatedDescription
 import org.siloserver.silo.model.catalog.EpisodeListItem
@@ -43,6 +47,7 @@ import org.siloserver.silo.repository.DownloadsRepository
 import org.siloserver.silo.repository.EbookReaderRepository
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.RecommendationRepository
+import org.siloserver.silo.repository.TitleRatings
 import org.siloserver.silo.viewmodel.applyLocalPlaybackProgress
 import org.siloserver.silo.model.download.DownloadQuality
 import org.siloserver.silo.model.playback.withPendingSeriesSubtitleChoice
@@ -57,19 +62,28 @@ import org.siloserver.silo.playback.subtitleTrackFingerprint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.siloserver.silo.viewmodel.DetailSeeds
 
 private const val MISSING_SERIES_ERROR = "missing_series"
+private const val TAG = "ItemDetailViewModel"
+
+/** Waits between attempts to learn what the viewer may download, about two minutes in all. */
+private val DOWNLOAD_RIGHTS_RETRY_MS = longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000)
 
 /**
  * UI state for the item detail screen.
@@ -146,7 +160,12 @@ data class ItemDetailUiState(
     val allEpisodeIdsComplete: Boolean = false,
     val isFavorite: Boolean = false,
     val isInWatchlist: Boolean = false,
+    /** The profile's own rating, 1 to 10; null when unrated. */
     val userRating: Int? = null,
+    /** The server hasn't accepted [userRating] yet. */
+    val isSavingRating: Boolean = false,
+    /** Why the last rating change was not saved, until the page has shown it. */
+    val ratingFailure: TitleRatings.Failure? = null,
     val error: UiText? = null,
     val selectedVersionIndex: Int = 0,
     val selectedAudioIndex: Int = 0,
@@ -256,6 +275,7 @@ class ItemDetailViewModel(
     savedStateHandle: SavedStateHandle,
     private val userItemState: org.siloserver.silo.repository.port.UserItemStatePort =
         org.siloserver.silo.repository.port.NoOpUserItemStatePort,
+    private val ratings: TitleRatings = TitleRatings(personalDataRepository, catalogRepository),
     /** Remembers a manual subtitle choice for the whole series on the server. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
     private val profileSettings: org.siloserver.silo.domain.settings.ProfileSettingsController? = null,
@@ -263,6 +283,8 @@ class ItemDetailViewModel(
     private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
     /** Waits for a closing player's last write to reach the server; false when none was closing. */
     private val awaitPlayerExit: suspend () -> Boolean = { false },
+    /** What this device has saved, readable without the server. */
+    private val savedDownloads: DownloadMetadataStore? = null,
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
@@ -360,10 +382,26 @@ class ItemDetailViewModel(
     private fun ItemDetailUiState.showsEpisodesOf(seasonNumber: Int): Boolean =
         selectedSeasonNumber == seasonNumber && !selectsUnavailableSeason()
 
-    /** Live mirror of the shared records flow; the screen reads this to
-     *  derive per-version download state (isDownloaded / progress). */
-    val downloads: StateFlow<List<DownloadRecord>> = downloadsRepository.records
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    /** The shared records, with what only this device knows of a download: that it
+     *  failed, or that the viewer paused it and how much of it is saved. The server
+     *  still lists both as running. The screen reads this to derive the Download
+     *  control's state. */
+    val downloads: StateFlow<List<DownloadRecord>> =
+        combine(
+            downloadsRepository.records,
+            savedDownloads?.failedRecordIdChanges() ?: flowOf(emptyList()),
+            savedDownloads?.pausedRecords() ?: flowOf(emptyList()),
+        ) { records, failed, paused ->
+            records.map { record ->
+                val pausedHere = paused.firstOrNull { it.id == record.id }
+                when {
+                    record.id in failed -> record.copy(status = DownloadStatus.Failed.wire)
+                    pausedHere != null && downloadItemDisplayStatus(DownloadStatus.Paused, record.statusEnum()) == DownloadStatus.Paused ->
+                        record.copy(status = pausedHere.status, bytesSent = pausedHere.bytesSent, fileSize = pausedHere.fileSize)
+                    else -> record
+                }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, downloadsRepository.records.value)
 
     /** Server download capability (issue #20 §3). The screen reads this to gate
      *  which quality presets the picker offers. Null until the first fetch. */
@@ -402,9 +440,18 @@ class ItemDetailViewModel(
     )
     val translatingSeasonContentId: StateFlow<String?> = episodeTranslation.translatingContentId
 
+    /** The phase of the newest episode translation, and the season it is for. */
+    val seasonTranslationPhase: StateFlow<org.siloserver.silo.metadata.DescriptionTranslationPhase> = episodeTranslation.phase
+    val seasonTranslationContentId: StateFlow<String?> = episodeTranslation.runningContentId
+
     init {
         // A return from before this page opened is not its own playback.
         seriesPlaybackReturns?.take(contentId)
+        viewModelScope.launch {
+            ratings.rating(contentId).collect { rating ->
+                _uiState.update { it.copy(userRating = rating.score, isSavingRating = rating.isSaving, ratingFailure = rating.failure) }
+            }
+        }
         viewModelScope.launch {
             var previous = personalDataRepository.memberships.generation.value
             personalDataRepository.memberships.generation.collect { generation ->
@@ -419,12 +466,36 @@ class ItemDetailViewModel(
         // Refresh once so server-side records are visible when the user
         // lands on the detail screen (e.g., to show 'Downloaded' on a file
         // that was downloaded in a previous app session).
-        viewModelScope.launch { downloadsRepository.refresh() }
-        // Fetch download capability so the quality picker only offers presets
-        // this account may request (issue #20 GAP 4). Best-effort: on failure
-        // the picker falls back to an optimistic list; the server still rejects
-        // a disallowed quality. Cached in the repo, so this is cheap per detail.
-        viewModelScope.launch { downloadsRepository.refreshCapability() }
+        viewModelScope.launch {
+            // What is saved here shows without the server, and stays when the
+            // server has already forgotten it.
+            val saved = savedDownloads?.let { store ->
+                val scope = downloadEnqueuer.captureCancelScope()
+                downloadsRepository.seedSaved(scope.serverId, scope.accountId, scope.profileId) {
+                    store.listSidecars(scope.serverId, scope.accountId, scope.profileId).map { it.record }
+                }
+            }.orEmpty()
+            downloadsRepository.refresh(keepIdsAbsentFromServer = saved)
+        }
+    }
+
+    private var downloadRightsJob: Job? = null
+
+    /**
+     * Asks what this viewer may download. Until the first answer the page
+     * offers no download, so a failed read is asked again a few times: someone
+     * who may download would otherwise be left with a dead button.
+     */
+    private fun refreshDownloadRights(afterAccessChange: Boolean = false) {
+        downloadRightsJob?.cancel()
+        downloadRightsJob = viewModelScope.launch {
+            var result = downloadsRepository.refreshCapability(afterAccessChange)
+            for (wait in DOWNLOAD_RIGHTS_RETRY_MS) {
+                if (result is ApiResult.Success || downloadCapability.value != null || !routeActive) return@launch
+                delay(wait)
+                result = downloadsRepository.refreshCapability()
+            }
+        }
     }
 
     /**
@@ -459,13 +530,7 @@ class ItemDetailViewModel(
             DetailDownloadTapAction.Cancel -> {
                 // A download may have started while the options sheet or permission prompt was open.
                 if (startOnly) return
-                existing?.let { record ->
-                    val cancelScope = downloadEnqueuer.captureCancelScope()
-                    viewModelScope.launch {
-                        downloadEnqueuer.cancel(record.id, version.fileId, cancelScope)
-                        downloadsRepository.delete(record.id)
-                    }
-                }
+                existing?.let { cancelDownload(it) }
             }
             DetailDownloadTapAction.Ignore -> Unit  // Manage via Downloads tab.
             DetailDownloadTapAction.ReplaceAndStart -> viewModelScope.launch {
@@ -476,6 +541,93 @@ class ItemDetailViewModel(
             }
             DetailDownloadTapAction.Start -> viewModelScope.launch {
                 startDownload(version, displayTitle, downloadQuality, episode)
+            }
+        }
+    }
+
+    /**
+     * Stops [record]'s transfer and drops what it saved, offline too, unless it
+     * finished while the viewer was asked.
+     */
+    fun cancelDownload(record: DownloadRecord) {
+        val current = downloads.value.firstOrNull { it.id == record.id } ?: return
+        if (detailDownloadTapAction(current.statusEnum(), forceRedownloadMissingLocal = false) != DetailDownloadTapAction.Cancel) return
+        deleteDownload(record)
+    }
+
+    /** Stops [record]'s transfer and keeps what it saved. */
+    fun pauseDownload(record: DownloadRecord) {
+        val scope = downloadEnqueuer.captureCancelScope()
+        viewModelScope.launch {
+            val result = downloadEnqueuer.pause(record.id, record.mediaFileId, scope)
+            if (result !is ApiResult.Success) reportDownloadStart(result)
+        }
+    }
+
+    /** Continues a paused download from what it saved. */
+    fun resumeDownload(record: DownloadRecord) {
+        val scope = downloadEnqueuer.captureCancelScope()
+        viewModelScope.launch { reportDownloadStart(downloadEnqueuer.resume(record.id, record.mediaFileId, scope)) }
+    }
+
+    /** Deletes a download in any state from this device. The title stays in the library. */
+    fun deleteDownload(record: DownloadRecord) {
+        val scope = downloadEnqueuer.captureCancelScope()
+        viewModelScope.launch {
+            val result = downloadEnqueuer.delete(record.id, record.mediaFileId, scope)
+            if (result is ApiResult.Error) {
+                _downloadFailureMessages.emit(uiText(CommonR.string.downloads_error_delete, result.code))
+            }
+        }
+    }
+
+    /**
+     * Starts a failed download again: as it was without a [quality], or as
+     * [version] in that quality. The same choice continues what it saved.
+     * Another one takes its place, because a title has one download on this device.
+     */
+    fun retryDownload(
+        record: DownloadRecord,
+        version: FileVersion,
+        displayTitle: String,
+        quality: DownloadQuality?,
+        episode: ItemDetail?,
+    ) {
+        // It may have started again elsewhere while the options sheet was open.
+        if (downloads.value.none { it.id == record.id && it.statusEnum() == DownloadStatus.Failed }) return
+        val scope = downloadEnqueuer.captureCancelScope()
+        val savedQuality = DownloadQuality.fromWire(record.quality)
+        val asItWas = quality == null || (version.fileId == record.mediaFileId && quality == savedQuality)
+        viewModelScope.launch {
+            suspend fun start() = startDownload(version, displayTitle, quality ?: savedQuality, episode)
+            if (asItWas) {
+                val saved = savedDownloads?.readSidecar(scope.serverId, scope.accountId, scope.profileId, record.mediaFileId)
+                if (saved?.record?.id == record.id) {
+                    reportDownloadStart(downloadEnqueuer.retry(record.id, record.mediaFileId, scope))
+                } else {
+                    // Only the server knows this one, so there is nothing here to continue.
+                    start()
+                }
+                return@launch
+            }
+            // Leaving the page must not lose this download without starting the other one.
+            withContext(NonCancellable) {
+                val cleared = downloadEnqueuer.delete(record.id, record.mediaFileId, scope, serverFirst = true)
+                if (cleared !is ApiResult.Success) {
+                    reportDownloadStart(cleared)
+                    return@withContext
+                }
+                // When the profile changed since the tap, the next one must not start this.
+                if (downloadEnqueuer.captureCancelScope() != scope) return@withContext
+                try {
+                    start()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The profile changed while the server was asked.
+                    Log.w(TAG, "retryDownload: not started", e)
+                    reportDownloadStart(ApiResult.Error(0, "retry_not_started", ""))
+                }
             }
         }
     }
@@ -604,7 +756,11 @@ class ItemDetailViewModel(
 
     fun findTrailers() = trailers.start(detailOwner)
 
-    fun loadDetail() = loadDetail(afterAccessChange = false)
+    /** The first load, and the page's Retry. */
+    fun loadDetail() {
+        refreshDownloadRights()
+        loadDetail(afterAccessChange = false)
+    }
 
     /**
      * [afterAccessChange] skips joining a Home warm-up still in flight, whose
@@ -632,6 +788,7 @@ class ItemDetailViewModel(
             // Start the live request immediately. The durable cache read can
             // still paint an instant first frame, but it no longer delays the
             // network request that supplies fresh movie/series metadata.
+            val ratingStamp = ratings.beginRead()
             val liveDetail = async {
                 catalogRepository.getItemDetail(contentId, libraryId = libraryId, joinWarmup = !afterAccessChange)
             }
@@ -652,12 +809,12 @@ class ItemDetailViewModel(
             when (val result = liveDetail.await()) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
+                    ratings.read(contentId, ratingStamp, detail.userRating)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             detail = detail,
                             isProvisional = false,
-                            userRating = detail.userRating,
                             error = null,
                         )
                     }
@@ -817,6 +974,7 @@ class ItemDetailViewModel(
      */
     fun refreshAfterAccessChange() {
         trailers.reset()
+        refreshDownloadRights(afterAccessChange = true)
         val state = _uiState.value
         // A load still in flight may have been answered under the old policy:
         // replace it rather than letting the change pass unapplied.
@@ -894,6 +1052,7 @@ class ItemDetailViewModel(
             if (overlaid != current) {
                 _uiState.update { it.copy(detail = trailers.keepNewerRail(overlaid, railRevision)) }
             }
+            val ratingStamp = ratings.beginRead()
             when (val result = catalogRepository.getItemDetail(
                 contentId,
                 libraryId = libraryId,
@@ -903,12 +1062,8 @@ class ItemDetailViewModel(
             )) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
-                    _uiState.update {
-                        it.copy(
-                            detail = trailers.keepNewerRail(detail, railRevision),
-                            userRating = detail.userRating,
-                        )
-                    }
+                    ratings.read(contentId, ratingStamp, detail.userRating)
+                    _uiState.update { it.copy(detail = trailers.keepNewerRail(detail, railRevision)) }
                     trailers.checkAvailability(detail, detailOwner)
                 }
                 is ApiResult.Error -> if (showRefusal && dropsDetailOn(result)) {
@@ -929,12 +1084,12 @@ class ItemDetailViewModel(
 
     private suspend fun seedCachedDetail() {
         val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
+        ratings.readCached(contentId, cached.userRating)
         _uiState.update {
             it.copy(
                 isLoading = true,
                 detail = cached,
                 isProvisional = false,
-                userRating = cached.userRating,
                 error = null,
             )
         }
@@ -1091,6 +1246,7 @@ class ItemDetailViewModel(
         val wasPaused = !routeActive
         routeActive = true
         if (wasPaused) {
+            pickedSinceResume = false
             // Back from the player (or the background): picks made on this
             // page before are older than anything picked in the player, which
             // the server now holds. Drop the page's own overlays and explicit
@@ -1111,21 +1267,14 @@ class ItemDetailViewModel(
                     hasExplicitSubtitleSelection = false,
                 )
             }
-            if (_uiState.value.detail?.type == "series") {
-                unsettledReturn = seriesPlaybackReturns?.take(contentId)
-                if (unsettledReturn != null) {
-                    settleSeriesPlaybackReturn()
-                    staleSeasonNumbers += _uiState.value.episodesBySeason.keys
-                }
-            }
-            // The selected episode's effective fields predate the playback;
-            // the parent refresh below does not re-read them.
-            refreshSelectedEpisodeDetail()
+            takePlaybackReturn()
+            // Whether this viewer may download can have changed, or never been answered.
+            refreshDownloadRights()
         }
         // Asked before the reads below, so a stop landing during them still counts.
         if (wasPaused) refreshAfterPlayerExit()
         refreshOnReturn()
-        resumeTranslation()
+        resumeTranslations()
         settleReturnAfterRefresh()
         // A list that settled off screen waits for the season read just
         // started, or runs now when there is none.
@@ -1140,6 +1289,35 @@ class ItemDetailViewModel(
                 )
             }
         }
+    }
+
+    /**
+     * Back from a video that played small while this page stayed in front.
+     * Picks made on this page meanwhile are newer than the player's, so they
+     * stay, and so does an episode or season the viewer opened.
+     */
+    fun onSmallVideoEnded() {
+        takePlaybackReturn(select = !pickedSinceResume)
+        refreshAfterPlayerExit()
+        refreshOnReturn()
+        settleReturnAfterRefresh()
+    }
+
+    /** The viewer opened an episode or season since the page last came to the front. */
+    private var pickedSinceResume = false
+
+    /** Takes the player's return, so it can't apply later, and follows it if [select]. */
+    private fun takePlaybackReturn(select: Boolean = true) {
+        if (_uiState.value.detail?.type == "series") {
+            unsettledReturn = seriesPlaybackReturns?.take(contentId)?.takeIf { select }
+            if (unsettledReturn != null) {
+                settleSeriesPlaybackReturn()
+                staleSeasonNumbers += _uiState.value.episodesBySeason.keys
+            }
+        }
+        // The selected episode's effective fields predate the playback;
+        // the parent refresh that follows does not re-read them.
+        refreshSelectedEpisodeDetail()
     }
 
     /** Seasons whose rows playback may have changed since they were read; opening one reads it again. */
@@ -1304,7 +1482,8 @@ class ItemDetailViewModel(
         // Ruled out: a failed fallback read keeps the fallback selected rather
         // than returning here, which would reconcile and read again.
         loadedSeasonNumber = null
-        selectSeason(fallback)
+        dropPlaybackReturn()
+        openSeason(fallback)
     }
 
     /**
@@ -1317,12 +1496,17 @@ class ItemDetailViewModel(
      * cards make up its rail. No read can then fail and undo the selection.
      */
     fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
+        pickedSinceResume = true
+        dropPlaybackReturn()
+        openSeason(seasonNumber, unavailable)
+    }
+
+    /** Drops what a return still waits to select. A route's own episode stays for its first load. */
+    private fun dropPlaybackReturn() {
         unsettledReturn = null
-        // Drops what a return still waits to select. A route's own episode stays for its first load.
         if (pendingPlayedEpisodeContentId != null) pendingInitialEpisodeContentId = null
         pendingPlayedEpisodeContentId = null
         pendingFirstEpisodeOfSeason = null
-        openSeason(seasonNumber, unavailable)
     }
 
     private fun openSeason(seasonNumber: Int, unavailable: Boolean = false) {
@@ -1390,6 +1574,7 @@ class ItemDetailViewModel(
 
     /** Selects an episode in place instead of pushing a separate episode route. */
     fun selectSeriesEpisode(contentId: String) {
+        pickedSinceResume = true
         unsettledReturn = null
         openSeriesEpisode(contentId)
     }
@@ -1720,50 +1905,14 @@ class ItemDetailViewModel(
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
     }
 
-    /**
-     * Sets the user's star rating, clamped to 1..5. Mirrors the
-     * [toggleFavorite] optimistic-update pattern: update state, call the
-     * repository, revert on any non-Success result.
-     */
-    fun setRating(stars: Int) {
-        val target = stars.coerceIn(1, 5)
-        val writeIntent = personalDataRepository.beginRating(contentId, target)
-        viewModelScope.launch {
-            if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-            val previous = _uiState.value.userRating
-            // Optimistic update
-            _uiState.update { it.copy(userRating = target) }
-            val writeResult = personalDataRepository.performPersonalWrite(writeIntent)
-            if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-            when (writeResult) {
-                is ApiResult.Success -> { /* already updated */ }
-                else -> {
-                    // Revert on failure
-                    _uiState.update { it.copy(userRating = previous) }
-                }
-            }
-        }
-    }
+    /** Who is rating; take it when the viewer opens the stars. */
+    fun ratingOwner(): TitleRatings.Owner = ratings.owner()
 
-    /** Removes the user's rating with optimistic update + revert on failure. */
-    fun clearRating() {
-        val writeIntent = personalDataRepository.beginRating(contentId, null)
-        viewModelScope.launch {
-            if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-            val previous = _uiState.value.userRating ?: return@launch
-            // Optimistic update
-            _uiState.update { it.copy(userRating = null) }
-            val writeResult = personalDataRepository.performPersonalWrite(writeIntent)
-            if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-            when (writeResult) {
-                is ApiResult.Success -> { /* already updated */ }
-                else -> {
-                    // Revert on failure
-                    _uiState.update { it.copy(userRating = previous) }
-                }
-            }
-        }
-    }
+    /** Rates the title [score] (1 to 10) for [owner], or removes the rating with null. */
+    fun rate(score: Int?, owner: TitleRatings.Owner) = ratings.rate(contentId, score, owner)
+
+    /** The failure on show was shown. */
+    fun dismissRatingFailure(failure: TitleRatings.Failure) = ratings.dismissFailure(contentId, failure)
 
     fun selectVersion(index: Int) {
         _uiState.update {
@@ -2120,22 +2269,21 @@ class ItemDetailViewModel(
     }
 
     /**
-     * `auto` on-view mode for the inline episode list: start the shown season's
-     * translation once per (season, language) when its episode rows report a
-     * missing description, then re-read the episodes until none does.
+     * Translates the shown season's episode descriptions when its rows report
+     * one missing, then re-reads the episodes until none does. [auto], the
+     * server's `auto` on-view mode, starts it once per (season, language).
      */
-    fun translateShownSeasonEpisodes() {
+    fun translateShownSeasonEpisodes(auto: Boolean = true) {
         val state = _uiState.value
         val detail = state.detail ?: return
         val seriesId = if (detail.type == "series") detail.contentId else detail.seriesId ?: return
         val seasonNumber = state.selectedSeasonNumber
-        val season = state.seasons.firstOrNull { it.seasonNumber == seasonNumber } ?: return
-        val target = state.episodes
-            .filter { it.seasonNumber == seasonNumber }
-            .pendingEpisodeTranslationLanguage() ?: return
+        val (season, target) = state.missingSeasonTranslation() ?: return
         // A season switched to while another season's job polls is retried
         // when that job ends (below), rather than latched as already fired.
-        if (!episodeTranslation.claimAutoFire(season.contentId, target)) return
+        if (auto && !episodeTranslation.claimAutoFire(season.contentId, target)) return
+        // A request made here beats the job of a season the viewer has left.
+        if (!auto && episodeTranslation.translatingContentId.value != season.contentId) episodeTranslation.stop()
         episodeTranslation.resetFailure()
         viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             episodeTranslation.translate(
@@ -2168,9 +2316,23 @@ class ItemDetailViewModel(
                 },
                 onTranslated = {},
                 onQuiet = ::translateDeferredSeason,
+                asked = !auto,
             )
             translateDeferredSeason()
         }
+    }
+
+    /** The shown season, and the language its rows still lack a description in. */
+    private fun ItemDetailUiState.missingSeasonTranslation(): Pair<Season, String>? {
+        val season = seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber } ?: return null
+        val language = episodes.filter { it.seasonNumber == selectedSeasonNumber }.pendingEpisodeTranslationLanguage()
+        return language?.let { season to it }
+    }
+
+    /** The Translate action: the title's own description and the shown season's episodes, whichever is missing. */
+    fun translateDescriptions() {
+        translateDescription()
+        if (_uiState.value.detail?.type == "series") translateShownSeasonEpisodes(auto = false)
     }
 
     /** The season switched to while another season's job still showed its status. */
@@ -2180,7 +2342,7 @@ class ItemDetailViewModel(
 
     /**
      * The page is away: stop reading for translations. When it is back, the
-     * page starts an automatic one again, and [resumeTranslation] one the
+     * page starts an automatic one again, and [resumeTranslations] one the
      * viewer asked for.
      */
     private fun stopTranslations() {
@@ -2188,10 +2350,14 @@ class ItemDetailViewModel(
         episodeTranslation.stop()
     }
 
-    private fun resumeTranslation() {
+    private fun resumeTranslations() {
         val detail = _uiState.value.detail ?: return
+        val season = _uiState.value.missingSeasonTranslation()
         viewModelScope.launch {
             if (descriptionTranslation.takeInterrupted(detail.contentId, detail.pendingTranslationLanguage)) translateDescription()
+            if (season != null && episodeTranslation.takeInterrupted(season.first.contentId, season.second)) {
+                translateShownSeasonEpisodes(auto = false)
+            }
         }
     }
 

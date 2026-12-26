@@ -3,6 +3,9 @@ package org.siloserver.silo.android.ui.navigation
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.android.ui.screens.player.MobilePlayerRouteIntent
+import org.siloserver.silo.android.ui.screens.player.MobilePlayerRouteTarget
+import org.siloserver.silo.android.ui.screens.player.PlaySource
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -97,5 +100,38 @@ class ExternalRouteNavigationTest {
         assertFalse(
             scope.matches(serverId = "server-a", profileId = "kids", identityGeneration = 8L),
         )
+    }
+
+    /** What a tap on a page does while the same title already plays in the small window. */
+    @Test
+    fun openingWhatPlaysCarriesOnOnlyWhenNothingElseWasAskedFor() {
+        fun playing(position: Double?, resume: Double? = 600.0) = MobilePlayerRouteTarget(
+            intent = MobilePlayerRouteIntent(contentId = "movie-1", resumePositionSeconds = resume),
+            contentId = "movie-1",
+            fileId = 7,
+            quality = null,
+            audioTrackIndex = 0,
+            subtitleTrackIndex = null,
+            resumePositionSeconds = resume,
+            positionSeconds = position,
+            source = PlaySource.Stream,
+        )
+        fun route(source: PlaySource? = null, audio: Int? = null) =
+            Route.Player("movie-1", fileId = 7, resumePositionSeconds = 600.0, source = source, audioTrackIndex = audio).route
+
+        assertTrue(continuesPlaying(route(), playing(900.0)))
+        assertTrue(continuesPlaying(route(PlaySource.Stream), playing(900.0)))
+        assertFalse(continuesPlaying(route(PlaySource.Download), playing(900.0)))
+
+        // The download goes on where the stream is, also at its very start, but not at a place that isn't its own.
+        val download = route(PlaySource.Download)
+        assertEquals(900.0, playerRouteIntentOrNull(resumingFrom(playing(900.0), download))?.resumePositionSeconds)
+        assertEquals(0.0, playerRouteIntentOrNull(resumingFrom(playing(0.0), download))?.resumePositionSeconds)
+        assertEquals(download, resumingFrom(playing(null), download))
+
+        // Play from Beginning, tapped twice: the second one finds it still loading.
+        val startOver = Route.Player("movie-1", fileId = 7, resumePositionSeconds = 0.0).route
+        assertTrue(continuesPlaying(startOver, playing(null, resume = 0.0)))
+        assertFalse(continuesPlaying(startOver, playing(900.0, resume = 0.0)))
     }
 }

@@ -6,33 +6,19 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.res.stringResource
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.ui.rememberViewerAccessKey
+import org.siloserver.silo.common.watchparty.WatchPartyPreviews
 import org.siloserver.silo.common.watchparty.watchPartyEpisodeCode
 import org.siloserver.silo.common.watchparty.watchPartyRuntimeText
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.watchtogether.Suggestion
+import org.siloserver.silo.network.AccessChangeSignals
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isAccessRefusal
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.viewmodel.WatchPartyItem
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
-import java.util.concurrent.ConcurrentHashMap
 import org.siloserver.silo.common.i18n.LocaleFormat
-
-/**
- * Title previews handed from the detail page or the picker to the lobby, so
- * the staged card can lay out once instead of waiting for a detail fetch.
- * Process memory only; nothing here is a secret or survives the process.
- */
-internal object TvWatchPartyPreviews {
-    private const val CAPACITY = 32
-    private val items = ConcurrentHashMap<String, WatchPartyItem>()
-
-    fun put(item: WatchPartyItem) {
-        if (items.size >= CAPACITY) items.clear()
-        items[item.contentId] = item
-    }
-
-    fun get(contentId: String): WatchPartyItem? = items[contentId]
-}
 
 /** What the room shows for the staged item. */
 internal data class TvStagedPreview(
@@ -49,12 +35,22 @@ internal data class TvStagedPreview(
     /** The chosen version's quality: "4K", "HDR". */
     val chips: List<String> = emptyList(),
     val spoilers: WatchPartySpoilers = WatchPartySpoilers.NONE,
+    /** The catalog refused this profile the title, so nothing else here describes it. */
+    val unavailable: Boolean = false,
+)
+
+/** What the catalog said about [contentId]: its [detail], or that this profile may not see it. */
+private data class TvStagedRead(
+    val contentId: String,
+    val detail: ItemDetail? = null,
+    val unavailable: Boolean = false,
 )
 
 /**
  * The staged item's hero content: a handed-over preview or a suggestion first,
  * then the catalog detail (cached, else fetched) for the full title, artwork,
- * overview, and the selected version's quality.
+ * overview, and the selected version's quality. A title the catalog refuses
+ * this profile shows none of these, even when an earlier read is cached.
  */
 @Composable
 internal fun rememberTvStagedPreview(
@@ -65,23 +61,36 @@ internal fun rememberTvStagedPreview(
     /** Re-reads the detail when it changes, such as the room's phase after playback. */
     refreshKey: Any? = null,
     catalog: CatalogRepository = koinInject(),
+    previews: WatchPartyPreviews = koinInject(),
 ): TvStagedPreview? {
-    val detail by produceState<ItemDetail?>(initialValue = null, contentId, libraryId, refreshKey) {
+    // A manager can allow or take away the title while the lobby stays open.
+    val accessKey = rememberViewerAccessKey(koinInject<AccessChangeSignals>())
+    val read by produceState<TvStagedRead?>(initialValue = null, contentId, libraryId, refreshKey, accessKey) {
         val id = contentId?.takeIf { it.isNotBlank() }
-        val shown = value?.takeIf { it.contentId == id }
-        value = shown
+        value = value?.takeIf { it.contentId == id }
         id ?: return@produceState
-        if (shown == null) {
-            value = catalog.getCachedItemDetail(id, libraryId)
-                ?: (catalog.getItemDetail(id, libraryId) as? ApiResult.Success)?.data
-        } else {
-            // Same title, new phase: after the party plays it, a fresh read
-            // carries the watch state spoiler protection needs.
-            (catalog.getItemDetail(id, libraryId) as? ApiResult.Success)?.data?.let { value = it }
+        if (value == null) value = catalog.getCachedItemDetail(id, libraryId)?.let { TvStagedRead(id, it) }
+        // Read it even when cached: only the server knows whether this profile
+        // may still see the title, and after the party plays it a fresh read
+        // carries the watch state spoiler protection needs. The cached copy
+        // must not stand in for a failed read: it would undo a refusal.
+        val result = catalog.getItemDetail(id, libraryId, fresh = true)
+        when {
+            result is ApiResult.Success -> value = TvStagedRead(id, result.data)
+            result.isAccessRefusal() -> value = TvStagedRead(id, unavailable = true)
         }
     }
     val id = contentId?.takeIf { it.isNotBlank() } ?: return null
-    val loaded = detail?.takeIf { it.contentId == id }
+    val current = read?.takeIf { it.contentId == id }
+    if (current?.unavailable == true) {
+        return TvStagedPreview(
+            title = stringResource(CommonR.string.watchParty_hero_hidden),
+            subtitle = null,
+            posterUrl = null,
+            unavailable = true,
+        )
+    }
+    val loaded = current?.detail
     if (loaded != null) {
         val version = loaded.versions.firstOrNull { it.fileId == fileId } ?: loaded.versions.singleOrNull()
         return TvStagedPreview(
@@ -103,7 +112,7 @@ internal fun rememberTvStagedPreview(
             spoilers = WatchPartySpoilers.of(loaded),
         )
     }
-    TvWatchPartyPreviews.get(id)?.let { item ->
+    previews.get(id)?.let { item ->
         return TvStagedPreview(item.title, item.subtitle, item.posterUrl, spoilers = item.spoilers)
     }
     suggestions.firstOrNull { it.contentId == id }?.let { suggestion ->

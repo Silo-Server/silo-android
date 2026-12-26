@@ -7,6 +7,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.Player
 import org.siloserver.silo.audiobook.AudiobookDetailFormatting
 import org.siloserver.silo.audiobook.AudioPlaybackTrack
 import org.siloserver.silo.audiobook.AudiobookChapter
@@ -65,6 +66,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.random.Random
 import org.siloserver.silo.common.i18n.UiText
 
@@ -105,6 +107,8 @@ data class AudiobookPlayerUiState(
     val skipIntervalFailure: AudiobookSkipIntervalFailure? = null,
     val sleepTimerMinutesLeft: Int? = null,
     val streamUrl: String? = null,
+    /** Where the stream's own 0:00 is in the book: a book can be in several files. */
+    val streamOffsetSeconds: Double = 0.0,
     val sessionId: String? = null,
     val selectedFileId: Int? = null,
     val error: String? = null,
@@ -114,9 +118,13 @@ data class AudiobookPlayerUiState(
      *  player must not start a fresh one on its own. */
     val sessionEndedByServer: Boolean = false,
 ) {
-    /** Listening time left in the current chapter at this speed, or null without chapters. */
+    /**
+     * Listening time left in the current chapter at this speed. Null when there is
+     * none: outside the chapters, and in a gap between two.
+     */
     val chapterTimeLeftSeconds: Double?
         get() = AudiobookChapters.chapterRemaining(chapters.toAudiobookChapters(), positionSeconds, durationSeconds)
+            ?.takeIf { it > 0 }
             ?.let { AudiobookChapters.listeningTime(it, playbackSpeed) }
 
     // While crossing parts the old URL can outlive its session. Only an
@@ -183,6 +191,7 @@ internal object AudiobookPlayerErrors {
     const val NO_ACTIVE_PROFILE = "No active profile"
     const val SERVER_UPGRADE_REQUIRED = "This server does not support the playback protocol this app speaks."
     const val SEEK_FAILED = "Seek failed"
+    const val ENDED_BY_ADMIN = "An administrator ended this playback session."
     const val DIRECT_UNAVAILABLE = "A direct connection isn’t available right now, and this device is set to Direct only."
 
     @StringRes
@@ -194,6 +203,7 @@ internal object AudiobookPlayerErrors {
         NO_ACTIVE_PROFILE -> R.string.audiobook_error_noActiveProfile
         SERVER_UPGRADE_REQUIRED -> R.string.audiobook_error_serverUpgradeRequired
         SEEK_FAILED -> R.string.audiobook_error_seekFailed
+        ENDED_BY_ADMIN -> R.string.player_notice_adminEnded
         DIRECT_UNAVAILABLE -> R.string.player_error_directUnavailable
         else -> null
     }
@@ -314,10 +324,6 @@ class AudiobookPlayerViewModel(
      *  the persisted default; once seeded, in-session speed changes win. */
     private var speedSeeded = false
 
-    /** The Compose layer clears a pending seek once it reaches the controller. */
-    private val _pendingSeek = MutableStateFlow<Double?>(null)
-    val pendingSeekToSeconds: StateFlow<Double?> = _pendingSeek.asStateFlow()
-
     // ── Multi-part (whole-book) timeline state ────────────────────────────
     //
     // Faithful port of Apple's AudioPlayerViewModel: the server has no concept
@@ -344,14 +350,32 @@ class AudiobookPlayerViewModel(
     /** Server-declared full runtime for the active effective file; null is unknown. */
     private var activePlaybackSourceDurationSeconds: Double? = null
 
-    /** Invalidates an in-flight [loadTrack] when the user seeks again, the book
-     *  advances, or the player closes while `/playback/start` is still on the
-     *  wire (Apple `loadGeneration`). */
-    private var loadGeneration = 0
+    /**
+     * Where the listener asked to be, in whole-book time, or where the next file
+     * starts. The newest one wins. While it is set the engine is still at, or
+     * coming from, the place being left, so nothing it reports counts. Its first
+     * report from the stream that holds this place clears it.
+     */
+    private var wantedSeconds: Double? = null
+
+    /**
+     * The start, seek or replan under way at the server. There is one at a time
+     * ([askServer]). Clearing this makes its answer too late: the session in it
+     * is released and nothing is shown.
+     */
+    private var operation: Any? = null
+
+    /** The session the server no longer has, until another is taken. */
+    private var missingSession: String? = null
+
+    /** The stream shown, once a later answer moved its session on to one that was never shown. */
+    private var replacedStream: String? = null
+
+    /** The last place the engine reported that counted: what a seek that fails goes back to. */
+    private var heardSeconds = 0.0
 
     /** Serializes book loads so a slower, older [loadDetail] cannot overwrite the
-     *  context of a newer one (Apple `startGeneration`). Kept separate from
-     *  [loadGeneration], which every cross-part [loadTrack] bumps. */
+     *  context of a newer one (Apple `startGeneration`). */
     private var startGeneration = 0
 
     /** Set while the player is tearing down so an in-flight cross-part load
@@ -362,23 +386,24 @@ class AudiobookPlayerViewModel(
      * Session seeks (lock screen, notification, headset) on this book go
      * through [seekBy] so they cross part files like the in-app buttons.
      */
-    private val sessionSeekHandler = AudiobookSeekRouter.Handler { direction ->
-        if (isClosing) return@Handler false
-        when (direction) {
-            SeekDirection.Back -> skipBack()
-            SeekDirection.Forward -> skipForward()
+    private val sessionSeekHandler = object : AudiobookSeekRouter.Handler {
+        override fun seek(direction: SeekDirection) = whileOpen {
+            when (direction) {
+                SeekDirection.Back -> skipBack()
+                SeekDirection.Forward -> skipForward()
+            }
         }
-        true
-    }
 
-    /** The part-local start position the engine is being pointed at during a
-     *  cross-part load, and whether that part's stream is [published] yet: until
-     *  then ui-state still names the outgoing one. While non-null the engine's
-     *  reported time still belongs to the outgoing part (the 4Hz poller is
-     *  decoupled from the stream swap), so position mapping and end-of-part
-     *  detection are suppressed until the newly-loaded stream settles. */
-    private data class PendingTrackLoad(val localStart: Double, val published: Boolean)
-    private var pendingTrackLoad: PendingTrackLoad? = null
+        override fun skip(deltaSeconds: Double) = whileOpen { seekBy(deltaSeconds) }
+
+        override fun seekTo(bookSeconds: Double) = whileOpen { this@AudiobookPlayerViewModel.seekTo(bookSeconds) }
+
+        private inline fun whileOpen(seek: () -> Unit): Boolean {
+            if (isClosing) return false
+            seek()
+            return true
+        }
+    }
 
     /** Set when the loaded stream is ONE PART of a multi-part book played
      *  offline: playback then runs entirely in PART-LOCAL space (no engine to
@@ -416,6 +441,7 @@ class AudiobookPlayerViewModel(
         audiobookSeekRouter.register(sessionSeekHandler)
         observeAudiobookSettings()
         observeMissingPlaybackSessions()
+        observeEndedPlaybackSessions()
         if (contentId.isNotBlank()) {
             observeConnectionPath()
             loadDetail()
@@ -445,16 +471,17 @@ class AudiobookPlayerViewModel(
         val message = access.stopMessage ?: return
         // Invalidate starts, seeks and replans before clearing the stream. A
         // late result must release its plan without publishing anything.
-        loadGeneration++
+        operation = null
         startGeneration++
-        _pendingSeek.value = null
         _resumePosition.value = null
         savePosition()
         applyFailedSessionStart(message, stoppedForDirectOnly = access == Access.DIRECT_ONLY)
-        activePlayer.clearAudiobook(mediaId)
     }
 
+    /** Every session start and adoption passes here. */
     private suspend fun canStream(isCurrent: () -> Boolean): Boolean {
+        // The server ended it for good: nothing may start this book again.
+        if (_uiState.value.sessionEndedByServer) return false
         val access = if (isSessionIdentityActive()) connectionPath.current() else Access.VIEWER_CHANGED
         if (!isCurrent()) return false
         if (access == Access.AUTOMATIC) return true
@@ -474,94 +501,26 @@ class AudiobookPlayerViewModel(
                 ) {
                     return@collect
                 }
-                renewExpiredSession(
-                    staleSessionId = renewal.staleSessionId,
-                    fileId = renewal.startParams.fileId,
-                    localPosition = renewal.positionSeconds,
-                    globalPosition = state.positionSeconds,
-                    capabilities = renewal.startParams.capabilities,
-                    clientPlaybackContext = renewal.startParams.clientPlaybackContext,
-                )
+                missingSession = renewal.staleSessionId
+                // The request under way ends in a new session.
+                if (operation != null) return@collect
+                wantedSeconds = state.positionSeconds
+                askServer { place, isCurrent ->
+                    startSession(
+                        place,
+                        isCurrent,
+                        capabilities = renewal.startParams.capabilities,
+                        clientPlaybackContext = renewal.startParams.clientPlaybackContext,
+                    )
+                }
             }
         }
     }
 
-    /**
-     * Replace [staleSessionId], which the server no longer knows, with a fresh
-     * session for [fileId] at the file-local [localPosition]. The stale session
-     * stays published until the new one is adopted, so a close or a newer seek
-     * in the meantime wins and the late session is released.
-     */
-    private suspend fun renewExpiredSession(
-        staleSessionId: String,
-        fileId: Int,
-        localPosition: Double,
-        globalPosition: Double,
-        capabilities: ClientCodecCapabilities? = null,
-        clientPlaybackContext: ClientPlaybackContext? = null,
-    ) {
-        // A seek, track load or close can land while the profile lookup
-        // suspends. Claiming the generation after it would make this renewal
-        // current again and replace that newer request with the old position.
-        val observedGeneration = loadGeneration
-        val profileId = profileRepository.getActiveProfileId() ?: return
-        if (
-            observedGeneration != loadGeneration ||
-            isClosing ||
-            _uiState.value.sessionId != staleSessionId
-        ) {
-            return
-        }
-        val generation = ++loadGeneration
-        val trackIndex = activeTrackIndex
-        fun isCurrent() = generation == loadGeneration &&
-            !isClosing &&
-            _uiState.value.sessionId == staleSessionId
-        when (
-            val playback = startPartSession(
-                fileId = fileId,
-                profileId = profileId,
-                startPosition = localPosition,
-                capabilities = capabilities,
-                clientPlaybackContext = clientPlaybackContext,
-                isCurrent = ::isCurrent,
-            ) ?: return
-        ) {
-            is ApiResult.Success -> {
-                val start = playback.data
-                if (generation != loadGeneration || isClosing) {
-                    if (start is VideoSessionStartV3.Ready) {
-                        runCatching {
-                            playbackSessionManager.stopSession(start.session.sessionId)
-                        }
-                    }
-                } else if (start is VideoSessionStartV3.Ready) {
-                    applyStartedSession(
-                        ready = start,
-                        localSeek = localPosition,
-                        globalPosition = globalPosition,
-                        trackIndex = trackIndex,
-                        fileId = fileId,
-                        isCurrent = ::isCurrent,
-                    )
-                } else {
-                    applyFailedSessionStart(
-                        start.failureMessage(),
-                        expectedSessionId = staleSessionId,
-                    )
-                }
-            }
-            is ApiResult.Error -> if (isCurrent()) {
-                applyFailedSessionStart(
-                    playback.message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED },
-                    expectedSessionId = staleSessionId,
-                )
-            }
-            is ApiResult.NetworkError -> if (isCurrent()) {
-                applyFailedSessionStart(
-                    AudiobookPlayerErrors.NETWORK,
-                    expectedSessionId = staleSessionId,
-                )
+    private fun observeEndedPlaybackSessions() {
+        viewModelScope.launch {
+            playbackSessionLifecycle.sessionEndedEvents.collect { ended ->
+                if (!isClosing && ended.sessionId == _uiState.value.sessionId) endForGood(AudiobookPlayerErrors.ENDED_BY_ADMIN)
             }
         }
     }
@@ -752,6 +711,7 @@ class AudiobookPlayerViewModel(
                             chapters = displayChapters,
                             selectedFileId = offlinePart?.fileId ?: selectedVersion.fileId,
                             streamUrl = offlineMedia?.fileUrl,
+                            streamOffsetSeconds = 0.0,
                             sessionId = null,
                         )
                     }
@@ -779,12 +739,6 @@ class AudiobookPlayerViewModel(
                         return@launch
                     }
 
-                    val profileId = profileRepository.getActiveProfileId()
-                    if (profileId == null) {
-                        _uiState.update { it.copy(error = AudiobookPlayerErrors.NO_ACTIVE_PROFILE) }
-                        return@launch
-                    }
-
                     if (generation != startGeneration) return@launch
 
                     // RESUME (Apple start()): clamp the stored whole-book position
@@ -799,23 +753,15 @@ class AudiobookPlayerViewModel(
                         detailPosition = resumePosition,
                     )
 
-                    if (builtTimeline == null) {
-                        // No stitched audio parts: fall back to the single-file
-                        // session so degenerate items still play.
-                        startSingleFileSession(
-                            fileId = selectedVersion.fileId,
-                            profileId = profileId,
-                            startGlobal = startGlobal,
-                            generation = generation,
-                        )
-                        return@launch
-                    }
-
+                    // Null without stitched audio parts: the one file is then the
+                    // book, so degenerate items still play.
                     timeline = builtTimeline
                     activeTrackIndex = null
                     activePlaybackTimeline = null
                     activePlaybackSourceDurationSeconds = null
-                    loadTrack(atGlobalTime = startGlobal, autoplay = true)
+                    heardSeconds = startGlobal
+                    _uiState.update { it.copy(isPaused = false) }
+                    goTo(startGlobal)
                 }
                 is ApiResult.Error -> loadOfflineOnly(error = r.message)
                 is ApiResult.NetworkError -> loadOfflineOnly(error = AudiobookPlayerErrors.NETWORK)
@@ -823,152 +769,177 @@ class AudiobookPlayerViewModel(
         }
     }
 
-    /** Clamp a whole-book time to `[0, total]` (Apple `clampGlobal`). */
+    /** Clamp a whole-book time to `[0, total]` (Apple `clampGlobal`), or only to 0 while the total is unknown. */
     private fun clampGlobal(value: Double): Double {
         if (!value.isFinite()) return 0.0
-        return value.coerceIn(0.0, _uiState.value.durationSeconds.coerceAtLeast(0.0))
+        return value.coerceAtMost(knownLengthSeconds() ?: value).coerceAtLeast(0.0)
+    }
+
+    /** The book's length. A download stored without one has the length the engine found. */
+    private fun knownLengthSeconds(): Double? {
+        val state = _uiState.value
+        if (state.durationSeconds > 0) return state.durationSeconds
+        // A server stream can start part way in, so its length isn't the book's.
+        if (state.sessionId != null || timeline != null) return null
+        return activePlayer.player.value
+            ?.takeIf { it.currentMediaItem?.mediaId == mediaId }
+            ?.duration?.takeIf { it > 0 }
+            ?.let { it / 1000.0 }
+    }
+
+    /** A place in the book as its files have it. [trackIndex] is null when there is one file and no [timeline]. */
+    private data class Place(val trackIndex: Int?, val fileId: Int, val fileSeconds: Double)
+
+    private fun placeOf(bookSeconds: Double): Place? {
+        val tl = timeline ?: return _uiState.value.selectedFileId?.let { Place(null, it, bookSeconds) }
+        val index = tl.trackIndexAt(bookSeconds)
+        val track = tl.tracks.firstOrNull { it.index == index } ?: return null
+        return Place(index, track.fileId, tl.localTimeFor(bookSeconds, track))
     }
 
     /**
-     * Load the part of the book containing [atGlobalTime] and point the engine
-     * at the file-local offset within it (Apple `loadTrack(at:autoplay:)`).
-     *
-     * When the target lands in the part already loaded, the stream stays put and
-     * we issue a file-local engine seek. Otherwise the current part's session is
-     * retired and a fresh per-part session is started for the new part's file —
-     * a fresh prepare per part is expected (playback is not gapless across parts,
-     * mirroring Apple).
-     *
-     * On the single-file fallback ([timeline] null) callers use [seekTo] /
-     * [startSingleFileSession] instead; this method is a no-op there.
+     * The one way to another place in the book (Apple `loadTrack(at:autoplay:)`):
+     * every seek, skip and chapter, and the next file when one ends. It shows
+     * there at once. The engine seeks when the stream it has holds the place.
+     * Otherwise the server is asked for one, and while it is asked a newer place
+     * only replaces this one.
      */
-    private fun loadTrack(atGlobalTime: Double, autoplay: Boolean) {
-        val tl = timeline ?: return
-        val clamped = clampGlobal(atGlobalTime)
-        val index = tl.trackIndexAt(clamped)
-        val track = tl.tracks.firstOrNull { it.index == index } ?: return
-        val localTime = tl.localTimeFor(clamped, track)
+    private fun goTo(bookSeconds: Double) {
+        val target = clampGlobal(bookSeconds)
+        wantedSeconds = target
+        _uiState.update { it.copy(positionSeconds = target, error = null) }
+        // A request that waits for the network gives way: the stream there is may hold this place.
+        _uiState.value.sessionId?.let(playbackSessionManager::interruptReplanRetriesForSession)
+        if (operation == null && !seekInStream()) askServer(::requestStream)
+    }
 
-        if (activeTrackIndex == index && _uiState.value.sessionId != null) {
-            seekActiveSession(
-                sourceLocalSeconds = localTime,
-                globalSeconds = clamped,
-                autoplay = autoplay,
-                trackIndex = index,
-                fileId = track.fileId,
-            )
+    /** False once the stream shown failed or the server gave it up. A download has no other to turn to. */
+    private fun isStreamUsable(): Boolean {
+        val state = _uiState.value
+        if (state.sessionId == null) return state.streamUrl != null
+        return state.sessionId != missingSession && state.streamUrl != replacedStream &&
+            engineOfStream()?.playerError == null
+    }
+
+    /** The engine, once it holds the stream shown. */
+    private fun engineOfStream(): Player? = activePlayer.player.value?.takeIf { engine ->
+        val item = engine.currentMediaItem
+        item?.mediaId == mediaId && item.localConfiguration?.uri?.toString() == _uiState.value.streamUrl
+    }
+
+    /** False when the stream there is can't take the engine to [wantedSeconds]. */
+    private fun seekInStream(): Boolean {
+        val place = wantedSeconds?.let(::placeOf) ?: return true
+        if (!isStreamUsable() || place.trackIndex != activeTrackIndex) return false
+        _resumePosition.value = when (val seek = activePlaybackTimeline?.decideSeek(place.fileSeconds)) {
+            null -> place.fileSeconds
+            is PlaybackSeekDecision.NativeSeek -> seek.targetPlayerPositionSeconds
+            is PlaybackSeekDecision.ServerReanchor -> return false
+        }
+        seekEngine()
+        return true
+    }
+
+    /**
+     * Seeks the engine to the start position it didn't get with the stream, and
+     * from then on it reports from there. Without the stream it stays for the
+     * player screen, which starts the stream at it.
+     */
+    private fun seekEngine() {
+        val seconds = _resumePosition.value ?: return
+        val engine = engineOfStream() ?: return
+        _resumePosition.value = null
+        engine.seekTo((seconds * 1000).toLong())
+    }
+
+    /**
+     * Runs [request] for [wantedSeconds] as the one server [operation], then goes
+     * on to wherever the listener asked to be meanwhile.
+     */
+    private fun askServer(request: suspend (place: Place, isCurrent: () -> Boolean) -> Unit) {
+        val own = Any()
+        operation = own
+        val isCurrent = { operation === own && !isClosing }
+        viewModelScope.launch {
+            var next = request
+            do {
+                val target = wantedSeconds ?: break
+                next(placeOf(target) ?: break, isCurrent)
+                next = ::requestStream
+            } while (isCurrent() && wantedSeconds != target && !seekInStream())
+            if (operation === own) operation = null
+        }
+    }
+
+    /**
+     * Asks for a stream that holds [place]: a seek in the session there is, or a
+     * session for another file. That is a fresh prepare: playback is not gapless
+     * across files, as on Apple.
+     */
+    private suspend fun requestStream(place: Place, isCurrent: () -> Boolean) {
+        val session = _uiState.value.sessionId
+        if (session == null || session == missingSession || place.trackIndex != activeTrackIndex) {
+            if (session != missingSession) retireActiveSession()
+            startSession(place, isCurrent)
             return
         }
-
-        // Cross-part load. Suppress engine-time mapping/end-detection until the
-        // new stream settles near [localTime] (the poller can still report the
-        // outgoing part for a frame), and set the target position now so the UI
-        // doesn't flash the old part's time. The outgoing part's final local
-        // position is captured BEFORE that pre-write: retiring the old session
-        // must report where the old part actually was, not the new target
-        // mapped back into it.
-        val outgoingState = _uiState.value
-        val outgoingLocal = sessionLocalPosition(outgoingState)
-        pendingTrackLoad = PendingTrackLoad(localTime, published = false)
-        _uiState.update { it.copy(positionSeconds = clamped) }
-        if (autoplay) _uiState.update { it.copy(isPaused = false) }
-
-        val generation = ++loadGeneration
-        viewModelScope.launch {
-            val profileId = profileRepository.getActiveProfileId()
-            if (generation != loadGeneration || isClosing) return@launch
-            if (profileId == null) {
-                _uiState.update { it.copy(error = AudiobookPlayerErrors.NO_ACTIVE_PROFILE) }
-                return@launch
-            }
-            retireActiveSession(
-                finalLocalPosition = outgoingLocal,
-                finalGlobalPosition = outgoingState.positionSeconds,
-                finalGlobalDuration = outgoingState.durationSeconds,
-            )
-            fun isCurrent() = generation == loadGeneration && !isClosing && _uiState.value.sessionId == null
-            val playback = startPartSession(track.fileId, profileId, localTime, isCurrent = ::isCurrent) ?: return@launch
-            when (playback) {
-                is ApiResult.Success -> {
-                    val start = playback.data
-                    if (generation != loadGeneration || isClosing) {
-                        // Superseded by a newer seek/advance or a close while the
-                        // request was in flight — release the session we no
-                        // longer need (Apple parity).
-                        if (start is VideoSessionStartV3.Ready) {
-                            runCatching { playbackSessionManager.stopSession(start.session.sessionId) }
-                        }
-                        return@launch
-                    }
-                    if (start is VideoSessionStartV3.Ready) {
-                        applyStartedSession(
-                            ready = start,
-                            localSeek = localTime,
-                            globalPosition = clamped,
-                            trackIndex = index,
-                            fileId = track.fileId,
-                            isCurrent = ::isCurrent,
-                        )
-                    } else {
-                        applyFailedSessionStart(start.failureMessage())
-                    }
-                }
-                is ApiResult.Error -> {
-                    if (generation != loadGeneration) return@launch
-                    applyFailedSessionStart(playback.message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED })
-                }
-                is ApiResult.NetworkError -> {
-                    if (generation != loadGeneration) return@launch
-                    applyFailedSessionStart(AudiobookPlayerErrors.NETWORK)
-                }
+        val reason = (activePlaybackTimeline?.decideSeek(place.fileSeconds) as? PlaybackSeekDecision.ServerReanchor)?.reason
+        val answer = playbackSessionManager.reanchorActiveVideoSession(
+            positionSeconds = place.fileSeconds,
+            diagnostics = mapOf("surface" to "audiobook", "reason" to reason?.name.orEmpty().lowercase()),
+        )
+        takeChange(answer, place, isCurrent) { message ->
+            if (!isStreamUsable()) {
+                applyFailedSessionStart(message)
+            } else {
+                // The book still plays where it was.
+                wantedSeconds = null
+                _uiState.update { it.copy(positionSeconds = heardSeconds, error = AudiobookPlayerErrors.SEEK_FAILED) }
             }
         }
     }
 
-    /**
-     * Single-file fallback for items with no stitched audio parts ([timeline]
-     * null). Preserves the pre-timeline behaviour: one session for the file,
-     * whole-file position == whole-book position.
-     */
-    private suspend fun startSingleFileSession(
-        fileId: Int,
-        profileId: String,
-        startGlobal: Double,
-        generation: Int,
+    /** Starts a session for [place]. Any session still shown is gone from the server, and stays until this one is taken. */
+    private suspend fun startSession(
+        place: Place,
+        isCurrent: () -> Boolean,
+        capabilities: ClientCodecCapabilities? = null,
+        clientPlaybackContext: ClientPlaybackContext? = null,
     ) {
-        // Publish the start position now, as [loadTrack] does, so a failed
-        // start leaves Retry resuming here rather than at 0:00.
-        _uiState.update { it.copy(positionSeconds = startGlobal) }
-        fun isCurrent() = generation == startGeneration && !isClosing
-        val playback = startPartSession(fileId, profileId, startGlobal, isCurrent = ::isCurrent) ?: return
-        when (playback) {
-            is ApiResult.Success -> {
-                val start = playback.data
-                if (generation != startGeneration || isClosing) {
-                    if (start is VideoSessionStartV3.Ready) {
-                        runCatching { playbackSessionManager.stopSession(start.session.sessionId) }
-                    }
-                    return
-                }
-                if (start is VideoSessionStartV3.Ready) {
-                    applyStartedSession(
-                        ready = start,
-                        localSeek = startGlobal,
-                        globalPosition = startGlobal,
-                        trackIndex = null,
-                        fileId = fileId,
-                        isCurrent = ::isCurrent,
-                    )
-                } else {
-                    applyFailedSessionStart(start.failureMessage())
-                }
-            }
-            is ApiResult.Error -> if (generation == startGeneration && !isClosing) {
-                applyFailedSessionStart(playback.message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED })
-            }
-            is ApiResult.NetworkError -> if (generation == startGeneration && !isClosing) {
-                applyFailedSessionStart(AudiobookPlayerErrors.NETWORK)
-            }
+        if (isCurrent()) missingSession = _uiState.value.sessionId
+        fun isWanted() = isCurrent() && wantedSeconds?.let(::placeOf)?.trackIndex == place.trackIndex
+        val answer = startPartSession(place.fileId, place.fileSeconds, capabilities, clientPlaybackContext, ::isWanted)
+        if (answer != null) takeStream(answer, place, ::isWanted, ::applyFailedSessionStart)
+    }
+
+    /** Takes the answer to a seek or replan, which can also be that the server no longer has the session. */
+    private suspend fun takeChange(
+        answer: ApiResult<VideoSessionStartV3>,
+        place: Place,
+        isCurrent: () -> Boolean,
+        onFailure: (message: String) -> Unit,
+    ) {
+        val recovery = audiobookReplanRecovery(answer)
+        val isMissing = answer !is ApiResult.Success && _uiState.value.sessionId == missingSession
+        when {
+            recovery == AudiobookReplanRecovery.Ended -> if (isCurrent()) endForGood(answer.failureMessage())
+            recovery == AudiobookReplanRecovery.StartFreshSession || isMissing -> startSession(place, isCurrent)
+            else -> takeStream(answer, place, isCurrent, onFailure)
+        }
+    }
+
+    private suspend fun takeStream(
+        answer: ApiResult<VideoSessionStartV3>,
+        place: Place,
+        isCurrent: () -> Boolean,
+        onFailure: (message: String) -> Unit,
+    ) {
+        val ready = (answer as? ApiResult.Success)?.data as? VideoSessionStartV3.Ready
+        if (ready != null) {
+            applyStartedSession(ready, place, isCurrent)
+        } else if (isCurrent() && wantedSeconds?.let(::placeOf) == place) {
+            // With a newer seek waiting, that one decides.
+            onFailure(answer.failureMessage())
         }
     }
 
@@ -995,12 +966,13 @@ class AudiobookPlayerViewModel(
      */
     private suspend fun startPartSession(
         fileId: Int,
-        profileId: String,
         startPosition: Double,
-        capabilities: ClientCodecCapabilities? = null,
-        clientPlaybackContext: ClientPlaybackContext? = null,
+        capabilities: ClientCodecCapabilities?,
+        clientPlaybackContext: ClientPlaybackContext?,
         isCurrent: () -> Boolean,
     ): ApiResult<VideoSessionStartV3>? {
+        val profileId = profileRepository.getActiveProfileId()
+            ?: return ApiResult.Error(code = 401, error = "no_active_profile", message = AudiobookPlayerErrors.NO_ACTIVE_PROFILE)
         playbackSessionLifecycle.awaitPendingStop()
         if (!canStream(isCurrent)) return null
         val resolvedCapabilities = capabilities ?: capabilityDetector.detect()
@@ -1021,24 +993,21 @@ class AudiobookPlayerViewModel(
 
     /**
      * Retire the currently-loaded part's session before crossing a part
-     * boundary (Apple `retireActiveSession`): report its [finalLocalPosition]
-     * (the outgoing part's file-local position, captured by the caller BEFORE
-     * it pre-writes the target position into ui-state), then stop it.
+     * boundary (Apple `retireActiveSession`): report the last place heard in it,
+     * then stop it.
      */
-    private suspend fun retireActiveSession(
-        finalLocalPosition: Double,
-        finalGlobalPosition: Double,
-        finalGlobalDuration: Double,
-    ) {
-        val sessionId = _uiState.value.sessionId ?: return
+    private suspend fun retireActiveSession() {
+        val state = _uiState.value.copy(positionSeconds = heardSeconds)
+        val sessionId = state.sessionId ?: return
         playbackSessionLifecycle.reportPosition(
-            positionSec = finalLocalPosition,
+            positionSec = sessionLocalPosition(state),
             durationSec = activePartDurationSeconds(),
             isPaused = true,
             expectedSessionId = sessionId,
-            persistencePositionSec = finalGlobalPosition,
-            persistenceDurationSec = finalGlobalDuration,
+            persistencePositionSec = state.positionSeconds,
+            persistenceDurationSec = state.durationSeconds,
         )
+        activeTrackIndex = null
         _uiState.update { it.copy(sessionId = null) }
         playbackSessionLifecycle.stop(expectedSessionId = sessionId)
         activePlaybackTimeline = null
@@ -1055,40 +1024,41 @@ class AudiobookPlayerViewModel(
      * transcode-start round-trip before the stream URL resolved, collapses into
      * a single assignment.
      *
-     * [localSeek] is the file-local offset the engine seeks to (fed to the
-     * Compose layer via [resumePositionSeconds]); [globalPosition] is the
-     * whole-book position shown in the UI; [trackIndex] becomes
-     * [activeTrackIndex] (null on the single-file fallback).
-     *
-     * The player start position comes from the plan rather than from
-     * [localSeek]: the two differ when the server anchors the stream somewhere
-     * other than the requested offset, and the plan is the authority on where
-     * the delivered stream actually begins.
+     * The player start position (fed to the Compose layer via
+     * [resumePositionSeconds]) comes from the plan rather than from [place]:
+     * the two differ when the server anchors the stream somewhere other than
+     * the requested offset, and the plan is the authority on where the
+     * delivered stream actually begins.
      */
     private suspend fun applyStartedSession(
         ready: VideoSessionStartV3.Ready,
-        localSeek: Double,
-        globalPosition: Double,
-        trackIndex: Int?,
-        fileId: Int,
+        place: Place,
         isCurrent: () -> Boolean,
-    ): Boolean {
+    ) {
         var lifecycleOwnsSession = false
-        var published = false
+        var isKept = false
         try {
             // Server stream URLs are relative (e.g. /playback/stream/...). The
             // Compose layer hands them straight to Media3, so they must be
             // absolute here or OkHttp fails the open with "Malformed URL".
             val serverUrl = playbackSessionManager.getServerUrl()
-            val requestedSeek = localSeek.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            val requestedSeek = place.fileSeconds
             val resolvedLocalSeek = ready.plan.timeline.playerStartSeconds
                 .takeIf { it.isFinite() && it >= 0.0 }
                 ?: requestedSeek
             val playbackTimeline = ready.plan.timeline.toPlaybackTimeline()
+            // Where this stream holds the newest place, or null when that needs another request.
+            fun playerStart(): Double? {
+                val newest = wantedSeconds?.let(::placeOf) ?: place
+                if (newest == place) return resolvedLocalSeek
+                if (newest.trackIndex != place.trackIndex) return null
+                return (playbackTimeline.decideSeek(newest.fileSeconds) as? PlaybackSeekDecision.NativeSeek)
+                    ?.targetPlayerPositionSeconds
+            }
             lifecycleOwnsSession = playbackSessionLifecycle.adoptActiveSessionIfCurrent(
                 params = StartParams(
                     contentId = contentId,
-                    fileId = fileId,
+                    fileId = place.fileId,
                     capabilities = ready.capabilities,
                     qualityPreference = QUALITY_ORIGINAL_V3,
                     startPosition = ready.plan.timeline.sourceStartSeconds
@@ -1097,68 +1067,65 @@ class AudiobookPlayerViewModel(
                     clientPlaybackContext = ready.clientPlaybackContext,
                 ),
                 session = ready.session,
-                isCurrent = isCurrent,
+                isCurrent = { isCurrent() && playerStart() != null },
                 // Adoption can wait behind teardown. Check once inside the
                 // ownership lock so a late plan never even starts reporting.
                 expectedMetadataOwnerCurrent = { canStream(isCurrent) },
             )
-            if (!lifecycleOwnsSession || !isCurrent()) return false
+            val start = playerStart()
+            if (isCurrent() && start == null && ready.session.sessionId == _uiState.value.sessionId) {
+                // The next request goes on from here. Nothing plays this stream, and the one shown is gone.
+                replacedStream = _uiState.value.streamUrl
+                isKept = true
+            }
+            if (!lifecycleOwnsSession || !isCurrent() || start == null) return
 
-            activeTrackIndex = trackIndex
+            missingSession = null
+            replacedStream = null
+            activeTrackIndex = place.trackIndex
             activePlaybackTimeline = playbackTimeline
             activePlaybackSourceDurationSeconds = ready.plan.source.durationSeconds
                 ?.takeIf { it.isFinite() && it >= 0.0 }
-            val sourceStart = playbackTimeline.sourcePositionForPlayer(resolvedLocalSeek)
+            val sourceStart = playbackTimeline.sourcePositionForPlayer(start)
                 ?: ready.plan.timeline.sourceStartSeconds.coerceAtLeast(0.0)
             val partDuration = ready.session.durationSeconds ?: 0.0
+            val partStart = timeline?.tracks?.firstOrNull { it.index == place.trackIndex }?.startOffsetSeconds ?: 0.0
             playbackSessionLifecycle.reportPosition(
                 positionSec = sourceStart,
                 durationSec = partDuration,
                 isPaused = _uiState.value.isPaused,
                 expectedSessionId = ready.session.sessionId,
-                persistencePositionSec = globalPosition,
+                persistencePositionSec = _uiState.value.positionSeconds,
                 persistenceDurationSec = _uiState.value.durationSeconds,
             )
             // The Compose layer applies resumePositionSeconds as the *stream* start
-            // position, so it is file-local. For a multi-part load, hold engine-time
-            // mapping suppressed until the stream settles near this value.
-            pendingTrackLoad = if (trackIndex != null) PendingTrackLoad(resolvedLocalSeek, published = true) else null
-            _resumePosition.value = resolvedLocalSeek.takeIf { it > 0.0 }
+            // position, so it is file-local.
+            _resumePosition.value = start.takeIf { it > 0.0 }
             _uiState.update {
                 it.copy(
                     streamUrl = resolvePlaybackStreamUrl(serverUrl, ready.plan.stream.url),
+                    streamOffsetSeconds = partStart + playbackTimeline.timelineOffsetSeconds,
                     sessionId = ready.session.sessionId,
-                    selectedFileId = fileId,
-                    positionSeconds = globalPosition,
+                    selectedFileId = place.fileId,
                     error = null,
-                    sessionEndedByServer = false,
                 )
             }
-            published = true
-            return true
+            isKept = true
         } finally {
-            if (!published) {
+            if (!isKept) {
                 withContext(NonCancellable) {
                     if (lifecycleOwnsSession) {
                         playbackSessionLifecycle.stop(expectedSessionId = ready.session.sessionId)
-                    } else {
-                        playbackSessionManager.abandonActiveVideoPlanIfCurrent(
+                    } else if (
+                        !playbackSessionManager.abandonActiveVideoPlanIfCurrent(
                             sessionId = ready.session.sessionId,
                             planId = ready.plan.planId,
                         )
+                    ) {
+                        playbackSessionManager.stopSession(ready.session.sessionId)
                     }
                 }
             }
-        }
-    }
-
-    /** Releases a committed replan that lost ownership before UI adoption. */
-    private suspend fun abandonUnpublishedSession(ready: VideoSessionStartV3.Ready) {
-        withContext(NonCancellable) {
-            playbackSessionManager.abandonActiveVideoPlanIfCurrent(
-                sessionId = ready.session.sessionId,
-                planId = ready.plan.planId,
-            )
         }
     }
 
@@ -1169,35 +1136,47 @@ class AudiobookPlayerViewModel(
      */
     private fun applyFailedSessionStart(
         failureMessage: String,
-        expectedSessionId: String? = _uiState.value.sessionId,
         sessionEndedByServer: Boolean = false,
         stoppedForDirectOnly: Boolean = false,
     ) {
         val state = _uiState.value
-        if (expectedSessionId != null && state.sessionId != expectedSessionId) return
-        if (expectedSessionId != null) {
+        if (state.sessionId != null) {
             playbackSessionLifecycle.reportPosition(
                 positionSec = sessionLocalPosition(state),
                 durationSec = activePartDurationSeconds(),
                 isPaused = true,
-                expectedSessionId = expectedSessionId,
+                expectedSessionId = state.sessionId,
                 persistencePositionSec = state.positionSeconds,
                 persistenceDurationSec = state.durationSeconds,
             )
-            playbackSessionLifecycle.stopAsync(expectedSessionId = expectedSessionId)
+            playbackSessionLifecycle.stopAsync(expectedSessionId = state.sessionId)
         }
-        pendingTrackLoad = null
+        wantedSeconds = null
         activePlaybackTimeline = null
         activePlaybackSourceDurationSeconds = null
         _uiState.update { it.stopped(failureMessage, sessionEndedByServer, stoppedForDirectOnly) }
+        // Or Retry and the system's Play would go on with the file it was leaving.
+        activePlayer.clearAudiobook(mediaId)
     }
 
-    private fun VideoSessionStartV3.failureMessage(): String = when (this) {
-        is VideoSessionStartV3.Ready -> ""
-        is VideoSessionStartV3.Terminal ->
-            message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED }
-        VideoSessionStartV3.ServerUpgradeRequired ->
-            AudiobookPlayerErrors.SERVER_UPGRADE_REQUIRED
+    /**
+     * The server ended this session for good. The book stays at the last place
+     * heard, not where a seek was going.
+     */
+    private fun endForGood(message: String) {
+        operation = null
+        _uiState.update { it.copy(positionSeconds = heardSeconds) }
+        applyFailedSessionStart(message, sessionEndedByServer = true)
+    }
+
+    private fun ApiResult<VideoSessionStartV3>.failureMessage(): String = when (this) {
+        is ApiResult.Success -> when (val answer = data) {
+            is VideoSessionStartV3.Ready -> ""
+            is VideoSessionStartV3.Terminal -> answer.message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED }
+            VideoSessionStartV3.ServerUpgradeRequired -> AudiobookPlayerErrors.SERVER_UPGRADE_REQUIRED
+        }
+        is ApiResult.Error -> message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED }
+        is ApiResult.NetworkError -> AudiobookPlayerErrors.NETWORK
     }
 
     /**
@@ -1211,7 +1190,7 @@ class AudiobookPlayerViewModel(
         val nextStart = active.startOffsetSeconds + active.durationSeconds + TRACK_END_EPSILON
         val total = _uiState.value.durationSeconds
         if (tl.trackIndexAt(nextStart) != active.index && nextStart < total) {
-            loadTrack(atGlobalTime = nextStart, autoplay = true)
+            goTo(nextStart)
         } else {
             _uiState.update {
                 it.copy(positionSeconds = total, isPaused = true, isPlaying = false)
@@ -1321,6 +1300,7 @@ class AudiobookPlayerViewModel(
                     ?: 0.0,
                 chapters = media.sidecar.chapters.orEmpty(),
                 streamUrl = media.fileUrl,
+                streamOffsetSeconds = 0.0,
                 selectedFileId = media.fileId,
                 sessionId = null,
                 error = null,
@@ -1343,32 +1323,22 @@ class AudiobookPlayerViewModel(
      * [seconds]: right after a seek it reports the target, not a place it reached.
      */
     fun onPositionChanged(seconds: Double, streamUri: String?, isLoaded: Boolean) {
-        // No stream published (before the first start, or after a failure
-        // cleared it): the engine is empty or still holds the outgoing item, so
-        // its time would overwrite the position Retry resumes from.
-        val streamUrl = _uiState.value.streamUrl ?: return
-        val tl = timeline
-        val active = activeTrackIndex?.let { idx -> tl?.tracks?.firstOrNull { it.index == idx } }
-
-        // During a cross-part load the poller can still report the outgoing
-        // part for a frame or two; ignore engine time until the freshly-loaded
-        // stream settles, holding the target position set by loadTrack. Settle
-        // is tied to STREAM IDENTITY first: until the engine reports the newly
-        // loaded part's URL its time still belongs to the outgoing stream, and
-        // a time-only tolerance false-clears when the outgoing part happens to
-        // be near the new file-local start. Once the identity matches, either
-        // the stream is loaded, wherever a skip made meanwhile has taken it, or
-        // its time is near the start (absorbs the fresh prepare's initial seek).
-        val awaiting = pendingTrackLoad
-        if (awaiting != null) {
-            val settled = awaiting.published && streamUri == streamUrl &&
-                (isLoaded || abs(seconds - awaiting.localStart) <= TRACK_LOAD_SETTLE_TOLERANCE)
-            if (settled) {
-                pendingTrackLoad = null
-            } else {
+        // Without the published stream (before the first start, after a failure, or
+        // while another file loads) the engine is empty or still holds the one being
+        // left, so its time would overwrite the position asked for.
+        if (streamUri == null || streamUri != _uiState.value.streamUrl) return
+        val landedAt = wantedSeconds
+        if (landedAt != null) {
+            if (operation != null) return
+            if (_resumePosition.value != null) {
+                // Asked for after the engine was given the stream.
+                seekEngine()
                 return
             }
+            wantedSeconds = null
         }
+        val tl = timeline
+        val active = activeTrackIndex?.let { idx -> tl?.tracks?.firstOrNull { it.index == idx } }
 
         val mappedSourceLocal = activePlaybackTimeline?.sourcePositionForPlayer(seconds)
         val sourceLocal = mappedSourceLocal ?: seconds
@@ -1377,11 +1347,11 @@ class AudiobookPlayerViewModel(
         } else {
             sourceLocal
         }
+        heardSeconds = global
         val updated = _uiState.value.copy(positionSeconds = global)
         _uiState.value = updated
-        val isReached = isLoaded && streamUri == streamUrl
         // Paused, the engine keeps reporting the same place: that is not listening again.
-        if (hasPlayed && isReached && heardPlace?.positionSeconds != global) {
+        if (hasPlayed && isLoaded && heardPlace?.positionSeconds != global) {
             updated.selectedFileId?.let { heardPlace = HeardPlace(global, it, System.currentTimeMillis()) }
         }
         updated.sessionId?.let { sessionId ->
@@ -1403,12 +1373,18 @@ class AudiobookPlayerViewModel(
         // duration would trip the advance on every tick. And only once that
         // audio is loaded: a jump to the end of a part, or of the book, reports
         // it before there is anything to hear there.
-        if (isReached && tl != null && active != null && !tl.isSingle && !_uiState.value.isPaused) {
-            if (active.durationSeconds > TRACK_END_EPSILON &&
-                sourceLocal >= active.durationSeconds - TRACK_END_EPSILON
-            ) {
-                advanceAfterTrackEnd(active)
-            }
+        val endedPart = active?.takeIf {
+            isLoaded && tl != null && !tl.isSingle && !_uiState.value.isPaused &&
+                it.durationSeconds > TRACK_END_EPSILON &&
+                sourceLocal >= it.durationSeconds - TRACK_END_EPSILON
+        }
+        // The timer first, and from the end of a part that is over: a chapter
+        // that ends with its file stops there instead of loading the next one.
+        val reached = endedPart?.let { it.startOffsetSeconds + it.durationSeconds } ?: global
+        if (sleepsAtChapterEnd(global, landedAt, reached)) {
+            fireSleep()
+        } else if (endedPart != null) {
+            advanceAfterTrackEnd(endedPart)
         }
     }
 
@@ -1429,88 +1405,20 @@ class AudiobookPlayerViewModel(
 
     /** Route Media3 failures through the same protocol-v3 replan transaction. */
     fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-        val state = _uiState.value
-        val sessionId = state.sessionId ?: return
-        val fileId = state.selectedFileId ?: return
-        val globalPosition = state.positionSeconds
-        val sourcePosition = sessionLocalPosition(state)
-        val trackIndex = activeTrackIndex
-        val generation = ++loadGeneration
-        viewModelScope.launch {
-            when (
-                val result = playbackSessionManager.replanActiveVideoSession(
-                    classification = error.audiobookFailureClassification(),
-                    message = error.message,
-                    positionSeconds = sourcePosition,
-                    audioTrackIndex = null,
-                    subtitleTrackIndex = null,
-                    decoderName = error.cause?.javaClass?.simpleName,
-                    diagnostics = mapOf("surface" to "audiobook"),
-                )
-            ) {
-                is ApiResult.Success -> {
-                    val replacement = result.data
-                    if (
-                        generation != loadGeneration ||
-                        isClosing ||
-                        _uiState.value.sessionId != sessionId
-                    ) {
-                        if (replacement is VideoSessionStartV3.Ready) {
-                            abandonUnpublishedSession(replacement)
-                        }
-                        return@launch
-                    }
-                    if (replacement is VideoSessionStartV3.Ready) {
-                        applyStartedSession(
-                            ready = replacement,
-                            localSeek = sourcePosition,
-                            globalPosition = globalPosition,
-                            trackIndex = trackIndex,
-                            fileId = fileId,
-                            isCurrent = {
-                                generation == loadGeneration &&
-                                    !isClosing &&
-                                    _uiState.value.sessionId == sessionId
-                            },
-                        )
-                    } else {
-                        applyFailedSessionStart(
-                            replacement.failureMessage(),
-                            expectedSessionId = sessionId,
-                        )
-                    }
-                }
-                is ApiResult.Error -> if (
-                    generation == loadGeneration &&
-                    !isClosing &&
-                    _uiState.value.sessionId == sessionId
-                ) {
-                    when (val recovery = audiobookReplanRecovery(result)) {
-                        AudiobookReplanRecovery.StartFreshSession -> renewExpiredSession(
-                            staleSessionId = sessionId,
-                            fileId = fileId,
-                            localPosition = sourcePosition,
-                            globalPosition = globalPosition,
-                        )
-                        AudiobookReplanRecovery.Ended,
-                        AudiobookReplanRecovery.Fail -> applyFailedSessionStart(
-                            result.message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED },
-                            expectedSessionId = sessionId,
-                            sessionEndedByServer = recovery == AudiobookReplanRecovery.Ended,
-                        )
-                    }
-                }
-                is ApiResult.NetworkError -> if (
-                    generation == loadGeneration &&
-                    !isClosing &&
-                    _uiState.value.sessionId == sessionId
-                ) {
-                    applyFailedSessionStart(
-                        AudiobookPlayerErrors.NETWORK,
-                        expectedSessionId = sessionId,
-                    )
-                }
-            }
+        // With a request under way, the stream that failed is being replaced already.
+        if (operation != null || _uiState.value.sessionId == null) return
+        wantedSeconds = _uiState.value.positionSeconds
+        askServer { place, isCurrent ->
+            val answer = playbackSessionManager.replanActiveVideoSession(
+                classification = error.audiobookFailureClassification(),
+                message = error.message,
+                positionSeconds = place.fileSeconds,
+                audioTrackIndex = null,
+                subtitleTrackIndex = null,
+                decoderName = error.cause?.javaClass?.simpleName,
+                diagnostics = mapOf("surface" to "audiobook"),
+            )
+            takeChange(answer, place, isCurrent, ::applyFailedSessionStart)
         }
     }
 
@@ -1561,167 +1469,26 @@ class AudiobookPlayerViewModel(
             return
         }
         _uiState.update { it.copy(error = null, isPaused = false, stoppedForDirectOnly = false) }
-        if (timeline != null) {
-            loadTrack(atGlobalTime = state.positionSeconds, autoplay = true)
-            return
-        }
-        val generation = ++startGeneration
-        viewModelScope.launch {
-            val profileId = profileRepository.getActiveProfileId()
-            if (generation != startGeneration || isClosing) return@launch
-            if (profileId == null) {
-                _uiState.update { it.copy(error = AudiobookPlayerErrors.NO_ACTIVE_PROFILE) }
-                return@launch
-            }
-            startSingleFileSession(
-                fileId = fileId,
-                profileId = profileId,
-                startGlobal = state.positionSeconds,
-                generation = generation,
-            )
-        }
+        goTo(state.positionSeconds)
     }
 
     fun seekBy(deltaSeconds: Double) {
         seekTo(_uiState.value.positionSeconds + deltaSeconds)
     }
 
-    /**
-     * Seek in whole-book (global) space. On the multi-part path this may cross a
-     * part boundary — [loadTrack] then retires the current part and loads the
-     * one containing the target (Apple `seek(to:)`); a same-part target is a
-     * file-local engine seek. On the single-file fallback ([timeline] null) it
-     * is the pre-timeline direct seek.
-     */
+    /** Seek in whole-book (global) space, across its files (Apple `seek(to:)`). */
     fun seekTo(seconds: Double) {
-        if (_uiState.value.stoppedForDirectOnly) {
+        val state = _uiState.value
+        // Nothing can play from there any more.
+        if (state.sessionEndedByServer) return
+        val hasNothingToSeek = timeline == null && state.streamUrl == null && operation == null
+        if (state.stoppedForDirectOnly || hasNothingToSeek) {
+            // Retry starts from here.
             _uiState.update { it.copy(positionSeconds = clampGlobal(seconds)) }
             return
         }
-        val tl = timeline
-        if (tl == null) {
-            val target = seconds
-                .coerceIn(0.0, _uiState.value.durationSeconds.coerceAtLeast(0.0))
-            if (_uiState.value.sessionId != null && activePlaybackTimeline != null) {
-                seekActiveSession(
-                    sourceLocalSeconds = target,
-                    globalSeconds = target,
-                    autoplay = !_uiState.value.isPaused,
-                    trackIndex = null,
-                    fileId = _uiState.value.selectedFileId ?: return,
-                )
-            } else {
-                // Polls are ignored while no stream is published, so record a
-                // seek made in the error state here for Retry to resume from.
-                _uiState.update { it.copy(positionSeconds = target) }
-                _pendingSeek.value = target
-            }
-            return
-        }
-        loadTrack(atGlobalTime = seconds, autoplay = !_uiState.value.isPaused)
+        goTo(seconds)
     }
-
-    private fun seekActiveSession(
-        sourceLocalSeconds: Double,
-        globalSeconds: Double,
-        autoplay: Boolean,
-        trackIndex: Int?,
-        fileId: Int,
-    ) {
-        val playbackTimeline = activePlaybackTimeline
-        if (playbackTimeline == null) {
-            _uiState.update {
-                it.copy(positionSeconds = globalSeconds, isPaused = if (autoplay) false else it.isPaused)
-            }
-            _pendingSeek.value = sourceLocalSeconds
-            return
-        }
-        when (val decision = playbackTimeline.decideSeek(sourceLocalSeconds)) {
-            is PlaybackSeekDecision.NativeSeek -> {
-                _uiState.update {
-                    it.copy(positionSeconds = globalSeconds, isPaused = if (autoplay) false else it.isPaused)
-                }
-                _pendingSeek.value = decision.targetPlayerPositionSeconds
-            }
-            is PlaybackSeekDecision.ServerReanchor -> {
-                val generation = ++loadGeneration
-                val sessionId = _uiState.value.sessionId ?: return
-                _uiState.update {
-                    it.copy(positionSeconds = globalSeconds, isPaused = if (autoplay) false else it.isPaused)
-                }
-                viewModelScope.launch {
-                    when (
-                        val result = playbackSessionManager.reanchorActiveVideoSession(
-                            positionSeconds = decision.targetSourcePositionSeconds,
-                            diagnostics = mapOf(
-                                "surface" to "audiobook",
-                                "reason" to decision.reason.name.lowercase(),
-                            ),
-                        )
-                    ) {
-                        is ApiResult.Success -> {
-                            val replacement = result.data
-                            if (
-                                generation != loadGeneration ||
-                                isClosing ||
-                                _uiState.value.sessionId != sessionId
-                            ) {
-                                if (replacement is VideoSessionStartV3.Ready) {
-                                    abandonUnpublishedSession(replacement)
-                                }
-                                return@launch
-                            }
-                            if (replacement is VideoSessionStartV3.Ready) {
-                                applyStartedSession(
-                                    ready = replacement,
-                                    localSeek = decision.targetSourcePositionSeconds,
-                                    globalPosition = globalSeconds,
-                                    trackIndex = trackIndex,
-                                    fileId = fileId,
-                                    isCurrent = {
-                                        generation == loadGeneration &&
-                                            !isClosing &&
-                                            _uiState.value.sessionId == sessionId
-                                    },
-                                )
-                            } else {
-                                applyFailedSessionStart(
-                                    replacement.failureMessage(),
-                                    expectedSessionId = sessionId,
-                                )
-                            }
-                        }
-                        is ApiResult.Error -> if (
-                            generation == loadGeneration &&
-                            !isClosing &&
-                            _uiState.value.sessionId == sessionId
-                        ) {
-                            when (audiobookReplanRecovery(result)) {
-                                AudiobookReplanRecovery.StartFreshSession -> renewExpiredSession(
-                                    staleSessionId = sessionId,
-                                    fileId = fileId,
-                                    localPosition = decision.targetSourcePositionSeconds,
-                                    globalPosition = globalSeconds,
-                                )
-                                AudiobookReplanRecovery.Ended,
-                                AudiobookReplanRecovery.Fail ->
-                                    _uiState.update { it.copy(error = result.message.ifBlank { AudiobookPlayerErrors.SEEK_FAILED }) }
-                            }
-                        }
-                        is ApiResult.NetworkError -> if (
-                            generation == loadGeneration &&
-                            !isClosing &&
-                            _uiState.value.sessionId == sessionId
-                        ) {
-                            _uiState.update { it.copy(error = AudiobookPlayerErrors.NETWORK) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fun consumePendingSeek() { _pendingSeek.value = null }
 
     fun jumpToChapter(chapter: VersionChapter) {
         seekTo(chapter.startSeconds)
@@ -1833,21 +1600,55 @@ class AudiobookPlayerViewModel(
 
     /**
      * Apply a new timer choice, cancelling any active timer first.
-     * [SleepTimerChoice.Minutes] runs a fixed wall-clock countdown; [Off]
-     * cancels. Matches Apple, which offers only minute timers (no
-     * end-of-chapter / end-of-book boundary).
+     * [SleepTimerChoice.Minutes] runs a fixed wall-clock countdown,
+     * [SleepTimerChoice.EndOfChapter] stops where the chapter playing now ends,
+     * and [SleepTimerChoice.Off] cancels.
      */
     fun applySleepTimer(choice: SleepTimerChoice) {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
+        sleepChapter = _uiState.value
+            .takeIf { choice == SleepTimerChoice.EndOfChapter && wantedSeconds == null }
+            ?.let { AudiobookChapters.startedChapter(it.chapters.toAudiobookChapters(), it.positionSeconds) }
         _sleepTimerChoice.value = choice
 
         when (choice) {
-            SleepTimerChoice.Off ->
+            SleepTimerChoice.Off, SleepTimerChoice.EndOfChapter ->
                 _uiState.update { it.copy(sleepTimerMinutesLeft = null) }
             is SleepTimerChoice.Minutes ->
                 startCountdown(choice.minutes * 60)
         }
+    }
+
+    /** The chapter whose end stops playback. Null while a seek decides which one that is. */
+    private var sleepChapter: AudiobookChapter? = null
+
+    /**
+     * Updates the minutes left, and says when it is time to stop at the end of
+     * the chapter. That is the one playing when the timer was chosen, or the one
+     * a seek [landedAt]. Before the first chapter starts there is none, and the
+     * timer is off, as on Apple.
+     */
+    private fun sleepsAtChapterEnd(positionSeconds: Double, landedAt: Double?, reachedSeconds: Double): Boolean {
+        if (_sleepTimerChoice.value != SleepTimerChoice.EndOfChapter) return false
+        val state = _uiState.value
+        val chapters = state.chapters.toAudiobookChapters()
+        val chapter = sleepChapter?.takeIf { landedAt == null }
+            ?: AudiobookChapters.startedChapter(chapters, landedAt ?: positionSeconds)
+        if (chapter == null) {
+            applySleepTimer(SleepTimerChoice.Off)
+            return false
+        }
+        sleepChapter = chapter
+        val left = AudiobookChapters.sleepTimeLeft(
+            chapter = chapter,
+            chapters = chapters,
+            positionSeconds = reachedSeconds,
+            totalSeconds = knownLengthSeconds() ?: 0.0,
+            speed = state.playbackSpeed,
+        )
+        _uiState.update { it.copy(sleepTimerMinutesLeft = ceil(left / 60).toInt().coerceAtLeast(1)) }
+        return left <= 0.0 && !state.isPaused
     }
 
     private fun startCountdown(totalSeconds: Int) {
@@ -2055,11 +1856,11 @@ class AudiobookPlayerViewModel(
 
     /** Ends the server session with the final position. The job, if any, finishes once the server has been told. */
     fun stopPlaybackSession(): Job? {
-        // Invalidate any in-flight cross-part load so it can't resurrect a
-        // session after we clear state here (Apple close() bumps loadGeneration).
-        loadGeneration++
+        // Invalidate any in-flight request so it can't resurrect a session
+        // after we clear state here (Apple close() bumps loadGeneration).
+        operation = null
         startGeneration++
-        pendingTrackLoad = null
+        wantedSeconds = null
         savePosition()
         val state = _uiState.value
         val sessionId = state.sessionId
@@ -2126,12 +1927,10 @@ class AudiobookPlayerViewModel(
 
     override fun onCleared() {
         audiobookSeekRouter.unregister(sessionSeekHandler)
-        // Invalidate any in-flight cross-part load so it can't resurrect a
-        // session during teardown (Apple close(): isClosing + loadGeneration).
+        // Invalidate any in-flight request so it can't resurrect a session
+        // during teardown (Apple close(): isClosing + loadGeneration).
         isClosing = true
-        loadGeneration++
         startGeneration++
-        pendingTrackLoad = null
         sleepTimerJob?.cancel()
         positionSaveJob?.cancel()
         val state = _uiState.value
@@ -2156,12 +1955,6 @@ class AudiobookPlayerViewModel(
         /** Epsilon (seconds) for end-of-part detection and the next-part start
          *  probe, mirroring Apple's 0.01s in advanceAfterTrackEnd. */
         private const val TRACK_END_EPSILON = 0.25
-
-        /** Tolerance (seconds) within which the freshly-loaded part's stream is
-         *  considered "settled" at its file-local start, after which engine-time
-         *  mapping resumes. Wide enough to absorb the ~250ms poll cadence and a
-         *  fresh prepare's initial seek. */
-        private const val TRACK_LOAD_SETTLE_TOLERANCE = 3.0
 
         /** Listening (seconds) between positions the periodic save queues for
          *  the server. */

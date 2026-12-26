@@ -2,6 +2,7 @@ package org.siloserver.silo.network
 
 import io.ktor.client.*
 import io.ktor.client.engine.okhttp.*
+import okhttp3.ConnectionPool
 import org.siloserver.silo.network.localroute.localRoute
 
 /**
@@ -20,6 +21,9 @@ import org.siloserver.silo.network.localroute.localRoute
  * [retryOnConnectionFailure] false stops the engine from silently resending a
  * request whose connection failed after it was sent. Operations that must
  * never be replayed (Watch Party start, select, promote) use such a client.
+ *
+ * [http1Only] true gives the client connections of its own, one for each
+ * request in flight.
  */
 fun createPlatformHttpClient(retryOnConnectionFailure: Boolean = true, http1Only: Boolean = false): HttpClient {
     return HttpClient(OkHttp) {
@@ -28,7 +32,8 @@ fun createPlatformHttpClient(retryOnConnectionFailure: Boolean = true, http1Only
                 dispatcher(SiloOkHttp.newDispatcher())
                 // Four HTTP/2 streams could otherwise measure a single TCP connection.
                 if (http1Only) protocols(listOf(okhttp3.Protocol.HTTP_1_1))
-                else connectionPool(SiloOkHttp.connectionPool)
+                // Ktor's own default pool is one for all its clients.
+                connectionPool(if (http1Only) ConnectionPool() else SiloOkHttp.connectionPool)
                 retryOnConnectionFailure(retryOnConnectionFailure)
                 localRoute()
             }

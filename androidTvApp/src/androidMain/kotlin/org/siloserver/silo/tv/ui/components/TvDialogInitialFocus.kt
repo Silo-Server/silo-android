@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.components
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -11,10 +12,13 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.delay
 import org.siloserver.silo.tv.ui.focus.TvFocusAcquisitionBudgetMillis
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.theme.mirroredEntry
 
 private const val TvDialogInitialFocusRetryDelayMillis = 60L
 
@@ -77,5 +81,14 @@ internal fun rememberTvDialogInitialFocus(
             runCatching { focusManager.moveFocus(FocusDirection.Enter) }
         }
     }
-    return Modifier.onFocusChanged { overlayHasFocus = it.hasFocus }
+    // Android focuses a new window's top left item before [target] is asked for. In a
+    // mirrored layout that is the last item of its row, so [target] takes that focus.
+    val mirroredEntry = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+        Modifier.mirroredEntry(target).focusGroup()
+    } else {
+        Modifier
+    }
+    return Modifier
+        .onFocusChanged { overlayHasFocus = it.hasFocus }
+        .then(mirroredEntry)
 }
