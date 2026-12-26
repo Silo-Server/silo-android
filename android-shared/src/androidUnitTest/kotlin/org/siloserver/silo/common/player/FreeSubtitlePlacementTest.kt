@@ -222,6 +222,22 @@ class FreeSubtitlePlacementTest {
         assertEquals(2, usual.size)
     }
 
+    @Test
+    fun `beside a line with a place of its own the second subtitle keeps clear, and no sample shows`() {
+        val dialogue = text("Placed by its author").buildUpon().setLine(0.6f, Cue.LINE_TYPE_FRACTION).build()
+        manager.secondaryTrack = ClockedCueTrack(listOf(TimedCue(0L, Long.MAX_VALUE, text("Zweite Zeile"))))
+        show(SubtitleAppearance(), dialogue)
+        val before = usual.map { it.text.toString() to it.line }
+        manager.moveSample = "Sample"
+        // Right on top of the dialogue.
+        show(SubtitleAppearance(positionY = 40), dialogue)
+        assertEquals(emptyList(), moved)
+        assertEquals(before, usual.map { it.text.toString() to it.line })
+
+        show(SubtitleAppearance(positionY = 40), text("Hello"))
+        assertEquals(setOf("Hello", "Zweite Zeile"), moved.map { it.text.toString() }.toSet())
+    }
+
     /** The columns the moved text's background covers on screen. */
     private fun boxColumns(): IntRange {
         val layer = assertNotNull(view.findViewById<SubtitleView>(R.id.free_subtitle_view))

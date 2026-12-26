@@ -1934,10 +1934,12 @@ private class SubtitleVideoRectSync(
             dimBitmap = bitmapDimmer::dimmed,
         ).cues
         bitmapDimmer.retainOnly(cueGroup.cues)
-        // Beside a first subtitle that isn't drawn here, the second one keeps
-        // its place next to it.
-        val secondaryIsFree = freeCues != null && !primaryIsUnseen(playerView)
-        drawFreeCues(playerView, subtitleView, freeCues, if (secondaryIsFree) stackedSecondaryCues() else emptyList())
+        // Beside a first subtitle that isn't drawn here, or whose lines on
+        // screen all have a place of their own, the second one keeps its place
+        // next to it.
+        val primaryIsPlaced = stacked.cues.isNotEmpty() && plainCues.isEmpty()
+        val secondaryIsFree = freeCues != null && !primaryIsPlaced && !primaryIsUnseen(playerView)
+        drawFreeCues(playerView, subtitleView, freeCues.takeUnless { primaryIsPlaced }, if (secondaryIsFree) stackedSecondaryCues() else emptyList())
         val cues = if (secondaryIsFree) {
             primaryCues
         } else {
@@ -1973,7 +1975,7 @@ private class SubtitleVideoRectSync(
     private fun movesFreely(playerView: PlayerView): Boolean = wantsFreePosition && !hasFixedPlace(playerView)
 
     /**
-     * Draws [primary] (null while text isn't moved) and [secondary] as one
+     * Draws [primary] (null when nothing on screen can be moved) and [secondary] as one
      * block where the viewer put it. In a layer of its own that covers the
      * whole player: the caption canvas follows the picture and the preset, and
      * pictures, ASS and lines with an authored place still need it to.
