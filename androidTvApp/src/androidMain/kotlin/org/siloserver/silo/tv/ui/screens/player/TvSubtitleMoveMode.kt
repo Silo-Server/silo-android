@@ -33,6 +33,7 @@ import org.siloserver.silo.common.settings.SubtitlePositionEditor
  * short bar in the half of the screen it isn't in. The player screen handles
  * the keys, ahead of playback.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun TvSubtitleMoveMode(subtitleManager: SubtitleManager, editor: SubtitlePositionEditor) {
     val sample = stringResource(CommonR.string.player_subtitles_move_sample)

@@ -66,6 +66,7 @@ import org.siloserver.silo.model.settings.SubtitlePlacement
  * no touch or key reaches playback until the viewer is done. The text itself
  * and its outline are drawn with the picture.
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun SubtitleMoveMode(
     subtitleManager: SubtitleManager,
