@@ -2,6 +2,8 @@ package org.siloserver.silo.common.player
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Looper
 import android.view.View
@@ -210,6 +212,50 @@ class FreeSubtitlePlacementTest {
         manager.freePositionEnabled = false
         assertEquals(emptyList(), moved, "picture in picture keeps the usual place")
         assertEquals(2, usual.size)
+    }
+
+    /** The columns the moved text's background covers on screen. */
+    private fun boxColumns(): IntRange {
+        val layer = assertNotNull(view.findViewById<SubtitleView>(R.id.free_subtitle_view))
+        view.measure(View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
+        view.layout(0, 0, 1600, 900)
+        val bitmap = Bitmap.createBitmap(1600, 900, Bitmap.Config.ARGB_8888)
+        layer.draw(Canvas(bitmap))
+        val row = manager.moveLayout.value!!.text.let { it.top + 2 }
+        val filled = (0 until 1600).filter { Color.alpha(bitmap.getPixel(it, row)) > 0 }
+        return filled.first()..filled.last()
+    }
+
+    @Test
+    fun `the background is as wide as the text, wherever it was moved`() {
+        val short = "Hello"
+        val twoLines = "The first line is a good deal longer\nthan this"
+        val wraps = "A line of dialogue that needs a good deal more room than the picture has when it is moved all the way to one side"
+        manager.moveSample = "Sample"
+        for (value in listOf(short, twoLines, wraps)) {
+            for (x in listOf(-20, 0, 12)) {
+                show(SubtitleAppearance(positionX = x, positionY = 40), text(value))
+                val outline = manager.moveLayout.value!!.text
+                val box = boxColumns()
+                assertTrue(
+                    // The painter pads the box a little more than the text, on both sides alike.
+                    outline.left - box.first in 0..6 && box.last - outline.right in 0..6,
+                    "x=$x box=$box text=$outline: ${value.take(20)}",
+                )
+                if (value == short) assertTrue(box.last - box.first < 400, "x=$x box=$box")
+            }
+        }
+    }
+
+    @Test
+    fun `text moved only sideways stays on screen at every preset`() {
+        val tall = text(List(14) { "A line of dialogue that wraps when it is moved to one side of the picture" }.joinToString(" "))
+        manager.moveSample = "Sample"
+        for (preset in SubtitlePositionPreset.entries) {
+            show(SubtitleAppearance(position = preset, positionX = 20), tall)
+            val layout = manager.moveLayout.value!!
+            assertTrue(layout.text.top >= layout.pane.top && layout.text.bottom <= layout.pane.bottom, "$preset $layout")
+        }
     }
 
     @Test

@@ -127,7 +127,7 @@ internal class SubtitleCueCanvas(
     textSizePx: Float,
     typeface: Typeface?,
 ) {
-    private val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
+    private val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
         textSize = textSizePx
         this.typeface = typeface
     }
@@ -158,6 +158,16 @@ internal class SubtitleCueCanvas(
             else -> cue.line
         }.coerceAtMost(1f - cueHeight).coerceAtLeast(0f)
         return SubtitleCueExtent(top, top + cueHeight)
+    }
+
+    /**
+     * [cue] no wider than its longest line: the painter gives a cue with a
+     * size a background of that size, however short its text is.
+     */
+    fun hugged(cue: Cue): Cue {
+        val lines = sizeOf(cue).width - (width - textWidth)
+        // Half a pixel more, because the painter rounds down.
+        return cue.buildUpon().setSize((lines + 0.5f) / textWidth).build()
     }
 
     /** The box [cue]'s text fills, in pixels. */

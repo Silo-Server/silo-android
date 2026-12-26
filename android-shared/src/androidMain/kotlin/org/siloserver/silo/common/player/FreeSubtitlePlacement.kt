@@ -153,11 +153,13 @@ internal class FreeSubtitleLayout(
         fun column(cues: List<Cue>): Pair<List<Line>, Float> {
             var next = 0f
             val lines = cues.map { cue ->
-                val placed = cue.buildUpon()
-                    .setPosition(centre)
-                    .setPositionAnchor(Cue.ANCHOR_TYPE_MIDDLE)
-                    .setSize(lineWidth / playerWidth)
-                    .build()
+                val placed = canvas.hugged(
+                    cue.buildUpon()
+                        .setPosition(centre)
+                        .setPositionAnchor(Cue.ANCHOR_TYPE_MIDDLE)
+                        .setSize(lineWidth / playerWidth)
+                        .build(),
+                )
                 val size = canvas.sizeOf(placed)
                 widest = max(widest, size.width.toFloat())
                 Line(placed, next).also { next += size.height + gap }
