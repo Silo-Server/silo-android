@@ -232,6 +232,10 @@ fun SubtitleStyleSheet(
                         PlayerStepperRow(
                             label = stringResource(CommonR.string.player_subtitles_move_height),
                             value = position.height.toString(),
+                            detail = if (position.fixed) {
+                                stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
+                            } else null,
+                            enabled = !position.fixed,
                             onDecrease = { position.onChange { it.movedBy(right = 0, up = -1, position.height) } },
                             onIncrease = { position.onChange { it.movedBy(right = 0, up = 1, position.height) } },
                         )
@@ -240,6 +244,7 @@ fun SubtitleStyleSheet(
                             value = (position.placement.x ?: 0).toString(),
                             onDecrease = { position.onChange { it.movedBy(right = -1, up = 0) } },
                             onIncrease = { position.onChange { it.movedBy(right = 1, up = 0) } },
+                            enabled = !position.fixed,
                             separator = true,
                         )
                     }
