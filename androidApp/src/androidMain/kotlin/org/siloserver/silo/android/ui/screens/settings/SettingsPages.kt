@@ -661,7 +661,13 @@ private fun SettingsSubtitlesHost(
     val canMove by position.supported.collectAsState()
     val offersPosition = rememberOffersSubtitlePosition(placement, canMove)
     val moveFailed by position.saveFailed.collectAsState()
-    DisposableEffect(position) { onDispose { position.flush() } }
+    DisposableEffect(position) {
+        onDispose {
+            position.flush()
+            // Said on this page; the player shouldn't say it again later.
+            position.dismissSaveFailed()
+        }
+    }
     val previewBrightness = effectiveSubtitleBrightness(
         brightness = state.subtitleBrightness,
         matchesDevice = state.subtitleMatchesDevice,

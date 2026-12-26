@@ -2606,7 +2606,13 @@ internal class TvSubtitlePositionSettings(
 /** Null hides the controls: there is nothing to offer. */
 @Composable
 private fun rememberSubtitlePositionSettings(editor: SubtitlePositionEditor): TvSubtitlePositionSettings? {
-    DisposableEffect(editor) { onDispose { editor.flush() } }
+    DisposableEffect(editor) {
+        onDispose {
+            editor.flush()
+            // Said on this page; the player shouldn't say it again later.
+            editor.dismissSaveFailed()
+        }
+    }
     val placement by editor.placement.collectAsState()
     val saveFailed by editor.saveFailed.collectAsState()
     val supported by editor.supported.collectAsState()
