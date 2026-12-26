@@ -10,6 +10,7 @@ import org.siloserver.silo.common.player.directUnavailableMessages
 import org.siloserver.silo.common.player.isDirectUnavailable
 import org.siloserver.silo.common.player.isLoopbackMediaUrl
 import org.siloserver.silo.common.player.switchConnectionPathToAutomatic
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.common.settings.overlayPendingChoice
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
@@ -490,6 +491,8 @@ class PlayerViewModel(
     private val serverReachabilityMonitor: ServerReachabilityMonitor,
     // Phase 1 Phase 0-infra dependencies:
     private val playerSettingsStore: PlayerSettingsStore,
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition: SubtitlePositionEditor,
     private val introAutoSkipController: IntroAutoSkipController,
     // The recap and credits pill: a second instance, always under the `ask` table.
     private val segmentSkipController: IntroAutoSkipController,

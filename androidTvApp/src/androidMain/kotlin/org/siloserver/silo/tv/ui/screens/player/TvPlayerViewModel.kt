@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
@@ -1050,6 +1051,8 @@ class TvPlayerViewModel(
     private val capabilityDetector: PlaybackCapabilityDetector,
     // Phase 3 TV uplift dependencies.
     private val playerSettingsStore: PlayerSettingsStore,
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition: SubtitlePositionEditor,
     private val introAutoSkipController: IntroAutoSkipController,
     // The recap and credits pill: a second instance, always under the `ask` table.
     private val segmentSkipController: IntroAutoSkipController,

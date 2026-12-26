@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SleepTimerState
+import org.siloserver.silo.common.player.SubtitlePositionControls
+import org.siloserver.silo.common.player.subtitlePlacementLabel
 import org.siloserver.silo.common.settings.LetterboxExpansion
 import org.siloserver.silo.domain.player.IntroSkipMode
 
@@ -50,7 +53,7 @@ private fun SettingsRoute.title(): String = stringResource(
 
 /** Playback settings menu shared by regular phones and tabletop mode. */
 @Composable
-fun PlayerSettingsSheet(
+internal fun PlayerSettingsSheet(
     isVisible: Boolean,
     onDismiss: () -> Unit,
     playbackSpeed: Double,
@@ -85,6 +88,8 @@ fun PlayerSettingsSheet(
     onLockTouches: () -> Unit,
     subtitleStyleLabel: String = "",
     onOpenSubtitleStyle: () -> Unit = {},
+    // Null hides the rows: subtitles are off, or there is nothing to offer.
+    subtitlePosition: SubtitlePositionControls? = null,
     onOpenSleepTimer: () -> Unit = {},
     stats: PlayerStatsSnapshot = PlayerStatsSnapshot(),
     /** How the title reaches this device: "Direct play". */
@@ -201,6 +206,27 @@ fun PlayerSettingsSheet(
                             onClick = { routeOrdinal = SettingsRoute.Sync.ordinal },
                             separator = true,
                         )
+                        if (subtitlePosition?.canMove == true) {
+                            PlayerValueRow(
+                                label = stringResource(CommonR.string.player_subtitles_move_row),
+                                value = subtitlePlacementLabel(subtitlePosition.placement, subtitlePosition.height),
+                                detail = if (subtitlePosition.fixed) {
+                                    stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
+                                } else null,
+                                enabled = !subtitlePosition.fixed,
+                                onClick = { handOff(subtitlePosition.onMoveOnPicture) },
+                                separator = true,
+                            )
+                        }
+                        if (subtitlePosition != null) {
+                            PlayerActionRow(
+                                icon = Icons.Rounded.RestartAlt,
+                                label = stringResource(CommonR.string.player_subtitles_move_reset),
+                                enabled = !subtitlePosition.placement.isDefault,
+                                onClick = subtitlePosition.onReset,
+                                separator = true,
+                            )
+                        }
                     }
 
                     PlayerSectionHeader(stringResource(CommonR.string.player_settings_sectionSession))

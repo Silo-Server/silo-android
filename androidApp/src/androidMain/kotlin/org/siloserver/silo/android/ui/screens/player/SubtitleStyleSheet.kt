@@ -10,6 +10,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,13 +36,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.player.SubtitlePositionControls
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
-import org.siloserver.silo.model.settings.SubtitlePositionPreset
 
 /**
  * What the sheet's Brightness group shows and edits. [activeRange] is the
@@ -76,6 +79,8 @@ fun SubtitleStyleSheet(
     appearance: SubtitleAppearance,
     onUpdate: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
     onDismiss: () -> Unit,
+    // Null hides the position controls: there is nothing to offer.
+    position: SubtitlePositionControls?,
     // False when the server is known to discard text opacity; the row is
     // hidden rather than offering a value that will not be kept.
     showTextOpacity: Boolean = true,
@@ -221,16 +226,38 @@ fun SubtitleStyleSheet(
                 )
             }
 
-            val positionIndex = POSITIONS.indexOfFirst { it.first == appearance.position }
-            PlayerFieldLabel(
-                stringResource(CommonR.string.player_subtitles_style_position),
-                POSITIONS.getOrNull(positionIndex)?.let { stringResource(it.second) },
-            )
-            PlayerChoiceSegments(
-                options = POSITIONS.map { stringResource(it.second) },
-                selectedIndex = positionIndex,
-                onSelect = { index -> onUpdate { it.copy(position = POSITIONS[index].first).sanitized() } },
-            )
+            if (position != null) {
+                Spacer(Modifier.height(14.dp))
+                PlayerGroup {
+                    if (position.canMove) {
+                        PlayerStepperRow(
+                            label = stringResource(CommonR.string.player_subtitles_move_height),
+                            value = LocaleFormat.integer(position.height),
+                            detail = if (position.fixed) {
+                                stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
+                            } else null,
+                            enabled = !position.fixed,
+                            onDecrease = { position.onChange { it.movedBy(right = 0, up = -1, position.height) } },
+                            onIncrease = { position.onChange { it.movedBy(right = 0, up = 1, position.height) } },
+                        )
+                        PlayerStepperRow(
+                            label = stringResource(CommonR.string.player_subtitles_move_horizontal),
+                            value = LocaleFormat.integer(position.placement.x ?: 0),
+                            onDecrease = { position.onChange { it.movedBy(right = -1, up = 0) } },
+                            onIncrease = { position.onChange { it.movedBy(right = 1, up = 0) } },
+                            enabled = !position.fixed,
+                            separator = true,
+                        )
+                    }
+                    PlayerActionRow(
+                        icon = Icons.Rounded.RestartAlt,
+                        label = stringResource(CommonR.string.player_subtitles_move_reset),
+                        enabled = !position.placement.isDefault,
+                        onClick = position.onReset,
+                        separator = position.canMove,
+                    )
+                }
+            }
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -387,12 +414,6 @@ private val BACKGROUND_STYLES = listOf(
     SubtitleBackgroundStylePreset.Shadow to CommonR.string.player_subtitles_background_shadow,
     SubtitleBackgroundStylePreset.Box to CommonR.string.player_subtitles_background_box,
     SubtitleBackgroundStylePreset.Outline to CommonR.string.player_subtitles_background_outline,
-)
-
-private val POSITIONS = listOf(
-    SubtitlePositionPreset.Bottom to CommonR.string.player_subtitles_position_bottom,
-    SubtitlePositionPreset.LowerThird to CommonR.string.player_subtitles_position_lowerThird,
-    SubtitlePositionPreset.Top to CommonR.string.player_subtitles_position_top,
 )
 
 private val TEXT_COLORS = listOf(

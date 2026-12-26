@@ -843,7 +843,7 @@ internal fun PlayerStepperRow(
 ) {
     PlayerGroupRow(modifier = Modifier.alpha(if (enabled) 1f else 0.4f), separator = separator) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = label, style = PlayerType.RowTitle, maxLines = 1)
+            Text(text = label, style = PlayerType.RowTitle, maxLines = 2)
             if (!detail.isNullOrBlank()) {
                 Text(text = detail, style = PlayerType.RowDetail, modifier = Modifier.padding(top = 1.dp))
             }

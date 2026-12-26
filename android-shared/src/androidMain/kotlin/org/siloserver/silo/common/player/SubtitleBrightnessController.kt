@@ -93,8 +93,4 @@ class SubtitleBrightnessController(
     fun setBrightness(range: SubtitleDynamicRange, percent: Int) {
         scope.launch { store.updateSubtitleBrightness { it.withRange(range, percent) } }
     }
-
-    fun setDeviceOverride(enabled: Boolean) {
-        scope.launch { store.setSubtitleDeviceOverrideEnabled(enabled) }
-    }
 }

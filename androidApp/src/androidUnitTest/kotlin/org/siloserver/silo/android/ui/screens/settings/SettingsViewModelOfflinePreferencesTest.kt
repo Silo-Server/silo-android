@@ -125,6 +125,7 @@ class SettingsViewModelOfflinePreferencesTest {
         val vm = SettingsViewModel(
             authRepository = authRepository,
             playerSettingsStore = idleStore(playerSettings),
+            subtitlePosition = org.siloserver.silo.common.settings.SubtitlePositionEditor(idleStore(playerSettings), backgroundScope),
             activeProfileStore = profiles,
             notificationsRepository = NotificationsRepository(NotificationsV2Api(client, tokens, ApiV2Gate.Unrestricted)),
             profileSettings = ProfileSettingsController(SettingsRepository(api)),

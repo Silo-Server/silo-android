@@ -1,14 +1,12 @@
 package org.siloserver.silo.tv.ui.screens.player
 
 import android.content.res.Resources
-import androidx.compose.ui.Alignment
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
-import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.settings.pointSize
 
 /**
@@ -44,17 +42,10 @@ object TvSubtitleAppearanceOptions {
         SubtitleBackgroundStylePreset.Outline to CommonR.string.player_subtitles_background_outline,
     )
 
-    private val POSITIONS: List<Pair<SubtitlePositionPreset, Int>> = listOf(
-        SubtitlePositionPreset.Bottom to CommonR.string.player_subtitles_position_bottom,
-        SubtitlePositionPreset.LowerThird to CommonR.string.player_subtitles_position_lowerThirdTitleCase,
-        SubtitlePositionPreset.Top to CommonR.string.player_subtitles_position_top,
-    )
-
     fun fontSizes(resources: Resources): List<Pair<SubtitleFontSizePreset, String>> = FONT_SIZES.resolve(resources)
     fun fontFamilies(resources: Resources): List<Pair<String, String>> = FONT_FAMILIES.resolve(resources)
     fun backgroundStyles(resources: Resources): List<Pair<SubtitleBackgroundStylePreset, String>> =
         BACKGROUND_STYLES.resolve(resources)
-    fun positions(resources: Resources): List<Pair<SubtitlePositionPreset, String>> = POSITIONS.resolve(resources)
     fun fontColors(resources: Resources): List<Pair<String, String>> = FONT_COLORS.resolve(resources)
     fun backgroundColors(resources: Resources): List<Pair<String, String>> = BACKGROUND_COLORS.resolve(resources)
     fun outlineColors(resources: Resources): List<Pair<String, String>> = OUTLINE_COLORS.resolve(resources)
@@ -153,9 +144,6 @@ object TvSubtitleAppearanceOptions {
     fun backgroundStyleLabel(value: SubtitleBackgroundStylePreset, resources: Resources): String =
         BACKGROUND_STYLES.labelFor(resources) { it == value } ?: value.name
 
-    fun positionLabel(value: SubtitlePositionPreset, resources: Resources): String =
-        POSITIONS.labelFor(resources) { it == value } ?: value.name
-
     fun fontColorLabel(hex: String, resources: Resources): String =
         FONT_COLORS.labelFor(resources) { it.equals(hex, ignoreCase = true) } ?: hex
 
@@ -178,12 +166,6 @@ object TvSubtitleAppearanceOptions {
      * drift apart on rounding or clamping.
      */
     fun previewOpacityAlpha(percent: Int, floor: Int): Float = percent.coerceIn(floor, 100) / 100f
-
-    fun previewAlignment(value: SubtitlePositionPreset): Alignment = when (value) {
-        SubtitlePositionPreset.Top -> Alignment.TopCenter
-        SubtitlePositionPreset.LowerThird -> Alignment.Center
-        SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
-    }
 
     fun previewDecoration(appearance: SubtitleAppearance): PreviewDecoration = PreviewDecoration(
         outline = appearance.backgroundStyle != SubtitleBackgroundStylePreset.Shadow &&

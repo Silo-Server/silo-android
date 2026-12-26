@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.player.SubtitleMoveOutlines
+import org.siloserver.silo.common.player.SubtitlePositionEffects
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.Bind
@@ -523,6 +525,13 @@ fun PlayerScreen(
             onDispose { viewModel.onTouchLockChanged(false) }
         }
     }
+
+    // Moving the subtitles takes the whole screen; ends for the same reasons.
+    var movingSubtitles by remember(
+        uiState.contentId, uiState.showUpNext, uiState.error, castState.isConnected, roomSnapshot?.upNext != null,
+        isInPictureInPictureMode,
+    ) { mutableStateOf(false) }
+    var subtitleMoveJustEnded by remember { mutableStateOf(false) }
 
     // Leaves the player the way Back does. Runs once.
     fun exitPlayer() {
@@ -2245,12 +2254,15 @@ fun PlayerScreen(
             var dockedMenuEdgePx by remember { mutableStateOf<Float?>(null) }
             var controlsReach by remember { mutableIntStateOf(0) }
             var controlsTopReach by remember { mutableIntStateOf(0) }
-            val latestDockedMenuEdgePx by rememberUpdatedState(dockedMenuEdgePx)
-            val latestReach by rememberUpdatedState(controlsReach)
-            val latestTopReach by rememberUpdatedState(controlsTopReach)
-            LaunchedEffect(playerViewRef, dockedMenuEdgePx, controlsReach, controlsTopReach) {
+            val menuEdge = dockedMenuEdgePx.takeUnless { movingSubtitles }
+            val bottomReach = if (movingSubtitles) 0 else controlsReach
+            val topReach = if (movingSubtitles) 0 else controlsTopReach
+            val latestDockedMenuEdgePx by rememberUpdatedState(menuEdge)
+            val latestReach by rememberUpdatedState(bottomReach)
+            val latestTopReach by rememberUpdatedState(topReach)
+            LaunchedEffect(playerViewRef, menuEdge, bottomReach, topReach) {
                 playerViewRef?.subtitleView?.let {
-                    padSubtitlesClearOfControls(subtitleManager, it, dockedMenuEdgePx, controlsReach, controlsTopReach)
+                    padSubtitlesClearOfControls(subtitleManager, it, menuEdge, bottomReach, topReach)
                 }
             }
             // The subtitle manager resizes and moves the canvas on its own
@@ -2318,7 +2330,9 @@ fun PlayerScreen(
                 letterboxExpanding -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
-            val subtitleAppearance by viewModel.subtitleAppearance.collectAsState()
+            val savedAppearance by viewModel.subtitleAppearance.collectAsState()
+            val subtitlePlacement by viewModel.subtitlePosition.placement.collectAsState()
+            val subtitleAppearance = savedAppearance.withPlacement(subtitlePlacement)
             val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
 
             // Re-apply user subtitle styling whenever the PlayerView mounts or the
@@ -2328,6 +2342,11 @@ fun PlayerScreen(
             LaunchedEffect(playerViewRef, subtitleAppearance, subtitleBrightness, sessionPlayer, resizeMode, uiState.selectedSubtitleIndex) {
                 val pv = playerViewRef ?: return@LaunchedEffect
                 subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
+            }
+
+            SubtitlePositionEffects(subtitleManager, viewModel.subtitlePosition, isInPictureInPictureMode) {
+                val message = strings.getString(CommonR.string.player_subtitles_move_saveFailed)
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
 
             LaunchedEffect(viewModel, subtitleManager) {
@@ -2425,7 +2444,12 @@ fun PlayerScreen(
             }
 
             if (!isInPictureInPictureMode) {
-                Box(videoSurfaceModifier) { videoBackend?.let { SubtitleFontsNotice(it, controlsReach) } }
+                Box(videoSurfaceModifier) {
+                    videoBackend?.let { SubtitleFontsNotice(it, bottomReach) }
+                    if (movingSubtitles) {
+                        subtitleManager.moveLayout.collectAsState().value?.let { SubtitleMoveOutlines(it) }
+                    }
+                }
             }
 
             // In tabletop posture the regular PlayerOverlay is deliberately
@@ -2466,7 +2490,22 @@ fun PlayerScreen(
                 )
             }
 
-            if (!isInPictureInPictureMode && !castState.isConnected) {
+            val subtitlesHaveFixedPlace by subtitleManager.fixedPlace.collectAsState()
+            LaunchedEffect(subtitlesHaveFixedPlace) {
+                if (subtitlesHaveFixedPlace) movingSubtitles = false
+            }
+            if (movingSubtitles) {
+                SubtitleMoveMode(
+                    subtitleManager = subtitleManager,
+                    editor = viewModel.subtitlePosition,
+                    barBelowVideo = activeTabletopPaneLayout != null,
+                    onDone = {
+                        movingSubtitles = false
+                        subtitleMoveJustEnded = true
+                        viewModel.showControls()
+                    },
+                )
+            } else if (!isInPictureInPictureMode && !castState.isConnected) {
                 val playerOverlayModifier = if (activeTabletopPaneLayout != null) {
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -2507,6 +2546,9 @@ fun PlayerScreen(
                         },
                         touchesLocked = touchesLocked,
                         onLockTouches = { touchesLocked = true },
+                        subtitlesHaveFixedPlace = subtitlesHaveFixedPlace,
+                        onMoveSubtitles = { movingSubtitles = true },
+                        subtitleHeightOf = { subtitleManager.heightOf(it, playerViewRef) },
                         onControlsReachChanged = { top, bottom ->
                             controlsTopReach = top
                             controlsReach = bottom
@@ -2592,6 +2634,7 @@ fun PlayerScreen(
                     )
                 }
             }
+            if (subtitleMoveJustEnded) SubtitleMoveJustEnded { subtitleMoveJustEnded = false }
         }
 
         // Party only: after repeated stalls, offer one step down the same
@@ -2699,8 +2742,8 @@ fun PlayerScreen(
                 listOfNotNull(uiState.displaySubtitle().takeIf { it.isNotBlank() }, uiState.title.takeIf { it.isNotBlank() }).joinToString(" · ")
             } else null,
             playing = uiState.isPlaying,
-            onGuestBack = { if (!touchesLocked) partyPanelVisible = true },
-            touchesLocked = touchesLocked,
+            onGuestBack = { if (!touchesLocked && !movingSubtitles) partyPanelVisible = true },
+            touchesLocked = touchesLocked || movingSubtitles,
         )
     }
 
@@ -2813,7 +2856,9 @@ private fun padSubtitlesClearOfControls(
     val belowCanvas = subtitleView.rootView.height - location[1] - subtitleView.height
     val lift = if (controlsReach == 0) 0 else (controlsReach - belowCanvas).coerceIn(0, subtitleView.height)
     val covered = (controlsTopReach - location[1]).coerceIn(0, subtitleView.height)
-    manager.liftTextCues(subtitleView, lift, rightPx = overlap, topPx = covered)
+    manager.liftTextCues(
+        subtitleView, lift, rightPx = overlap, topPx = covered, windowTopPx = controlsTopReach, windowBottomPx = controlsReach,
+    )
 }
 
 @Composable

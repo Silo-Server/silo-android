@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -84,6 +85,9 @@ class AndroidPlayerSettingsStore(
     @Volatile private var lastRefreshScopeKey: String? = null
     @Volatile private var lastRefreshElapsedMs: Long = 0L
 
+    /** Counts the times the server's settings were read and applied. */
+    private val syncs = MutableStateFlow(0)
+
     /**
      * Tuple identifying which device-scope settings file applies right now.
      * Mirrors iOS `currentScopeIdentifier` (server | profile | device). The
@@ -119,6 +123,8 @@ class AndroidPlayerSettingsStore(
 
         /** Which file [migrationDone] tokens belong to. */
         val storeName: String get() = fileNameFor(accountId, profileId)
+
+        val id: String get() = "$storeName|$keyPrefix"
     }
 
     // Re-derive scope on every (profile or server) change.
@@ -516,6 +522,10 @@ class AndroidPlayerSettingsStore(
     override val subtitleAppearanceFlow: Flow<SubtitleAppearance> =
         profileScopedFlow(SubtitleAppearance.DEFAULT) { p, s -> p.projectedAppearance(s) }
 
+    override val ownedSubtitleAppearanceFlow: Flow<OwnedSubtitleAppearance> =
+        profileScopedFlow<OwnedSubtitleAppearance?>(null) { p, s -> OwnedSubtitleAppearance(s.id, p.projectedAppearance(s)) }
+            .filterNotNull()
+
     override val savedCustomSubtitleAppearanceFlow: Flow<SubtitleAppearance> =
         profileScopedFlow(SubtitleAppearance.DEFAULT) { p, s ->
             val saved = p[stringPreferencesKey(s.keyPrefix + SAVED_CUSTOM_SUBTITLE_APPEARANCE)]
@@ -550,6 +560,16 @@ class AndroidPlayerSettingsStore(
                 val revision = known?.takeIf { scope != null && it.serverUrl == scope.serverUrl }
                     ?.manifestRevision
                 revision == null || SubtitleAppearance.supportsTextOpacity(revision)
+            }.distinctUntilChanged()
+        }
+
+    override val subtitleFreePositionSupportedFlow: Flow<Boolean> =
+        if (contractRevision == null) {
+            flowOf(false)
+        } else {
+            combine(currentScopeFlow, contractRevision.known) { scope, known ->
+                scope != null && known != null && known.serverUrl == scope.serverUrl &&
+                    SubtitleAppearance.supportsFreePosition(known.manifestRevision)
             }.distinctUntilChanged()
         }
 
@@ -906,7 +926,21 @@ class AndroidPlayerSettingsStore(
     // The edit starts from the appearance on screen and saves to the profile
     // unless "Only on This Device" is on ([enqueueSubtitleScoped]).
     override suspend fun updateSubtitleAppearance(transform: (SubtitleAppearance) -> SubtitleAppearance) {
+        updateSubtitleAppearance(owner = null, transform)
+    }
+
+    override suspend fun updateSubtitleAppearanceOf(
+        owner: String,
+        transform: (SubtitleAppearance) -> SubtitleAppearance,
+    ): Boolean = updateSubtitleAppearance(owner, transform)
+
+    /** False, with nothing changed, when [owner] is given and isn't the active scope. */
+    private suspend fun updateSubtitleAppearance(
+        owner: String?,
+        transform: (SubtitleAppearance) -> SubtitleAppearance,
+    ): Boolean {
         withScope { scope, store ->
+            if (owner != null && owner != scope.id) return false
             store.edit { prefs ->
                 val current = prefs.projectedAppearance(scope)
                 val sanitized = transform(current).sanitized()
@@ -922,7 +956,9 @@ class AndroidPlayerSettingsStore(
                 // a device's own.
                 enqueueSubtitleScoped(prefs, scope, PlaybackSettingsKeys.SubtitleAppearance, json)
             }
+            return true
         }
+        return false
     }
 
     /**
@@ -989,7 +1025,7 @@ class AndroidPlayerSettingsStore(
 
     override suspend fun refreshFromServerIfStale(maxAgeMs: Long) {
         val scope = currentScope() ?: return
-        val key = "${scope.storeName}|${scope.keyPrefix}"
+        val key = scope.id
         val now = android.os.SystemClock.elapsedRealtime()
         val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.ownerKey).isNotEmpty()
         if (!hasPendingWrites && key == lastRefreshScopeKey && now - lastRefreshElapsedMs < maxAgeMs) {
@@ -1010,7 +1046,7 @@ class AndroidPlayerSettingsStore(
         maxAgeMs: Long,
     ) {
         val scope = currentScope() ?: return
-        val key = "${scope.storeName}|${scope.keyPrefix}"
+        val key = scope.id
         // Waits when local edits are pending (push before pull), and when this
         // process has not refreshed the scope yet: after a sign-in, a profile
         // or server switch, or a Play tap that beat the startup warmup, the
@@ -1071,7 +1107,7 @@ class AndroidPlayerSettingsStore(
         withScope { scope, store ->
             applied = applyServerEffective(repo, scope, store, authority = null) { true }
             if (applied) {
-                lastRefreshScopeKey = "${scope.storeName}|${scope.keyPrefix}"
+                lastRefreshScopeKey = scope.id
                 lastRefreshElapsedMs = android.os.SystemClock.elapsedRealtime()
             }
         }
@@ -1103,7 +1139,7 @@ class AndroidPlayerSettingsStore(
             effective = result.data,
             unlandedKeys = serverSettingsFlusher.pendingKeys(scope.ownerKey),
             isCurrent = isCurrent,
-        )
+        ).also { applied -> if (applied) syncs.update { it + 1 } }
     }
 
     /**
@@ -1180,8 +1216,9 @@ class AndroidPlayerSettingsStore(
      * `player.subtitle_sync_ms` (where stored per profile) and refreshes from
      * the server so the profile's values apply again.
      */
-    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
+    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean, owner: String?) {
         withScope { scope, store ->
+            if (owner != null && owner != scope.id) return
             val unstored = keysUnstoredBy(scope.serverUrl)
             store.edit {
                 if (enabled) {
@@ -1367,6 +1404,25 @@ class AndroidPlayerSettingsStore(
             store.edit { it[unconfirmedKeysKey(scope)] = it[unconfirmedKeysKey(scope)].orEmpty() - keys }
         }
         refreshFromServerConfirmed()
+    }
+
+    override suspend fun undoRefusedSubtitleAppearance(owner: String) {
+        val key = PlaybackSettingsKeys.SubtitleAppearance
+        val ownerKey = currentScope()?.takeIf { it.id == owner }?.ownerKey ?: return
+        // An edit queues itself in the transaction that stores it, and that
+        // clears the refusal, so the check holds inside a transaction.
+        fun refused() = key in serverSettingsFlusher.unsaved.value[ownerKey]?.refused.orEmpty()
+        while (refused()) {
+            val seen = syncs.value
+            withScope { scope, store ->
+                if (scope.id != owner) return@withScope
+                val values = settingsRepository?.let { serverValues(it, scope, setOf(key)) } ?: return@withScope
+                if (applyEffectiveLocally(scope, store, values) { refused() && isStillCurrent(scope) }) {
+                    serverSettingsFlusher.dismissRefused(ownerKey, setOf(key))
+                }
+            }
+            if (refused()) syncs.first { it != seen }
+        }
     }
 
     private suspend fun applyEffectiveLocally(

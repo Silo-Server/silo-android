@@ -28,6 +28,8 @@ object SubtitleAppearanceProjection {
         PlaybackSettingsKeys.SubtitleTextOutline,
         PlaybackSettingsKeys.SubtitleTextOutlineColor,
         PlaybackSettingsKeys.SubtitlePosition,
+        PlaybackSettingsKeys.SubtitlePositionX,
+        PlaybackSettingsKeys.SubtitlePositionY,
     )
 
     /**
@@ -71,12 +73,19 @@ object SubtitleAppearanceProjection {
         fields[PlaybackSettingsKeys.SubtitlePosition]?.let { raw ->
             position(raw)?.let { out = out.copy(position = it) }
         }
+        fields[PlaybackSettingsKeys.SubtitlePositionX]?.let { raw ->
+            raw.trim().toIntOrNull()?.let { out = out.copy(positionX = it) }
+        }
+        fields[PlaybackSettingsKeys.SubtitlePositionY]?.let { raw ->
+            raw.trim().toIntOrNull()?.let { out = out.copy(positionY = it) }
+        }
         return out.sanitized()
     }
 
     /**
      * The granular spelling of [appearance] — every key present, so writing
-     * this back over the local slots leaves nothing stale behind.
+     * this back over the local slots leaves nothing stale behind. An unset
+     * position is blank, which [project] skips.
      */
     fun flatten(appearance: SubtitleAppearance): Map<String, String> {
         val safe = appearance.sanitized()
@@ -91,6 +100,8 @@ object SubtitleAppearanceProjection {
             PlaybackSettingsKeys.SubtitleTextOutline to safe.textOutline.toString(),
             PlaybackSettingsKeys.SubtitleTextOutlineColor to safe.textOutlineColor,
             PlaybackSettingsKeys.SubtitlePosition to safe.position.wire,
+            PlaybackSettingsKeys.SubtitlePositionX to safe.positionX?.toString().orEmpty(),
+            PlaybackSettingsKeys.SubtitlePositionY to safe.positionY?.toString().orEmpty(),
         )
     }
 

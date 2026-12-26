@@ -15,6 +15,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.SubtitleBrightness
@@ -29,7 +30,6 @@ import org.siloserver.silo.model.settings.QualityPresets
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
-import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
@@ -80,6 +80,8 @@ class TvSettingsViewModel(
     private val tokenManager: TokenManager,
     private val serverRegistry: ServerRegistry,
     private val playerSettingsStore: PlayerSettingsStore,
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition: SubtitlePositionEditor,
     private val cardPresentationStore: CardPresentationStore,
     private val legacyTvPrefsMigration: LegacyTvPrefsMigration,
     private val profileSettings: ProfileSettingsController,
@@ -847,14 +849,14 @@ class TvSettingsViewModel(
 
     fun setSubtitleBackgroundColor(value: String) = editAppearance { it.copy(backgroundColor = value) }
 
-    fun setSubtitlePosition(value: SubtitlePositionPreset) = editAppearance { it.copy(position = value) }
-
     fun resetSubtitleAppearance() {
         resetSubtitleStyle()
     }
 
     /** Resets both subtitle appearance and per-range subtitle brightness back to defaults. */
     fun resetSubtitleStyle() {
+        // A move still waiting to be saved would come back after the reset.
+        subtitlePosition.reset()
         viewModelScope.launch {
             playerSettingsStore.setSubtitleAppearance(SubtitleAppearance.DEFAULT)
             resetSubtitleBrightness()
@@ -883,7 +885,7 @@ class TvSettingsViewModel(
 
     /** "Only on This Device": keep this TV's own subtitle appearance and timing. */
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setSubtitleDeviceOverrideEnabled(enabled) }
+        subtitlePosition.setDeviceOnly(enabled)
     }
 
     fun onAutoPlayNextChanged(value: Boolean) {

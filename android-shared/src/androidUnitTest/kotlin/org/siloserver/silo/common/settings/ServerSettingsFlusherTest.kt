@@ -317,6 +317,33 @@ class ServerSettingsFlusherTest {
         assertTrue(flusher.pendingFor("p1").isEmpty())
     }
 
+    @Test
+    fun `a free position waits for the revision and is left out below 40`() = runTest {
+        // Without an opacity of its own, which used to decide whether to gate at all.
+        val moved = """{"fontColor":"#facc15","position":"top","positionX":5,"positionY":60}"""
+        suspend fun sentTo(revision: Int): JsonObject {
+            val api = RecordingSettingsApi().apply {
+                capabilities = ApiResult.NetworkError(IllegalStateException("offline"))
+            }
+            val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+            flusher.enqueue("p1", objectKey, moved, serverUrl)
+            flusher.flushNow()
+            assertTrue(api.calls.none { it.key == objectKey }, "sent before the server's revision was known")
+            api.manifestRevision(revision)
+            flusher.flushNow()
+            return sentAppearance(api)
+        }
+
+        val older = sentTo(39)
+        assertTrue(SubtitleAppearance.FREE_POSITION_FIELDS.none(older::containsKey), "a revision 39 server rejects the object")
+        assertEquals(JsonPrimitive("top"), older["position"])
+        assertEquals(JsonPrimitive("#facc15"), older["fontColor"])
+
+        val current = sentTo(40)
+        assertEquals(JsonPrimitive(60), current["positionY"])
+        assertEquals(JsonPrimitive(5), current["positionX"])
+    }
+
     // ---- Settings revision gate for cellular quality (revision 20) ----------
 
     private val cellularQuality = SettingKeys.PLAYBACK_CELLULAR_PREFERRED_QUALITY

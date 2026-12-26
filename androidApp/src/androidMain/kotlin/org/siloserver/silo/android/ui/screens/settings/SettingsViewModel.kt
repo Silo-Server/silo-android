@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.direct.SiloDirect
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.auth.SignOutTeardown
 import org.siloserver.silo.common.settings.AdvisoryAgeState
@@ -222,6 +223,8 @@ data class SettingsUiState(
 class SettingsViewModel(
     private val authRepository: AuthRepository,
     private val playerSettingsStore: PlayerSettingsStore,
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition: SubtitlePositionEditor,
     private val activeProfileStore: ActiveProfileStore,
     private val notificationsRepository: NotificationsRepository,
     private val profileSettings: ProfileSettingsController,
@@ -815,7 +818,7 @@ class SettingsViewModel(
     }
 
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setSubtitleDeviceOverrideEnabled(enabled) }
+        subtitlePosition.setDeviceOnly(enabled)
     }
 
     fun setSubtitleBrightness(range: org.siloserver.silo.model.settings.SubtitleDynamicRange, percent: Int) {
@@ -824,6 +827,8 @@ class SettingsViewModel(
 
     /** Restores subtitle font, color, background, position, and brightness to defaults. */
     fun resetSubtitleStyle() {
+        // A move still waiting to be saved would come back after the reset.
+        subtitlePosition.reset()
         viewModelScope.launch {
             playerSettingsStore.setSubtitleAppearance(org.siloserver.silo.model.settings.SubtitleAppearance.DEFAULT)
             playerSettingsStore.flushProjectedSubtitleAppearance()

@@ -169,6 +169,7 @@ class TvWatchPartyExitTest {
             playbackAnalytics = PlaybackAnalyticsListener(),
             capabilityDetector = capabilities,
             playerSettingsStore = settings,
+            subtitlePosition = org.siloserver.silo.common.settings.SubtitlePositionEditor(settings, backgroundScope),
             introAutoSkipController = IntroAutoSkipController(backgroundScope),
             segmentSkipController = IntroAutoSkipController(backgroundScope),
             sessionLifecycle = lifecycle,

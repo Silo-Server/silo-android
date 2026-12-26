@@ -1301,6 +1301,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                     ServerReachabilityMonitor(org.siloserver.silo.network.apiv2.ApiV2Probe(client)::probeFresh, scope, { null })
                 },
                 playerSettingsStore = FakePlayerSettingsStore(),
+                subtitlePosition = org.siloserver.silo.common.settings.SubtitlePositionEditor(FakePlayerSettingsStore(), scope),
                 introAutoSkipController = IntroAutoSkipController(scope),
                 segmentSkipController = IntroAutoSkipController(scope),
                 sessionLifecycle = lifecycle,
@@ -2203,7 +2204,7 @@ private class FakePlayerSettingsStore(
     override suspend fun setSubtitleAppearance(value: SubtitleAppearance) = Unit
     override suspend fun flushProjectedSubtitleAppearance() = Unit
     override suspend fun refreshFromServer() = Unit
-    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) = Unit
+    override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean, owner: String?) = Unit
     override suspend fun setSubtitleMatchesDevice(enabled: Boolean) = Unit
     override suspend fun setShowAudiobooks(enabled: Boolean) = Unit
     override suspend fun resetDeviceSetting(key: String) = Unit

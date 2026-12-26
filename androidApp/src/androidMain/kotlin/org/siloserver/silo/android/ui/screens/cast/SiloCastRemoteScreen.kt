@@ -1539,22 +1539,6 @@ private fun SubtitleAdjustments(playback: SiloCastPlaybackState, controller: Sil
                 modifier = Modifier.semantics { contentDescription = increase },
             ) { Text("+") }
         }
-    }
-    if (playback.supportsSubtitlePosition == true) {
-        SiloMenuHeader(stringResource(CommonR.string.player_subtitles_style_position))
-        for ((value, label) in listOf(
-            "bottom" to CommonR.string.player_subtitles_position_bottom,
-            "lower-third" to CommonR.string.player_subtitles_position_lowerThird,
-            "top" to CommonR.string.player_subtitles_position_top,
-        )) {
-            SiloMenuItem(
-                label = stringResource(label),
-                checked = playback.subtitlePosition == value,
-                onClick = { controller.setSubtitlePosition(value) },
-            )
-        }
-    }
-    if (playback.supportsSubtitleDelay == true || playback.supportsSubtitlePosition == true) {
         SiloMenuHeader(stringResource(CommonR.string.cast_subtitles_title))
     }
 }

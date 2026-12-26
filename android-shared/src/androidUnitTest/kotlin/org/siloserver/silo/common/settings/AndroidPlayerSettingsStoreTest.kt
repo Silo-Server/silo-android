@@ -17,6 +17,8 @@ import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SettingScopeIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
@@ -26,9 +28,11 @@ import org.siloserver.silo.repository.SettingsRepository
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -247,6 +251,28 @@ class AndroidPlayerSettingsStoreTest {
         assertEquals(SettingWriteScope.Profile(clearDevice = true), call.scope)
         assertEquals("#ffff00", SubtitleAppearance.decode(call.value.orEmpty()).fontColor)
         assertFalse(PlaybackSettingsKeys.SubtitleAppearance in store.deviceOverrideKeysFlow.first())
+    }
+
+    @Test
+    fun `a move leaves the preset alone and a reset clears both`() = runTest {
+        val store = newStore()
+        store.updateSubtitleAppearance { it.copy(position = SubtitlePositionPreset.LowerThird) }
+
+        store.updateSubtitleAppearance { it.withPlacement(it.placement.atHeight(80).shiftedTo(-4)) }
+
+        val moved = store.subtitleAppearanceFlow.first()
+        assertEquals(80 to -4, moved.positionY to moved.positionX)
+        assertEquals(SubtitlePositionPreset.LowerThird, moved.position)
+        // An edit of something else keeps all of it.
+        store.updateSubtitleAppearance { it.copy(fontColor = "#ffff00") }
+        assertEquals(moved.placement, store.subtitleAppearanceFlow.first().placement)
+
+        store.updateSubtitleAppearance { it.withPlacement(SubtitlePlacement.DEFAULT) }
+        val reset = store.subtitleAppearanceFlow.first()
+        assertEquals(SubtitlePlacement.DEFAULT, reset.placement)
+        assertEquals("#ffff00", reset.fontColor)
+        val sent = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleAppearance }.value.orEmpty()
+        assertFalse("positionY" in sent || "positionX" in sent, sent)
     }
 
     // ---- Server-sync surface ------------------------------------------
@@ -522,6 +548,96 @@ class AndroidPlayerSettingsStoreTest {
         assertTrue(PlaybackSettingsKeys.SubtitleSyncMs in deletedKeys)
     }
 
+    private fun refuseAppearance() {
+        fakeFlusher.unsaved.value = mapOf(
+            settingsOwnerKey(activeProfileId, serverUrl, null) to
+                UnsavedSettings(refused = setOf(PlaybackSettingsKeys.SubtitleAppearance)),
+        )
+    }
+
+    private val appearanceOnServer = mapOf(
+        stored(
+            PlaybackSettingsKeys.SubtitleAppearance,
+            Json.parseToJsonElement(SubtitleAppearance(positionY = 10).toJsonString()),
+            SettingScope.PROFILE.wire,
+        ),
+    )
+
+    @Test
+    fun `a refused appearance stays refused until the server's is read, and the next sync tries again`() = runTest {
+        val api = FakeSettingsApi(appearanceOnServer).apply { offline = true }
+        val store = newStore(repository = SettingsRepository(api), deviceId = "device")
+        store.updateSubtitleAppearance { it.copy(positionY = 50) }
+        val owner = store.ownedSubtitleAppearanceFlow.first().owner
+        refuseAppearance()
+        val asked = CompletableDeferred<Unit>()
+        api.onEffective = { asked.complete(Unit) }
+        val undo = launch { store.undoRefusedSubtitleAppearance(owner) }
+        asked.await()
+        store.refreshFromServer()
+        assertTrue(undo.isActive)
+        assertEquals(50, store.subtitleAppearanceFlow.first().positionY)
+        assertEquals(1, fakeFlusher.unsaved.value.size)
+
+        api.offline = false
+        store.refreshFromServer()
+        undo.join()
+        assertEquals(10, store.subtitleAppearanceFlow.first().positionY)
+        assertTrue(fakeFlusher.unsaved.value.isEmpty())
+    }
+
+    @Test
+    fun `a refused appearance is replaced by the server's, but an edit made meanwhile is kept`() = runTest {
+        val api = FakeSettingsApi(appearanceOnServer)
+        val store = newStore(repository = SettingsRepository(api), deviceId = "device")
+        store.updateSubtitleAppearance { it.copy(positionY = 50) }
+        val owner = store.ownedSubtitleAppearanceFlow.first().owner
+        refuseAppearance()
+        store.undoRefusedSubtitleAppearance(owner)
+        assertEquals(10, store.subtitleAppearanceFlow.first().positionY)
+        assertEquals(listOf(PlaybackSettingsKeys.SubtitleAppearance), api.requestedKeys)
+        assertTrue(fakeFlusher.unsaved.value.isEmpty())
+
+        refuseAppearance()
+        api.onEffective = { runBlocking { store.updateSubtitleAppearance { it.copy(positionY = 60) } } }
+        store.undoRefusedSubtitleAppearance(owner)
+        assertEquals(60, store.subtitleAppearanceFlow.first().positionY)
+    }
+
+    @Test
+    fun `an edit or device toggle for another profile changes nothing`() = runTest {
+        var profile = "profile-a"
+        val stores = mutableMapOf<String, DataStore<Preferences>>()
+        val store = AndroidPlayerSettingsStore(
+            context = mockContextStub(), legacyCache = fakeLegacyCache,
+            getActiveProfileId = { profile }, getServerUrl = { serverUrl },
+            getDeviceId = { "device" }, serverSettingsFlusher = fakeFlusher,
+            dataStoreFactory = { _, id -> stores.getOrPut(id) {
+                PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "owner_$id.preferences_pb") })
+            } },
+        )
+        val a = store.ownedSubtitleAppearanceFlow.first().owner
+        profile = "profile-b"
+        val b = store.ownedSubtitleAppearanceFlow.first().owner
+        store.setSubtitleDeviceOverrideEnabled(true)
+        fakeFlusher.calls.clear()
+
+        assertFalse(store.updateSubtitleAppearanceOf(a) { it.copy(positionY = 40) })
+        store.setSubtitleDeviceOverrideEnabled(false, a)
+        assertTrue(fakeFlusher.calls.isEmpty(), "${fakeFlusher.calls}")
+        assertEquals(null, store.subtitleAppearanceFlow.first().positionY)
+        assertTrue(store.subtitleUsesDeviceOverrideFlow.first())
+
+        store.setSubtitleDeviceOverrideEnabled(false, b)
+        assertFalse(store.subtitleUsesDeviceOverrideFlow.first())
+        fakeFlusher.calls.clear()
+        store.setSubtitleDeviceOverrideEnabled(true, a)
+        assertFalse(store.subtitleUsesDeviceOverrideFlow.first())
+        assertTrue(fakeFlusher.calls.isEmpty(), "${fakeFlusher.calls}")
+        assertTrue(store.updateSubtitleAppearanceOf(b) { it.copy(positionY = 40) })
+        assertEquals(40, store.subtitleAppearanceFlow.first().positionY)
+    }
+
     @Test
     fun `a cellular choice made while a reset waits on the server is kept`() = runTest {
         val probing = CompletableDeferred<Unit>()
@@ -711,6 +827,7 @@ private class FakeServerSettingsFlusher : ServerSettingsFlusher {
         scope: SettingWriteScope,
     ) {
         calls.add(Call(profileId, key, value, isDelete = false, serverUrl = serverUrl, scope = scope))
+        unsaved.value -= settingsOwnerKey(profileId, serverUrl, authority)
     }
 
     override fun enqueueDelete(
@@ -721,6 +838,11 @@ private class FakeServerSettingsFlusher : ServerSettingsFlusher {
         onlyWhereStoredPerProfile: Boolean,
     ) {
         calls.add(Call(profileId, key, value = null, isDelete = true, serverUrl = serverUrl))
+    }
+
+    override val unsaved = MutableStateFlow(emptyMap<String, UnsavedSettings>())
+    override fun dismissRefused(ownerKey: String, keys: Set<String>) {
+        unsaved.value -= ownerKey
     }
 
     override suspend fun flushNow() {
@@ -787,6 +909,7 @@ private class FakeSettingsApi(
 
     /** Runs while a request is in flight, before it is answered. */
     var onEffective: () -> Unit = {}
+    var offline = false
 
     override suspend fun getEffectiveValues(
         keys: List<String>,
@@ -797,6 +920,7 @@ private class FakeSettingsApi(
         requestedKeys = keys
         requestedAuthorities += authority
         onEffective()
+        if (offline) return ApiResult.NetworkError(IllegalStateException("offline"))
         // Like the server: answer only the keys this contract knows.
         val entries = keys.mapNotNull { effective[it] }
         return ApiResult.Success(EffectiveSettingValuesResponse(settings = entries, revision = 1))

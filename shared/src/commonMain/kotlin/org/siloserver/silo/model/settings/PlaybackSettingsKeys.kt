@@ -104,6 +104,8 @@ object PlaybackSettingsKeys {
     const val SubtitleTextOutline = "subtitle.text_outline"
     const val SubtitleTextOutlineColor = "subtitle.text_outline_color"
     const val SubtitlePosition = "subtitle.position"
+    const val SubtitlePositionX = "subtitle.position_x"
+    const val SubtitlePositionY = "subtitle.position_y"
 
     /**
      * Play local theme music on movie and show detail pages, and repeat it
@@ -273,6 +275,8 @@ object PlaybackSettingsKeys {
         SubtitleTextOutline,
         SubtitleTextOutlineColor,
         SubtitlePosition,
+        SubtitlePositionX,
+        SubtitlePositionY,
         ThemeMusicEnabled,
         ThemeMusicLoop,
     )

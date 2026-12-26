@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -107,6 +108,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.appLanguageOptions
@@ -114,12 +116,15 @@ import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.network.clientVersionLabel
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.player.rememberOffersSubtitlePosition
+import org.siloserver.silo.common.player.SubtitlePlacementPreview
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.settings.SettingsPage
 import org.siloserver.silo.common.settings.CardPresentationSupport
 import org.siloserver.silo.common.settings.ConnectionSpeedSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalSettingsUiState
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.UnsavedSettings
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
@@ -157,7 +162,7 @@ import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
-import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.ThemeMusicMode
 import org.siloserver.silo.model.settings.pointSize
 import org.siloserver.silo.tv.BuildConfig
@@ -354,7 +359,7 @@ fun TvSettingsScreen(
         onSubtitleBackgroundStyleChanged = viewModel::setSubtitleBackgroundStyle,
         onSubtitleBackgroundOpacityChanged = viewModel::setSubtitleBackgroundOpacity,
         onSubtitleBackgroundColorChanged = viewModel::setSubtitleBackgroundColor,
-        onSubtitlePositionChanged = viewModel::setSubtitlePosition,
+        subtitlePosition = rememberSubtitlePositionSettings(viewModel.subtitlePosition),
         onResetSubtitleStyle = viewModel::resetSubtitleStyle,
         onSubtitleDeviceOverrideEnabledChanged = viewModel::setSubtitleDeviceOverrideEnabled,
         onSubtitleMatchesDeviceChanged = viewModel::onSubtitleMatchesDeviceChanged,
@@ -511,7 +516,7 @@ private fun SettingsSplitLayout(
     onSubtitleBackgroundStyleChanged: (SubtitleBackgroundStylePreset) -> Unit,
     onSubtitleBackgroundOpacityChanged: (Int) -> Unit,
     onSubtitleBackgroundColorChanged: (String) -> Unit,
-    onSubtitlePositionChanged: (SubtitlePositionPreset) -> Unit,
+    subtitlePosition: TvSubtitlePositionSettings?,
     onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
@@ -602,7 +607,7 @@ private fun SettingsSplitLayout(
             onSubtitleBackgroundStyleChanged = onSubtitleBackgroundStyleChanged,
             onSubtitleBackgroundOpacityChanged = onSubtitleBackgroundOpacityChanged,
             onSubtitleBackgroundColorChanged = onSubtitleBackgroundColorChanged,
-            onSubtitlePositionChanged = onSubtitlePositionChanged,
+            subtitlePosition = subtitlePosition,
             onResetSubtitleStyle = onResetSubtitleStyle,
             onSubtitleDeviceOverrideEnabledChanged = onSubtitleDeviceOverrideEnabledChanged,
             onSubtitleMatchesDeviceChanged = onSubtitleMatchesDeviceChanged,
@@ -882,7 +887,7 @@ private fun SettingsDetailPane(
     onSubtitleBackgroundStyleChanged: (SubtitleBackgroundStylePreset) -> Unit,
     onSubtitleBackgroundOpacityChanged: (Int) -> Unit,
     onSubtitleBackgroundColorChanged: (String) -> Unit,
-    onSubtitlePositionChanged: (SubtitlePositionPreset) -> Unit,
+    subtitlePosition: TvSubtitlePositionSettings?,
     onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
@@ -971,7 +976,7 @@ private fun SettingsDetailPane(
                         onSubtitleBackgroundStyleChanged = onSubtitleBackgroundStyleChanged,
                         onSubtitleBackgroundOpacityChanged = onSubtitleBackgroundOpacityChanged,
                         onSubtitleBackgroundColorChanged = onSubtitleBackgroundColorChanged,
-                        onSubtitlePositionChanged = onSubtitlePositionChanged,
+                        subtitlePosition = subtitlePosition,
                         onResetSubtitleStyle = onResetSubtitleStyle,
                         onSubtitleDeviceOverrideEnabledChanged = onSubtitleDeviceOverrideEnabledChanged,
                         onSubtitleMatchesDeviceChanged = onSubtitleMatchesDeviceChanged,
@@ -2020,7 +2025,7 @@ private fun TvSubtitleSettingsPane(
     onSubtitleBackgroundStyleChanged: (SubtitleBackgroundStylePreset) -> Unit,
     onSubtitleBackgroundOpacityChanged: (Int) -> Unit,
     onSubtitleBackgroundColorChanged: (String) -> Unit,
-    onSubtitlePositionChanged: (SubtitlePositionPreset) -> Unit,
+    subtitlePosition: TvSubtitlePositionSettings?,
     onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
@@ -2061,12 +2066,6 @@ private fun TvSubtitleSettingsPane(
         SubtitleBackgroundStylePreset.Outline to stringResource(CommonR.string.player_subtitles_background_outline),
         SubtitleBackgroundStylePreset.None to stringResource(CommonR.string.player_subtitles_background_noBackground),
     )
-    val positionOptions = listOf(
-        SubtitlePositionPreset.Bottom to stringResource(CommonR.string.player_subtitles_position_bottom),
-        SubtitlePositionPreset.LowerThird to stringResource(CommonR.string.player_subtitles_position_lowerThirdTitleCase),
-        SubtitlePositionPreset.Top to stringResource(CommonR.string.player_subtitles_position_top),
-    )
-
     val previewBrightness = effectiveSubtitleBrightness(
         state.subtitleBrightness,
         state.subtitleMatchesDevice,
@@ -2197,12 +2196,27 @@ private fun TvSubtitleSettingsPane(
                                 ),
                             )
                         }
-                        TvSettingsSegmentedRow(
-                            label = stringResource(CommonR.string.settings_subtitles_position),
-                            options = positionOptions,
-                            selected = appearance.position,
-                            onSelect = onSubtitlePositionChanged,
-                        )
+                        if (subtitlePosition?.canMove == true) {
+                            SettingsValueRow(
+                                label = stringResource(CommonR.string.player_subtitles_move_height),
+                                value = LocaleFormat.integer(subtitlePosition.placement.shownHeight),
+                                onClick = { activePicker = SubtitlePicker.Height },
+                            )
+                            SettingsValueRow(
+                                label = stringResource(CommonR.string.player_subtitles_move_horizontal),
+                                value = LocaleFormat.integer(subtitlePosition.placement.x ?: 0),
+                                onClick = { activePicker = SubtitlePicker.Horizontal },
+                            )
+                        }
+                        if (subtitlePosition != null) {
+                            SettingsActionRow(
+                                label = stringResource(CommonR.string.player_subtitles_move_reset),
+                                onClick = subtitlePosition.onReset,
+                            )
+                            if (subtitlePosition.saveFailed) {
+                                SettingsFooterText(text = stringResource(CommonR.string.player_subtitles_move_saveFailed))
+                            }
+                        }
                         if (state.subtitleBrightnessSupported) {
                             TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.forEach { (range, label, _) ->
                                 val currentPercent = state.subtitleBrightness.forRange(range)
@@ -2236,7 +2250,9 @@ private fun TvSubtitleSettingsPane(
 
         // Docked right live subtitle preview with SDR | HDR | Dolby Vision chips & luminance badge.
         TvDockedSubtitlePreviewPanel(
-            appearance = state.effectiveSubtitleAppearance,
+            appearance = state.effectiveSubtitleAppearance.let { shown ->
+                subtitlePosition?.let { shown.withPlacement(it.placement) } ?: shown
+            },
             brightness = previewBrightness,
             activeRange = brightnessPreviewRange,
             brightnessSupported = state.subtitleBrightnessSupported && !state.subtitleMatchesDevice,
@@ -2274,6 +2290,24 @@ private fun TvSubtitleSettingsPane(
             },
             onDismiss = { activePicker = null },
         )
+        SubtitlePicker.Height -> subtitlePosition?.let { position ->
+            TvNumberPickerSheet(
+                title = stringResource(CommonR.string.player_subtitles_move_height),
+                values = SubtitlePlacement.Y_RANGE,
+                current = position.placement.shownHeight,
+                onSelect = { height -> position.onChange { it.atHeight(height) }; activePicker = null },
+                onDismiss = { activePicker = null },
+            )
+        }
+        SubtitlePicker.Horizontal -> subtitlePosition?.let { position ->
+            TvNumberPickerSheet(
+                title = stringResource(CommonR.string.player_subtitles_move_horizontal),
+                values = SubtitlePlacement.X_RANGE,
+                current = position.placement.x ?: 0,
+                onSelect = { x -> position.onChange { it.shiftedTo(x) }; activePicker = null },
+                onDismiss = { activePicker = null },
+            )
+        }
         SubtitlePicker.TextOpacity -> TvSettingsPickerSheet(
             title = stringResource(CommonR.string.settings_subtitles_textOpacity),
             options = TvSubtitleAppearanceOptions.percentOptions(
@@ -2430,12 +2464,6 @@ private fun TvSettingsSubtitlePreview(
 ) {
     val safe = appearance.sanitized()
     val previewText = stringResource(CommonR.string.settings_subtitles_preview)
-    val alignment = when (safe.position) {
-        SubtitlePositionPreset.Top -> Alignment.TopCenter
-        SubtitlePositionPreset.LowerThird -> Alignment.BottomCenter
-        SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
-    }
-    val bottomPadding = if (safe.position == SubtitlePositionPreset.LowerThird) 24.dp else 8.dp
     val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
     val fontSize = (safe.fontSize.pointSize * 0.34).sp
     val foreground = settingsHexColor(safe.fontColor).copy(
@@ -2451,7 +2479,8 @@ private fun TvSettingsSubtitlePreview(
         },
     ).withSubtitleBrightness(brightness)
 
-    Box(
+    SubtitlePlacementPreview(
+        placement = safe.placement,
         modifier = Modifier
             .fillMaxWidth()
             .height(132.dp)
@@ -2461,12 +2490,11 @@ private fun TvSettingsSubtitlePreview(
                     colors = listOf(Color(0xFF3E4452), Color(0xFF14161D), Color(0xFF0A0B0F)),
                 ),
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        contentAlignment = alignment,
+            // The placement keeps the side margins, as in the player.
+            .padding(vertical = 8.dp),
     ) {
         Box(
             modifier = Modifier
-                .padding(bottom = bottomPadding)
                 .clip(RoundedCornerShape(3.dp))
                 .background(boxColor)
                 .padding(
@@ -2565,7 +2593,51 @@ private fun introSkipModeLabel(mode: IntroSkipMode): Int = when (mode) {
     IntroSkipMode.ALWAYS -> CommonR.string.settings_introSkip_always
 }
 
+/** The viewer's subtitle position and how to change it. */
+internal class TvSubtitlePositionSettings(
+    val placement: SubtitlePlacement,
+    /** False on a server that can't store a free position: only Reset is left. */
+    val canMove: Boolean,
+    val saveFailed: Boolean,
+    val onChange: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
+    val onReset: () -> Unit,
+)
+
+/** Null hides the controls: there is nothing to offer. */
+@Composable
+private fun rememberSubtitlePositionSettings(editor: SubtitlePositionEditor): TvSubtitlePositionSettings? {
+    DisposableEffect(editor) {
+        onDispose {
+            editor.flush()
+            // Said on this page; the player shouldn't say it again later.
+            editor.dismissSaveFailed()
+        }
+    }
+    val placement by editor.placement.collectAsState()
+    val saveFailed by editor.saveFailed.collectAsState()
+    val supported by editor.supported.collectAsState()
+    if (!rememberOffersSubtitlePosition(placement, supported)) return null
+    return TvSubtitlePositionSettings(placement, supported, saveFailed, editor::move, editor::reset)
+}
+
+@Composable
+private fun TvNumberPickerSheet(
+    title: String,
+    values: IntRange,
+    current: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) = TvSettingsPickerSheet(
+    title = title,
+    options = values.map { PickerOption(it.toString(), LocaleFormat.integer(it)) },
+    selectedId = current.toString(),
+    onSelect = { id -> id.toIntOrNull()?.let(onSelect) },
+    onDismiss = onDismiss,
+)
+
 private enum class SubtitlePicker {
+    Height,
+    Horizontal,
     Language,
     FontFamily,
     FontColor,
@@ -2612,11 +2684,12 @@ fun TvSettingsPickerSheet(
     val selectedIndex = options.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
     var targetHasFocus by remember { mutableStateOf(false) }
     val focusTargetIndex = if (options.isEmpty()) -1 else selectedIndex
-    val listState: LazyListState = rememberLazyListState()
+    // Composed on the current choice from the start. Scrolled to only later, a
+    // long list could still be on its way when the attempts to focus ran out.
+    val listState: LazyListState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
 
     LaunchedEffect(title, selectedId) {
         if (focusTargetIndex >= 0) {
-            runCatching { listState.scrollToItem(focusTargetIndex) }
             requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
                 awaitAttempt = { withFrameNanos { } },
