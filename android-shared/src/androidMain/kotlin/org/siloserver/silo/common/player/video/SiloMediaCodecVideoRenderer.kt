@@ -84,6 +84,7 @@ internal enum class DolbyVisionBaseLayer(
  * Vision mount boundary (both entering and leaving the forced base-layer
  * route). [newBaseLayer] is null for a format that has no such route.
  */
+@UnstableApi
 internal fun shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
     codecMimeType: String?,
     codecHardwareAccelerated: Boolean,
