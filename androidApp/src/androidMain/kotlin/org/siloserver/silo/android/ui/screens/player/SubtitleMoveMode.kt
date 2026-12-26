@@ -197,7 +197,7 @@ internal suspend fun PointerInputScope.detectSubtitleDrag(onStart: () -> Unit, o
     }
 
 @Composable
-private fun SubtitleMoveBar(
+internal fun SubtitleMoveBar(
     value: String,
     canReset: Boolean,
     onStep: (SubtitleMoveKey) -> Unit,
@@ -214,7 +214,8 @@ private fun SubtitleMoveBar(
             .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        FlowRow(horizontalArrangement = Arrangement.Center) {
+        // Every part can go to a line of its own, for large text and long words.
+        FlowRow(horizontalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
             // Left is left in every language.
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -223,19 +224,17 @@ private fun SubtitleMoveBar(
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = value,
-                    style = PlayerType.Value.copy(color = PlayerChrome.Paper),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .widthIn(min = 128.dp)
-                        .padding(horizontal = 8.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                MoveBarButton(stringResource(CommonR.string.player_subtitles_move_reset), onReset, enabled = canReset)
-                MoveBarButton(stringResource(CommonR.string.common_done), onDone)
-            }
+            Text(
+                text = value,
+                style = PlayerType.Value.copy(color = PlayerChrome.Paper),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .widthIn(min = 128.dp)
+                    .padding(horizontal = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            MoveBarButton(stringResource(CommonR.string.player_subtitles_move_reset), onReset, enabled = canReset)
+            MoveBarButton(stringResource(CommonR.string.common_done), onDone)
         }
         Text(
             text = stringResource(CommonR.string.player_subtitles_move_hint),
