@@ -29,6 +29,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.siloserver.silo.common.player.audio.PassthroughSuppressionScope
+import org.siloserver.silo.common.player.probe.PlaybackBandwidthEstimates
 import org.siloserver.silo.model.playback.AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
@@ -172,6 +173,7 @@ class PlaybackSessionManagerDirectRouteTest {
         val starts: ArrayDeque<PlaybackDecisionResponseV3>,
         val replans: ArrayDeque<PlaybackDecisionResponseV3> = ArrayDeque(),
         var advice: MediaTransportAdvice = MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding),
+        estimates: PlaybackBandwidthEstimates = PlaybackBandwidthEstimates.None,
     ) {
         val opener = Opener()
         var asked = 0
@@ -268,6 +270,7 @@ class PlaybackSessionManagerDirectRouteTest {
         val manager = PlaybackSessionManager(
             playbackRepository = PlaybackRepository(sequenced),
             tokenManager = identity,
+            bandwidthEstimates = estimates,
             pendingPublicationSettleTimeoutMs = PlaybackSessionManager.NEVER_SELF_HEAL,
             passthroughSuppression = PassthroughSuppressionScope.None,
             routes = opener,
@@ -934,6 +937,32 @@ class PlaybackSessionManagerDirectRouteTest {
     }
 
     // The server's Direct answers
+
+    @Test
+    fun `a replacement start does not reuse an expired probe`() = runTest {
+        val estimates = object : PlaybackBandwidthEstimates {
+            var current: Int? = 60_000
+            override fun freshEstimateKbps(serverId: String?, allowsLocalRoute: Boolean) = current
+        }
+        val harness = Harness(
+            ArrayDeque(listOf(terminal("replacement_required", true), decision(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)))),
+            advice = MediaTransportAdvice.NotEligible,
+            estimates = estimates,
+        )
+        val response = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.startGate = response
+        val start = async(kotlinx.coroutines.Dispatchers.Default) { harness.ready() }
+        try {
+            until { harness.startBodies.isNotEmpty() || start.isCompleted }
+            estimates.current = null
+        } finally {
+            response.complete(Unit)
+        }
+        start.await()
+        val (first, retry) = harness.startBodies
+        assertEquals(JsonPrimitive(60_000), first["bandwidth_estimate_kbps"])
+        assertTrue("bandwidth_estimate_kbps" !in retry)
+    }
 
     @Test
     fun `a start answered replacement_required starts a new attempt once`() = runTest {

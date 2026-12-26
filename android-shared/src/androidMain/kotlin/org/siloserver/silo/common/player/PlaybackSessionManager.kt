@@ -1710,17 +1710,17 @@ open class PlaybackSessionManager(
             // The ending plan's summary goes first: the server plans this start
             // from the headroom it carries, as the probe's estimate does.
             planSummaryWrites.awaitWrites()
-            // Read before the probe hears of the start, which only stops a
-            // running probe; the cached estimate stays. Only a reading for the
-            // server and route this start's media takes goes with it.
-            val probeEstimateKbps = bandwidthEstimates.freshEstimateKbps(
+            // A replacement attempt or a fallback from Direct can start after
+            // the original probe expired or the network changed.
+            suspend fun currentEstimate() = bandwidthEstimates.freshEstimateKbps(
                 tokenManager.snapshotCurrentScope()?.serverId, allowsLocalRoute,
             )
+            val initialEstimate = currentEstimate()
             bandwidthEstimates.playbackStarting()
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
             val owedClear = takeOwedClear(profileId)
-            suspend fun newRequest() = PlaybackStartRequestV3(
+            suspend fun newRequest(probeEstimateKbps: Int?) = PlaybackStartRequestV3(
                 fileId = fileId,
                 profileId = profileId,
                 playbackAttemptId = remoteAttempt ?: UUID.randomUUID().toString(),
@@ -1756,7 +1756,7 @@ open class PlaybackSessionManager(
             )
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-            var request = newRequest()
+            var request = newRequest(initialEstimate)
             var result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute)
             // A replayed start the device may no longer use: a new attempt, once, with no error shown.
             if (remoteAttempt == null && result.isReplacementRequired()) {
@@ -1767,7 +1767,7 @@ open class PlaybackSessionManager(
                 }
                 if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                     return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-                request = newRequest()
+                request = newRequest(currentEstimate())
                 result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute)
             }
             // Contract v1 step 7: the start's plan is opened as the player adopts it. A Direct plan the
@@ -1797,7 +1797,7 @@ open class PlaybackSessionManager(
                 }
                 if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                     return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-                request = newRequest()
+                request = newRequest(currentEstimate())
                 result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute, regularTransport = true)
             }
             val playbackAttemptId = request.playbackAttemptId

@@ -91,6 +91,7 @@ class BandwidthProbeSchedulerTest {
     private class Harness(
         val test: TestScope,
         snapshot: PlaybackNetworkSnapshot = WIFI,
+        phoneOrTablet: Boolean = false,
     ) {
         val network = Network(snapshot)
         val server = Server(nowMs = { 1_760_000_000_000 + test.currentTime })
@@ -106,7 +107,7 @@ class BandwidthProbeSchedulerTest {
             probe = BandwidthProbe(clock = { test.currentTime }),
             elapsedClock = { test.currentTime },
             wallClock = { 1_760_000_000_000 + test.currentTime },
-        ).also { it.observe() }
+        ).also { it.observe(phoneOrTablet) }
 
         fun foreground() {
             scheduler.onForeground()
@@ -124,6 +125,53 @@ class BandwidthProbeSchedulerTest {
     private fun TestScope.advanceThrough(ms: Long) {
         advanceTimeBy(ms)
         runCurrent()
+    }
+
+    @Test
+    fun aStartBeforeTheAutomaticTestDoesNotSendThePreviousPlaybackRate() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(targetKbps = 50_000))
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = null,
+            sample = PlaybackSample(15_858, 1_760_000_000_000L),
+        )
+        harness.foreground()
+        assertNull(harness.scheduler.freshEstimateKbps())
+        advanceThrough(PROBE_START_DELAY_MS + QUICK_TEST_MS)
+        assertEquals(1, harness.server.downloads)
+        assertEquals(50_000, harness.scheduler.freshEstimateKbps())
+    }
+
+    @Test
+    fun aNewerSampleCannotStandInForAProbeThatExpiresWhileTheAppIsOpen() = runTest {
+        val harness = Harness(this, phoneOrTablet = true)
+        harness.server.stored = harness.storedReading(45_908, ageMs = BANDWIDTH_READING_LIFETIME_MS - 1_000)
+            .copy(sample = PlaybackSample(15_512, 1_760_000_000_000L))
+        harness.foreground()
+        assertEquals(45_908, harness.scheduler.freshEstimateKbps())
+        advanceThrough(1_000)
+        assertNull(harness.scheduler.freshEstimateKbps())
+        assertEquals(1, harness.server.storedChecks)
+    }
+
+    @Test
+    fun aSampleAtTheTargetCanSkipATestButOnlyRaisesACurrentProbe() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(targetKbps = 50_000))
+        val sample = PlaybackSample(60_000, 1_760_000_000_000L)
+        harness.server.stored = StoredReadingLookup.Found(probe = null, sample = sample)
+        harness.foreground()
+        advanceThrough(PROBE_START_DELAY_MS + QUICK_TEST_MS)
+        assertEquals(0, harness.server.downloads)
+        assertNull(harness.scheduler.freshEstimateKbps())
+
+        harness.scheduler.onBackground()
+        harness.server.stored = StoredReadingLookup.Found(
+            probe = BandwidthEstimate(40_000, "wifi", sample.measuredAtEpochMs, lowerBound = true),
+            sample = sample,
+        )
+        harness.foreground()
+        assertEquals(60_000, harness.scheduler.freshEstimateKbps())
     }
 
     @Test
@@ -297,6 +345,19 @@ class BandwidthProbeSchedulerTest {
         assertNull(harness.scheduler.freshEstimateKbps(), "a start would be refused for it")
         advanceThrough(PROBE_START_DELAY_MS + QUICK_TEST_MS)
         assertEquals(1, harness.server.downloads, "it proves nothing")
+    }
+
+    @Test
+    fun cleanPlaybackCannotReviveAnExpiredSpeedTest() = runTest {
+        val harness = Harness(this)
+        harness.server.serve(probeTarget(targetKbps = 50_000, automatic = false))
+        harness.server.stored = harness.storedReading(10_000, ageMs = BANDWIDTH_READING_LIFETIME_MS - 1_000)
+        harness.foreground()
+        advanceThrough(1_000)
+        harness.scheduler.notePlaybackRecovery(headroomKbps = 40_000, cleanPlayedMs = 180_000L)
+        runCurrent()
+        assertNull(harness.scheduler.freshEstimateKbps())
+        assertEquals(10_000, harness.scheduler.lastMeasurement.value?.kbps)
     }
 
     @Test
