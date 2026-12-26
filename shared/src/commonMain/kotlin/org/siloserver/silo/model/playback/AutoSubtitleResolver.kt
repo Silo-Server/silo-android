@@ -90,7 +90,28 @@ data class AutoSubtitleContext(
      * between tracks in the wanted language.
      */
     val trackSignature: SubtitleTrackSignature? = null,
+    /**
+     * The language the device's own captions are switched on in, while the
+     * viewer has Silo follow them; null otherwise. See [followingCaptions].
+     */
+    val captionLanguage: String? = null,
 )
+
+/**
+ * [this] with the device's captions over it: subtitles are on, in the caption
+ * language, whatever the profile says. A viewer who switched captions on for
+ * the whole device shouldn't have to do it again in each app. It stands aside
+ * for a track picked for this title or series that these [tracks] offer, and
+ * when none of them is in the caption language.
+ */
+private fun AutoSubtitleContext.followingCaptions(tracks: List<AutoSubtitleCandidate>): AutoSubtitleContext {
+    val wanted = autoSubtitleLanguageKey(captionLanguage) ?: return this
+    fun offers(language: String) = tracks.any { autoSubtitleLanguageKey(it.language) == language }
+    val pickApplies = trackSignature != null &&
+        (autoSubtitleLanguageKey(trackSignature.language)?.let(::offers) == true ||
+            tracks.any { it.matchesSignature(trackSignature) })
+    return if (pickApplies || !offers(wanted)) this else copy(preferredLanguage = captionLanguage, mode = "always")
+}
 
 sealed class AutoSubtitleResolution {
     /** Auto picked nothing, and nothing needs turning off. */
@@ -144,6 +165,8 @@ fun resolveAutoSubtitle(
     // those left, each branch finds nothing and says so in its own terms
     // (Disable or NoChange), as it would for a file without the language.
     val playable = candidates.filterNot(AutoSubtitleCandidate::unplayable)
+    @Suppress("NAME_SHADOWING")
+    val context = context.followingCaptions(playable)
 
     val mode = context.mode?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "auto"
     if (mode == "off") {

@@ -22,6 +22,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.accessibility.CaptioningManager
 import android.widget.FrameLayout
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -335,6 +336,8 @@ class SubtitleManager(
         playerView: PlayerView,
         appearance: SubtitleAppearance,
         brightness: Int = SubtitleBrightness.MAX,
+        /** Android's caption style, already mapped onto [appearance]; it adds what that model can't hold. */
+        deviceStyle: CaptioningManager.CaptionStyle? = null,
     ) {
         val subtitleView = playerView.subtitleView ?: return
         val safeBrightness = brightness.coerceIn(SubtitleBrightness.MIN, SubtitleBrightness.MAX)
@@ -347,7 +350,9 @@ class SubtitleManager(
         this.brightness = safeBrightness
 
         val captionStyle = try {
-            buildCaptionStyle(safe, safeBrightness)
+            buildCaptionStyle(safe, safeBrightness).let { style ->
+                deviceStyle?.let { style.withDeviceStyle(it, safeBrightness) } ?: style
+            }
         } catch (_: NumberFormatException) {
             // Defense-in-depth: fall back to default white-on-transparent.
             CaptionStyleCompat(
@@ -369,8 +374,13 @@ class SubtitleManager(
         // the Arabic style when that cue needs it.
         captionStyles = SubtitleCaptionStyles(
             text = captionStyle,
-            arabic = ArabicSubtitleTypeface.forFamily(subtitleView.context, safe.fontFamily)
-                ?.let { captionStyle.withTypeface(it) },
+            // A font chosen in Android draws every cue, as the previews show it.
+            arabic = if (deviceStyle?.typeface != null) {
+                null
+            } else {
+                ArabicSubtitleTypeface.forFamily(subtitleView.context, safe.fontFamily)
+                    ?.let { captionStyle.withTypeface(it) }
+            },
         )
         applySubtitleTextSize(playerView, presentation, safe.fontSize)
         // The picture-relative fraction, which is the answer whenever the canvas
@@ -483,6 +493,25 @@ class SubtitleManager(
             edgeType,
             edgeColor,
             typeface,
+        )
+    }
+
+    /** This style with the font, window and edge of Android's own caption style. */
+    private fun CaptionStyleCompat.withDeviceStyle(
+        device: CaptioningManager.CaptionStyle,
+        brightness: Int,
+    ): CaptionStyleCompat {
+        val window = device.windowColor.takeIf { device.hasWindowColor() && Color.alpha(it) != 0 }
+        return CaptionStyleCompat(
+            foregroundColor,
+            // Silo draws the background as one block, in the window's place.
+            // With a window to draw as well, the background goes back to
+            // hugging the text on top of it, as Android shows it.
+            if (window == null) backgroundColor else windowColor,
+            window?.let { scaleSubtitleColorBrightness(it, brightness) } ?: windowColor,
+            if (device.hasEdgeType()) device.edgeType else edgeType,
+            edgeColor,
+            device.typeface ?: typeface,
         )
     }
 
@@ -1451,7 +1480,8 @@ private const val CUE_CLOCK_MS = 50L
 /**
  * The text cue styles for one appearance: [arabic] has the bundled Arabic face
  * ([ArabicSubtitleTypeface]) and draws any cue group with Arabic letters;
- * [text] draws the rest. [arabic] is null when the family has no Arabic face.
+ * [text] draws the rest. [arabic] is null when the family has no Arabic face or
+ * the font is Android's own.
  */
 @UnstableApi
 private class SubtitleCaptionStyles(

@@ -102,11 +102,14 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
+import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.common.settings.DeviceCaptions
+import org.siloserver.silo.common.ui.DeviceCaptionPreview
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.appLanguageOptions
@@ -2117,6 +2120,8 @@ private fun TvSubtitleSettingsPane(
                         label = stringResource(CommonR.string.settings_subtitles_useSystemCaptions),
                         checked = state.subtitleMatchesDevice,
                         onCheckedChange = onSubtitleMatchesDeviceChanged,
+                        caption = stringResource(CommonR.string.settings_subtitles_followsDeviceCaptions)
+                            .takeIf { state.subtitleMatchesDevice },
                     )
                     SettingsToggleRow(
                         label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
@@ -2237,6 +2242,7 @@ private fun TvSubtitleSettingsPane(
         // Docked right live subtitle preview with SDR | HDR | Dolby Vision chips & luminance badge.
         TvDockedSubtitlePreviewPanel(
             appearance = state.effectiveSubtitleAppearance,
+            deviceCaptions = state.deviceCaptions,
             brightness = previewBrightness,
             activeRange = brightnessPreviewRange,
             brightnessSupported = state.subtitleBrightnessSupported && !state.subtitleMatchesDevice,
@@ -2360,6 +2366,7 @@ private fun TvSubtitleSettingsPane(
 @Composable
 private fun TvDockedSubtitlePreviewPanel(
     appearance: SubtitleAppearance,
+    deviceCaptions: DeviceCaptions?,
     brightness: Int,
     activeRange: SubtitleDynamicRange,
     brightnessSupported: Boolean,
@@ -2418,6 +2425,7 @@ private fun TvDockedSubtitlePreviewPanel(
         }
         TvSettingsSubtitlePreview(
             appearance = appearance,
+            deviceCaptions = deviceCaptions,
             brightness = brightness,
         )
     }
@@ -2426,6 +2434,7 @@ private fun TvDockedSubtitlePreviewPanel(
 @Composable
 private fun TvSettingsSubtitlePreview(
     appearance: SubtitleAppearance,
+    deviceCaptions: DeviceCaptions?,
     brightness: Int = 100,
 ) {
     val safe = appearance.sanitized()
@@ -2436,7 +2445,9 @@ private fun TvSettingsSubtitlePreview(
         SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
     }
     val bottomPadding = if (safe.position == SubtitlePositionPreset.LowerThird) 24.dp else 8.dp
-    val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
+    val device = remember(deviceCaptions) { deviceCaptions?.let(::DeviceCaptionPreview) }
+    val fontFamily = device?.fontFamily
+        ?: ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
     val fontSize = (safe.fontSize.pointSize * 0.34).sp
     val foreground = settingsHexColor(safe.fontColor).copy(
         alpha = TvSubtitleAppearanceOptions.previewOpacityAlpha(safe.textOpacity, floor = 1),
@@ -2468,6 +2479,7 @@ private fun TvSettingsSubtitlePreview(
             modifier = Modifier
                 .padding(bottom = bottomPadding)
                 .clip(RoundedCornerShape(3.dp))
+                .then(device?.window?.let { Modifier.background(it).padding(4.dp) } ?: Modifier)
                 .background(boxColor)
                 .padding(
                     horizontal = if (safe.backgroundStyle == SubtitleBackgroundStylePreset.Box) 7.dp else 0.dp,
@@ -2495,6 +2507,7 @@ private fun TvSettingsSubtitlePreview(
                 fontSize = fontSize,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
+                style = LocalTextStyle.current.copy(shadow = device?.shadow),
             )
         }
     }

@@ -84,9 +84,11 @@ fun SubtitleStyleSheet(
     tabletopPaneHeight: Dp? = null,
     // Null hides the group, for a server that predates subtitle brightness.
     brightness: SubtitleBrightnessControls? = null,
-    // Use system captions takes everything but the font and position from the
-    // device, so the controls it overrides are locked.
+    // Use system captions takes everything but the position from the device
+    // (the font only when Android sets one), so the controls it overrides are
+    // locked.
     followsSystemCaptions: Boolean = false,
+    followsSystemFont: Boolean = false,
 ) {
     if (!isVisible) return
 
@@ -123,10 +125,12 @@ fun SubtitleStyleSheet(
             PlayerFieldLabel(
                 stringResource(CommonR.string.player_subtitles_style_font),
                 FONT_FAMILIES.getOrNull(familyIndex)?.let { stringResource(it.second) },
+                enabled = !followsSystemFont,
             )
             PlayerChoiceSegments(
                 options = FONT_FAMILIES.map { stringResource(it.second) },
                 selectedIndex = familyIndex,
+                enabled = !followsSystemFont,
                 onSelect = { index -> onUpdate { it.copy(fontFamily = FONT_FAMILIES[index].first).sanitized() } },
             )
 

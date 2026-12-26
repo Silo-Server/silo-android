@@ -568,6 +568,8 @@ object TvPlaybackFormatting {
         val audioLanguage: String? = null,
         /** The series' remembered subtitle track; its exact match wins. */
         val trackSignature: org.siloserver.silo.model.playback.SubtitleTrackSignature? = null,
+        /** See [AutoSubtitleContext.captionLanguage]. */
+        val captionLanguage: String? = null,
     )
 
     /**
@@ -655,6 +657,7 @@ object TvPlaybackFormatting {
                 showForced = context.showForced,
                 audioLanguage = context.audioLanguage,
                 trackSignature = context.trackSignature,
+                captionLanguage = context.captionLanguage,
             ),
         ).selectedCandidate() ?: return null
         return combinedSubtitleSelectionIndexes(tracks)

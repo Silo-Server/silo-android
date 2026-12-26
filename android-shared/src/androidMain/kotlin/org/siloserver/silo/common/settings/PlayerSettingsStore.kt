@@ -228,6 +228,14 @@ interface PlayerSettingsStore {
      */
     val deviceOverrideKeysFlow: Flow<Set<String>>
         get() = flowOf(emptySet())
+    /**
+     * The device's own caption preferences while [subtitleMatchesDeviceFlow] is
+     * on, updated as they change in Android; null while it is off.
+     *
+     * Defaulted so player-test fakes compile.
+     */
+    val followedDeviceCaptionsFlow: Flow<DeviceCaptions?>
+        get() = flowOf(null)
     /** [subtitleAppearanceFlow] with the match-device override applied. */
     val effectiveSubtitleAppearanceFlow: Flow<org.siloserver.silo.model.settings.SubtitleAppearance>
 

@@ -666,6 +666,7 @@ private fun SettingsSubtitlesHost(
     val stickyPreview: @Composable () -> Unit = {
         PinnedSubtitlePreview(
             appearance = state.effectiveSubtitleAppearance,
+            deviceCaptions = state.deviceCaptions,
             brightness = previewBrightness,
             previewRange = previewRange,
             onPreviewRangeChanged = { previewRange = it },

@@ -2,6 +2,7 @@ package org.siloserver.silo.android.ui.screens.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.common.settings.DeviceCaptions
 import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.auth.SignOutTeardown
@@ -128,6 +129,8 @@ data class SettingsUiState(
     val dolbyVisionEnabled: Boolean = true,
     val dvProfile7HDR10Fallback: Boolean = false,
     val subtitleMatchesDevice: Boolean = false,
+    /** Android's caption preferences while [subtitleMatchesDevice] is on. */
+    val deviceCaptions: DeviceCaptions? = null,
     /** Unified "This device only": subtitle style, timing, and brightness stay on this device. */
     val subtitleUsesDeviceOverride: Boolean = false,
     val showAudiobooks: Boolean = true,
@@ -476,6 +479,9 @@ class SettingsViewModel(
         }.launchIn(viewModelScope)
         playerSettingsStore.subtitleAppearanceFlow.onEach { appearance ->
             _uiState.update { it.copy(subtitleAppearance = appearance) }
+        }.launchIn(viewModelScope)
+        playerSettingsStore.followedDeviceCaptionsFlow.onEach { captions ->
+            _uiState.update { it.copy(deviceCaptions = captions) }
         }.launchIn(viewModelScope)
         playerSettingsStore.effectiveSubtitleAppearanceFlow.onEach { appearance ->
             _uiState.update { it.copy(effectiveSubtitleAppearance = appearance) }
