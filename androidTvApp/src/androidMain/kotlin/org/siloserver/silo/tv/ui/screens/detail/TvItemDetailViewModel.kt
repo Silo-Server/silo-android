@@ -27,6 +27,7 @@ import org.siloserver.silo.domain.settings.ProfileSettingsController
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CastMember
 import org.siloserver.silo.model.catalog.withTranslatedDescription
+import org.siloserver.silo.model.catalog.withoutNotInterested
 import org.siloserver.silo.model.catalog.withEpisodeDescription
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.EpisodeRange
@@ -63,6 +64,7 @@ import org.siloserver.silo.repository.TitleRatings
 import org.siloserver.silo.repository.port.LocalTrackSelection
 import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.UserItemStatePort
+import org.siloserver.silo.repository.withMembership
 import org.siloserver.silo.tv.ui.util.isTvHiddenMediaType
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.tv.ui.util.withTvShownCollections
@@ -628,11 +630,19 @@ class TvItemDetailViewModel(
             TvItemDetailUiState(detail = seed, isProvisional = seed != null)
         },
     )
+    private var notInterestedJob: Job? = null
     val uiState: StateFlow<TvItemDetailUiState> = kotlinx.coroutines.flow.combine(_uiState, personalDataRepository.memberships.actions) { state, actions ->
         var projected = state
         actions.values.filter { personalDataRepository.memberships.current(it.intent) }.forEach { action ->
             val itemId = action.intent.key.itemId
-            if (action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED) return@forEach
+            val kind = action.intent.key.kind
+            if (kind == org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED) {
+                val present = action.baseline?.present
+                if (itemId == contentId && present != null) projected = projected.copy(
+                    detail = projected.detail?.let { it.copy(userState = it.userState?.withMembership(kind, present)) },
+                )
+                return@forEach
+            }
             val favorite = action.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE
             if (itemId == contentId) {
                 projected = if (favorite) projected.copy(isTogglingFavorite = action.busy,
@@ -1033,7 +1043,19 @@ class TvItemDetailViewModel(
         }
     }
 
+    // A paused page may still have a read in flight. Only the latest read
+    // should reconcile its retained mark against this profile's membership.
+    private fun refreshNotInterested() {
+        val previous = notInterestedJob
+        previous?.cancel()
+        notInterestedJob = viewModelScope.launch {
+            previous?.join()
+            personalDataRepository.refreshNotInterested(contentId)
+        }
+    }
+
     private fun loadUserState() {
+        refreshNotInterested()
         viewModelScope.launch {
             val fav = personalDataRepository.isFavorite(contentId)
             if (fav is ApiResult.Success) {
@@ -1056,6 +1078,7 @@ class TvItemDetailViewModel(
      * season selection is preserved.
      */
     fun refreshOnReturn() {
+        refreshNotInterested()
         // Back on the page (from playback, or the background): its own picks
         // whose writes have landed are dropped, whatever the page knows about
         // the playback. The server holds them, or something newer picked in
@@ -3513,7 +3536,13 @@ class TvItemDetailViewModel(
                     releaseInvalidatedPersonalMutations(transition.generation)
                     pendingNextUpSelectionHandoff = null
                     episodeListGeneration++
-                    _uiState.update { it.copy(isFavorite = false, inWatchlist = false, episodeFavoriteStates = emptyMap()) }
+                    _uiState.update {
+                        it.copy(
+                            isFavorite = false, inWatchlist = false, episodeFavoriteStates = emptyMap(),
+                            // The page's mark is the previous profile's.
+                            detail = it.detail?.withoutNotInterested(),
+                        )
+                    }
                 } else {
                     loadUserState()
                     refreshEpisodeFavoriteStates(_uiState.value.episodes, revalidate = null)

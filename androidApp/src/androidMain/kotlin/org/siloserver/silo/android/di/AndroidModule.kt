@@ -609,6 +609,7 @@ val androidModule = module {
     // Box set id, then its library id.
     viewModel { params -> org.siloserver.silo.viewmodel.BoxSetViewModel(get(), params[0], params[1]) }
     viewModel { FavoritesViewModel(get(), get()) }
+    viewModel { org.siloserver.silo.viewmodel.NotInterestedListViewModel(get(), get<org.siloserver.silo.repository.PersonalDataRepository>().memberships, get()) }
     viewModel { WatchlistViewModel(get(), get()) }
     // Sort/filter for one saved list; callers scope it to the Activity keyed
     // by source so the For You grid and the standalone screens share it.

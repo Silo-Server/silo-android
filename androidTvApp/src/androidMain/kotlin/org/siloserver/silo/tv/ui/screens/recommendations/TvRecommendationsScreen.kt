@@ -42,6 +42,7 @@ import org.siloserver.silo.tv.ui.components.TvLoadingScreen
 import org.siloserver.silo.tv.ui.components.TvMediaCardActions
 import org.siloserver.silo.tv.ui.components.TvRowStyle
 import org.siloserver.silo.tv.ui.components.TvSkylineSectionFeed
+import org.siloserver.silo.tv.ui.components.notInterestedTarget
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
@@ -308,6 +309,7 @@ fun TvRecommendationsScreen(
                         onSetWatched = { viewModel.setWatched(item.contentId, it) },
                         onToggleFavorite = { viewModel.toggleFavorite(item.contentId, it) },
                         onToggleWatchlist = { viewModel.toggleWatchlist(item.contentId, it) },
+                        notInterestedId = notInterestedTarget(item.contentId, item.type),
                     )
                 },
             )

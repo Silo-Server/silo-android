@@ -146,6 +146,7 @@ private enum class TabletDetailSubpage {
     PlaybackAdvanced,
     ExternalSignIn,
     Acknowledgements,
+    NotInterested,
 }
 
 /**
@@ -172,6 +173,7 @@ fun SettingsScreen(
     onPairDevice: () -> Unit = {},
     onSwitchProfile: () -> Unit = {},
     onReportSelected: (String) -> Unit = {},
+    onOpenTitle: (contentId: String) -> Unit = {},
     viewModel: SettingsViewModel = koinViewModel(),
     diagnosticsViewModel: DiagnosticsViewModel = koinViewModel(),
     signInViewModel: SignInSettingsViewModel = koinViewModel(),
@@ -218,6 +220,7 @@ fun SettingsScreen(
                     onNavigateToServers = onNavigateToServers,
                     onPairDevice = onPairDevice,
                     onReportSelected = onReportSelected,
+                    onOpenTitle = onOpenTitle,
                     onSignOutClick = { confirmSignOut = true },
                     viewModel = viewModel,
                     diagnosticsViewModel = diagnosticsViewModel,
@@ -390,6 +393,7 @@ private fun TabletTwoPaneSettings(
     onNavigateToServers: () -> Unit,
     onPairDevice: () -> Unit,
     onReportSelected: (String) -> Unit,
+    onOpenTitle: (contentId: String) -> Unit,
     onSignOutClick: () -> Unit,
     viewModel: SettingsViewModel,
     diagnosticsViewModel: DiagnosticsViewModel,
@@ -548,6 +552,7 @@ private fun TabletTwoPaneSettings(
                 TabletDetailSubpage.PlaybackAdvanced -> stringResource(CommonR.string.settings_playback_advanced)
                 TabletDetailSubpage.ExternalSignIn -> stringResource(CommonR.string.settings_signIn_title)
                 TabletDetailSubpage.Acknowledgements -> stringResource(CommonR.string.settings_about_acknowledgements)
+                TabletDetailSubpage.NotInterested -> stringResource(CommonR.string.settings_notInterested_title)
             }
             // As wide as the page's column, so the title lines up with the rows.
             Box(Modifier.align(Alignment.CenterHorizontally).widthIn(max = SettingsDimens.pageMaxWidth)) {
@@ -568,8 +573,12 @@ private fun TabletTwoPaneSettings(
                     TabletDetailSubpage.PlaybackAdvanced -> SettingsPlaybackAdvancedPane(viewModel = viewModel)
                     TabletDetailSubpage.ExternalSignIn -> SettingsExternalSignInPane(signInViewModel = signInViewModel)
                     TabletDetailSubpage.Acknowledgements -> SettingsAcknowledgementsPane()
+                    TabletDetailSubpage.NotInterested -> SettingsNotInterestedPane(onItemClick = onOpenTitle)
                     TabletDetailSubpage.Root -> when (activeCategory) {
-                        MobileSettingsCategory.General -> SettingsGeneralPane(viewModel = viewModel)
+                        MobileSettingsCategory.General -> SettingsGeneralPane(
+                            viewModel = viewModel,
+                            onOpenNotInterested = { detailSubpage = TabletDetailSubpage.NotInterested },
+                        )
                         MobileSettingsCategory.Appearance -> SettingsAppearancePane(viewModel = viewModel)
                         MobileSettingsCategory.Playback -> SettingsPlaybackPane(
                             viewModel = viewModel,
@@ -614,6 +623,7 @@ private fun matchesCategory(
                 "general", "startup", "profile selection", "language", "app language",
                 "metadata", "audiobooks", "watch party", "features", "notifications",
             ),
+            "not interested", "recommendations", stringResource(CommonR.string.settings_notInterested_title),
         )
         MobileSettingsCategory.Appearance -> search.matches(
             *searchTerms(

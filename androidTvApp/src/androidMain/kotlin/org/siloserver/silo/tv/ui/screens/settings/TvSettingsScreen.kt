@@ -131,6 +131,7 @@ import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.shownIn
 import org.siloserver.silo.common.settings.text
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
+import org.siloserver.silo.common.ui.rememberNotInterestedAvailable
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.components.profileAvatarDisplayText
 import org.siloserver.silo.common.ui.components.rememberProfileAvatarImage
@@ -1099,6 +1100,8 @@ private fun TvGeneralSettingsPane(
     var showAppLanguagePicker by remember { mutableStateOf(false) }
     var showMetadataLanguagePicker by remember { mutableStateOf(false) }
     var confirmDisableWatchParty by remember { mutableStateOf(false) }
+    var showNotInterested by remember { mutableStateOf(false) }
+    val notInterestedAvailable = rememberNotInterestedAvailable(koinInject())
 
     val appLanguageStore: AppLanguageStore = koinInject()
     val appLanguageState by appLanguageStore.state.collectAsState()
@@ -1195,8 +1198,20 @@ private fun TvGeneralSettingsPane(
                     },
                     caption = stringResource(CommonR.string.settings_general_watchPartySubtitle),
                 )
+                if (notInterestedAvailable) {
+                    SettingsValueRow(
+                        label = stringResource(CommonR.string.settings_notInterested_title),
+                        value = "",
+                        onClick = { showNotInterested = true },
+                        caption = stringResource(CommonR.string.settings_notInterested_description),
+                    )
+                }
             }
         }
+    }
+
+    if (showNotInterested) {
+        TvNotInterestedList(onDismiss = { showNotInterested = false })
     }
 
     if (showProfileLaunchPicker) {

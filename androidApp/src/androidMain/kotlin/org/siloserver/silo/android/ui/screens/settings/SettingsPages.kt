@@ -68,6 +68,7 @@ import org.siloserver.silo.common.settings.SettingsPage
 import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.shownIn
 import org.siloserver.silo.common.settings.text
+import org.siloserver.silo.common.ui.rememberNotInterestedAvailable
 import org.siloserver.silo.common.ui.settings.SettingsAcknowledgements
 import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
 import org.siloserver.silo.common.watchparty.WatchPartyExperiment
@@ -87,6 +88,7 @@ internal fun SettingsPageScaffold(
     title: String,
     onBackClick: () -> Unit,
     stickyHeader: (@Composable () -> Unit)? = null,
+    itemGap: Dp = SettingsDimens.sectionGap,
     content: LazyListScope.() -> Unit,
 ) {
     Box(
@@ -129,6 +131,7 @@ internal fun SettingsPageScaffold(
                     state = rememberDetailListState(),
                     modifier = Modifier.weight(1f),
                     topPadding = if (stickyHeader != null) 4.dp else SettingsDimens.pageTopPadding,
+                    itemGap = itemGap,
                     content = content,
                 )
             }
@@ -141,9 +144,10 @@ internal fun SettingsPageScaffold(
 // =============================================================================
 
 @Composable
-fun SettingsGeneralRoute(viewModel: SettingsViewModel, onBackClick: () -> Unit) {
+fun SettingsGeneralRoute(viewModel: SettingsViewModel, onBackClick: () -> Unit, onOpenNotInterested: () -> Unit) {
     SettingsGeneralHost(
         viewModel = viewModel,
+        onOpenNotInterested = onOpenNotInterested,
         inPane = false,
         title = stringResource(CommonR.string.settings_category_general),
         onBackClick = onBackClick,
@@ -151,9 +155,10 @@ fun SettingsGeneralRoute(viewModel: SettingsViewModel, onBackClick: () -> Unit) 
 }
 
 @Composable
-internal fun SettingsGeneralPane(viewModel: SettingsViewModel) {
+internal fun SettingsGeneralPane(viewModel: SettingsViewModel, onOpenNotInterested: () -> Unit) {
     SettingsGeneralHost(
         viewModel = viewModel,
+        onOpenNotInterested = onOpenNotInterested,
         inPane = true,
         title = stringResource(CommonR.string.settings_category_general),
         onBackClick = {},
@@ -163,6 +168,7 @@ internal fun SettingsGeneralPane(viewModel: SettingsViewModel) {
 @Composable
 private fun SettingsGeneralHost(
     viewModel: SettingsViewModel,
+    onOpenNotInterested: () -> Unit,
     inPane: Boolean,
     title: String,
     onBackClick: () -> Unit,
@@ -178,6 +184,7 @@ private fun SettingsGeneralHost(
     var confirmDisableWatchParty by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(appLanguageStore) { appLanguageStore.refresh() }
+    val notInterestedAvailable = rememberNotInterestedAvailable(koinInject())
 
     val metadataLanguageAvailable =
         state.settingsAvailability != ProfileSettingsController.Availability.UNAVAILABLE
@@ -267,6 +274,20 @@ private fun SettingsGeneralHost(
                         }
                     },
                 )
+            }
+        }
+
+        // Titles marked Not Interested (server-gated)
+        if (notInterestedAvailable) {
+            item(key = "not-interested") {
+                SettingsSectionCard {
+                    SettingsNavigationRow(
+                        label = stringResource(CommonR.string.settings_notInterested_title),
+                        description = stringResource(CommonR.string.settings_notInterested_description),
+                        showDivider = false,
+                        onClick = onOpenNotInterested,
+                    )
+                }
             }
         }
 
@@ -1255,11 +1276,13 @@ fun SettingsProfileSelectionScreen(onBackClick: () -> Unit) {
 @Composable
 internal fun SettingsSplitDetailLazyColumn(
     modifier: Modifier = Modifier,
+    itemGap: Dp = SettingsDimens.sectionGap,
     content: LazyListScope.() -> Unit,
 ) {
     SettingsPageColumn(
         modifier = modifier.fillMaxSize(),
         topPadding = SettingsDimens.pageTopPadding,
+        itemGap = itemGap,
         content = content,
     )
 }
@@ -1273,6 +1296,7 @@ internal fun SettingsPageColumn(
     topPadding: Dp,
     modifier: Modifier = Modifier,
     state: LazyListState = rememberLazyListState(),
+    itemGap: Dp = SettingsDimens.sectionGap,
     content: LazyListScope.() -> Unit,
 ) {
     BoxWithConstraints(modifier) {
@@ -1286,7 +1310,7 @@ internal fun SettingsPageColumn(
                 top = topPadding,
                 bottom = SettingsDimens.pageBottomSpacer,
             ),
-            verticalArrangement = Arrangement.spacedBy(SettingsDimens.sectionGap),
+            verticalArrangement = Arrangement.spacedBy(itemGap),
             content = content,
         )
     }

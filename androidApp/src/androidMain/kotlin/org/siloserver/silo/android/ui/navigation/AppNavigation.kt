@@ -178,6 +178,7 @@ import org.siloserver.silo.android.ui.screens.settings.SettingsAcknowledgementsS
 import org.siloserver.silo.android.ui.screens.settings.SettingsDownloadsScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsExternalSignInScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsGeneralRoute
+import org.siloserver.silo.android.ui.screens.settings.SettingsNotInterestedScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsInterfaceScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsNotificationsScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsPlaybackAdvancedScreen
@@ -2180,6 +2181,7 @@ fun AppNavigation(
                 onReportSelected = { reportId ->
                     navController.navigate(Route.DiagnosticsReport(reportId).route)
                 },
+                onOpenTitle = { contentId -> navController.navigate(Route.ItemDetail(contentId).route) },
                 onLoggedOut = {
                     navController.navigate(serverRegistry.routeAfterSignOut()) {
                         popUpTo(0) { inclusive = true }
@@ -2194,6 +2196,7 @@ fun AppNavigation(
             SettingsGeneralRoute(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
+                onOpenNotInterested = { navController.navigate(Route.SettingsNotInterested.route) },
             )
         }
         composable(Route.SettingsInterface.route) { entry ->
@@ -2268,6 +2271,12 @@ fun AppNavigation(
         }
         composable(Route.SettingsProfileSelection.route) {
             SettingsProfileSelectionScreen(onBackClick = { navController.popBackStack() })
+        }
+        composable(Route.SettingsNotInterested.route) {
+            SettingsNotInterestedScreen(
+                onBackClick = { navController.popBackStack() },
+                onItemClick = { contentId -> navController.navigate(Route.ItemDetail(contentId).route) },
+            )
         }
         composable(Route.Diagnostics.route) {
             DiagnosticsSettingsScreen(

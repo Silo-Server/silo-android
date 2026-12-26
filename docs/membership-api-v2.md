@@ -1,10 +1,24 @@
 # Android membership v2 adapter
 
-`MembershipV2Api` implements favorite and watchlist GET, PUT, and DELETE operations.
-It is the only membership transport: `PersonalDataApi` carries no favorite or
-watchlist methods, and the outbox dispatches through `MembershipV2Api` directly.
-These profile-scoped operations use the shared API contract gate; the server
-exposes no separate membership capability endpoint.
+`MembershipV2Api` implements favorite, watchlist and Not interested GET, PUT, and
+DELETE operations. It is the only membership transport: `PersonalDataApi` carries no
+favorite or watchlist methods, and the outbox dispatches through `MembershipV2Api`
+directly. These profile-scoped operations use the shared API contract gate; the
+server exposes no separate favorites or watchlist capability endpoint.
+
+Not interested (`/api/v2/not-interested/{item_id}`) is the third membership kind
+(`MembershipPort.Kind.NOT_INTERESTED`, Room op kind `MEMBERSHIP_NOT_INTERESTED`).
+Its GET answers `marked_at` rather than `added_at`; otherwise it follows the same
+204, single-attempt and 404-means-absent rules, so marks and clears share the
+outbox, projection, reconciliation and notice behavior below. Cards and title
+pages offer it only for movies and series whose `user_state.not_interested` the
+server sent. A confirmed mark drops the title from the Home and library rows in
+`NotInterested.hidingSectionTypes`: the server's `sections.HidesNotInterested`
+types plus the four recommendation types, which the server filters as it reads them.
+Settings > General > Not Interested reads `GET /api/v2/not-interested` through
+`NotInterestedV2Api`. The menus and the Settings entry show only once
+`GET /api/v2/capabilities/not-interested` answers `available` for the current
+identity. `NotInterestedActions` keeps that answer and asks again after any other.
 
 GET requires the typed `item_id` and `added_at` entry. Only HTTP 404 becomes an
 absent membership; authorization, server, and malformed-response failures remain

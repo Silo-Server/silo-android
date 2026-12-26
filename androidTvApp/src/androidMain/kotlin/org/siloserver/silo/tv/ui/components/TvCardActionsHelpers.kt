@@ -46,6 +46,7 @@ fun rememberTvBrowseItemCardActions(
         var previous = state
         coordinator.tvCardActions(
             contentId = item.contentId,
+            type = item.type,
             scope = scope,
             onWatchedChanged = { watched ->
                 previous = state
@@ -60,7 +61,7 @@ fun rememberTvBrowseItemCardActions(
     return Triple(actions, displayed, state.positionSeconds)
 }
 
-/** [userState] with the favorite and watchlist changes still current for [contentId]. */
+/** [userState] with the membership changes still current for [contentId]. */
 fun MediaActionsCoordinator.withMembershipChanges(
     contentId: String,
     userState: MediaItemUserState?,
@@ -80,6 +81,7 @@ fun MediaActionsCoordinator.withMembershipChanges(
  */
 fun MediaActionsCoordinator.tvCardActions(
     contentId: String,
+    type: String?,
     scope: CoroutineScope,
     onWatchedChanged: (watched: Boolean) -> Unit,
     onWatchedWriteFailed: () -> Unit,
@@ -107,4 +109,5 @@ fun MediaActionsCoordinator.tvCardActions(
         val intent = memberships.begin(contentId, MembershipPort.Kind.WATCHLIST, inWatchlist)
         scope.launch { memberships.perform(intent) }
     },
+    notInterestedId = notInterestedTarget(contentId, type),
 )

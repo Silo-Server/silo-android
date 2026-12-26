@@ -39,6 +39,7 @@ import org.siloserver.silo.repository.port.PersonalWriteIntent
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.tv.ui.components.isTvProgressRow
 import org.siloserver.silo.viewmodel.HomeDismissal
+import org.siloserver.silo.viewmodel.RecommendationMembershipRead
 import org.siloserver.silo.viewmodel.applyLocalStateOverlay
 import org.siloserver.silo.tv.ui.util.tvCatalogMediaTypeFor
 import org.siloserver.silo.tv.ui.util.visibleOnTv
@@ -315,7 +316,10 @@ class TvLibraryDetailViewModel(
                 action.baseline?.takeIf { it !in state.membershipReadWitnesses && memberships.current(action.intent) }
             }.groupBy { it.key.itemId }
             if (watched.isEmpty() && changes.isEmpty()) return@combine state
-            state.copy(sections = state.sections.mapCards { item ->
+            // A confirmed Not Interested mark leaves the rows the server filters, as on Home.
+            val rows = RecommendationMembershipRead(generation, state.membershipReadWitnesses)
+                .project(state.sections, actions, generation, discover = false)
+            state.copy(sections = rows.mapCards { item ->
                 val pending = watched[item.contentId]?.takeIf { coordinator.isCurrent(it.intent) }
                 val updated = pending?.let { item.withWatched(it.watched) } ?: item
                 changes[item.contentId].orEmpty().fold(updated) { card, change ->

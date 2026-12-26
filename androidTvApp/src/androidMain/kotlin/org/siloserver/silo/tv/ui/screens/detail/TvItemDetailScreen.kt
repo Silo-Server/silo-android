@@ -61,6 +61,8 @@ import androidx.compose.material.icons.rounded.HeartBroken
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.RemoveDone
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -135,6 +137,11 @@ import org.siloserver.silo.common.ui.movieDirectorCredit
 import org.siloserver.silo.common.ui.resumeFraction
 import org.siloserver.silo.common.ui.savedPositionMatchesEdition
 import org.siloserver.silo.common.ui.openYoutubeTrailer
+import org.siloserver.silo.common.ui.rememberNotInterestedGeneration
+import org.siloserver.silo.model.catalog.NotInterested
+import org.siloserver.silo.repository.NotInterestedActions
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
 import org.siloserver.silo.metadata.descriptionTranslationOffer
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
@@ -2593,6 +2600,11 @@ private fun HeroActionRow(
     }
 
     if (moreOpen) {
+        val notInterestedActions: NotInterestedActions = koinInject()
+        val notInterestedGeneration = rememberNotInterestedGeneration(notInterestedActions, detail.contentId)
+        val isNotInterested = detail.userState?.notInterested?.takeIf { NotInterested.canMark(detail.type) }
+        // The page outlives the menu. MembershipNoticeHost handles unconfirmed writes.
+        val pageScope = LocalLifecycleOwner.current.lifecycleScope
         val options = buildList {
             // Shuffle leads the menu, as on the web.
             if (onShuffleSeries != null) {
@@ -2695,6 +2707,23 @@ private fun HeroActionRow(
                         onClick = {
                             moreOpen = false
                             openCollectionPicker()
+                        },
+                    ),
+                )
+            }
+            if (isNotInterested != null && notInterestedGeneration != null) {
+                add(
+                    TvDialogOption(
+                        key = "not-interested",
+                        title = resources.getString(
+                            if (isNotInterested) CommonR.string.cardMenu_showInRecommendations else CommonR.string.cardMenu_notInterested,
+                        ),
+                        icon = if (isNotInterested) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbDown,
+                        onClick = {
+                            moreOpen = false
+                            pageScope.launch {
+                                notInterestedActions.set(notInterestedGeneration, detail.contentId, !isNotInterested)
+                            }
                         },
                     ),
                 )

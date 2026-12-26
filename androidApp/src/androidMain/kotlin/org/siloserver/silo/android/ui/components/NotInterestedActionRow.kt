@@ -4,16 +4,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.ui.rememberNotInterestedGeneration
 import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.NotInterestedActions
@@ -28,12 +27,7 @@ internal fun NotInterestedActionRow(
 ) {
     if (isNotInterested == null || !NotInterested.canMark(type) || contentId.isBlank()) return
     val controller: NotInterestedActions = koinInject()
-    val menuGeneration = remember(controller, contentId) { controller.generation.value }
-    val generation by controller.generation.collectAsState()
-    if (menuGeneration != generation) return
-    LaunchedEffect(controller, menuGeneration) { controller.checkAvailability(menuGeneration) }
-    val availableFor by controller.availableGeneration.collectAsState()
-    if (availableFor != menuGeneration) return
+    val menuGeneration = rememberNotInterestedGeneration(controller, contentId) ?: return
 
     // The screen outlives the popup. MembershipNoticeHost handles unconfirmed writes.
     val scope = LocalLifecycleOwner.current.lifecycleScope

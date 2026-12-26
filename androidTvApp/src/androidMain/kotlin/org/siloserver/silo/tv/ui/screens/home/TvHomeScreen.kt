@@ -37,6 +37,7 @@ import org.siloserver.silo.tv.ui.components.TvSkylineDetailPrefetchTarget
 import org.siloserver.silo.tv.ui.components.TvSkylineSectionFeed
 import org.siloserver.silo.tv.ui.components.isTvContinueWatchingRow
 import org.siloserver.silo.tv.ui.components.isTvProgressRow
+import org.siloserver.silo.tv.ui.components.notInterestedTarget
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
@@ -350,6 +351,7 @@ internal fun tvSectionCardActions(
             onSetWatched = { watched -> onSetWatched(item.contentId, watched) },
             onToggleFavorite = { fav -> onToggleFavorite(item.contentId, fav) },
             onToggleWatchlist = { wl -> onToggleWatchlist(item.contentId, wl) },
+            notInterestedId = notInterestedTarget(item.contentId, item.type),
             onRemoveFromHome = dismissal?.let { { onRemoveFromHome(item) } },
             removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
         )

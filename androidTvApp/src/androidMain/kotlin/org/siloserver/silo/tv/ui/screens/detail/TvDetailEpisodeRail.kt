@@ -635,6 +635,7 @@ private fun TvDetailEpisodeCard(
                 isPlayed = episode.userData?.played == true,
                 isFavorite = isFavorite,
                 isInWatchlist = false,
+                isNotInterested = null,
             )
 
             SpoilerImage(
