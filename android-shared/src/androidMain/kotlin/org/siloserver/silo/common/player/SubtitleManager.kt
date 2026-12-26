@@ -1709,6 +1709,9 @@ private class SubtitleVideoRectSync(
 
     /** The first subtitle's lines on screen that have no place of their own. */
     private var plainCues: List<Cue> = emptyList()
+
+    /** See [selectedSubtitleFormatLine]. */
+    private var formatLine: Float? = null
     private var showsFreeCues = false
     private var appliedFreeCaptionStyle: CaptionStyleCompat? = null
 
@@ -1937,7 +1940,7 @@ private class SubtitleVideoRectSync(
         val stacked = cueStacker.stack(
             neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness, appearance.boxColor())),
         )
-        val formatLine = if (coveringCues == null) playerView.player?.currentTracks?.selectedSubtitleFormatLine() else null
+        formatLine = if (coveringCues == null) playerView.player?.currentTracks?.selectedSubtitleFormatLine() else null
         plainCues = stacked.cues.filter { followsFreePosition(it, formatLine) }
         val freeCues = plainCues.takeIf { movesFreely(playerView) }
         val primaryCues = remapBitmapCues(
@@ -1980,6 +1983,11 @@ private class SubtitleVideoRectSync(
         subtitleView.setCues(cues)
     }
 
+    /** Text standing in for a line of the first subtitle, where its format would put one. */
+    private fun unplacedCue(text: String): Cue = Cue.Builder().setText(text)
+        .apply { formatLine?.let { setLine(it, Cue.LINE_TYPE_FRACTION).setLineAnchor(Cue.ANCHOR_TYPE_START) } }
+        .build()
+
     private fun stackedSecondaryCues(): List<Cue> = secondaryCueStacker.stack(CueGroup(secondaryCues, 0L)).cues
 
     /** Whether the first subtitle is ASS, burned in or off, and so not among the cues. */
@@ -2007,7 +2015,7 @@ private class SubtitleVideoRectSync(
         val sample = moveSample
         val first = when {
             primary.isNullOrEmpty() && secondary.isEmpty() && sample != null && primary != null ->
-                listOf(Cue.Builder().setText(sample).build())
+                listOf(unplacedCue(sample))
             // As the caption canvas orders them: the earliest is lowest.
             else -> primary.orEmpty().asReversed()
         }
@@ -2031,7 +2039,10 @@ private class SubtitleVideoRectSync(
         val x = appearance.positionX ?: 0
         val text = FreeText(playerView, subtitleView, first, secondary, appearance.position)
         val pane = text.pane
-        val stack = text.layOut(x) { pane.clearOfControls(appearance.positionY?.let { y -> pane.topAt(y, it) } ?: text.presetTop(it), it) }
+        val stack = text.layOut(x) { blockHeight, primaryTop ->
+            val top = appearance.positionY?.let { pane.topAt(it, blockHeight) } ?: text.presetTop(blockHeight, primaryTop)
+            pane.clearOfControls(top, blockHeight)
+        }
         // A block taller than the pane is cut off at the pane's end. The
         // painter would push its lines up instead if they left the canvas, so
         // the canvas reaches as far as they do.
@@ -2043,7 +2054,9 @@ private class SubtitleVideoRectSync(
             onMoveLayout(
                 SubtitleMoveLayout(
                     text = stack.bounds,
-                    usualPlace = text.layOut(0) { text.presetTop(it, SubtitlePositionPreset.Bottom) }.bounds,
+                    usualPlace = text.layOut(0) { blockHeight, primaryTop ->
+                        text.presetTop(blockHeight, primaryTop, SubtitlePositionPreset.Bottom)
+                    }.bounds,
                     height = appearance.positionY ?: text.presetHeight(x),
                     pane = Rect(pane.left, pane.top, pane.right, pane.bottom),
                 ),
@@ -2077,15 +2090,15 @@ private class SubtitleVideoRectSync(
             titleSafeFraction,
         )
 
-        fun layOut(x: Int, topFor: (stackHeight: Float) -> Float): FreeSubtitleStack =
+        fun layOut(x: Int, topFor: (stackHeight: Float, primaryTop: Float) -> Float): FreeSubtitleStack =
             layout.layOut(primary, secondary, secondaryBelow = preset == SubtitlePositionPreset.Top, x = x, topFor = topFor)
 
-        /** Where [preset] puts the top of a block, controls aside. */
-        fun presetTop(stackHeight: Float, preset: SubtitlePositionPreset = this.preset): Float {
+        /** Where [preset] puts the top of a block whose first subtitle starts at [primaryTop], controls aside. */
+        fun presetTop(stackHeight: Float, primaryTop: Float, preset: SubtitlePositionPreset = this.preset): Float {
             val canvasHeight = subtitleView.height.takeIf { it > 0 } ?: playerHeight
             // MP4 text is drawn from its format's line, whatever the preset.
             primary.firstOrNull()?.takeIf { it.lineType == Cue.LINE_TYPE_FRACTION }?.let {
-                return canvasTop + (canvasHeight * it.line).coerceAtMost(canvasHeight - stackHeight)
+                return canvasTop + (canvasHeight * it.line - primaryTop).coerceAtMost(canvasHeight - stackHeight)
             }
             return when (preset) {
                 SubtitlePositionPreset.Bottom -> playerHeight * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION) - stackHeight
@@ -2096,7 +2109,13 @@ private class SubtitleVideoRectSync(
         }
 
         /** The height [preset] has the text at when it is shifted by [x]. */
-        fun presetHeight(x: Int): Int = layOut(x) { 0f }.height.let { pane.heightAt(presetTop(it), it) }
+        fun presetHeight(x: Int): Int {
+            var result = 0
+            layOut(x) { blockHeight, primaryTop ->
+                presetTop(blockHeight, primaryTop).also { result = pane.heightAt(it, blockHeight) }
+            }
+            return result
+        }
     }
 
     /** See [SubtitleManager.heightOf]. Measures the lines on screen, or a single one between lines. */
@@ -2105,7 +2124,7 @@ private class SubtitleVideoRectSync(
         val subtitleView = playerView.subtitleView ?: return null
         if (playerView.width <= 0 || playerView.height <= 0) return null
         val secondary = if (primaryIsUnseen(playerView)) emptyList() else stackedSecondaryCues()
-        val primary = if (plainCues.isEmpty() && secondary.isEmpty()) listOf(Cue.Builder().setText("X").build()) else plainCues.asReversed()
+        val primary = if (plainCues.isEmpty() && secondary.isEmpty()) listOf(unplacedCue("X")) else plainCues.asReversed()
         return FreeText(playerView, subtitleView, primary, secondary, placement.position).presetHeight(placement.x ?: 0)
     }
 

@@ -54,7 +54,7 @@ class FreeSubtitlePlacementTest {
 
     private fun layOut(primary: List<Cue>, secondary: List<Cue> = emptyList(), x: Int = 0, y: Int = 0, below: Boolean = false) =
         FreeSubtitleLayout(1600, 1000, textSizePx = 40f, typeface = null, pane = pane, titleSafeFraction = 0f)
-            .layOut(primary, secondary, below, x = x) { freeStackTop(y, it, 50f, 950f) }
+            .layOut(primary, secondary, below, x = x) { height, _ -> freeStackTop(y, height, 50f, 950f) }
 
     @Test
     fun `height runs from the lowest to the highest place the block fits`() {
@@ -159,6 +159,24 @@ class FreeSubtitlePlacementTest {
         tracks = textTrack(MimeTypes.TEXT_VTT)
         show(SubtitleAppearance(positionY = 100), mp4Text("Sign"))
         assertEquals(emptyList(), moved)
+    }
+
+    @Test
+    fun `MP4 text starts its move where it was, also with a second subtitle or between lines`() {
+        tracks = textTrack(MimeTypes.APPLICATION_TX3G)
+        show(SubtitleAppearance(), mp4Text("Hello"))
+        manager.moveSample = "Sample"
+        fun topOf(text: String) = moved.single { it.text.toString() == text }.let { it.line * 900 }
+        val alone = topOf("Hello")
+        manager.secondaryTrack = ClockedCueTrack(listOf(TimedCue(0L, Long.MAX_VALUE, text("Zweite Zeile"))))
+        show(SubtitleAppearance(), mp4Text("Hello"))
+        assertEquals(alone, topOf("Hello"), 1f)
+        assertEquals(manager.moveLayout.value!!.height, manager.heightOf(SubtitlePlacement(), view))
+
+        manager.secondaryTrack = null
+        show(SubtitleAppearance())
+        assertEquals(alone, topOf("Sample"), 1f)
+        assertEquals(manager.moveLayout.value!!.height, manager.heightOf(SubtitlePlacement(), view))
     }
 
     @Test

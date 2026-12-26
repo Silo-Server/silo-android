@@ -129,17 +129,18 @@ internal class FreeSubtitleLayout(
 
     private class Line(val cue: Cue, val top: Float)
 
-    private class Block(val lines: List<Line>, val height: Float, val width: Float, val centre: Float)
+    /** [primaryTop] is how far the first subtitle starts below the top of the block. */
+    private class Block(val lines: List<Line>, val height: Float, val width: Float, val centre: Float, val primaryTop: Float)
 
     fun layOut(
         primary: List<Cue>,
         secondary: List<Cue>,
         secondaryBelow: Boolean,
         x: Int,
-        topFor: (stackHeight: Float) -> Float,
+        topFor: (stackHeight: Float, primaryTop: Float) -> Float,
     ): FreeSubtitleStack {
         val block = block(primary, secondary, secondaryBelow, x)
-        val top = topFor(block.height).coerceAtLeast(pane.top.toFloat())
+        val top = topFor(block.height, block.primaryTop).coerceAtLeast(pane.top.toFloat())
         val canvasHeight = max(playerHeight, ceil(top + block.height).toInt())
         val cues = block.lines.map { line ->
             line.cue.buildUpon()
@@ -181,12 +182,12 @@ internal class FreeSubtitleLayout(
 
         val (firstLines, firstHeight) = column(primary)
         val (secondLines, secondHeight) = column(secondary)
-        if (secondary.isEmpty()) return Block(firstLines, firstHeight, widest, centre)
+        if (secondary.isEmpty()) return Block(firstLines, firstHeight, widest, centre, primaryTop = 0f)
         val reserved = max(SECONDARY_SLOT_FRACTION * playerHeight, if (primary.isEmpty()) 0f else firstHeight + gap)
         val height = reserved + secondHeight
         val (firstTop, secondTop) = if (secondaryBelow) 0f to reserved else height - firstHeight to 0f
         val lines = firstLines.map { Line(it.cue, it.top + firstTop) } + secondLines.map { Line(it.cue, it.top + secondTop) }
-        return Block(lines, height, widest, centre)
+        return Block(lines, height, widest, centre, firstTop)
     }
 }
 
