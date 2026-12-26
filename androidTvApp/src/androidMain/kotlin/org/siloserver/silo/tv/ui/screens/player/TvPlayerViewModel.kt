@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
@@ -2619,6 +2620,9 @@ class TvPlayerViewModel(
     /** False when the server is known to discard subtitle text opacity. */
     val subtitleTextOpacitySupported: StateFlow<Boolean> = playerSettingsStore.subtitleTextOpacitySupportedFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition = SubtitlePositionEditor(playerSettingsStore, viewModelScope)
 
     /**
      * Per-dynamic-range subtitle brightness: the range on screen, the

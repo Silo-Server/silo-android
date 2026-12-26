@@ -3,6 +3,7 @@ package org.siloserver.silo.model.settings
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
@@ -63,20 +64,53 @@ data class SubtitleAppearance(
     val backgroundOpacity: Int = 75,
     val textOutline: Boolean = false,
     val textOutlineColor: String = "#000000",
+    /**
+     * Where subtitles sat before they could be moved freely. Still what
+     * decides while [positionY] is absent; with it, only the nearest preset
+     * for apps that don't know the two fields below.
+     */
     val position: SubtitlePositionPreset = SubtitlePositionPreset.Bottom,
+    /** Sideways shift of the text's centre in percent of the player's width, positive to the right. Absent is 0. */
+    val positionX: Int? = null,
+    /** Height from 0 (lowest) to 100 (highest). Absent: [position] decides. */
+    val positionY: Int? = null,
+    /**
+     * The preset in effect before [positionY] took over, as far as this device
+     * knows. Kept on the device only: picture subtitles can't be moved freely
+     * and stay where that preset put them ([fixedPosition]).
+     */
+    @Transient val positionBeforeMove: SubtitlePositionPreset? = null,
 ) {
+    /** The preset for everything the free position doesn't move. */
+    val fixedPosition: SubtitlePositionPreset
+        get() = if (positionY == null) position else positionBeforeMove ?: SubtitlePositionPreset.Bottom
+
+    val placement: SubtitlePlacement
+        get() = SubtitlePlacement(position, positionX, positionY, positionBeforeMove)
+
+    fun withPlacement(placement: SubtitlePlacement): SubtitleAppearance = copy(
+        position = placement.position,
+        positionX = placement.x,
+        positionY = placement.y,
+        positionBeforeMove = placement.positionBeforeMove,
+    )
+
     fun sanitized(): SubtitleAppearance {
         val safeFontColor = if (isValidHex(fontColor)) fontColor else DEFAULT.fontColor
         val safeBackgroundColor = if (isValidHex(backgroundColor)) backgroundColor else DEFAULT.backgroundColor
         val safeOutlineColor = if (isValidHex(textOutlineColor)) textOutlineColor else DEFAULT.textOutlineColor
         val clampedOpacity = backgroundOpacity.coerceIn(0, 100)
         val clampedTextOpacity = textOpacity.coerceIn(1, 100)
+        val clampedX = positionX?.coerceIn(SubtitlePlacement.X_RANGE)
+        val clampedY = positionY?.coerceIn(SubtitlePlacement.Y_RANGE)
         return if (
             safeFontColor == fontColor &&
             safeBackgroundColor == backgroundColor &&
             safeOutlineColor == textOutlineColor &&
             clampedOpacity == backgroundOpacity &&
-            clampedTextOpacity == textOpacity
+            clampedTextOpacity == textOpacity &&
+            clampedX == positionX &&
+            clampedY == positionY
         ) {
             this
         } else {
@@ -86,6 +120,8 @@ data class SubtitleAppearance(
                 textOutlineColor = safeOutlineColor,
                 backgroundOpacity = clampedOpacity,
                 textOpacity = clampedTextOpacity,
+                positionX = clampedX,
+                positionY = clampedY,
             )
         }
     }
@@ -113,19 +149,32 @@ data class SubtitleAppearance(
         fun supportsTextOpacity(manifestRevision: Int): Boolean =
             manifestRevision >= TEXT_OPACITY_MIN_MANIFEST_REVISION
 
-        /**
-         * [wire] as a server at [manifestRevision] accepts it: [TEXT_OPACITY_FIELD]
-         * is removed below [TEXT_OPACITY_MIN_MANIFEST_REVISION] and kept otherwise.
-         */
-        fun wireObjectForRevision(wire: JsonObject, manifestRevision: Int): JsonObject =
-            if (supportsTextOpacity(manifestRevision) || TEXT_OPACITY_FIELD !in wire) {
-                wire
-            } else {
-                JsonObject(wire - TEXT_OPACITY_FIELD)
+        /** Wire names of [positionX] and [positionY]. */
+        val FREE_POSITION_FIELDS: Set<String> = setOf("positionX", "positionY")
+
+        /** First settings manifest revision whose schema knows [FREE_POSITION_FIELDS]. */
+        const val FREE_POSITION_MIN_MANIFEST_REVISION: Int = 40
+
+        fun supportsFreePosition(manifestRevision: Int): Boolean =
+            manifestRevision >= FREE_POSITION_MIN_MANIFEST_REVISION
+
+        /** Whether a server's manifest revision decides which fields of [wire] it accepts. */
+        fun dependsOnRevision(wire: JsonObject): Boolean =
+            TEXT_OPACITY_FIELD in wire || FREE_POSITION_FIELDS.any(wire::containsKey)
+
+        /** [wire] as a server at [manifestRevision] accepts it, without the fields a later revision added. */
+        fun wireObjectForRevision(wire: JsonObject, manifestRevision: Int): JsonObject {
+            val unknown = buildSet {
+                if (!supportsTextOpacity(manifestRevision)) add(TEXT_OPACITY_FIELD)
+                if (!supportsFreePosition(manifestRevision)) addAll(FREE_POSITION_FIELDS)
             }
+            return if (unknown.none(wire::containsKey)) wire else JsonObject(wire - unknown)
+        }
 
         private val JSON = Json {
             encodeDefaults = true
+            // The schema has no null: an unset position is left out.
+            explicitNulls = false
             ignoreUnknownKeys = true
         }
 

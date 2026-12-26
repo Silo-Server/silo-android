@@ -26,6 +26,7 @@ import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleAppearanceProjection
 import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.settings.ThemeMusicMode
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
@@ -553,6 +554,16 @@ class AndroidPlayerSettingsStore(
             }.distinctUntilChanged()
         }
 
+    override val subtitleFreePositionSupportedFlow: Flow<Boolean> =
+        if (contractRevision == null) {
+            flowOf(false)
+        } else {
+            combine(currentScopeFlow, contractRevision.known) { scope, known ->
+                scope != null && known != null && known.serverUrl == scope.serverUrl &&
+                    SubtitleAppearance.supportsFreePosition(known.manifestRevision)
+            }.distinctUntilChanged()
+        }
+
     override val subtitleBrightnessFlow: Flow<SubtitleBrightness> =
         profileScopedFlow(SubtitleBrightness.DEFAULT) { p, s ->
             SubtitleBrightness.decode(p.stringFor(s, PlaybackSettingsKeys.SubtitleBrightness, ""))
@@ -976,8 +987,32 @@ class AndroidPlayerSettingsStore(
         scope: Scope,
         appearance: SubtitleAppearance,
     ) {
+        rememberPositionBeforeMove(prefs, scope, appearance)
         for ((key, raw) in SubtitleAppearanceProjection.flatten(appearance)) {
             writeRawString(prefs, scope, key, raw)
+        }
+    }
+
+    /**
+     * Keeps the preset subtitles had before a free position replaced it, for
+     * the ones that can't be moved freely ([SubtitleAppearance.positionBeforeMove]).
+     * Runs before the granular slots are rewritten: a position moved on
+     * another device arrives without it, and these still hold the preset this
+     * device showed until now.
+     */
+    private fun rememberPositionBeforeMove(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        scope: Scope,
+        appearance: SubtitleAppearance,
+    ) {
+        val key = stringPreferencesKey(scope.keyPrefix + SUBTITLE_POSITION_BEFORE_MOVE)
+        if (appearance.positionY == null) {
+            prefs.remove(key)
+        } else if (prefs[key] == null) {
+            val shown = appearance.positionBeforeMove?.wire
+                ?: prefs.stringFor(scope, PlaybackSettingsKeys.SubtitlePosition, "")
+                    .takeIf { prefs.stringFor(scope, PlaybackSettingsKeys.SubtitlePositionY, "").isBlank() }
+            if (!shown.isNullOrBlank()) prefs[key] = shown
         }
     }
 
@@ -1690,11 +1725,17 @@ class AndroidPlayerSettingsStore(
                 else -> stringFor(scope, key, "").takeIf { it.isNotBlank() }
             }
         }
-        return SubtitleAppearanceProjection.project(granular, base)
+        val projected = SubtitleAppearanceProjection.project(granular, base)
+        if (projected.positionY == null) return projected
+        val before = this[stringPreferencesKey(scope.keyPrefix + SUBTITLE_POSITION_BEFORE_MOVE)]
+        return projected.copy(positionBeforeMove = SubtitlePositionPreset.entries.firstOrNull { it.wire == before })
     }
 
     private companion object {
         const val SAVED_CUSTOM_SUBTITLE_APPEARANCE = "subtitle_appearance.saved_custom"
+
+        /** Local-only: see [SubtitleAppearance.positionBeforeMove]. */
+        const val SUBTITLE_POSITION_BEFORE_MOVE = "subtitle_appearance.position_before_move"
         /**
          * Local-only: the server-stored keys this device holds its own value
          * for. Set by every write from here and corrected by every refresh,

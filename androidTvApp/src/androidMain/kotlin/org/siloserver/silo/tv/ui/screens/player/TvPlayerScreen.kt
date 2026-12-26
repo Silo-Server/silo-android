@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.SubtitleMoveKeys
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.Bind
@@ -11,6 +12,7 @@ import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
 import org.siloserver.silo.common.remote.isPlayingInGroup
 import org.siloserver.silo.common.remote.isCueing
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.common.player.PlaybackStatsContext
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
@@ -456,7 +458,10 @@ fun TvPlayerScreen(
     val bufferingAutoLimited by viewModel.bufferingAutoLimited.collectAsState()
     // The buffering pill's focused action, if any: root Select acts on it.
     var bufferingPillFocusedAction by remember { mutableStateOf<TvBufferingPillAction?>(null) }
-    val subtitleAppearance by viewModel.subtitleAppearance.collectAsState()
+    val savedAppearance by viewModel.subtitleAppearance.collectAsState()
+    val subtitlePlacement by viewModel.subtitlePosition.placement.collectAsState()
+    val subtitlesCanMove by viewModel.subtitlePosition.supported.collectAsState()
+    val subtitleAppearance = savedAppearance.withPlacement(subtitlePlacement)
     val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
     val subtitleTextOpacitySupported by viewModel.subtitleTextOpacitySupported.collectAsState()
     val brightnessState = viewModel.subtitleBrightnessState
@@ -946,6 +951,40 @@ fun TvPlayerScreen(
         viewModel.openHUD()
     }
 
+    // Moving the subtitles takes the remote until Select or Back, or until
+    // the picture they are on goes away.
+    var movingSubtitles by remember(
+        state.contentId, state.streamUrl, state.isLoading, state.error, state.showNextUp,
+        isInPictureInPictureMode, roomSnapshot?.upNext != null,
+    ) { mutableStateOf(false) }
+    val latestMovingSubtitles by rememberUpdatedState(movingSubtitles)
+    // The Subtitles menu opens on its Position row when a move just ended.
+    var subtitleMenuAtPosition by remember { mutableStateOf(false) }
+    fun startMovingSubtitles() {
+        viewModel.closeHUD()
+        viewModel.setControlsVisible(false)
+        movingSubtitles = true
+    }
+    fun finishMovingSubtitles() {
+        if (!movingSubtitles) return
+        movingSubtitles = false
+        subtitleMenuAtPosition = true
+        viewModel.setControlsVisible(true)
+        openPlayerMenu(TvPlayerMenu.Subtitles)
+    }
+    val latestFinishMoving by rememberUpdatedState(::finishMovingSubtitles)
+    LaunchedEffect(state.hudOpen) {
+        if (!state.hudOpen) subtitleMenuAtPosition = false
+    }
+    DisposableEffect(viewModel) { onDispose { viewModel.subtitlePosition.flush() } }
+    LaunchedEffect(viewModel) {
+        viewModel.subtitlePosition.saveFailed.collect { failed ->
+            if (!failed) return@collect
+            Toast.makeText(context, CommonR.string.player_subtitles_move_saveFailed, Toast.LENGTH_LONG).show()
+            viewModel.subtitlePosition.dismissSaveFailed()
+        }
+    }
+
     // A track refresh or provider probe can take away the open menu's
     // button; the menu goes with it (tvOS TVPlayerInfoHUD.needsDismissal).
     LaunchedEffect(state.hudOpen, hudMenu, playerMenus) {
@@ -1428,7 +1467,10 @@ fun TvPlayerScreen(
         }
     }
 
+    BackHandler(enabled = movingSubtitles) { finishMovingSubtitles() }
+
     DisposableEffect(viewModel, watchParty) {
+        val moveKeys = SubtitleMoveKeys()
         // The downTime of the Back press a pill answered. The rest of that
         // press is the pill's, even after the hidden pill has recomposed: its
         // UP must not reach the transport's Back below.
@@ -1473,6 +1515,27 @@ fun TvPlayerScreen(
                     playWhenReady = activePlayerHolder.player.value?.playWhenReady == true,
                 )
             ) {
+                return@handler true
+            }
+            if (latestMovingSubtitles) {
+                when (val action = moveKeys.onKey(event.keyCode, event.action, event.downTime)) {
+                    is SubtitleMoveKeys.Action.Move -> viewModel.subtitlePosition.move { placement ->
+                        val height = subtitleManager.moveLayout.value?.height ?: placement.shownHeight
+                        placement.movedBy(action.key.right, action.key.up, height)
+                    }
+                    SubtitleMoveKeys.Action.Done -> {
+                        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                            // The BackHandler may get this press too.
+                            pillAnsweredBackPress[0] = event.downTime
+                            pillAnsweredBackPress[1] = event.eventTime
+                            pillAnsweredBackPress[2] = 0L
+                        }
+                        latestFinishMoving()
+                    }
+                    SubtitleMoveKeys.Action.Nothing -> Unit
+                    // Volume and Play/Pause keep working; no other key opens anything.
+                    null -> return@handler !KeyEvent.isMediaSessionKey(event.keyCode) && event.keyCode !in VOLUME_KEYS
+                }
                 return@handler true
             }
             // Until the item's first frame there are no controls to drive, so
@@ -2650,6 +2713,9 @@ fun TvPlayerScreen(
     LaunchedEffect(viewModel, subtitleManager) {
         viewModel.liveSubtitleState.liveCueTracks().collect { subtitleManager.coveringTrack = it }
     }
+    LaunchedEffect(subtitleManager, isInPictureInPictureMode) {
+        subtitleManager.freePositionEnabled = !isInPictureInPictureMode
+    }
     LaunchedEffect(viewModel, subtitleManager) {
         viewModel.secondarySubtitleTrack.collect { subtitleManager.secondaryTrack = it }
     }
@@ -2665,13 +2731,14 @@ fun TvPlayerScreen(
     // player menu is open the cue is hidden, so nothing reads through it or
     // peeks past the menu's edge.
     val subtitleDensity = androidx.compose.ui.platform.LocalDensity.current
-    val controlsCoverCues = state.showControls && !state.hudOpen && !state.showNextUp
+    val controlsCoverCues = state.showControls && !state.hudOpen && !state.showNextUp && !movingSubtitles
     val cueReachPx = if (controlsCoverCues) with(subtitleDensity) { 216.dp.roundToPx() } else 0
     val latestCueReachPx by rememberUpdatedState(cueReachPx)
     val hideCues = state.hudOpen
     LaunchedEffect(playerViewRef, cueReachPx, hideCues) {
-        val subtitleView = playerViewRef?.subtitleView ?: return@LaunchedEffect
-        subtitleView.visibility = if (hideCues) android.view.View.INVISIBLE else android.view.View.VISIBLE
+        val playerView = playerViewRef ?: return@LaunchedEffect
+        val subtitleView = playerView.subtitleView ?: return@LaunchedEffect
+        subtitleManager.setCuesVisible(playerView, !hideCues)
         liftSubtitlesClearOfControls(subtitleManager, subtitleView, cueReachPx)
     }
     // The subtitle manager resizes and moves the canvas on its own (video
@@ -2895,11 +2962,13 @@ fun TvPlayerScreen(
 
                 if (!isInPictureInPictureMode && !hideCues) videoBackend?.let { SubtitleFontsNotice(it, cueReachPx) }
 
+                if (movingSubtitles) TvSubtitleMoveMode(subtitleManager, viewModel.subtitlePosition)
+
                 // The first load shows only the spinner; the controls arrive
                 // with the item's first frame. A player menu opens above the
                 // timeline, so the controls stay under it, out of focus; only
                 // Info, at the top of the screen, hides them.
-                if (!isInPictureInPictureMode && state.showControls && cleanSeekRate == 0 &&
+                if (!isInPictureInPictureMode && !movingSubtitles && state.showControls && cleanSeekRate == 0 &&
                     !state.showNextUp && !state.awaitingFirstFrame
                 ) {
                     // In a room, transport authority gates what the local
@@ -3075,6 +3144,19 @@ fun TvPlayerScreen(
                             onSubtitleDelayChanged = viewModel::onSubtitleDelayChanged,
                             subtitleAppearance = subtitleAppearance,
                             onEditSubtitleAppearance = viewModel::onEditSubtitleAppearance,
+                            subtitlePosition = if (subtitlesCanMove) {
+                                TvHudSubtitlePosition(
+                                    placement = subtitlePlacement,
+                                    fixed = subtitleManager.fixedPlace.collectAsState().value ||
+                                        (subtitlePresentation.committedIdentity is SubtitleIdentity.ServerBurnIn &&
+                                            liveSubtitles.track == null),
+                                    openHere = subtitleMenuAtPosition,
+                                    onMoveOnPicture = ::startMovingSubtitles,
+                                    onChange = viewModel.subtitlePosition::move,
+                                )
+                            } else {
+                                null
+                            },
                             subtitlesFollowSystemCaptions = subtitlesMatchDevice,
                             subtitleTextOpacitySupported = subtitleTextOpacitySupported,
                             subtitleBrightness = if (subtitleBrightnessSupported) {
@@ -3646,7 +3728,9 @@ private fun TvSiloCastPlayerRegistration(
             },
             setSubtitleSyncMs = viewModel::onSubtitleDelayChanged,
             setSubtitlePosition = { value ->
-                viewModel.onEditSubtitleAppearance { it.copy(position = value.toSiloCastSubtitlePosition()) }
+                // Remotes from before free positions send a preset, which replaces one.
+                val placement = SubtitlePlacement.ofPreset(value.toSiloCastSubtitlePosition())
+                viewModel.onEditSubtitleAppearance { it.withPlacement(placement) }
             },
             setVolume = { volume ->
                 latestSiloCastMediaController?.let { controller ->
@@ -4954,6 +5038,8 @@ private fun VideoQualityOption.toSiloCastQualityOption(): SiloCastQualityOption 
         label = label,
         detail = resolution,
     )
+
+private val VOLUME_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)
 
 // Apple SubtitlePositionPreset raw values: "bottom", "lower-third", "top".
 private fun SubtitlePositionPreset.toSiloCastPositionValue(): String = when (this) {

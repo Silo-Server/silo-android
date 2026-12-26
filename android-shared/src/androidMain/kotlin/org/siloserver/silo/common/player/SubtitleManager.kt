@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.net.Uri
 import android.text.SpannableString
@@ -18,11 +19,14 @@ import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
 import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -40,6 +44,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.siloserver.silo.common.R
 import org.siloserver.silo.common.player.subtitle.ClockedCueTrack
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.libass.LibassBridge
@@ -140,6 +148,46 @@ class SubtitleManager(
             libassBridge?.setOverlayHidden(value != null)
             videoRectSyncs.values.forEach { it.coveringTrack = value }
         }
+
+    /**
+     * Whether text follows the viewer's free position. Off in picture in
+     * picture, where it stays at its usual place.
+     */
+    var freePositionEnabled: Boolean = true
+        set(value) {
+            if (field == value) return
+            field = value
+            videoRectSyncs.values.forEach { it.freePositionEnabled = value }
+        }
+
+    /**
+     * Set while the viewer moves the subtitles: shown in their place whenever
+     * no line is on screen. [moveLayout] follows the text for as long.
+     */
+    var moveSample: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value == null) _moveLayout.value = null
+            videoRectSyncs.values.forEach { it.moveSample = value }
+        }
+
+    private val _moveLayout = MutableStateFlow<SubtitleMoveLayout?>(null)
+
+    /** Where the text being moved is drawn; null while [moveSample] is. */
+    val moveLayout: StateFlow<SubtitleMoveLayout?> = _moveLayout.asStateFlow()
+
+    private val _fixedPlace = MutableStateFlow(false)
+
+    /** Whether the subtitle on screen is one its author places (ASS or pictures), which nothing here moves. */
+    val fixedPlace: StateFlow<Boolean> = _fixedPlace.asStateFlow()
+
+    /** Shows or hides every cue in [playerView]'s subtitle layers. */
+    fun setCuesVisible(playerView: PlayerView, visible: Boolean) {
+        val visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        playerView.subtitleView?.visibility = visibility
+        freeSubtitleView(playerView)?.visibility = visibility
+    }
 
     /** Drawn from the player's clock beside whatever the first subtitle is; see [placeSecondaryCue]. */
     var secondaryTrack: ClockedCueTrack? = null
@@ -340,7 +388,9 @@ class SubtitleManager(
         val safeBrightness = brightness.coerceIn(SubtitleBrightness.MIN, SubtitleBrightness.MAX)
         libassBridge?.setBrightness(safeBrightness / 100f)
         libassBridge?.attachTo(subtitleView)
-        val safe = appearance.sanitized()
+        // Everything that reads the preset from here on is what the free
+        // position leaves alone.
+        val safe = appearance.sanitized().let { it.copy(position = it.fixedPosition) }
         this.appearance = safe
         // Before the caption styles below: each sync re-forwards the cue on
         // screen when either changes, so a paused PGS cue dims at once.
@@ -427,6 +477,8 @@ class SubtitleManager(
                 libassBridge = libassBridge,
                 subtitleOffset = subtitleOffsetHolder,
                 onPostLayoutReconciled = { postLayoutReconciliationObserver?.invoke() },
+                onMoveLayout = { _moveLayout.value = it },
+                onFixedPlace = { _fixedPlace.value = it },
             ).also {
                 it.letterbox = letterbox
                 it.titleSafeFraction = titleSafeFraction
@@ -436,6 +488,8 @@ class SubtitleManager(
                 it.coveringTrack = coveringTrack
                 it.secondaryTrack = secondaryTrack
                 it.coveredTopPx = coveredTopPx
+                it.freePositionEnabled = freePositionEnabled
+                it.moveSample = moveSample
                 videoRectSyncs[playerView] = it
             }
         } else {
@@ -1469,6 +1523,8 @@ private class SubtitleVideoRectSync(
     private val libassBridge: LibassBridge?,
     private val subtitleOffset: SubtitleOffsetHolder,
     private val onPostLayoutReconciled: () -> Unit,
+    private val onMoveLayout: (SubtitleMoveLayout?) -> Unit,
+    private val onFixedPlace: (Boolean) -> Unit,
 ) :
     View.OnLayoutChangeListener,
     View.OnAttachStateChangeListener,
@@ -1590,6 +1646,7 @@ private class SubtitleVideoRectSync(
             if (field === value) return
             field = value
             onCueTracksChanged()
+            playerViewRef.get()?.let { onFixedPlace(hasFixedPlace(it)) }
         }
 
     /** See [SubtitleManager.secondaryTrack]. */
@@ -1605,6 +1662,25 @@ private class SubtitleVideoRectSync(
 
     /** See [SubtitleManager.liftTextCues]. */
     var coveredTopPx = 0
+
+    /** See [SubtitleManager.freePositionEnabled]. */
+    var freePositionEnabled = true
+        set(value) {
+            if (field == value) return
+            field = value
+            reforwardLastCues()
+        }
+
+    /** See [SubtitleManager.moveSample]. */
+    var moveSample: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            reforwardLastCues()
+        }
+
+    private var showsFreeCues = false
+    private var appliedFreeCaptionStyle: CaptionStyleCompat? = null
 
     /** The cues of [secondaryTrack] on screen. */
     private var secondaryCues: List<Cue> = emptyList()
@@ -1651,7 +1727,9 @@ private class SubtitleVideoRectSync(
     private val onOffsetChanged: () -> Unit = { playerViewRef.get()?.post(cueClock) }
 
     private val onCanvasLayout = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-        if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) placeSecondaryCuesAgain()
+        if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop || (showsFreeCues && top != oldTop)) {
+            placeMeasuredCuesAgain()
+        }
     }
 
     /** Keeps captions that stay on screen on their lines; see [SimultaneousTextCueStacker]. */
@@ -1711,6 +1789,7 @@ private class SubtitleVideoRectSync(
         }
         applyRect(playerView)
         hideCuesUntilVideoIsSized(playerView)
+        onFixedPlace(hasFixedPlace(playerView))
     }
 
     /**
@@ -1726,6 +1805,7 @@ private class SubtitleVideoRectSync(
             player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) &&
             (player.videoSize.width <= 0 || player.videoSize.height <= 0)
         subtitleView.alpha = if (awaitingSize) 0f else 1f
+        freeSubtitleView(playerView)?.alpha = subtitleView.alpha
     }
 
     fun updateAndReconcileAfterLayout() {
@@ -1798,7 +1878,12 @@ private class SubtitleVideoRectSync(
     }
 
     override fun onTracksChanged(tracks: Tracks) {
-        playerViewRef.get()?.let(::hideCuesUntilVideoIsSized)
+        playerViewRef.get()?.let {
+            hideCuesUntilVideoIsSized(it)
+            onFixedPlace(hasFixedPlace(it))
+        }
+        // Whether the text can be moved depends on the kind of track.
+        if (wantsFreePosition) reforwardLastCues()
     }
 
     /**
@@ -1819,11 +1904,17 @@ private class SubtitleVideoRectSync(
 
     private fun drawCues(playerView: PlayerView, cueGroup: CueGroup) {
         val subtitleView = playerView.subtitleView ?: return
+        val stacked = cueStacker.stack(
+            neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness, appearance.boxColor())),
+        )
+        val freeCues = if (movesFreely(playerView)) stacked.cues.filter(::followsFreePosition) else null
         val primaryCues = remapBitmapCues(
             cueGroup = remapDefaultTextCuePlacements(
-                cueGroup = cueStacker.stack(
-                    neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness, appearance.boxColor())),
-                ),
+                cueGroup = if (freeCues.isNullOrEmpty()) {
+                    stacked
+                } else {
+                    CueGroup(stacked.cues - freeCues.toSet(), stacked.presentationTimeUs)
+                },
                 position = appearance.position,
             ),
             appearance = appearance,
@@ -1834,7 +1925,15 @@ private class SubtitleVideoRectSync(
             dimBitmap = bitmapDimmer::dimmed,
         ).cues
         bitmapDimmer.retainOnly(cueGroup.cues)
-        val cues = primaryCues + placedSecondaryCues(playerView, subtitleView, primaryCues)
+        // Beside a first subtitle that isn't drawn here, the second one keeps
+        // its place next to it.
+        val secondaryIsFree = freeCues != null && !primaryIsUnseen(playerView)
+        drawFreeCues(playerView, subtitleView, freeCues, if (secondaryIsFree) stackedSecondaryCues() else emptyList())
+        val cues = if (secondaryIsFree) {
+            primaryCues
+        } else {
+            primaryCues + placedSecondaryCues(playerView, subtitleView, primaryCues)
+        }
         logSubtitleCueGeometry(cues)
         // setStyle re-renders the cues on screen, so skip it when the style
         // the group needs is already applied.
@@ -1847,8 +1946,153 @@ private class SubtitleVideoRectSync(
         subtitleView.setCues(cues)
     }
 
+    private fun stackedSecondaryCues(): List<Cue> = secondaryCueStacker.stack(CueGroup(secondaryCues, 0L)).cues
+
+    /** Whether the first subtitle is ASS, burned in or off, and so not among the cues. */
+    private fun primaryIsUnseen(playerView: PlayerView): Boolean = coveringCues == null &&
+        (libassBridge?.isRenderingSelectedTrack == true ||
+            playerView.player?.currentTracks?.isTypeSelected(C.TRACK_TYPE_TEXT) != true)
+
+    private val wantsFreePosition: Boolean
+        get() = freePositionEnabled &&
+            (moveSample != null || appearance.positionY != null || (appearance.positionX ?: 0) != 0)
+
+    private fun hasFixedPlace(playerView: PlayerView): Boolean = coveringTrack == null &&
+        (libassBridge?.isRenderingSelectedTrack == true ||
+            playerView.player?.currentTracks?.selectedSubtitleHasFixedPlace() == true)
+
+    private fun movesFreely(playerView: PlayerView): Boolean = wantsFreePosition && !hasFixedPlace(playerView)
+
+    /**
+     * Draws [primary] (null while text isn't moved) and [secondary] as one
+     * block where the viewer put it. In a layer of its own that covers the
+     * whole player: the caption canvas follows the picture and the preset, and
+     * pictures, ASS and lines with an authored place still need it to.
+     */
+    private fun drawFreeCues(playerView: PlayerView, subtitleView: SubtitleView, primary: List<Cue>?, secondary: List<Cue>) {
+        val sample = moveSample
+        val first = when {
+            primary.isNullOrEmpty() && secondary.isEmpty() && sample != null && primary != null ->
+                listOf(Cue.Builder().setText(sample).build())
+            // As the caption canvas orders them: the earliest is lowest.
+            else -> primary.orEmpty().asReversed()
+        }
+        val width = playerView.width
+        val height = playerView.height
+        if ((first.isEmpty() && secondary.isEmpty()) || width <= 0 || height <= 0) {
+            if (showsFreeCues) freeSubtitleView(playerView)?.setCues(emptyList())
+            showsFreeCues = false
+            if (sample != null) onMoveLayout(null)
+            return
+        }
+        val layer = freeSubtitleView(playerView) ?: addFreeSubtitleView(playerView, subtitleView)
+        val textSizePx = subtitleTextSizePx(playerView, presentation, appearance.fontSize)
+        val style = captionStyles?.forCues(first + secondary)
+        if (style != null && style !== appliedFreeCaptionStyle) {
+            layer.setStyle(style)
+            appliedFreeCaptionStyle = style
+        }
+        layer.setFixedTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
+
+        val canvasHeight = subtitleView.height.takeIf { it > 0 } ?: height
+        val canvasTop = if (subtitleView.height > 0) (contentFrameRef.get()?.top ?: 0) + subtitleView.top else 0
+        val pane = freePane(playerView, subtitleView, canvasTop)
+        val layout = FreeSubtitleLayout(width, height, textSizePx, style?.typeface, pane, titleSafeFraction)
+        fun presetTop(preset: SubtitlePositionPreset, stackHeight: Float): Float = when (preset) {
+            SubtitlePositionPreset.Bottom -> height * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION) - stackHeight
+            SubtitlePositionPreset.LowerThird ->
+                canvasTop + canvasHeight * (1f - subtitleBottomPaddingFraction(preset, titleSafeFraction)) - stackHeight
+            SubtitlePositionPreset.Top -> canvasTop + canvasHeight * SUBTITLE_TOP_LINE_FRACTION
+        }
+        val y = appearance.positionY
+        val x = appearance.positionX ?: 0
+        fun wantedTop(stackHeight: Float): Float =
+            if (y != null) {
+                freeStackTop(y, stackHeight, pane.top.toFloat(), pane.bottom.toFloat())
+            } else {
+                presetTop(appearance.position, stackHeight)
+            }
+
+        fun stackAt(x: Int, topFor: (Float) -> Float) = layout.layOut(
+            primary = first,
+            secondary = secondary,
+            secondaryBelow = appearance.position == SubtitlePositionPreset.Top,
+            secondarySlot = SECONDARY_SLOT_FRACTION,
+            x = x,
+            topFor = topFor,
+        )
+        val stack = stackAt(x) { pane.clearOfControls(wantedTop(it), it) }
+        layer.setCues(stack.cues)
+        showsFreeCues = true
+        if (sample != null) {
+            val usual = stackAt(0) { presetTop(SubtitlePositionPreset.Bottom, it) }
+            onMoveLayout(
+                SubtitleMoveLayout(
+                    text = stack.bounds(pane, x),
+                    usualPlace = usual.bounds(pane, 0),
+                    height = y ?: freeStackHeight(
+                        wantedTop(stack.height), stack.height, pane.top.toFloat(), pane.bottom.toFloat(),
+                    ),
+                    pane = Rect(pane.left, pane.top, pane.right, pane.bottom),
+                ),
+            )
+        }
+    }
+
+    private fun FreeSubtitleStack.bounds(pane: FreeSubtitlePane, x: Int): Rect {
+        val centre = pane.left + (pane.right - pane.left) * (50 + x) / 100f
+        return Rect(
+            (centre - width / 2f).roundToInt(),
+            top.roundToInt(),
+            (centre + width / 2f).roundToInt(),
+            (top + height).roundToInt(),
+        )
+    }
+
+    private fun freePane(playerView: PlayerView, subtitleView: SubtitleView, canvasTop: Int): FreeSubtitlePane {
+        val height = playerView.height
+        val titleSafe = (height * titleSafeFraction).roundToInt()
+        val cutout = ViewCompat.getRootWindowInsets(playerView)?.getInsets(WindowInsetsCompat.Type.displayCutout())
+        val location = IntArray(2)
+        playerView.getLocationInWindow(location)
+        val belowPlayer = playerView.rootView.height - location[1] - height
+        val top = titleSafe + ((cutout?.top ?: 0) - location[1]).coerceIn(0, height / 4)
+        val bottom = height - titleSafe - ((cutout?.bottom ?: 0) - belowPlayer).coerceIn(0, height / 4)
+        val canvasLeft = (contentFrameRef.get()?.left ?: 0) + subtitleView.left
+        val lift = subtitleView.paddingBottom
+        val gap = (height * MIN_SUBTITLE_BOTTOM_PADDING).roundToInt()
+        return FreeSubtitlePane(
+            left = 0,
+            right = if (subtitleView.paddingRight > 0) {
+                (canvasLeft + subtitleView.width - subtitleView.paddingRight).coerceIn(playerView.width / 2, playerView.width)
+            } else {
+                playerView.width
+            },
+            top = top,
+            bottom = bottom,
+            controlsTop = if (lift > 0) (canvasTop + subtitleView.height - lift - gap).coerceIn(top, bottom) else bottom,
+            controlsBottom = if (coveredTopPx > 0) (canvasTop + coveredTopPx + gap).coerceIn(top, bottom) else top,
+        )
+    }
+
+    private fun addFreeSubtitleView(playerView: PlayerView, subtitleView: SubtitleView): SubtitleView =
+        SubtitleView(playerView.context).apply {
+            id = R.id.free_subtitle_view
+            setApplyEmbeddedStyles(true)
+            setApplyEmbeddedFontSizes(false)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            visibility = subtitleView.visibility
+            alpha = subtitleView.alpha
+            // Above the picture and its captions, below everything else.
+            playerView.addView(
+                this,
+                playerView.indexOfChild(contentFrameRef.get()) + 1,
+                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+            )
+        }
+
     private fun placedSecondaryCues(playerView: PlayerView, subtitleView: SubtitleView, primary: List<Cue>): List<Cue> {
-        val secondary = secondaryCueStacker.stack(CueGroup(secondaryCues, 0L)).cues
+        val secondary = stackedSecondaryCues()
         val height = subtitleView.height - subtitleView.paddingTop - subtitleView.paddingBottom
         if (secondary.isEmpty() || subtitleView.width <= 0 || height <= 0) return emptyList()
         val canvas = SubtitleCueCanvas(
@@ -1857,9 +2101,7 @@ private class SubtitleVideoRectSync(
             textSizePx = subtitleTextSizePx(playerView, presentation, appearance.fontSize),
             typeface = captionStyles?.forCues(primary + secondary)?.typeface,
         )
-        val primaryUnseen = coveringCues == null &&
-            (libassBridge?.isRenderingSelectedTrack == true ||
-                playerView.player?.currentTracks?.isTypeSelected(C.TRACK_TYPE_TEXT) != true)
+        val primaryUnseen = primaryIsUnseen(playerView)
         return secondary.mapNotNull { cue ->
             placeSecondaryCue(
                 cue = cue,
@@ -1875,12 +2117,15 @@ private class SubtitleVideoRectSync(
     }
 
     fun onCanvasPadded(subtitleView: SubtitleView) {
-        if (playerViewRef.get()?.subtitleView === subtitleView) placeSecondaryCuesAgain()
+        if (playerViewRef.get()?.subtitleView === subtitleView) placeMeasuredCuesAgain()
     }
 
-    /** The second subtitle is placed by measuring the first on the canvas, so another canvas size moves it. */
-    private fun placeSecondaryCuesAgain() {
-        if (secondaryCues.isNotEmpty()) reforwardLastCues()
+    /**
+     * The second subtitle is placed by measuring the first on the canvas, and
+     * moved text by measuring all of it, so another canvas size moves them.
+     */
+    private fun placeMeasuredCuesAgain() {
+        if (secondaryCues.isNotEmpty() || showsFreeCues) reforwardLastCues()
     }
 
     private fun reforwardLastCues() {
@@ -1901,6 +2146,7 @@ private class SubtitleVideoRectSync(
         oldBottom: Int,
     ) {
         update()
+        if (showsFreeCues && v === playerViewRef.get()) reforwardLastCues()
     }
 
     override fun onViewAttachedToWindow(v: View) {
@@ -2343,6 +2589,7 @@ private class SubtitleVideoRectSync(
         val playerView = (view as? PlayerView) ?: playerViewRef.get()
         setContentFrameClipping(clipped = true)
         playerView?.subtitleView?.alpha = 1f
+        playerView?.let(::freeSubtitleView)?.setCues(emptyList())
         isDisposed = true
         reconciliationGeneration++
         clearPendingPostLayoutUpdate()
@@ -2376,6 +2623,10 @@ private class SubtitleVideoRectSync(
         pendingVerification = null
     }
 }
+
+/** The layer [SubtitleVideoRectSync] draws moved text in, once it has drawn any. */
+@UnstableApi
+private fun freeSubtitleView(playerView: PlayerView): SubtitleView? = playerView.findViewById(R.id.free_subtitle_view)
 
 @UnstableApi
 private fun PlayerView.contentFrameSubtitleRect(): SubtitleVideoRect? {

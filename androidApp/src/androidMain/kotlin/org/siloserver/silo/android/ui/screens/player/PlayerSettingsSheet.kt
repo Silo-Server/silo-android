@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,8 +18,10 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SleepTimerState
+import org.siloserver.silo.common.player.subtitlePlacementLabel
 import org.siloserver.silo.common.settings.LetterboxExpansion
 import org.siloserver.silo.domain.player.IntroSkipMode
+import org.siloserver.silo.model.settings.SubtitlePlacement
 
 /**
  * Where the settings menu currently is. [Root] is one grouped list — Picture,
@@ -48,9 +51,18 @@ private fun SettingsRoute.title(): String = stringResource(
     },
 )
 
+/** What the menu's Position row shows and does. */
+internal class SubtitlePositionRow(
+    val placement: SubtitlePlacement,
+    /** The subtitle on screen has a place of its own, so there is nothing to move. */
+    val fixed: Boolean,
+    val onMove: () -> Unit,
+    val onReset: () -> Unit,
+)
+
 /** Playback settings menu shared by regular phones and tabletop mode. */
 @Composable
-fun PlayerSettingsSheet(
+internal fun PlayerSettingsSheet(
     isVisible: Boolean,
     onDismiss: () -> Unit,
     playbackSpeed: Double,
@@ -85,6 +97,8 @@ fun PlayerSettingsSheet(
     onLockTouches: () -> Unit,
     subtitleStyleLabel: String = "",
     onOpenSubtitleStyle: () -> Unit = {},
+    // Null hides the rows, for a server that can't store a free position.
+    subtitlePosition: SubtitlePositionRow? = null,
     onOpenSleepTimer: () -> Unit = {},
     stats: PlayerStatsSnapshot = PlayerStatsSnapshot(),
     /** How the title reaches this device: "Direct play". */
@@ -201,6 +215,25 @@ fun PlayerSettingsSheet(
                             onClick = { routeOrdinal = SettingsRoute.Sync.ordinal },
                             separator = true,
                         )
+                        if (subtitlePosition != null) {
+                            PlayerValueRow(
+                                label = stringResource(CommonR.string.player_subtitles_move_row),
+                                value = subtitlePlacementLabel(subtitlePosition.placement),
+                                detail = if (subtitlePosition.fixed) {
+                                    stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
+                                } else null,
+                                enabled = !subtitlePosition.fixed,
+                                onClick = { handOff(subtitlePosition.onMove) },
+                                separator = true,
+                            )
+                            PlayerActionRow(
+                                icon = Icons.Rounded.RestartAlt,
+                                label = stringResource(CommonR.string.player_subtitles_move_reset),
+                                enabled = !subtitlePosition.placement.isDefault,
+                                onClick = subtitlePosition.onReset,
+                                separator = true,
+                            )
+                        }
                     }
 
                     PlayerSectionHeader(stringResource(CommonR.string.player_settings_sectionSession))

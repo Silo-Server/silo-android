@@ -241,6 +241,14 @@ interface PlayerSettingsStore {
         get() = flowOf(true)
 
     /**
+     * Whether subtitles can be moved freely: only once the active server is
+     * known to run settings manifest
+     * [SubtitleAppearance.FREE_POSITION_MIN_MANIFEST_REVISION] or later.
+     */
+    val subtitleFreePositionSupportedFlow: Flow<Boolean>
+        get() = flowOf(false)
+
+    /**
      * `playback.subtitle_brightness` as this device resolves it (its own
      * value, else the profile's, else 100% for every range). The stored value
      * even while [subtitleMatchesDeviceFlow] is on; see

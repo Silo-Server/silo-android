@@ -9,13 +9,15 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.LineHeightSpan
 import android.text.style.MetricAffectingSpan
+import android.util.Size
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.LanguageFeatureSpan
 import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import kotlin.math.ceil
 
 /** How far the second subtitle's line sits from the first one's, as on the Apple apps. */
-private const val SECONDARY_SLOT_FRACTION = 0.09f
+internal const val SECONDARY_SLOT_FRACTION = 0.09f
 
 /** Always kept free between the two, also where one line fills nearly the whole [SECONDARY_SLOT_FRACTION]. */
 private const val SECONDARY_GAP_FRACTION = 0.015f
@@ -77,7 +79,7 @@ internal fun placeSecondaryCue(
 }
 
 @UnstableApi
-private fun Cue.withTextScale(scale: Float): Cue {
+internal fun Cue.withTextScale(scale: Float): Cue {
     val text = text
     if (scale == 1f || text == null) return this
     val scaled = SpannableString(text)
@@ -156,6 +158,14 @@ internal class SubtitleCueCanvas(
             else -> cue.line
         }.coerceAtMost(1f - cueHeight).coerceAtLeast(0f)
         return SubtitleCueExtent(top, top + cueHeight)
+    }
+
+    /** The box [cue]'s text fills, in pixels. */
+    fun sizeOf(cue: Cue): Size {
+        val available = if (cue.size == Cue.DIMEN_UNSET) textWidth else (textWidth * cue.size).toInt()
+        val layout = layout(cue.text ?: "", available)
+        val widestLine = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
+        return Size(ceil(widestLine).toInt() + width - textWidth, layout.height)
     }
 
     private fun layout(text: CharSequence, availableWidth: Int): StaticLayout =

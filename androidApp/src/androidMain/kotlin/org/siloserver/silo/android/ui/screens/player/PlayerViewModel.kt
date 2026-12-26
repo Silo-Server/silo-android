@@ -10,6 +10,7 @@ import org.siloserver.silo.common.player.directUnavailableMessages
 import org.siloserver.silo.common.player.isDirectUnavailable
 import org.siloserver.silo.common.player.isLoopbackMediaUrl
 import org.siloserver.silo.common.player.switchConnectionPathToAutomatic
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.common.settings.overlayPendingChoice
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
@@ -1683,6 +1684,9 @@ class PlayerViewModel(
     /** False when the server is known to discard subtitle text opacity. */
     val subtitleTextOpacitySupported: StateFlow<Boolean> = playerSettingsStore.subtitleTextOpacitySupportedFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition = SubtitlePositionEditor(playerSettingsStore, viewModelScope)
 
     /**
      * Per-dynamic-range subtitle brightness: the range on screen, the

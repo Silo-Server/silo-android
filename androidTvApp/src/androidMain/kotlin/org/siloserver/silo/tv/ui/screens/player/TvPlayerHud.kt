@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.SubtitlePlacementPreview
+import org.siloserver.silo.common.player.subtitlePlacementLabel
 import org.siloserver.silo.common.player.videoCodecShortName
 import org.siloserver.silo.common.player.sections
 import org.siloserver.silo.common.player.audioFormatShortName
@@ -153,6 +155,7 @@ import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.playback.SubtitleTimingActions
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFocusLog
@@ -297,6 +300,8 @@ internal fun TvPlayerHud(
     subtitleTextOpacitySupported: Boolean = true,
     /** Null hides the brightness rows (a server older than revision 32). */
     subtitleBrightness: TvHudSubtitleBrightness? = null,
+    /** Null hides the position controls, for a server that can't store a free position. */
+    subtitlePosition: TvHudSubtitlePosition? = null,
     onSubtitlesPaneShown: () -> Unit,
     onSearchSubtitles: (() -> Unit)?,
     onTranslateWithAi: (() -> Unit)?,
@@ -531,6 +536,7 @@ internal fun TvPlayerHud(
                         onSubtitleDelayChanged = onSubtitleDelayChanged,
                         appearance = subtitleAppearance,
                         onEditAppearance = onEditSubtitleAppearance,
+                        position = subtitlePosition,
                         followsSystemCaptions = subtitlesFollowSystemCaptions,
                         showTextOpacity = subtitleTextOpacitySupported,
                         brightness = subtitleBrightness,
@@ -1273,6 +1279,7 @@ private fun HudSubtitlesMenu(
     onSubtitleDelayChanged: (Int) -> Unit,
     appearance: SubtitleAppearance,
     onEditAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
+    position: TvHudSubtitlePosition?,
     followsSystemCaptions: Boolean,
     showTextOpacity: Boolean,
     brightness: TvHudSubtitleBrightness?,
@@ -1295,7 +1302,7 @@ private fun HudSubtitlesMenu(
     val applicability = tvSubtitleAppearanceApplicability(presentation.committedIdentity)
     // Use system captions takes everything but the font and position from the
     // device, so those are the only two an edit here can change.
-    val geometryEnabled = enabled && applicability.geometryApplies
+    val canMove = position?.fixed == false
     val sizeApplies = applicability.geometryApplies && !followsSystemCaptions
     val fontEnabled = enabled && applicability.stylingApplies
     val stylingEnabled = fontEnabled && !followsSystemCaptions
@@ -1311,8 +1318,8 @@ private fun HudSubtitlesMenu(
     val fontSizes = TvSubtitleAppearanceOptions.fontSizes(labelResources)
     val fontFamilies = TvSubtitleAppearanceOptions.fontFamilies(labelResources)
     val backgroundStyles = TvSubtitleAppearanceOptions.backgroundStyles(labelResources)
-    val positions = TvSubtitleAppearanceOptions.positions(labelResources)
     val hasTracks = presentation.rows.any { row -> row.identity != SubtitleIdentity.Off }
+    val entersAtPosition = hasTracks && canMove && position?.openHere == true
 
     // Moving between the menu and a page removes the focused row, so focus is
     // handed on explicitly: into a page's first row, or back to the row that
@@ -1397,8 +1404,9 @@ private fun HudSubtitlesMenu(
                             ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
                         enabled = enabled,
                         focusRequester = tracksRowFocus,
-                        entryFocusRequester = entryFocusRequester,
-                        modifier = Modifier.trackPageFocus("root:tracks").then(entryModifier),
+                        entryFocusRequester = entryFocusRequester.takeUnless { entersAtPosition },
+                        modifier = Modifier.trackPageFocus("root:tracks")
+                            .then(if (entersAtPosition) Modifier else entryModifier),
                         onActivate = { onPageChange(HudSubtitlePage.Tracks) },
                     )
                     secondary.firstOrNull { it.row.checked }?.let { current ->
@@ -1505,13 +1513,28 @@ private fun HudSubtitlesMenu(
                         } else {
                             subtitleAppearanceSummary(appearance)
                         },
-                        // Size and position are geometry, so the page is useful
-                        // even when only geometry applies (image subtitles).
-                        enabled = geometryEnabled,
+                        // Image subtitles still take a size, so the page is
+                        // useful while anything on it applies.
+                        enabled = enabled && (sizeApplies || applicability.stylingApplies || canMove),
                         focusRequester = appearanceRowFocus,
                         modifier = Modifier.trackPageFocus("root:appearance"),
                         onActivate = { onPageChange(HudSubtitlePage.Appearance) },
                     )
+                    if (position != null) {
+                        HudFocusedSettingRow(
+                            label = stringResource(CommonR.string.player_subtitles_move_row),
+                            value = if (position.fixed) {
+                                stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
+                            } else {
+                                subtitlePlacementLabel(position.placement)
+                            },
+                            enabled = enabled && canMove,
+                            entryFocusRequester = entryFocusRequester.takeIf { entersAtPosition },
+                            modifier = if (entersAtPosition) entryModifier else Modifier,
+                            onActivate = position.onMoveOnPicture,
+                        )
+                        HudResetPositionRow(position, enabled)
+                    }
                     if (brightness != null) {
                         // One row, as on tvOS: the range on screen and its
                         // level. The page lists every range.
@@ -1592,7 +1615,7 @@ private fun HudSubtitlesMenu(
                 val entryRow = when {
                     sizeApplies -> CommonR.string.player_subtitles_style_size
                     applicability.stylingApplies -> CommonR.string.player_subtitles_style_font
-                    else -> CommonR.string.player_subtitles_style_position
+                    else -> CommonR.string.player_subtitles_move_height
                 }
                 fun entryFocus(row: Int) = pageEntryFocus.takeIf { row == entryRow }
                 fun entryModifier(row: Int) = if (row == entryRow) Modifier.trackPageFocus("page:entry") else Modifier
@@ -1738,29 +1761,37 @@ private fun HudSubtitlesMenu(
                         onSelect = { hex -> onEditAppearance { it.copy(textOutlineColor = hex) } },
                     )
                 }
-                val subtitlePositionTitle = stringResource(CommonR.string.player_hud_subtitlePositionTitle)
-                HudFocusedSettingRow(
-                    label = stringResource(CommonR.string.player_subtitles_style_position),
-                    value = positions.firstOrNull { it.first == appearance.position }?.second
-                        ?: appearance.position.name,
-                    enabled = geometryEnabled,
-                    focusRequester = entryFocus(CommonR.string.player_subtitles_style_position),
-                    modifier = entryModifier(CommonR.string.player_subtitles_style_position),
-                    onActivate = {
-                        onPresentPicker(
-                            HudPickerPresentation(
-                                title = subtitlePositionTitle,
-                                options = positions.map { HudPickerOption(it.first.name, it.second) },
-                                selectedId = appearance.position.name,
-                                onSelect = { id ->
-                                    positions.firstOrNull { it.first.name == id }?.let { (position) ->
-                                        onEditAppearance { it.copy(position = position) }
-                                    }
+                if (position != null && !position.fixed) {
+                    val heightLabel = stringResource(CommonR.string.player_subtitles_move_height)
+                    HudFocusedSettingRow(
+                        label = heightLabel,
+                        value = position.placement.shownHeight.toString(),
+                        enabled = enabled,
+                        focusRequester = entryFocus(CommonR.string.player_subtitles_move_height),
+                        modifier = entryModifier(CommonR.string.player_subtitles_move_height),
+                        onActivate = {
+                            onPresentPicker(
+                                numberPicker(heightLabel, position.placement.shownHeight, SubtitlePlacement.Y_RANGE step 5) { height ->
+                                    position.onChange { it.atHeight(height) }
                                 },
-                            ),
-                        )
-                    },
-                )
+                            )
+                        },
+                    )
+                    val horizontalLabel = stringResource(CommonR.string.player_subtitles_move_horizontal)
+                    HudFocusedSettingRow(
+                        label = horizontalLabel,
+                        value = (position.placement.x ?: 0).toString(),
+                        enabled = enabled,
+                        onActivate = {
+                            onPresentPicker(
+                                numberPicker(horizontalLabel, position.placement.x ?: 0, SubtitlePlacement.X_RANGE step 1) { x ->
+                                    position.onChange { it.shiftedTo(x) }
+                                },
+                            )
+                        },
+                    )
+                    HudResetPositionRow(position, enabled)
+                }
                 styleNote?.let { note -> HudNote(stringResource(note)) }
             }
         }
@@ -2281,6 +2312,36 @@ private fun HudReadOnlyRow(label: String, value: String, maxValueLines: Int = 1)
     }
 }
 
+/** The subtitles' place as the Subtitles menu shows it, and what its rows do. */
+internal class TvHudSubtitlePosition(
+    val placement: SubtitlePlacement,
+    /** The subtitle on screen has a place of its own, so there is nothing to move. */
+    val fixed: Boolean,
+    /** Open the menu with focus on the Position row, where the viewer left it. */
+    val openHere: Boolean,
+    val onMoveOnPicture: () -> Unit,
+    val onChange: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
+)
+
+/** Stays focusable at the usual place: disabling it on its own press would strand focus. */
+@Composable
+private fun HudResetPositionRow(position: TvHudSubtitlePosition, enabled: Boolean) {
+    HudFocusedSettingRow(
+        label = stringResource(CommonR.string.player_subtitles_move_reset),
+        value = "",
+        enabled = enabled && !position.fixed,
+        showsChevron = false,
+        onActivate = { position.onChange { SubtitlePlacement.DEFAULT } },
+    )
+}
+
+private fun numberPicker(title: String, current: Int, values: IntProgression, onSet: (Int) -> Unit) = HudPickerPresentation(
+    title = title,
+    options = (values + current).toSortedSet().map { HudPickerOption(it.toString(), it.toString()) },
+    selectedId = current.toString(),
+    onSelect = { id -> id.toIntOrNull()?.let(onSet) },
+)
+
 /** "White · Box": the two appearance facts a viewer recognizes at a glance. */
 @Composable
 private fun subtitleAppearanceSummary(appearance: SubtitleAppearance): String {
@@ -2532,7 +2593,8 @@ private fun HudSubtitlePreview(
     val window = LocalHudPanelWindow.current
     DisposableEffect(window) { onDispose { window?.report(null) } }
 
-    Box(
+    SubtitlePlacementPreview(
+        placement = safe.placement,
         modifier = modifier
             .padding(bottom = HudSectionGap)
             .fillMaxWidth()
@@ -2542,7 +2604,6 @@ private fun HudSubtitlePreview(
             // A light veil keeps the sample legible over a bright frame.
             .background(Color.Black.copy(alpha = 0.14f))
             .padding(horizontal = 10.dp, vertical = 7.dp),
-        contentAlignment = TvSubtitleAppearanceOptions.previewAlignment(safe.position),
     ) {
         val boxed = safe.backgroundStyle == SubtitleBackgroundStylePreset.Box
         Box(

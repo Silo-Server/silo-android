@@ -15,6 +15,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.SubtitleBrightness
@@ -29,7 +30,6 @@ import org.siloserver.silo.model.settings.QualityPresets
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
-import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
@@ -243,6 +243,9 @@ class TvSettingsViewModel(
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    /** Where the viewer puts the subtitles, saved a moment after each change. */
+    val subtitlePosition = SubtitlePositionEditor(playerSettingsStore, viewModelScope)
 
     /** A second Reset press while the first is in flight is ignored. */
     private var learnedLimitResetInFlight = false
@@ -847,14 +850,14 @@ class TvSettingsViewModel(
 
     fun setSubtitleBackgroundColor(value: String) = editAppearance { it.copy(backgroundColor = value) }
 
-    fun setSubtitlePosition(value: SubtitlePositionPreset) = editAppearance { it.copy(position = value) }
-
     fun resetSubtitleAppearance() {
         resetSubtitleStyle()
     }
 
     /** Resets both subtitle appearance and per-range subtitle brightness back to defaults. */
     fun resetSubtitleStyle() {
+        // A move still waiting to be saved would come back after the reset.
+        subtitlePosition.reset()
         viewModelScope.launch {
             playerSettingsStore.setSubtitleAppearance(SubtitleAppearance.DEFAULT)
             resetSubtitleBrightness()

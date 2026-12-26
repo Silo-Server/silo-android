@@ -3,13 +3,14 @@ package org.siloserver.silo.android.ui.screens.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +39,8 @@ import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.player.SubtitlePlacementPreview
+import org.siloserver.silo.common.player.subtitlePlacementLabel
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
 import org.siloserver.silo.common.ui.withSubtitleBrightness
 import org.siloserver.silo.model.settings.LanguageOptions
@@ -47,7 +50,7 @@ import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
-import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.pointSize
 
 /**
@@ -120,16 +123,13 @@ fun PinnedSubtitlePreview(
                 )
             }
 
-            Box(Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 62.dp)) {
+            // Room to show the height; more of it for larger text.
+            SubtitlePlacementPreview(
+                placement = safe.placement,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height((96 * LocalDensity.current.fontScale).dp),
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(
-                            when (safe.position) {
-                                SubtitlePositionPreset.Top -> Alignment.TopCenter
-                                SubtitlePositionPreset.LowerThird -> Alignment.Center
-                                SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
-                            },
-                        )
                         .clip(RoundedCornerShape(4.dp))
                         .background(boxColor)
                         .padding(horizontal = if (boxed) 8.dp else 0.dp, vertical = if (boxed) 3.dp else 0.dp),
@@ -242,6 +242,11 @@ fun SubtitleAppearanceControlsSection(
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
     onSubtitleDeviceOverrideChanged: (Boolean) -> Unit,
     onEditAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
+    // Where the subtitles are; null hides the controls, for a server that
+    // can't store a free position.
+    placement: SubtitlePlacement?,
+    moveFailed: Boolean,
+    onMove: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
     onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit,
     onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
     onResetStyle: () -> Unit,
@@ -348,16 +353,31 @@ fun SubtitleAppearanceControlsSection(
                 )
             }
 
-            // Position inline pills (`Bottom | Lower Third | Top`)
-            SettingsSegmentedRow(
-                label = stringResource(CommonR.string.settings_subtitles_position),
-                options = SubtitleOptionLabels.POSITIONS.map { stringResource(it.second) },
-                selectedIndex = SubtitleOptionLabels.POSITIONS.indexOfFirst { it.first == appearance.position }
-                    .coerceAtLeast(0),
-                onIndexSelected = { index ->
-                    onEditAppearance { it.copy(position = SubtitleOptionLabels.POSITIONS[index].first) }
-                },
-            )
+            if (placement != null) {
+                SettingsStepperRow(
+                    label = stringResource(CommonR.string.player_subtitles_move_height),
+                    value = placement.shownHeight,
+                    range = SubtitlePlacement.Y_RANGE,
+                    step = 5,
+                    valueText = placement.shownHeight.toString(),
+                    onValueChange = { next -> onMove { it.heightStep(up = next > placement.shownHeight) } },
+                )
+                SettingsStepperRow(
+                    label = stringResource(CommonR.string.player_subtitles_move_horizontal),
+                    value = placement.x ?: 0,
+                    range = SubtitlePlacement.X_RANGE,
+                    step = 1,
+                    valueText = (placement.x ?: 0).toString(),
+                    onValueChange = { next -> onMove { it.movedBy(right = next - (placement.x ?: 0), up = 0) } },
+                )
+                SettingsNavigationRow(
+                    label = stringResource(CommonR.string.player_subtitles_move_reset),
+                    description = if (moveFailed) stringResource(CommonR.string.player_subtitles_move_saveFailed) else null,
+                    value = if (placement.isDefault) subtitlePlacementLabel(placement) else null,
+                    enabled = !placement.isDefault,
+                    onClick = { onMove { SubtitlePlacement.DEFAULT } },
+                )
+            }
 
             // SDR / HDR / Dolby Vision brightness steppers (rev 32+)
             if (showBrightness) {
@@ -470,12 +490,6 @@ internal object SubtitleOptionLabels {
         SubtitleBackgroundStylePreset.Shadow to CommonR.string.settings_subtitles_style_dropShadow,
         SubtitleBackgroundStylePreset.Outline to CommonR.string.settings_subtitles_style_outline,
         SubtitleBackgroundStylePreset.None to CommonR.string.settings_subtitles_style_none,
-    )
-
-    val POSITIONS = listOf(
-        SubtitlePositionPreset.Bottom to CommonR.string.settings_subtitles_position_bottom,
-        SubtitlePositionPreset.LowerThird to CommonR.string.settings_subtitles_position_lowerThird,
-        SubtitlePositionPreset.Top to CommonR.string.settings_subtitles_position_top,
     )
 
     fun percentSteps(from: Int, current: Int): List<Int> = ((from..100 step 5) + current).toSortedSet().toList()
