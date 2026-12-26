@@ -2292,7 +2292,7 @@ private fun TvSubtitleSettingsPane(
         SubtitlePicker.Height -> subtitlePosition?.let { position ->
             TvNumberPickerSheet(
                 title = stringResource(CommonR.string.player_subtitles_move_height),
-                values = SubtitlePlacement.Y_RANGE step 5,
+                values = SubtitlePlacement.Y_RANGE,
                 current = position.placement.shownHeight,
                 onSelect = { height -> position.onChange { it.atHeight(height) }; activePicker = null },
                 onDismiss = { activePicker = null },
@@ -2301,7 +2301,7 @@ private fun TvSubtitleSettingsPane(
         SubtitlePicker.Horizontal -> subtitlePosition?.let { position ->
             TvNumberPickerSheet(
                 title = stringResource(CommonR.string.player_subtitles_move_horizontal),
-                values = SubtitlePlacement.X_RANGE step 1,
+                values = SubtitlePlacement.X_RANGE,
                 current = position.placement.x ?: 0,
                 onSelect = { x -> position.onChange { it.shiftedTo(x) }; activePicker = null },
                 onDismiss = { activePicker = null },
@@ -2616,13 +2616,13 @@ private fun rememberSubtitlePositionSettings(editor: SubtitlePositionEditor): Tv
 @Composable
 private fun TvNumberPickerSheet(
     title: String,
-    values: IntProgression,
+    values: IntRange,
     current: Int,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) = TvSettingsPickerSheet(
     title = title,
-    options = (values + current).toSortedSet().map { PickerOption(it.toString(), it.toString()) },
+    options = values.map { PickerOption(it.toString(), it.toString()) },
     selectedId = current.toString(),
     onSelect = { id -> id.toIntOrNull()?.let(onSelect) },
     onDismiss = onDismiss,
@@ -2677,11 +2677,12 @@ fun TvSettingsPickerSheet(
     val selectedIndex = options.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
     var targetHasFocus by remember { mutableStateOf(false) }
     val focusTargetIndex = if (options.isEmpty()) -1 else selectedIndex
-    val listState: LazyListState = rememberLazyListState()
+    // Composed on the current choice from the start. Scrolled to only later, a
+    // long list could still be on its way when the attempts to focus ran out.
+    val listState: LazyListState = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex)
 
     LaunchedEffect(title, selectedId) {
         if (focusTargetIndex >= 0) {
-            runCatching { listState.scrollToItem(focusTargetIndex) }
             requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
                 awaitAttempt = { withFrameNanos { } },

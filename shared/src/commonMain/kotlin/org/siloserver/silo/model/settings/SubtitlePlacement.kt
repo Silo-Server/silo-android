@@ -25,15 +25,6 @@ data class SubtitlePlacement(
     /** [position] stays as it was: older apps and subtitles that can't be moved go on following it. */
     fun atHeight(height: Int): SubtitlePlacement = copy(y = height.coerceIn(Y_RANGE))
 
-    /**
-     * One press of a Height control in a menu: to the next multiple of 5 up or
-     * down. The first one starts from [currentHeight], where the text is now.
-     */
-    fun heightStep(up: Boolean, currentHeight: Int = shownHeight): SubtitlePlacement {
-        val from = y ?: currentHeight
-        return atHeight(if (up) (from / 5 + 1) * 5 else (from + 4) / 5 * 5 - 5)
-    }
-
     fun shiftedTo(shift: Int): SubtitlePlacement = copy(x = shift.coerceIn(X_RANGE))
 
     /**

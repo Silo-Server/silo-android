@@ -1774,7 +1774,7 @@ private fun HudSubtitlesMenu(
                         modifier = entryModifier(CommonR.string.player_subtitles_move_height),
                         onActivate = {
                             onPresentPicker(
-                                numberPicker(heightLabel, position.height, SubtitlePlacement.Y_RANGE step 5) { height ->
+                                numberPicker(heightLabel, position.height, SubtitlePlacement.Y_RANGE) { height ->
                                     position.onChange { it.atHeight(height) }
                                 },
                             )
@@ -1787,7 +1787,7 @@ private fun HudSubtitlesMenu(
                         enabled = enabled,
                         onActivate = {
                             onPresentPicker(
-                                numberPicker(horizontalLabel, position.placement.x ?: 0, SubtitlePlacement.X_RANGE step 1) { x ->
+                                numberPicker(horizontalLabel, position.placement.x ?: 0, SubtitlePlacement.X_RANGE) { x ->
                                     position.onChange { it.shiftedTo(x) }
                                 },
                             )
@@ -2331,9 +2331,9 @@ private fun HudResetPositionRow(position: SubtitlePositionControls, enabled: Boo
     )
 }
 
-private fun numberPicker(title: String, current: Int, values: IntProgression, onSet: (Int) -> Unit) = HudPickerPresentation(
+private fun numberPicker(title: String, current: Int, values: IntRange, onSet: (Int) -> Unit) = HudPickerPresentation(
     title = title,
-    options = (values + current).toSortedSet().map { HudPickerOption(it.toString(), it.toString()) },
+    options = values.map { HudPickerOption(it.toString(), it.toString()) },
     selectedId = current.toString(),
     onSelect = { id -> id.toIntOrNull()?.let(onSet) },
 )

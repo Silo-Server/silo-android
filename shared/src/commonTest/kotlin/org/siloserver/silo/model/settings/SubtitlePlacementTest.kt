@@ -30,20 +30,6 @@ class SubtitlePlacementTest {
     }
 
     @Test
-    fun `a menu step goes to the next multiple of five`() {
-        fun step(from: Int, up: Boolean) = SubtitlePlacement(y = from).heightStep(up).y
-        assertEquals(listOf(10, 10, 100, 100), listOf(5, 7, 99, 100).map { step(it, up = true) })
-        assertEquals(listOf(5, 5, 0, 0), listOf(10, 7, 5, 0).map { step(it, up = false) })
-    }
-
-    @Test
-    fun `the first menu step starts from where the text is`() {
-        val top = SubtitlePlacement(SubtitlePositionPreset.Top)
-        assertEquals(65, top.heightStep(up = true, currentHeight = 62).y)
-        assertEquals(35, top.copy(y = 40).heightStep(up = false, currentHeight = 62).y)
-    }
-
-    @Test
     fun `a preset from an older app replaces the free position`() {
         val appearance = SubtitleAppearance(fontColor = "#facc15", positionX = 4, positionY = 60)
 

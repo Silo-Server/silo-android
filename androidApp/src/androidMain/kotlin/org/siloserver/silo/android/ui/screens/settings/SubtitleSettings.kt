@@ -360,9 +360,9 @@ fun SubtitleAppearanceControlsSection(
                     label = stringResource(CommonR.string.player_subtitles_move_height),
                     value = placement.shownHeight,
                     range = SubtitlePlacement.Y_RANGE,
-                    step = 5,
+                    step = 1,
                     valueText = placement.shownHeight.toString(),
-                    onValueChange = { next -> onMove { it.heightStep(up = next > placement.shownHeight) } },
+                    onValueChange = { next -> onMove { it.movedBy(right = 0, up = next - placement.shownHeight) } },
                 )
                 SettingsStepperRow(
                     label = stringResource(CommonR.string.player_subtitles_move_horizontal),

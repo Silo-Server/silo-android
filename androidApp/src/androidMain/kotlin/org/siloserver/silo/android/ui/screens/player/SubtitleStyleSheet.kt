@@ -232,8 +232,8 @@ fun SubtitleStyleSheet(
                         PlayerStepperRow(
                             label = stringResource(CommonR.string.player_subtitles_move_height),
                             value = position.height.toString(),
-                            onDecrease = { position.onChange { it.heightStep(up = false, position.height) } },
-                            onIncrease = { position.onChange { it.heightStep(up = true, position.height) } },
+                            onDecrease = { position.onChange { it.movedBy(right = 0, up = -1, position.height) } },
+                            onIncrease = { position.onChange { it.movedBy(right = 0, up = 1, position.height) } },
                         )
                         PlayerStepperRow(
                             label = stringResource(CommonR.string.player_subtitles_move_horizontal),
