@@ -374,8 +374,8 @@ estimate, and nothing is learned there.
 
 A request sends `bandwidth_estimate_kbps` in two cases only:
 
-- **The probe estimate, on a start.** A start sends the highest current
-  reading, a speed test or a playback sample, with
+- **The probe estimate, on a start.** A start sends an estimate only from a
+  current speed test, raised by a higher current playback sample, with
   `bandwidth_estimate_source: "probe"`. It is a hint:
   the server uses it only to rule out a source above 80% of the estimate, and
   only when playback starts. Replans never carry it.
@@ -452,8 +452,8 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   runs under a borrowed TV identity (a remote or Cast hand-off). It reads this device's readings for the
   connection (`probe` and `playback_sample` in
   `GET /api/v2/playback/connection`) at once, so a playback start in the first
-  seconds already sends them. Only the quick test waits, 5 s, and then runs
-  only if automatic tests are on, no current reading proves the link, and it
+  seconds can use a current probe. Only the quick test waits, 5 s, and then
+  runs only if automatic tests are on, no current reading proves the link, and it
   still may (nothing plays or starts, and no `429` from that server is waiting
   out its `Retry-After`). A `429` holds that server's automatic tests until
   its `Retry-After` (30 s when missing or unreadable, at least 1 s), across
@@ -494,9 +494,10 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   the lifetime, for the server, network and local route they were taken on. A
   reading outside 100–1,000,000 kbps, the bounds of `bandwidth_estimate_kbps`,
   is never kept, the server's or this device's, and one dated ahead of the
-  device's clock counts as now. A start sends the highest current one only to
-  that server, and only when its media takes that route (a Watch Party start
-  stays on the saved address, except on a Direct-only device, whose regular
+  device's clock counts as now. A start sends an estimate only from a current
+  probe, raised by a higher current playback sample, and only to that server
+  when its media takes that route (a Watch Party start stays on the saved
+  address, except on a Direct-only device, whose regular
   plan plays only on its Local route). A network change (lost, or another network
   handle, transport, metering, VPN state, or this server's local route coming
   or going) or a server change discards the readings in hand, and the next
