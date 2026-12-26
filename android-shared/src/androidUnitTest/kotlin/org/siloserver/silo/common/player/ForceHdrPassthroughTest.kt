@@ -8,6 +8,7 @@ import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaFormat
 import android.view.Display
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.Format
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
@@ -120,18 +121,26 @@ class ForceHdrPassthroughTest {
 
     @Test
     fun profile10PlanChecksSelectedTrackEvenWithoutDolbyVisionSignalling() {
-        fun selected(mime: String, codecs: String) = Tracks(listOf(Tracks.Group(
-            TrackGroup(Format.Builder().setSampleMimeType(mime).setCodecs(codecs).build()),
+        fun selected(mime: String, codecs: String, color: ColorInfo? = null) = Tracks(listOf(Tracks.Group(
+            TrackGroup(Format.Builder().setSampleMimeType(mime).setCodecs(codecs).setColorInfo(color).build()),
             false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(true),
         )))
         val route = PlannedVideoRoute.DolbyVisionBaseLayer(10, "hlg")
         val av1 = selected(MediaFormat.MIMETYPE_VIDEO_AV1, "av01.0.13M.10")
         val hevc = selected(MediaFormat.MIMETYPE_VIDEO_HEVC, "hvc1.2.4.L153.B0")
 
-        assertEquals(Playability.Supported, detector.evaluateTracks(av1, route.copy(baseRange = "hdr10")))
+        val hdr10 = route.copy(baseRange = "hdr10")
+        val hlg = ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_HLG).build()
+        val mismatches = listOf(
+            selected(MediaFormat.MIMETYPE_VIDEO_AV1, "av01.0.13M.10", hlg),
+            selected(MediaFormat.MIMETYPE_VIDEO_AV1, "av01.0.13M.08"),
+            hevc,
+        )
+        assertEquals(List(3) { "dv10_base_layer_metadata_mismatch" },
+            mismatches.map { detector.evaluateTracks(it, hdr10).failureClassification() })
+        assertEquals(Playability.Supported, detector.evaluateTracks(av1, hdr10))
         assertEquals(Playability.Supported, detector.evaluateTracks(hevc))
         assertEquals("dv10_base_layer_output_mismatch", detector.evaluateTracks(av1, route).failureClassification())
-        assertEquals("dv10_base_layer_metadata_mismatch", detector.evaluateTracks(hevc, route).failureClassification())
     }
 
     @Test

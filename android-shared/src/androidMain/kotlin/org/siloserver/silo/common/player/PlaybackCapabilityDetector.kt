@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.annotation.OptIn
 import androidx.compose.runtime.RememberObserver
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -230,16 +231,13 @@ class PlaybackCapabilityDetector(
             //        — and unnecessary on hardware that can already
             //        produce HDR10 frames from the base layer.)
             //   P10 — `dav1.10.x` (AV1); see [preflightDolbyVisionProfile].
-            val signalled = preflightDolbyVisionProfile(codec, route)
-            // An extractor can expose the compatible base as ordinary AV1.
-            // A different selected track cannot fulfil a Profile 10 plan.
-            val profile = if (signalled == null && route is PlannedVideoRoute.DolbyVisionBaseLayer && route.profile == 10) {
-                if (selectedVideo.sampleMimeType != MimeTypes.VIDEO_AV1) {
-                    return Playability.DvBaseLayerMetadataMismatch(null, route.baseRange, route.profile)
+            var profile = preflightDolbyVisionProfile(codec, route)
+            if (route is PlannedVideoRoute.DolbyVisionBaseLayer && route.profile == 10) {
+                if (!selectedVideo.matchesProfile10BaseLayer(profile, route.baseRange)) {
+                    return Playability.DvBaseLayerMetadataMismatch(profile, route.baseRange, route.profile)
                 }
-                route.profile
-            } else {
-                signalled
+                // Validate the output even when the extractor exposes the base as plain AV1.
+                profile = route.profile
             }
             if (profile != null) {
                 val codecProbe = MediaCodecCapabilitiesProbe.probe()
@@ -1057,6 +1055,26 @@ internal fun preflightDolbyVisionProfile(codecs: String, route: PlannedVideoRout
         return null
     }
     return match.groupValues[2].toIntOrNull()
+}
+
+/** Missing colour information can use the scanned range. Explicit contradictions cannot. */
+@UnstableApi
+private fun Format.matchesProfile10BaseLayer(profile: Int?, baseRange: String): Boolean {
+    when (sampleMimeType) {
+        MimeTypes.VIDEO_DOLBY_VISION -> if (profile != 10) return false
+        MimeTypes.VIDEO_AV1 -> {
+            if (profile != null && profile != 10) return false
+            // The fourth field in an av01 codec string is the coded bit depth.
+            val depth = codecs?.takeIf { it.startsWith("av01.", ignoreCase = true) }
+                ?.split('.', limit = 5)?.getOrNull(3)?.toIntOrNull()
+            if (depth != null && depth != 10) return false
+        }
+        else -> return false
+    }
+    val color = colorInfo ?: return true
+    if (color.lumaBitdepth > 0 && color.lumaBitdepth != 10) return false
+    val actual = decodedVideoDynamicRange(MimeTypes.VIDEO_AV1, color.colorTransfer)
+    return actual == DecodedVideoDynamicRange.Unknown || actual == plannedVideoDynamicRange(baseRange)
 }
 
 private val DOLBY_VISION_CODECS = Regex("""(dvhe|dvh1|dvav|dva1|dav1)\.(\d{2})""", RegexOption.IGNORE_CASE)
