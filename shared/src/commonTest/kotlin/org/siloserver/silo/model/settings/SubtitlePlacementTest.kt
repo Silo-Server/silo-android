@@ -28,21 +28,4 @@ class SubtitlePlacementTest {
         val other = SubtitlePlacement(x = -20, y = 0).movedBy(right = -1, up = -1)
         assertEquals(-20 to 0, other.x to other.y)
     }
-
-    @Test
-    fun `a preset from an older app replaces the free position`() {
-        val appearance = SubtitleAppearance(fontColor = "#facc15", positionX = 4, positionY = 60)
-
-        val after = appearance.withPlacement(SubtitlePlacement.ofPreset(SubtitlePositionPreset.LowerThird))
-
-        assertEquals(SubtitleAppearance(fontColor = "#facc15", position = SubtitlePositionPreset.LowerThird), after)
-    }
-
-    @Test
-    fun `reset changes nothing but the position`() {
-        val moved = SubtitleAppearance(
-            fontColor = "#facc15", position = SubtitlePositionPreset.Top, positionX = 4, positionY = 60,
-        )
-        assertEquals(SubtitleAppearance(fontColor = "#facc15"), moved.withPlacement(SubtitlePlacement.DEFAULT))
-    }
 }

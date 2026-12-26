@@ -43,8 +43,5 @@ data class SubtitlePlacement(
 
         /** The usual place, and what Reset writes. */
         val DEFAULT = SubtitlePlacement()
-
-        /** A preset chosen in an app that only knows presets; it replaces a free position. */
-        fun ofPreset(position: SubtitlePositionPreset) = SubtitlePlacement(position)
     }
 }

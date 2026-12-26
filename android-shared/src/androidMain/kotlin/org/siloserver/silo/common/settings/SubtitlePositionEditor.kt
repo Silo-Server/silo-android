@@ -107,7 +107,7 @@ class SubtitlePositionEditor(
     /** A preset from an app that only knows those. It replaces any free position, also a move not saved yet. */
     fun usePreset(position: SubtitlePositionPreset) {
         val owner = stored.value?.owner ?: return
-        draft.value = Draft(owner, SubtitlePlacement.ofPreset(position))
+        draft.value = Draft(owner, SubtitlePlacement(position))
         flush()
     }
 
