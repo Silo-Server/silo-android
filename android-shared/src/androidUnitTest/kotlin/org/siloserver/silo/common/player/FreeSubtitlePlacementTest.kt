@@ -134,6 +134,42 @@ class FreeSubtitlePlacementTest {
         assertFalse(followsFreePosition(picture))
     }
 
+    private fun mp4Text(value: String, line: Float = 0.85f) =
+        text(value).buildUpon().setLine(line, Cue.LINE_TYPE_FRACTION).setLineAnchor(Cue.ANCHOR_TYPE_START).build()
+
+    @Test
+    fun `text in an MP4 can be moved unless the file places it`() {
+        tracks = textTrack(MimeTypes.APPLICATION_TX3G)
+        show(SubtitleAppearance(), mp4Text("Hello"))
+        assertEquals(emptyList(), moved)
+        assertEquals(0.85f, usual.single().line)
+
+        manager.moveSample = "Sample"
+        val start = assertNotNull(manager.moveLayout.value)
+        assertEquals("Hello", moved.single().text.toString(), "the line on screen, not the sample")
+        assertEquals(900 * 0.85f, start.text.top.toFloat(), 1f, "starting to move leaves the text where it was")
+
+        show(SubtitleAppearance(positionY = 100), mp4Text("Hello"))
+        assertEquals(start.pane.top, manager.moveLayout.value!!.text.top)
+        show(SubtitleAppearance(positionY = 100), mp4Text("Sign", line = 0.3f))
+        assertEquals(emptyList(), moved)
+        assertEquals(0.3f, usual.single().line)
+
+        // The same line in another format is its author's.
+        tracks = textTrack(MimeTypes.TEXT_VTT)
+        show(SubtitleAppearance(positionY = 100), mp4Text("Sign"))
+        assertEquals(emptyList(), moved)
+    }
+
+    @Test
+    fun `TV captions have a fixed place`() {
+        for (type in listOf(MimeTypes.APPLICATION_CEA608, MimeTypes.APPLICATION_CEA708, MimeTypes.APPLICATION_MP4CEA608)) {
+            tracks = textTrack(type)
+            show(SubtitleAppearance(positionY = 40), text("Row").buildUpon().setLine(-3f, Cue.LINE_TYPE_NUMBER).build())
+            assertTrue(manager.fixedPlace.value, type)
+        }
+    }
+
     // ---- In a player view ----------------------------------------------------
 
     private val picture = Cue.Builder()

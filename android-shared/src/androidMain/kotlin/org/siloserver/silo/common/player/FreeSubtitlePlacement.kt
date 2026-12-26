@@ -193,36 +193,47 @@ internal class FreeSubtitleLayout(
 /**
  * Whether [cue] is text without a place of its own, so the viewer's position
  * applies to it. An author's line, side position, box or vertical text stays
- * where it was put, and so does a picture.
+ * where it was put, and so does a picture. [formatLine] is the line the
+ * track's format gives text whose author chose none.
  */
 @UnstableApi
-internal fun followsFreePosition(cue: Cue): Boolean {
+internal fun followsFreePosition(cue: Cue, formatLine: Float? = null): Boolean {
     if (cue.bitmap != null || cue.text.isNullOrBlank()) return false
     if (cue.verticalType != Cue.TYPE_UNSET) return false
-    val defaultLine = cue.line == Cue.DIMEN_UNSET || (cue.lineType == Cue.LINE_TYPE_NUMBER && cue.line == -1f)
+    val defaultLine = cue.line == Cue.DIMEN_UNSET || (cue.lineType == Cue.LINE_TYPE_NUMBER && cue.line == -1f) ||
+        (cue.lineType == Cue.LINE_TYPE_FRACTION && cue.line == formatLine)
     val defaultLineAnchor = cue.lineAnchor == Cue.TYPE_UNSET || cue.lineAnchor == Cue.ANCHOR_TYPE_START
     val centred = cue.position == Cue.DIMEN_UNSET ||
         (cue.position == 0.5f && (cue.positionAnchor == Cue.TYPE_UNSET || cue.positionAnchor == Cue.ANCHOR_TYPE_MIDDLE))
     return defaultLine && defaultLineAnchor && centred && (cue.size == Cue.DIMEN_UNSET || cue.size == 1f)
 }
 
-/** Whether the selected subtitle is one its author places: pictures (PGS, DVB, VobSub) or styled ASS. */
+/** Whether the selected subtitle is one its author places: pictures (PGS, DVB, VobSub), styled ASS or TV captions. */
 @UnstableApi
-internal fun Tracks.selectedSubtitleHasFixedPlace(): Boolean = groups
+internal fun Tracks.selectedSubtitleHasFixedPlace(): Boolean = selectedSubtitleMimeType() in FIXED_PLACE_MIME_TYPES
+
+/** The line the selected subtitle's format gives text whose author chose none; null when it leaves the line out. */
+@UnstableApi
+internal fun Tracks.selectedSubtitleFormatLine(): Float? =
+    TX3G_DEFAULT_LINE.takeIf { selectedSubtitleMimeType() == MimeTypes.APPLICATION_TX3G }
+
+@UnstableApi
+private fun Tracks.selectedSubtitleMimeType(): String? = groups
     .filter { it.type == C.TRACK_TYPE_TEXT }
-    .any { group ->
-        (0 until group.length).any { i ->
-            group.isTrackSelected(i) && group.getTrackFormat(i).let { format ->
-                // Cues parsed during extraction keep the original type here.
-                (if (format.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES) format.codecs else format.sampleMimeType) in
-                    FIXED_PLACE_MIME_TYPES
-            }
-        }
-    }
+    .firstNotNullOfOrNull { group -> (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat) }
+    // Cues parsed during extraction keep the original type in the codecs.
+    ?.let { if (it.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES) it.codecs else it.sampleMimeType }
+
+/** Where Media3's `Tx3gParser` puts the top of MP4 text (`mov_text`) when the file names no place. */
+private const val TX3G_DEFAULT_LINE = 0.85f
 
 private val FIXED_PLACE_MIME_TYPES = setOf(
     MimeTypes.TEXT_SSA,
     MimeTypes.APPLICATION_PGS,
     MimeTypes.APPLICATION_DVBSUBS,
     MimeTypes.APPLICATION_VOBSUB,
+    // The decoders give every row of these its own line.
+    MimeTypes.APPLICATION_CEA608,
+    MimeTypes.APPLICATION_CEA708,
+    MimeTypes.APPLICATION_MP4CEA608,
 )

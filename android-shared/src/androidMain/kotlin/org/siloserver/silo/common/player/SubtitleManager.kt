@@ -1915,7 +1915,8 @@ private class SubtitleVideoRectSync(
         val stacked = cueStacker.stack(
             neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness, appearance.boxColor())),
         )
-        plainCues = stacked.cues.filter(::followsFreePosition)
+        val formatLine = if (coveringCues == null) playerView.player?.currentTracks?.selectedSubtitleFormatLine() else null
+        plainCues = stacked.cues.filter { followsFreePosition(it, formatLine) }
         val freeCues = plainCues.takeIf { movesFreely(playerView) }
         val primaryCues = remapBitmapCues(
             cueGroup = remapDefaultTextCuePlacements(
@@ -2060,6 +2061,10 @@ private class SubtitleVideoRectSync(
         /** Where [preset] puts the top of a block, controls aside. */
         fun presetTop(stackHeight: Float, preset: SubtitlePositionPreset = this.preset): Float {
             val canvasHeight = subtitleView.height.takeIf { it > 0 } ?: playerHeight
+            // MP4 text is drawn from its format's line, whatever the preset.
+            primary.firstOrNull()?.takeIf { it.lineType == Cue.LINE_TYPE_FRACTION }?.let {
+                return canvasTop + (canvasHeight * it.line).coerceAtMost(canvasHeight - stackHeight)
+            }
             return when (preset) {
                 SubtitlePositionPreset.Bottom -> playerHeight * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION) - stackHeight
                 SubtitlePositionPreset.LowerThird ->
