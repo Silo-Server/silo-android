@@ -9,9 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -25,43 +23,53 @@ import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 
+/** A subtitle appearance and whose it is: one device's view of one profile on one server. */
+data class OwnedSubtitleAppearance(val owner: String, val appearance: SubtitleAppearance)
+
 /**
  * Moves the subtitles: shows each step at once and saves the last one a moment
- * after the viewer stops, one save at a time. When a save fails, the text goes
- * back to where it was last saved, unless it has been moved again since.
+ * after the viewer stops, one save at a time. The app has one, shared by the
+ * player and the settings, so a save and its answer outlive the screen.
+ *
+ * A move is, in order: a draft, shown but not stored; stored on this device,
+ * which queues it for the server; then accepted, or refused. A draft belongs
+ * to the profile and server it was made on. It is dropped rather than saved
+ * when another one is active by then. The stored position is the only thing to
+ * go back to: for a draft the store didn't take, what is stored; for a move the
+ * server refused, what the server has.
  */
 class SubtitlePositionEditor(
     private val store: PlayerSettingsStore,
     private val scope: CoroutineScope,
     private val saveDelayMs: Long = 400,
 ) {
-    /** Moved to but not known to be stored; null while the stored position is what shows. */
-    private val draft = MutableStateFlow<SubtitlePlacement?>(null)
+    private data class Draft(val owner: String, val placement: SubtitlePlacement)
 
-    private val stored: StateFlow<SubtitlePlacement> = store.subtitleAppearanceFlow
-        .map { it.placement }
-        .stateIn(scope, SharingStarted.Eagerly, SubtitlePlacement.DEFAULT)
+    /** Moved to but not known to be stored; null while the stored position is what shows. */
+    private val draft = MutableStateFlow<Draft?>(null)
+
+    private val stored: StateFlow<OwnedSubtitleAppearance?> = store.ownedSubtitleAppearanceFlow
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     /** Where the subtitles are shown now. */
-    val placement: StateFlow<SubtitlePlacement> = combine(draft, stored) { moved, saved -> moved ?: saved }
+    val placement: StateFlow<SubtitlePlacement> = combine(draft, stored, ::shown)
         .stateIn(scope, SharingStarted.Eagerly, SubtitlePlacement.DEFAULT)
 
     val supported: StateFlow<Boolean> = store.subtitleFreePositionSupportedFlow
         .stateIn(scope, SharingStarted.Eagerly, false)
 
-    private val _saveFailed = MutableStateFlow(false)
+    /** Whose last move couldn't be saved. */
+    private val failedOwner = MutableStateFlow<String?>(null)
 
     /** The last move couldn't be saved. The next one, or [dismissSaveFailed], clears it. */
-    val saveFailed: StateFlow<Boolean> = _saveFailed.asStateFlow()
+    val saveFailed: StateFlow<Boolean> = combine(failedOwner, stored) { failed, saved -> failed != null && failed == saved?.owner }
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     /**
-     * The last save handed to the store, and what was there before it. The
-     * whole appearance: once anything else in it changes, a refusal is no
-     * longer about this move.
+     * What the last move stored. The whole appearance: once anything else in
+     * it changes, a refusal is no longer about this move.
      */
-    private class Save(val saved: SubtitleAppearance, val previous: SubtitleAppearance)
-
-    private var lastSave: Save? = null
+    private var lastMove: OwnedSubtitleAppearance? = null
     private var pendingSave: Job? = null
     private val saves = Mutex()
 
@@ -69,24 +77,24 @@ class SubtitlePositionEditor(
         // The store accepts a change at once and sends it later, so a server's
         // refusal arrives here. Offline isn't one: that change waits and is sent.
         scope.launch {
-            store.unsavedSettingsFlow
-                .map { PlaybackSettingsKeys.SubtitleAppearance in it.refused }
-                .distinctUntilChanged()
-                .collect { refused -> if (refused) lastSave?.let { undo(it) } }
+            store.unsavedSettingsFlow.collect { if (it.refusedAppearance) undoRefusedMove() }
         }
     }
 
-    /** [appearance] with the subtitles where they are being moved to. */
-    fun shownOn(appearance: SubtitleAppearance): SubtitleAppearance =
-        draft.value?.let(appearance::withPlacement) ?: appearance
+    private fun shown(draft: Draft?, stored: OwnedSubtitleAppearance?): SubtitlePlacement = when {
+        stored == null -> SubtitlePlacement.DEFAULT
+        draft?.owner == stored.owner -> draft.placement
+        else -> stored.appearance.placement
+    }
 
     fun move(change: (SubtitlePlacement) -> SubtitlePlacement) {
         if (!supported.value) return
-        val current = draft.value ?: stored.value
+        val owner = stored.value?.owner ?: return
+        val current = shown(draft.value, stored.value)
         val next = change(current)
-        _saveFailed.value = false
+        failedOwner.value = null
         if (next == current) return
-        draft.value = next
+        draft.value = Draft(owner, next)
         pendingSave?.cancel()
         pendingSave = scope.launch {
             delay(saveDelayMs)
@@ -98,7 +106,8 @@ class SubtitlePositionEditor(
 
     /** A preset from an app that only knows those. It replaces any free position, also a move not saved yet. */
     fun usePreset(position: SubtitlePositionPreset) {
-        draft.value = SubtitlePlacement.ofPreset(position)
+        val owner = stored.value?.owner ?: return
+        draft.value = Draft(owner, SubtitlePlacement.ofPreset(position))
         flush()
     }
 
@@ -110,40 +119,61 @@ class SubtitlePositionEditor(
         scope.launch(start = CoroutineStart.UNDISPATCHED) { withContext(NonCancellable) { saveDraft() } }
     }
 
+    /**
+     * Turns "Only on This Device" on or off. That decides where a save goes, so
+     * a move made before it is saved first.
+     */
+    fun setDeviceOnly(enabled: Boolean) {
+        pendingSave?.cancel()
+        pendingSave = null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            saveDraft()
+            store.setSubtitleDeviceOverrideEnabled(enabled)
+        }
+    }
+
     fun dismissSaveFailed() {
-        _saveFailed.value = false
+        failedOwner.value = null
     }
 
     private suspend fun saveDraft() = saves.withLock {
         val moved = draft.value ?: return@withLock
-        try {
-            store.updateSubtitleAppearance { current ->
-                current.withPlacement(moved).also { if (it != current) lastSave = Save(it, current) }
+        var saved: SubtitleAppearance? = null
+        val landed = try {
+            store.updateSubtitleAppearanceOf(moved.owner) { current ->
+                current.withPlacement(moved.placement).sanitized().also {
+                    if (it != current) lastMove = OwnedSubtitleAppearance(moved.owner, it)
+                    saved = it
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            if (draft.compareAndSet(moved, null)) _saveFailed.value = true
+            if (draft.compareAndSet(moved, null)) failedOwner.value = moved.owner
             return@withLock
         }
         // Shown from the store from here, once it has caught up.
-        withTimeoutOrNull(STORE_CATCH_UP_MS) { stored.first { it.x == moved.x && it.y == moved.y } }
+        if (landed) {
+            withTimeoutOrNull(STORE_CATCH_UP_MS) {
+                stored.first { it?.owner != moved.owner || it.appearance.placement == saved?.placement }
+            }
+        }
         draft.compareAndSet(moved, null)
     }
 
-    private suspend fun undo(save: Save) = saves.withLock {
-        lastSave = null
+    /** Shows what the server has again, unless the subtitles were moved or restyled since. */
+    private suspend fun undoRefusedMove() = saves.withLock {
+        val move = lastMove ?: return@withLock
         // Moved again since: that move gets its own answer.
-        if (draft.value != null) return@withLock
-        var undone = false
-        runCatching {
-            store.updateSubtitleAppearance { current ->
-                undone = current == save.saved
-                if (undone) save.previous else current
-            }
-        }
-        if (undone) _saveFailed.value = true
+        if (draft.value != null || stored.value != move) return@withLock
+        // Another save may have replaced the refused one while this waited for it.
+        if (!store.unsavedSettingsFlow.first().refusedAppearance) return@withLock
+        lastMove = null
+        failedOwner.value = move.owner
+        runCatching { store.dismissRefusedSettings(setOf(PlaybackSettingsKeys.SubtitleAppearance)) }
     }
+
+    private val UnsavedSettings.refusedAppearance: Boolean get() = PlaybackSettingsKeys.SubtitleAppearance in refused
 
     private companion object {
         const val STORE_CATCH_UP_MS = 1_000L

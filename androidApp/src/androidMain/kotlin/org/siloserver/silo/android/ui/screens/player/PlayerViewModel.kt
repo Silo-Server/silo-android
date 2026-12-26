@@ -491,6 +491,8 @@ class PlayerViewModel(
     private val serverReachabilityMonitor: ServerReachabilityMonitor,
     // Phase 1 Phase 0-infra dependencies:
     private val playerSettingsStore: PlayerSettingsStore,
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition: SubtitlePositionEditor,
     private val introAutoSkipController: IntroAutoSkipController,
     // The recap and credits pill: a second instance, always under the `ask` table.
     private val segmentSkipController: IntroAutoSkipController,
@@ -1684,9 +1686,6 @@ class PlayerViewModel(
     /** False when the server is known to discard subtitle text opacity. */
     val subtitleTextOpacitySupported: StateFlow<Boolean> = playerSettingsStore.subtitleTextOpacitySupportedFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
-
-    /** Where the viewer puts the subtitles, saved a moment after each move. */
-    val subtitlePosition = SubtitlePositionEditor(playerSettingsStore, viewModelScope)
 
     /**
      * Per-dynamic-range subtitle brightness: the range on screen, the

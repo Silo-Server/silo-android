@@ -747,6 +747,7 @@ val androidTvModule = module {
             // Phase 3 TV uplift dependencies (per-profile settings, intro
             // auto-skip controller, lifecycle, sleep timer).
             playerSettingsStore = get(),
+            subtitlePosition = get(),
             introAutoSkipController = get(),
             // A factory binding: this is a second, independent instance.
             segmentSkipController = get(),
@@ -806,6 +807,7 @@ val androidTvModule = module {
             tokenManager = get(),
             serverRegistry = get(),
             playerSettingsStore = get(),
+            subtitlePosition = get(),
             cardPresentationStore = get(),
             legacyTvPrefsMigration = get(),
             profileSettings = get(),

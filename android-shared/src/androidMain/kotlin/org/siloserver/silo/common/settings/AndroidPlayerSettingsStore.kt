@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -119,6 +120,8 @@ class AndroidPlayerSettingsStore(
 
         /** Which file [migrationDone] tokens belong to. */
         val storeName: String get() = fileNameFor(accountId, profileId)
+
+        val id: String get() = "$storeName|$keyPrefix"
     }
 
     // Re-derive scope on every (profile or server) change.
@@ -515,6 +518,10 @@ class AndroidPlayerSettingsStore(
     // change from being invisible to the server.
     override val subtitleAppearanceFlow: Flow<SubtitleAppearance> =
         profileScopedFlow(SubtitleAppearance.DEFAULT) { p, s -> p.projectedAppearance(s) }
+
+    override val ownedSubtitleAppearanceFlow: Flow<OwnedSubtitleAppearance> =
+        profileScopedFlow<OwnedSubtitleAppearance?>(null) { p, s -> OwnedSubtitleAppearance(s.id, p.projectedAppearance(s)) }
+            .filterNotNull()
 
     override val savedCustomSubtitleAppearanceFlow: Flow<SubtitleAppearance> =
         profileScopedFlow(SubtitleAppearance.DEFAULT) { p, s ->
@@ -916,7 +923,21 @@ class AndroidPlayerSettingsStore(
     // The edit starts from the appearance on screen and saves to the profile
     // unless "Only on This Device" is on ([enqueueSubtitleScoped]).
     override suspend fun updateSubtitleAppearance(transform: (SubtitleAppearance) -> SubtitleAppearance) {
+        updateSubtitleAppearance(owner = null, transform)
+    }
+
+    override suspend fun updateSubtitleAppearanceOf(
+        owner: String,
+        transform: (SubtitleAppearance) -> SubtitleAppearance,
+    ): Boolean = updateSubtitleAppearance(owner, transform)
+
+    /** False, with nothing changed, when [owner] is given and isn't the active scope. */
+    private suspend fun updateSubtitleAppearance(
+        owner: String?,
+        transform: (SubtitleAppearance) -> SubtitleAppearance,
+    ): Boolean {
         withScope { scope, store ->
+            if (owner != null && owner != scope.id) return false
             store.edit { prefs ->
                 val current = prefs.projectedAppearance(scope)
                 val sanitized = transform(current).sanitized()
@@ -932,7 +953,9 @@ class AndroidPlayerSettingsStore(
                 // a device's own.
                 enqueueSubtitleScoped(prefs, scope, PlaybackSettingsKeys.SubtitleAppearance, json)
             }
+            return true
         }
+        return false
     }
 
     /**
@@ -999,7 +1022,7 @@ class AndroidPlayerSettingsStore(
 
     override suspend fun refreshFromServerIfStale(maxAgeMs: Long) {
         val scope = currentScope() ?: return
-        val key = "${scope.storeName}|${scope.keyPrefix}"
+        val key = scope.id
         val now = android.os.SystemClock.elapsedRealtime()
         val hasPendingWrites = serverSettingsFlusher.pendingKeys(scope.ownerKey).isNotEmpty()
         if (!hasPendingWrites && key == lastRefreshScopeKey && now - lastRefreshElapsedMs < maxAgeMs) {
@@ -1020,7 +1043,7 @@ class AndroidPlayerSettingsStore(
         maxAgeMs: Long,
     ) {
         val scope = currentScope() ?: return
-        val key = "${scope.storeName}|${scope.keyPrefix}"
+        val key = scope.id
         // Waits when local edits are pending (push before pull), and when this
         // process has not refreshed the scope yet: after a sign-in, a profile
         // or server switch, or a Play tap that beat the startup warmup, the
@@ -1081,7 +1104,7 @@ class AndroidPlayerSettingsStore(
         withScope { scope, store ->
             applied = applyServerEffective(repo, scope, store, authority = null) { true }
             if (applied) {
-                lastRefreshScopeKey = "${scope.storeName}|${scope.keyPrefix}"
+                lastRefreshScopeKey = scope.id
                 lastRefreshElapsedMs = android.os.SystemClock.elapsedRealtime()
             }
         }

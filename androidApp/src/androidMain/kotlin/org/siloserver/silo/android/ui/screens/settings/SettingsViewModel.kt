@@ -223,6 +223,8 @@ data class SettingsUiState(
 class SettingsViewModel(
     private val authRepository: AuthRepository,
     private val playerSettingsStore: PlayerSettingsStore,
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition: SubtitlePositionEditor,
     private val activeProfileStore: ActiveProfileStore,
     private val notificationsRepository: NotificationsRepository,
     private val profileSettings: ProfileSettingsController,
@@ -240,9 +242,6 @@ class SettingsViewModel(
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
-
-    /** Where the viewer puts the subtitles, saved a moment after each change. */
-    val subtitlePosition = SubtitlePositionEditor(playerSettingsStore, viewModelScope)
 
     private var subtitleLanguageEditGeneration = 0L
     private var subtitleModeEditGeneration = 0L
@@ -819,7 +818,7 @@ class SettingsViewModel(
     }
 
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setSubtitleDeviceOverrideEnabled(enabled) }
+        subtitlePosition.setDeviceOnly(enabled)
     }
 
     fun setSubtitleBrightness(range: org.siloserver.silo.model.settings.SubtitleDynamicRange, percent: Int) {

@@ -248,6 +248,20 @@ interface PlayerSettingsStore {
     val subtitleFreePositionSupportedFlow: Flow<Boolean>
         get() = flowOf(false)
 
+    /** [subtitleAppearanceFlow] with whose it is, for [updateSubtitleAppearanceOf]. */
+    val ownedSubtitleAppearanceFlow: Flow<OwnedSubtitleAppearance>
+        get() = subtitleAppearanceFlow.map { OwnedSubtitleAppearance("", it) }
+
+    /**
+     * [updateSubtitleAppearance], but only while [owner]
+     * ([OwnedSubtitleAppearance.owner]) is still the active one. False, with
+     * nothing changed, when another profile or server is.
+     */
+    suspend fun updateSubtitleAppearanceOf(owner: String, transform: (SubtitleAppearance) -> SubtitleAppearance): Boolean {
+        updateSubtitleAppearance(transform)
+        return true
+    }
+
     /**
      * `playback.subtitle_brightness` as this device resolves it (its own
      * value, else the profile's, else 100% for every range). The stored value

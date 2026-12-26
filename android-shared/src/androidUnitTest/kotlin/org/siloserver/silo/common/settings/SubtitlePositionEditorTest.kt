@@ -3,6 +3,7 @@ package org.siloserver.silo.common.settings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -75,7 +76,7 @@ class SubtitlePositionEditorTest {
 
     @Test
     fun `a failed save goes back to the saved place and says so`() = runTest {
-        store.appearance.value = SubtitleAppearance(positionY = 12)
+        store.show(SubtitleAppearance(positionY = 12))
         val editor = editor()
         store.failure = IllegalStateException("disk full")
         editor.moveTo(50)
@@ -92,23 +93,82 @@ class SubtitlePositionEditorTest {
     }
 
     @Test
-    fun `a move the server refuses is undone, other edits aren't`() = runTest {
+    fun `a refused move goes back to what the server has, not to a step it never got`() = runTest {
+        store.show(SubtitleAppearance(positionY = 10))
+        store.onServer = store.current
+        val editor = editor()
+        editor.moveTo(30)
+        advanceTimeBy(500)
+        // Stored here, but the queue waits longer than the editor: only the next one is sent.
+        editor.moveTo(50)
+        advanceTimeBy(500)
+        store.refuse()
+        runCurrent()
+
+        assertEquals(10, editor.placement.value.y)
+        assertTrue(editor.saveFailed.value)
+        assertEquals(listOf(30, 50), store.saves.map { it.positionY }, "going back must not be sent as another edit")
+    }
+
+    @Test
+    fun `a refusal undoes neither a newer move nor a restyle`() = runTest {
         val editor = editor()
         editor.moveTo(50)
         advanceTimeBy(500)
-        store.unsaved.value = UnsavedSettings(refused = setOf(PlaybackSettingsKeys.SubtitleAppearance))
-        runCurrent()
-        assertEquals(SubtitlePlacement.DEFAULT, editor.placement.value)
-        assertTrue(editor.saveFailed.value)
-
-        store.unsaved.value = UnsavedSettings()
-        editor.moveTo(70)
+        editor.moveTo(60)
+        store.refuse()
         advanceTimeBy(500)
-        val recoloured = store.appearance.value.copy(fontColor = "#facc15")
-        store.appearance.value = recoloured
-        store.unsaved.value = UnsavedSettings(refused = setOf(PlaybackSettingsKeys.SubtitleAppearance))
+        assertEquals(60, editor.placement.value.y)
+        assertFalse(editor.saveFailed.value)
+
+        val recoloured = store.current.copy(fontColor = "#facc15")
+        store.updateSubtitleAppearance { recoloured }
+        store.refuse()
         runCurrent()
-        assertEquals(recoloured, store.appearance.value)
+        assertEquals(recoloured, store.current)
+        assertFalse(editor.saveFailed.value)
+    }
+
+    @Test
+    fun `a move still waiting is saved where it was made before the scope changes`() = runTest {
+        val editor = editor()
+        editor.moveTo(30)
+        editor.setDeviceOnly(true)
+        advanceTimeBy(5_000)
+        editor.moveTo(40)
+        editor.setDeviceOnly(false)
+        advanceTimeBy(5_000)
+        assertEquals(listOf(30, 40), store.saves.map { it.positionY })
+        assertEquals(listOf(false, true), store.savedToDevice)
+        assertFalse(store.deviceOnly)
+    }
+
+    @Test
+    fun `a scope change waits for a save under way`() = runTest {
+        store.deviceOnly = true
+        val editor = editor()
+        val slow = CompletableDeferred<Unit>().also { store.hold = it }
+        editor.moveTo(30)
+        editor.flush()
+        editor.setDeviceOnly(false)
+        runCurrent()
+        assertTrue(store.deviceOnly)
+        slow.complete(Unit)
+        runCurrent()
+        assertEquals(listOf(true), store.savedToDevice)
+        assertFalse(store.deviceOnly)
+    }
+
+    @Test
+    fun `a move never lands on another profile or server`() = runTest {
+        val editor = editor()
+        editor.moveTo(50)
+        store.owned.value = OwnedSubtitleAppearance("other", SubtitleAppearance(positionY = 5))
+        runCurrent()
+        assertEquals(5, editor.placement.value.y)
+        advanceTimeBy(5_000)
+        assertEquals(emptyList(), store.saves)
+        assertEquals(5, store.current.positionY)
         assertFalse(editor.saveFailed.value)
     }
 
@@ -118,13 +178,25 @@ class SubtitlePositionEditorTest {
         editor.moveTo(50)
         editor.usePreset(SubtitlePositionPreset.Top)
         advanceTimeBy(5_000)
-        assertEquals(SubtitlePlacement(SubtitlePositionPreset.Top), store.appearance.value.placement)
+        assertEquals(SubtitlePlacement(SubtitlePositionPreset.Top), store.current.placement)
         assertEquals(SubtitlePlacement(SubtitlePositionPreset.Top), editor.placement.value)
 
         store.subtitleFreePositionSupportedFlow.value = false
         editor.usePreset(SubtitlePositionPreset.Bottom)
         advanceTimeBy(5_000)
-        assertEquals(SubtitlePlacement.DEFAULT, store.appearance.value.placement)
+        assertEquals(SubtitlePlacement.DEFAULT, store.current.placement)
+    }
+
+    @Test
+    fun `a preset shows until the store has caught up with it`() = runTest {
+        val editor = editor()
+        store.showsLate = true
+        editor.usePreset(SubtitlePositionPreset.Top)
+        advanceTimeBy(500)
+        assertEquals(SubtitlePositionPreset.Top, editor.placement.value.position)
+        store.show(store.saves.single())
+        runCurrent()
+        assertEquals(SubtitlePositionPreset.Top, editor.placement.value.position)
     }
 
     @Test
@@ -138,7 +210,7 @@ class SubtitlePositionEditorTest {
         store.updateSubtitleAppearance { it.copy(fontColor = "#facc15") }
         slow.complete(Unit)
         advanceTimeBy(5_000)
-        assertEquals(SubtitleAppearance(fontColor = "#facc15"), store.appearance.value)
+        assertEquals(SubtitleAppearance(fontColor = "#facc15"), store.current)
     }
 
     @Test
@@ -153,23 +225,53 @@ class SubtitlePositionEditorTest {
     }
 
     private class FakeStore : PlayerSettingsStore by unused {
-        val appearance = MutableStateFlow(SubtitleAppearance.DEFAULT)
-        val unsaved = MutableStateFlow(UnsavedSettings())
+        val owned = MutableStateFlow(OwnedSubtitleAppearance("me", SubtitleAppearance.DEFAULT))
+        val current: SubtitleAppearance get() = owned.value.appearance
         val saves = mutableListOf<SubtitleAppearance>()
+        val savedToDevice = mutableListOf<Boolean>()
+        var onServer = SubtitleAppearance.DEFAULT
+        var deviceOnly = false
+        var showsLate = false
         var failure: Exception? = null
         var hold: CompletableDeferred<Unit>? = null
 
-        override val subtitleAppearanceFlow = appearance
+        override val ownedSubtitleAppearanceFlow = owned
         override val subtitleFreePositionSupportedFlow = MutableStateFlow(true)
-        override val unsavedSettingsFlow = unsaved
+        override val unsavedSettingsFlow = MutableStateFlow(UnsavedSettings())
+
+        fun show(appearance: SubtitleAppearance) = owned.update { it.copy(appearance = appearance) }
+
+        fun refuse() {
+            unsavedSettingsFlow.value = UnsavedSettings(refused = setOf(PlaybackSettingsKeys.SubtitleAppearance))
+        }
 
         override suspend fun updateSubtitleAppearance(transform: (SubtitleAppearance) -> SubtitleAppearance) {
+            updateSubtitleAppearanceOf(owned.value.owner, transform)
+        }
+
+        override suspend fun updateSubtitleAppearanceOf(
+            owner: String,
+            transform: (SubtitleAppearance) -> SubtitleAppearance,
+        ): Boolean {
             hold?.await()
             failure?.let { throw it }
-            val next = transform(appearance.value)
-            if (next == appearance.value) return
-            appearance.value = next
+            if (owner != owned.value.owner) return false
+            val next = transform(current)
+            unsavedSettingsFlow.value = UnsavedSettings()
+            if (next == current) return true
+            if (!showsLate) show(next)
             saves += next
+            savedToDevice += deviceOnly
+            return true
+        }
+
+        override suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
+            deviceOnly = enabled
+        }
+
+        override suspend fun dismissRefusedSettings(keys: Set<String>) {
+            unsavedSettingsFlow.value = UnsavedSettings()
+            show(onServer)
         }
     }
 

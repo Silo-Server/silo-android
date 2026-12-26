@@ -73,6 +73,7 @@ internal fun testTvPlayerViewModel(
             SiloClientBuildIdentity(buildNumber = "5", channel = "release"),
         ),
         playerSettingsStore = FakePlayerSettingsStore(),
+        subtitlePosition = org.siloserver.silo.common.settings.SubtitlePositionEditor(FakePlayerSettingsStore(), scope),
         introAutoSkipController = IntroAutoSkipController(scope),
         segmentSkipController = IntroAutoSkipController(scope),
         sessionLifecycle = PlaybackSessionLifecycle(

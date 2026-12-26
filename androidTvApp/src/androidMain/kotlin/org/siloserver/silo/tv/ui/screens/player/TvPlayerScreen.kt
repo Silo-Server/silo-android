@@ -3172,7 +3172,7 @@ fun TvPlayerScreen(
                                     deviceOverride = subtitleBrightnessDeviceOverride,
                                     enabled = !subtitlesMatchDevice,
                                     onChange = brightnessState::setBrightness,
-                                    onDeviceOverrideChanged = brightnessState::setDeviceOverride,
+                                    onDeviceOverrideChanged = viewModel.subtitlePosition::setDeviceOnly,
                                 )
                             } else {
                                 null

@@ -80,6 +80,8 @@ class TvSettingsViewModel(
     private val tokenManager: TokenManager,
     private val serverRegistry: ServerRegistry,
     private val playerSettingsStore: PlayerSettingsStore,
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition: SubtitlePositionEditor,
     private val cardPresentationStore: CardPresentationStore,
     private val legacyTvPrefsMigration: LegacyTvPrefsMigration,
     private val profileSettings: ProfileSettingsController,
@@ -243,9 +245,6 @@ class TvSettingsViewModel(
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
-
-    /** Where the viewer puts the subtitles, saved a moment after each change. */
-    val subtitlePosition = SubtitlePositionEditor(playerSettingsStore, viewModelScope)
 
     /** A second Reset press while the first is in flight is ignored. */
     private var learnedLimitResetInFlight = false
@@ -886,7 +885,7 @@ class TvSettingsViewModel(
 
     /** "Only on This Device": keep this TV's own subtitle appearance and timing. */
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setSubtitleDeviceOverrideEnabled(enabled) }
+        subtitlePosition.setDeviceOnly(enabled)
     }
 
     fun onAutoPlayNextChanged(value: Boolean) {

@@ -1059,7 +1059,7 @@ fun PlayerOverlay(
                     deviceOverride = brightness.deviceOverride.collectAsState().value,
                     enabled = !subtitlesFollowSystemCaptions,
                     onChange = brightness::setBrightness,
-                    onDeviceOverrideChanged = brightness::setDeviceOverride,
+                    onDeviceOverrideChanged = viewModel.subtitlePosition::setDeviceOnly,
                 )
             },
             followsSystemCaptions = subtitlesFollowSystemCaptions,
