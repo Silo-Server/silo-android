@@ -2862,7 +2862,9 @@ private fun padSubtitlesClearOfControls(
     val belowCanvas = subtitleView.rootView.height - location[1] - subtitleView.height
     val lift = if (controlsReach == 0) 0 else (controlsReach - belowCanvas).coerceIn(0, subtitleView.height)
     val covered = (controlsTopReach - location[1]).coerceIn(0, subtitleView.height)
-    manager.liftTextCues(subtitleView, lift, rightPx = overlap, topPx = covered)
+    manager.liftTextCues(
+        subtitleView, lift, rightPx = overlap, topPx = covered, windowTopPx = controlsTopReach, windowBottomPx = controlsReach,
+    )
 }
 
 @Composable

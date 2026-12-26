@@ -5576,7 +5576,7 @@ private fun liftSubtitlesClearOfControls(
     } else {
         0
     }
-    subtitleManager.liftTextCues(subtitleView, liftPx)
+    subtitleManager.liftTextCues(subtitleView, liftPx, windowBottomPx = reachPx)
 }
 
 /** The playing audio track's language: the title's own track, which a transcode's stream may not name. */

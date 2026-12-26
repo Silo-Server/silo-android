@@ -445,23 +445,38 @@ class SubtitleManager(
             videoRectSyncs.values.forEach { it.coveredTopPx = value }
         }
 
+    /** See [liftTextCues]. */
+    private var controlsReach = ControlsReach()
+        set(value) {
+            field = value
+            videoRectSyncs.values.forEach { it.controlsReach = value }
+        }
+
     /**
      * Pads the cue canvas's bottom by [liftPx] so Media3's text cues sit above
      * on-screen controls; 0 removes the lift. The libass overlay is scaled
      * evenly to fit above the padding instead, so the whole ASS script stays
      * readable and in proportion rather than having its bottom dialogue
      * clipped away while the controls show. [rightPx] is what a menu docked on
-     * the right covers. [topPx] is what controls at the top cover: only the
-     * second subtitle keeps clear of it.
+     * the right covers. [topPx] is what controls at the top cover of the
+     * canvas: the second subtitle keeps clear of it.
+     *
+     * Moved text can be beside the picture, so it keeps clear of what the
+     * controls cover of the player: [windowTopPx] and [windowBottomPx] are how
+     * far they reach into the window from its top and bottom.
      */
     fun liftTextCues(
         subtitleView: SubtitleView,
         liftPx: Int,
         rightPx: Int = subtitleView.paddingRight,
         topPx: Int = 0,
+        windowTopPx: Int = 0,
+        windowBottomPx: Int = 0,
     ) {
-        if (subtitleView.paddingBottom != liftPx || subtitleView.paddingRight != rightPx || coveredTopPx != topPx) {
+        val reach = ControlsReach(windowTopPx, windowBottomPx)
+        if (subtitleView.paddingBottom != liftPx || subtitleView.paddingRight != rightPx || coveredTopPx != topPx || controlsReach != reach) {
             coveredTopPx = topPx
+            controlsReach = reach
             subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, rightPx, liftPx)
             videoRectSyncs.values.forEach { it.onCanvasPadded(subtitleView) }
         }
@@ -494,6 +509,7 @@ class SubtitleManager(
                 it.coveringTrack = coveringTrack
                 it.secondaryTrack = secondaryTrack
                 it.coveredTopPx = coveredTopPx
+                it.controlsReach = controlsReach
                 it.freePositionEnabled = freePositionEnabled
                 it.moveSample = moveSample
                 videoRectSyncs[playerView] = it
@@ -1522,6 +1538,9 @@ private class SubtitleCaptionStyles(
         if (arabic != null && cues.any { ArabicSubtitleTypeface.appliesTo(it.text) }) arabic else text
 }
 
+/** How far the controls reach into the window from its top and bottom, in pixels. */
+private data class ControlsReach(val top: Int = 0, val bottom: Int = 0)
+
 @UnstableApi
 private class SubtitleVideoRectSync(
     playerView: PlayerView,
@@ -1668,6 +1687,9 @@ private class SubtitleVideoRectSync(
 
     /** See [SubtitleManager.liftTextCues]. */
     var coveredTopPx = 0
+
+    /** See [SubtitleManager.liftTextCues]. */
+    var controlsReach = ControlsReach()
 
     /** See [SubtitleManager.freePositionEnabled]. */
     var freePositionEnabled = true
@@ -2045,7 +2067,7 @@ private class SubtitleVideoRectSync(
         private val playerHeight = playerView.height
         private val canvasTop =
             if (subtitleView.height > 0) (contentFrameRef.get()?.top ?: 0) + subtitleView.top else 0
-        val pane = freePane(playerView, subtitleView, canvasTop)
+        val pane = freePane(playerView, subtitleView)
         private val layout = FreeSubtitleLayout(
             playerView.width,
             playerHeight,
@@ -2087,7 +2109,7 @@ private class SubtitleVideoRectSync(
         return FreeText(playerView, subtitleView, primary, secondary, placement.position).presetHeight(placement.x ?: 0)
     }
 
-    private fun freePane(playerView: PlayerView, subtitleView: SubtitleView, canvasTop: Int): FreeSubtitlePane {
+    private fun freePane(playerView: PlayerView, subtitleView: SubtitleView): FreeSubtitlePane {
         val height = playerView.height
         val titleSafe = (height * titleSafeFraction).roundToInt()
         val cutout = ViewCompat.getRootWindowInsets(playerView)?.getInsets(WindowInsetsCompat.Type.displayCutout())
@@ -2097,7 +2119,8 @@ private class SubtitleVideoRectSync(
         val top = titleSafe + ((cutout?.top ?: 0) - location[1]).coerceIn(0, height / 4)
         val bottom = height - titleSafe - ((cutout?.bottom ?: 0) - belowPlayer).coerceIn(0, height / 4)
         val canvasLeft = (contentFrameRef.get()?.left ?: 0) + subtitleView.left
-        val lift = subtitleView.paddingBottom
+        val coveredTop = controlsReach.top - location[1]
+        val coveredBottom = controlsReach.bottom - belowPlayer
         val gap = (height * MIN_SUBTITLE_BOTTOM_PADDING).roundToInt()
         return FreeSubtitlePane(
             left = 0,
@@ -2108,8 +2131,8 @@ private class SubtitleVideoRectSync(
             },
             top = top,
             bottom = bottom,
-            controlsTop = if (lift > 0) (canvasTop + subtitleView.height - lift - gap).coerceIn(top, bottom) else bottom,
-            controlsBottom = if (coveredTopPx > 0) (canvasTop + coveredTopPx + gap).coerceIn(top, bottom) else top,
+            controlsTop = if (coveredBottom > 0) (height - coveredBottom - gap).coerceIn(top, bottom) else bottom,
+            controlsBottom = if (coveredTop > 0) (coveredTop + gap).coerceIn(top, bottom) else top,
         )
     }
 

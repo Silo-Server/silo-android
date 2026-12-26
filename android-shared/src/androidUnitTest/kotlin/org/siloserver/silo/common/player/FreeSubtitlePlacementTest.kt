@@ -274,6 +274,30 @@ class FreeSubtitlePlacementTest {
         assertEquals(setOf("Hello", "Zweite Zeile"), moved.map { it.text.toString() }.toSet())
     }
 
+    @Test
+    fun `text in the bars around the picture keeps clear of the controls`() {
+        videoSize = VideoSize(1920, 1080)
+        show(SubtitleAppearance(positionY = 100), text("Hello"))
+        view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame).setAspectRatio(16f / 9f)
+        repeat(2) {
+            size(view, 900, 1600)
+            manager.syncSubtitleVideoBounds(view)
+        }
+        manager.moveSample = "Sample"
+        val canvas = assertNotNull(view.subtitleView)
+        // Neither bar reaches the picture in the middle, so nothing is lifted or covered there.
+        fun controls(top: Int, bottom: Int) = manager.liftTextCues(canvas, 0, windowTopPx = top, windowBottomPx = bottom)
+
+        val alone = manager.moveLayout.value!!.text.top
+        controls(top = 200, bottom = 300)
+        assertTrue(manager.moveLayout.value!!.text.top >= 200)
+        show(SubtitleAppearance(positionY = 0), text("Hello"))
+        assertTrue(manager.moveLayout.value!!.text.bottom <= 1300)
+        show(SubtitleAppearance(positionY = 100), text("Hello"))
+        controls(top = 0, bottom = 0)
+        assertEquals(alone, manager.moveLayout.value!!.text.top)
+    }
+
     /** The columns the moved text's background covers on screen. */
     private fun boxColumns(): IntRange {
         val layer = assertNotNull(view.findViewById<SubtitleView>(R.id.free_subtitle_view))
