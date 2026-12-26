@@ -152,6 +152,7 @@ val networkModule = module {
     single { SubtitleReadsV2Api(get(), get(), get()) }
     single { SubtitleAiCreateV2Api(get(), get(), get()) }
     single { SubtitleSyncV2Api(get(), get(), get()) }
+    single<WatchCompanionApi> { WatchCompanionV2Api(get(), get(), get()) }
     single<SubtitlesApi> { DefaultSubtitlesApi(get(), get(), get(), get()) }
     single<NotificationsApi> { NotificationsV2Api(get(), get(), get()) }
     single<PushRegistrationApi> { DefaultPushRegistrationApi(get(), get(), get()) }

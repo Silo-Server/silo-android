@@ -3,6 +3,10 @@
 package org.siloserver.silo.tv.ui.screens.player
 
 import org.siloserver.silo.player.isDolbyVision
+import org.siloserver.silo.common.companion.companionPlayback
+import org.siloserver.silo.common.companion.playerCompanion
+import org.siloserver.silo.companion.CompanionPlayback
+import org.siloserver.silo.companion.PlayerCompanionController
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
@@ -1089,6 +1093,8 @@ class TvPlayerViewModel(
     private val serverRegistry: org.siloserver.silo.network.ServerRegistry? = null,
     /** Reads the second subtitle track. Optional for tests. */
     secondarySubtitleLoader: SecondarySubtitleLoader? = null,
+    /** Recaps and the last lines said. Optional for tests. */
+    companionRepository: org.siloserver.silo.companion.WatchCompanionRepository? = null,
 ) : ViewModel() {
 
     companion object {
@@ -1910,6 +1916,21 @@ class TvPlayerViewModel(
     /** A Silo Direct `replan` action waiting for this screen's recovery may get it now that its work ended. */
     private fun Job.endsDirectRecoveryWait(): Job = apply {
         invokeOnCompletion { playbackSessionManager.directRecoveryMayStart() }
+    }
+
+    /**
+     * The Watch Companion of this player; null where the app has none, as in tests.
+     * Declared ahead of the init blocks, which start it.
+     */
+    val companion: PlayerCompanionController? = companionRepository?.let { repository ->
+        playerCompanion(
+            repository = repository,
+            lifecycle = sessionLifecycle,
+            scope = viewModelScope,
+            position = { _uiState.value.position },
+            paused = { _uiState.value.isPaused },
+            subtitleLanguage = { _uiState.value.committedSubtitleIdentity.language() },
+        )
     }
 
     init {
@@ -2776,6 +2797,14 @@ class TvPlayerViewModel(
                     org.siloserver.silo.common.player.debug.PlaybackDebugState.screenPositionSec = position
                     org.siloserver.silo.common.player.debug.PlaybackDebugState.screenDurationSec = duration
                 }
+        }
+        companion?.let { companion ->
+            viewModelScope.launch {
+                _uiState.map(::companionPlaybackOf).distinctUntilChanged().collect(companion::onPlayback)
+            }
+            viewModelScope.launch {
+                _uiState.map { it.position }.distinctUntilChanged().collect(companion::onPosition)
+            }
         }
         // Mirror lifecycle Failed state into the UI error field so the user
         // sees a notice if outage recovery times out or the lifecycle's
@@ -5312,6 +5341,67 @@ class TvPlayerViewModel(
         autoAdvanceCount = 0
     }
 
+    /** The session a Watch Party's change of title or file ends. It stays in the state until the next one is ready. */
+    private var companionLeftSessionId: String? = null
+
+    /** What the companion is about: nothing until this item plays, so no other title's text can stay. */
+    private fun companionPlaybackOf(state: UiState): CompanionPlayback? = companionPlayback(
+        contentId = state.contentId,
+        contentType = state.contentType,
+        sessionId = state.sessionId.takeIf {
+            state.error == null && !state.awaitingFirstFrame && it != companionLeftSessionId
+        },
+        fileId = state.mediaFileId,
+        versions = state.fileVersions,
+        subtitles = state.subtitleUrls,
+    )
+
+    /**
+     * The pause the companion's panel made: the playback it paused, and the
+     * [playIntentRevision] it left. Any play or pause since, whoever asked for
+     * it (the viewer, a remote, the sleep timer), moves the revision, and the
+     * panel then has nothing to undo.
+     */
+    private data class CompanionPause(val sessionId: String?, val contentId: String, val revision: Long)
+
+    private var companionPause: CompanionPause? = null
+
+    /**
+     * Opens the Watch Companion. It reads how the film stood first, then pauses
+     * it when [mayPause]: never a Watch Party or a synchronized group.
+     */
+    fun openCompanion(mayPause: Boolean) {
+        val companion = companion ?: return
+        val state = _uiState.value
+        companion.open(positionSeconds = state.position, wasPaused = state.isPaused)
+        if (!companion.state.value.open || !mayPause || roomId != null || state.isPaused || playsInGroup()) return
+        setPausedWithoutViewerAction(true)
+        companionPause = CompanionPause(state.sessionId, state.contentId, playIntentRevision)
+    }
+
+    /** By title, not session: a group outlives the moment a player takes up a new session. */
+    private fun playsInGroup(): Boolean = remoteDevices?.state?.value?.isGroupedOn(_uiState.value.contentId) == true
+
+    /** Closes the Watch Companion and undoes only the pause it made, on the playback it paused. */
+    fun closeCompanion() {
+        companion?.close()
+        val pause = companionPause ?: return
+        companionPause = null
+        val state = _uiState.value
+        val untouched = pause == CompanionPause(state.sessionId, state.contentId, playIntentRevision)
+        if (untouched && state.isPaused && !playsInGroup() && !state.showNextUp && state.error == null) {
+            setPausedWithoutViewerAction(false)
+        }
+    }
+
+    /** The viewer chose a moment in the companion: it closes, and the film plays from there. */
+    fun leaveCompanionToPlay(mayPlay: Boolean) {
+        companionPause = null
+        companion?.close()
+        closeHUD()
+        if (mayPlay && _uiState.value.isPaused && !playsInGroup()) setPausedByViewer(false)
+    }
+
     /** Toggle user-intent pause state. Screen mirrors this to player.play/pause. */
     fun onPlayPause() {
         // In a Watch Party every toggle goes through the room; a local flip
@@ -6057,6 +6147,10 @@ class TvPlayerViewModel(
         roomPlaying = false
         setPaused(true)
         val contentChanged = context.contentId != contentId
+        if (previous != null && (contentChanged || previous.fileId != context.fileId)) {
+            companionLeftSessionId = _uiState.value.sessionId
+            companion?.onPlayback(null)
+        }
         val outgoingSessionId = exitSessionId.takeIf { previous != null && contentChanged }
         roomLoadJob?.cancel()
         roomLoadJob = viewModelScope.launch {
@@ -10021,3 +10115,13 @@ internal fun rollbackMountsRouteChange(restoreUi: Boolean, hasSnapshot: Boolean,
  */
 internal fun rollbackRestoresSnapshot(restoreUiRequested: Boolean, returnedRoute: VideoRouteReturn?): Boolean =
     restoreUiRequested && (returnedRoute as? VideoRouteReturn.Reopened)?.commitStood != true
+
+/** The language of the track this names, or null with none on. */
+internal fun SubtitleIdentity.language(): String? = when (this) {
+    SubtitleIdentity.Off -> null
+    is SubtitleIdentity.ServerSidecar -> media?.language
+    is SubtitleIdentity.ServerBurnIn -> media?.language
+    is SubtitleIdentity.Embedded -> media.language
+    is SubtitleIdentity.Downloaded -> media.language
+    is SubtitleIdentity.LocalMedia3 -> media.language
+}

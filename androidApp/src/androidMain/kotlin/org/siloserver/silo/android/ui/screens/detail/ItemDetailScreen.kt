@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.common.companion.CatchMeUpViewModel
+import org.siloserver.silo.common.companion.catchMeUpSubject
 import org.siloserver.silo.android.ui.components.SiloMenuDivider
 import org.siloserver.silo.android.ui.components.TvRemoteIcon
 import org.siloserver.silo.android.ui.components.TopBarGlassButton
@@ -722,6 +725,9 @@ fun ItemDetailScreen(
                     .getOrNull(effectiveSelectedVersionIndex)
                     ?.fileId
 
+                val catchMeUp: CatchMeUpViewModel = koinViewModel(key = "catch-me-up:${detail.contentId}")
+                val catchMeUpState by catchMeUp.controller.state.collectAsState()
+
                 when {
                     isAudiobookItemType(detail.type) -> {
                         val downloadRecords by viewModel.downloads.collectAsState()
@@ -1051,7 +1057,58 @@ fun ItemDetailScreen(
                                 onDismiss = { showMonitor = false },
                             )
                         }
+                        val playEpisode = selectedEpisode ?: nextEpisode
+                        // While the page still reads the version it would play, More waits with the row.
+                        val readsVersion = selectedEpisode != null && selectedEpisodeDetail == null &&
+                            state.isLoadingSelectedEpisodeDetail
+                        val catchMeUpSubject = playEpisode?.takeUnless { state.isProvisional || readsVersion }?.let {
+                            catchMeUpSubject(it, detail.episodeLabels, selectedEpisodeVersion.takeIf { _ -> it === selectedEpisode })
+                        }
+                        // Only an episode plays; the player can't open the series itself.
+                        val playSeries: (() -> Unit)? = onOpenCastRemote.takeIf { seriesTv != null } ?: selectedEpisode?.let {
+                            {
+                                guardedPlay(
+                                    it.contentId,
+                                    selectedEpisodeFileId,
+                                    state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
+                                    state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
+                                    state.pickedSubtitleIndex,
+                                    if (episodeMatchesEdition) selectedEpisodeResume else 0.0,
+                                )
+                            }
+                        } ?: nextEpisode?.let {
+                            { guardedPlay(it.contentId, null, false, null, null, playbackResumePosition(it)) }
+                        }
+                        CatchMeUpHost(
+                            catchMeUp = catchMeUp,
+                            subject = catchMeUpSubject,
+                            onPlay = { playSeries?.invoke() },
+                            onPlayEpisode = { guardedPlay(it.contentId, null, false, null, null, playbackResumePosition(it)) },
+                        )
+                        // Kept between redraws of the page, so they do not redraw every card.
+                        val episodeCatchMeUp: (EpisodeListItem) -> (() -> Unit)? =
+                            remember(catchMeUp, detail.episodeLabels, catchMeUpState.offered, libraryId, preferredQuality) {
+                                { episode ->
+                                    catchMeUpSubject(episode, detail.episodeLabels)
+                                        ?.takeIf { catchMeUpState.offered && !it.target.isUnstartedOpener }
+                                        ?.let { subject ->
+                                            {
+                                                catchMeUp.open(subject, episode) {
+                                                    catchMeUp.startingVersion(episode.contentId, libraryId, preferredQuality)
+                                                }
+                                            }
+                                        }
+                                }
+                            }
+                        CompositionLocalProvider(LocalEpisodeCatchMeUp provides episodeCatchMeUp) {
                         SeriesDetailContent(
+                            onCatchMeUp = catchMeUpSubject?.takeIf { catchMeUpState.offers(it.target) }?.let { subject ->
+                                {
+                                    catchMeUp.open(subject) {
+                                        catchMeUp.startingVersion(subject.target.contentId, libraryId, preferredQuality)
+                                    }
+                                }
+                            },
                             trailerFetch = state.trailerFetch,
                             onMonitorClick = if (monitor.offersMonitor) {
                                 { runDownloadAction { showMonitor = true } }
@@ -1116,21 +1173,7 @@ fun ItemDetailScreen(
                                 }
                             },
                             playLabel = seriesTv?.let { playingOn(it) },
-                            // Only an episode plays; the player can't open the series itself.
-                            onPlayClick = onOpenCastRemote.takeIf { seriesTv != null } ?: selectedEpisode?.let {
-                                {
-                                    guardedPlay(
-                                        it.contentId,
-                                        selectedEpisodeFileId,
-                                        state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
-                                        state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
-                                        state.pickedSubtitleIndex,
-                                        if (episodeMatchesEdition) selectedEpisodeResume else 0.0,
-                                    )
-                                }
-                            } ?: nextEpisode?.let {
-                                { guardedPlay(it.contentId, null, false, null, null, playbackResumePosition(it)) }
-                            },
+                            onPlayClick = playSeries,
                             primaryProgress = if (seriesTv != null) null else resumeFraction(
                                 activeSeriesResume,
                                 when {
@@ -1261,9 +1304,10 @@ fun ItemDetailScreen(
                             },
                             // A series enters a party through the episode Play
                             // would start: the selected one, else next up.
-                            partyAction = (selectedEpisode ?: nextEpisode)?.let(episodePartyAction),
+                            partyAction = playEpisode?.let(episodePartyAction),
                             episodePartyAction = episodePartyAction,
                         )
+                        }
                     }
 
                     else -> {
@@ -1355,7 +1399,21 @@ fun ItemDetailScreen(
                             )
                         }
                         val movieTv = siloCastState.playing(detail.contentId)
+                        val catchMeUpSubject = if (state.isProvisional) null else catchMeUpSubject(detail, selectedVersion)
+                        val playTitle: () -> Unit = if (movieTv != null) onOpenCastRemote else ({
+                            guardedPlay(
+                                detail.contentId,
+                                playbackFileId,
+                                state.hasExplicitVersionSelection && playbackFileId != null,
+                                explicitAudioIndex,
+                                state.pickedSubtitleIndex,
+                                if (savedPositionMatchesEdition(detail.userData, selectedVersion, detail.versions)) movieResume else 0.0,
+                            )
+                        })
+                        CatchMeUpHost(catchMeUp = catchMeUp, subject = catchMeUpSubject, onPlay = playTitle)
                         MovieDetailContent(
+                            onCatchMeUp = catchMeUpSubject?.takeIf { catchMeUpState.offers(it.target) }
+                                ?.let { { catchMeUp.open(it) } },
                             onDownloadOptions = if (canChooseDownload) ({ downloadOptions = movieDownloadOptions }) else null,
                             trailerFetch = state.trailerFetch,
                             onFindTrailers = viewModel::findTrailers,
@@ -1380,16 +1438,7 @@ fun ItemDetailScreen(
                             preferredSubtitleLanguage = state.preferredSubtitleLanguage,
                             activeProfile = state.autoSubtitleProfile(detail, activeProfile),
                             playLabel = movieTv?.let { playingOn(it) },
-                            onPlayClick = if (movieTv != null) onOpenCastRemote else ({
-                                guardedPlay(
-                                    detail.contentId,
-                                    playbackFileId,
-                                    state.hasExplicitVersionSelection && playbackFileId != null,
-                                    explicitAudioIndex,
-                                    state.pickedSubtitleIndex,
-                                    if (savedPositionMatchesEdition(detail.userData, selectedVersion, detail.versions)) movieResume else 0.0,
-                                )
-                            }),
+                            onPlayClick = playTitle,
                             primaryProgress = if (movieTv != null) null else resumeFraction(movieResume, detail.userData?.durationSeconds),
                             onPlayFromBeginning = movieResume?.takeIf { movieTv == null }?.let {
                                 {

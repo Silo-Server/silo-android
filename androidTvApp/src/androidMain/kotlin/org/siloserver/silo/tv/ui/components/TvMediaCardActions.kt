@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.components
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.Check
@@ -76,6 +77,8 @@ data class TvMediaCardActions(
     /** Null shows "Play". */
     val playLabel: String? = null,
     val onSetWatched: ((watched: Boolean) -> Unit)? = null,
+    /** Opens a recap of the story up to this episode. */
+    val onCatchMeUp: (() -> Unit)? = null,
     val onToggleFavorite: ((favorite: Boolean) -> Unit)? = null,
     val onToggleWatchlist: ((inWatchlist: Boolean) -> Unit)? = null,
     /** Removes the card from its Home row; [removeFromHomeLabel] names the list it leaves. */
@@ -86,6 +89,7 @@ data class TvMediaCardActions(
     val isEmpty: Boolean
         get() = onPlay == null &&
             onSetWatched == null &&
+            onCatchMeUp == null &&
             onToggleFavorite == null &&
             onToggleWatchlist == null &&
             onRemoveFromHome == null
@@ -122,6 +126,7 @@ fun TvMediaCardContextMenu(
     val firstAction = when {
         actions.onPlay != null -> TvMenuAction.Play
         actions.onSetWatched != null -> TvMenuAction.Watched
+        actions.onCatchMeUp != null -> TvMenuAction.CatchMeUp
         actions.onToggleFavorite != null -> TvMenuAction.Favorite
         actions.onToggleWatchlist != null -> TvMenuAction.Watchlist
         else -> TvMenuAction.RemoveFromHome
@@ -215,6 +220,21 @@ private fun TvMediaCardMenuRows(
             },
         )
     }
+    actions.onCatchMeUp?.let { catchMeUp ->
+        TvMenuRow(
+            text = stringResource(CommonR.string.watchCompanion_catchMeUp_action),
+            icon = Icons.Rounded.AutoAwesome,
+            onClick = {
+                onDismiss()
+                catchMeUp()
+            },
+            modifier = if (firstAction == TvMenuAction.CatchMeUp) {
+                Modifier.focusRequester(firstRowFocus)
+            } else {
+                Modifier
+            },
+        )
+    }
     actions.onToggleFavorite?.let { toggle ->
         TvMenuRow(
             text = stringResource(if (isFavorite) CommonR.string.detail_more_removeFavorite else CommonR.string.detail_more_addFavorite),
@@ -289,6 +309,7 @@ private class AboveAnchorPopupPositionProvider(
 private enum class TvMenuAction {
     Play,
     Watched,
+    CatchMeUp,
     Favorite,
     Watchlist,
     RemoveFromHome,

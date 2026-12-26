@@ -1,5 +1,9 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.lifecycle.compose.LifecycleStartEffect
+import org.siloserver.silo.common.companion.CatchMeUpViewModel
+import org.siloserver.silo.common.companion.catchMeUpSubject
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.getStringWithNames
@@ -587,6 +591,59 @@ private fun TvDetailContent(
         initialEpisodeContentId,
     ) {
         mutableStateOf(true)
+    }
+    val playEpisode: (EpisodeListItem) -> Unit = { episode ->
+        if (isSeriesDetail) {
+            // The combined tvOS Series page never pushes an episode-detail
+            // route. OK on the focused card quick-plays it.
+            isShowingSeriesOverview = false
+            viewModel.onSeriesEpisodeActivated(episode.contentId)
+            val launch = seriesEpisodePlaybackLaunch(state, episode)
+            onPlayEpisodeCard(
+                episode.contentId,
+                launch.fileId,
+                launch.versionChosen,
+                launch.audioTrackIndex,
+                launch.audioPickedThisSession,
+                launch.subtitleSelection,
+                "episode",
+                launch.resumePositionSeconds,
+            )
+        } else {
+            // Season/episode routes use the same direct-play contract: no
+            // legacy episode-detail page is pushed.
+            val launch = seriesEpisodePlaybackLaunch(state, episode)
+            onPlay(
+                episode.contentId,
+                launch.fileId,
+                launch.versionChosen,
+                launch.audioTrackIndex,
+                launch.audioPickedThisSession,
+                launch.subtitleSelection,
+                "episode",
+                launch.resumePositionSeconds,
+            )
+        }
+    }
+    val catchMeUp: CatchMeUpViewModel = koinViewModel(key = "catch-me-up:${detail.contentId}")
+    val catchMeUpState by catchMeUp.controller.state.collectAsState()
+    catchMeUp.opened?.let { opened ->
+        val episode = opened.episode ?: return@let
+        TvCatchMeUpPanel(
+            subject = opened.subject,
+            state = catchMeUpState,
+            controller = catchMeUp.controller,
+            onPlay = {
+                catchMeUp.close()
+                playEpisode(episode)
+            },
+            onClose = catchMeUp::close,
+        )
+    }
+    // Nothing is asked for while the page is away; coming back reads again.
+    LifecycleStartEffect(catchMeUp) {
+        catchMeUp.controller.setBackground(false)
+        onStopOrDispose { catchMeUp.controller.setBackground(true) }
     }
     // The route's entry (a season, or an entry episode) takes the hero once,
     // and never after the viewer chose Show Series Info. The page re-enters
@@ -1343,6 +1400,7 @@ private fun TvDetailContent(
                                     focus = heroActionFocus,
                                     seriesActionsOnly = !offersPlay,
                                     translationOffer = translationOffer.takeIf { isSeriesDetail },
+                                    catchMeUp = catchMeUp,
                                     onPlay = onPlay,
                                     onSeriesClick = onSeriesClick,
                                     onSeasonClick = onSeasonClick,
@@ -1573,40 +1631,23 @@ private fun TvDetailContent(
                                         onItemDetailReplace(season.contentId)
                                     }
                                 },
-                                onEpisodeSelected = { episode ->
-                                    if (isSeriesDetail) {
-                                        // The combined tvOS Series page never
-                                        // pushes an episode-detail route. OK on
-                                        // the focused card quick-plays it.
-                                        isShowingSeriesOverview = false
-                                        viewModel.onSeriesEpisodeActivated(episode.contentId)
-                                        val launch = seriesEpisodePlaybackLaunch(state, episode)
-                                        onPlayEpisodeCard(
-                                            episode.contentId,
-                                            launch.fileId,
-                                            launch.versionChosen,
-                                            launch.audioTrackIndex,
-                                            launch.audioPickedThisSession,
-                                            launch.subtitleSelection,
-                                            "episode",
-                                            launch.resumePositionSeconds,
-                                        )
-                                    } else {
-                                        // Season/episode routes use the same
-                                        // direct-play contract: no legacy
-                                        // episode-detail page is pushed.
-                                        val launch = seriesEpisodePlaybackLaunch(state, episode)
-                                        onPlay(
-                                            episode.contentId,
-                                            launch.fileId,
-                                            launch.versionChosen,
-                                            launch.audioTrackIndex,
-                                            launch.audioPickedThisSession,
-                                            launch.subtitleSelection,
-                                            "episode",
-                                            launch.resumePositionSeconds,
-                                        )
-                                    }
+                                onEpisodeSelected = playEpisode,
+                                catchMeUp = { episode ->
+                                    catchMeUpSubject(episode, detail.episodeLabels)
+                                        ?.takeIf { catchMeUpState.offered && !it.target.isUnstartedOpener }
+                                        ?.let {
+                                            {
+                                                catchMeUp.open(it, episode) {
+                                                    // The version OK on this card plays, a pick on this page included.
+                                                    val page = viewModel.uiState.first { page ->
+                                                        page.nextUpEpisode?.contentId != episode.contentId ||
+                                                            !page.isLoadingNextUpPlaybackDetail
+                                                    }
+                                                    seriesEpisodePlaybackLaunch(page, episode).fileId
+                                                        ?: catchMeUp.startingVersion(episode.contentId, libraryId, page.preferredQuality)
+                                                }
+                                            }
+                                        }
                                 },
                                 gapRail = gapRail,
                                 railEntryFocus = episodeRailFocus,
@@ -2208,6 +2249,7 @@ private fun HeroActionRow(
     seriesActionsOnly: Boolean = false,
     /** Series page only: what the More menu offers for missing descriptions. */
     translationOffer: DescriptionTranslationPhase? = null,
+    catchMeUp: CatchMeUpViewModel,
 ) {
     val resources = localizedResources()
     val watchPartyEntry = rememberTvWatchPartyDetailEntry()
@@ -2378,6 +2420,54 @@ private fun HeroActionRow(
     )
     // Only a version the viewer picked pins the file; a track override's file is the automatic one.
     val playVersionChosen = selectorSelectedFileId != null
+    // Catch Me Up is about what Play would start: the episode's own id, never the
+    // series', in the version on this page.
+    val playSubject = if (!playReady || seriesActionsOnly || state.isLoadingNextUpPlaybackDetail) {
+        null
+    } else {
+        val version = selectorVersions.firstOrNull { it.fileId == playFileId } ?: selectedVersion
+        if (nextUp != null && detail.type == "series") {
+            catchMeUpSubject(nextUp, detail.episodeLabels, version)
+        } else {
+            catchMeUpSubject(detail, version)
+        }
+    }
+    LaunchedEffect(playSubject?.target) { catchMeUp.controller.preview(playSubject?.target) }
+    val startPlayback: () -> Unit = {
+        if (playReady && !playLaunchPending) {
+            playLaunchPending = true
+            onPlay(
+                playContentId, playFileId, playVersionChosen,
+                // Only a pick on this page travels as the start's
+                // audio. Auto is resolved by the start itself,
+                // from the server's current answer: a preview
+                // can be older than a choice cleared here.
+                selectorAudioIndex,
+                selectorAudioPicked,
+                subtitleLaunchSelection,
+                playType,
+                // Null asks the player to fall back to the item's saved point.
+                if (savedPositionMatchesEdition(playUserData, selectedVersion, selectorVersions)) {
+                    resumePosition
+                } else {
+                    0.0
+                },
+            )
+        }
+    }
+    catchMeUp.opened?.takeIf { it.episode == null }?.let { opened ->
+        val catchMeUpState by catchMeUp.controller.state.collectAsState()
+        TvCatchMeUpPanel(
+            subject = opened.subject,
+            state = catchMeUpState,
+            controller = catchMeUp.controller,
+            onPlay = {
+                catchMeUp.close()
+                startPlayback()
+            },
+            onClose = catchMeUp::close,
+        )
+    }
     // No separate next-up autofocus: the Play button is always rendered and
     // focusable, and the screen already focuses it on detail load, so re-focusing
     // when next-up resolves would only risk yanking focus back if the viewer had
@@ -2427,28 +2517,7 @@ private fun HeroActionRow(
                                 episodeLabels = detail.episodeLabels,
                             )
                         },
-                        onClick = {
-                            if (playReady && !playLaunchPending) {
-                                playLaunchPending = true
-                                onPlay(
-                                    playContentId, playFileId, playVersionChosen,
-                                    // Only a pick on this page travels as the start's
-                                    // audio. Auto is resolved by the start itself,
-                                    // from the server's current answer: a preview
-                                    // can be older than a choice cleared here.
-                                    selectorAudioIndex,
-                                    selectorAudioPicked,
-                                    subtitleLaunchSelection,
-                                    playType,
-                                    // Null asks the player to fall back to the item's saved point.
-                                    if (savedPositionMatchesEdition(playUserData, selectedVersion, selectorVersions)) {
-                                        resumePosition
-                                    } else {
-                                        0.0
-                                    },
-                                )
-                            }
-                        },
+                        onClick = startPlayback,
                         // tvOS reserves 340pt for the Series Play/Resume label.
                         // Android's half-scale canvas maps that to 170dp, keeping
                         // every circular action on a fixed x-position as episode
@@ -2593,6 +2662,8 @@ private fun HeroActionRow(
     }
 
     if (moreOpen) {
+        // As it was when the menu opened: a row must not come or go under the focus.
+        val offersCatchMeUp = remember { catchMeUp.controller.state.value.offers(playSubject?.target) }
         val options = buildList {
             // Shuffle leads the menu, as on the web.
             if (onShuffleSeries != null) {
@@ -2766,6 +2837,24 @@ private fun HeroActionRow(
                     )
                 }
             }
+        }.toMutableList()
+        playSubject?.takeIf { offersCatchMeUp }?.let { subject ->
+            // After Shuffle, and never first, so the menu still opens on the action it always has.
+            val afterShuffle = options.indexOfLast { it.key.startsWith("shuffle-") } + 1
+            options.add(
+                afterShuffle.coerceAtLeast(1).coerceAtMost(options.size),
+                TvDialogOption(
+                    key = "catch-me-up",
+                    title = stringResource(CommonR.string.watchCompanion_catchMeUp_action),
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = {
+                        moreOpen = false
+                        catchMeUp.open(subject) {
+                            catchMeUp.startingVersion(subject.target.contentId, libraryId, state.preferredQuality)
+                        }
+                    },
+                ),
+            )
         }
         TvOptionDialog(
             title = stringResource(CommonR.string.detail_more_title),
@@ -2904,6 +2993,7 @@ private fun EpisodesSection(
     onFocusedRetryDone: () -> Unit,
     /** How far a failed season's message, over a rail still showing, moves that rail down; 0 without one. */
     onInlineErrorHeight: (px: Int) -> Unit,
+    catchMeUp: (EpisodeListItem) -> (() -> Unit)? = { null },
 ) {
     val isSeries = detail.type == "series"
     // A selected season the library has none of has no episodes, only gaps.
@@ -3081,6 +3171,7 @@ private fun EpisodesSection(
                             onSeasonGapSelected = onSeasonGapSelected,
                             onSetWatched = onSetEpisodeWatched,
                             onSetFavorite = onSetEpisodeFavorite,
+                            catchMeUp = catchMeUp,
                             // Up returns to the hero only when neither the season chips nor
                             // Retry are above the rail (they own the Up traversal when present).
                             onDirectionUp = if (showsSeasonChips || loadError != null) null else onReturnToHero,
