@@ -1,5 +1,11 @@
 package org.siloserver.silo.tv.ui.screens.library
 
+import org.siloserver.silo.tv.ui.screens.home.tvHomeRowStyle
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.book.BookText
+import org.siloserver.silo.tv.ui.util.tvPlayTarget
+import org.siloserver.silo.tv.ui.util.audiobookCard
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.text
@@ -74,8 +80,10 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import org.siloserver.silo.common.ui.components.BookCoverImage
 import org.siloserver.silo.common.ui.components.ThumbhashImage
-import org.siloserver.silo.model.catalog.AudiobookGroup
+import org.siloserver.silo.model.catalog.BookGroup
+import org.siloserver.silo.model.navigation.isBooksLibraryType
 import org.siloserver.silo.tv.ui.components.TvAlphabetRail
 import org.siloserver.silo.tv.ui.components.TvCardWidth
 import org.siloserver.silo.tv.ui.components.TvCatalogEmptyState
@@ -85,6 +93,8 @@ import org.siloserver.silo.tv.ui.components.TvLoadMoreRetryFocus
 import org.siloserver.silo.tv.ui.components.TvLoadMoreRetryFooter
 import org.siloserver.silo.tv.ui.components.TvFilterChip
 import org.siloserver.silo.tv.ui.components.TvMediaCard
+import org.siloserver.silo.tv.ui.components.TvPosterCoverAspect
+import org.siloserver.silo.tv.ui.components.TvSquareCoverAspect
 import org.siloserver.silo.tv.ui.components.TvSkylineSectionFeed
 import org.siloserver.silo.tv.ui.components.tvCardPlayKey
 import org.siloserver.silo.tv.ui.screens.home.tvSectionCardActions
@@ -369,6 +379,8 @@ private fun RecommendedTab(
                     sections = rows,
                     onItemClick = onItemClick,
                     playLibraryId = libraryId,
+                    // As on Home: Continue Listening keeps its covers whole.
+                    styleForSection = { it.tvHomeRowStyle() },
                     cardActions = tvSectionCardActions(
                         onPlayItem = onPlayItem,
                         onSetWatched = viewModel::setWatched,
@@ -720,7 +732,9 @@ private fun LibraryGrid(
                 item(span = { GridItemSpan(maxLineSpan) }, key = "browse-controls") {
                     val sortOption = TvLibrarySortOption.fromWire(
                         state.browseFilter.sort,
-                        org.siloserver.silo.catalog.sort.CatalogSortRelevance.forLibrary(state.libraryType, state.mediaScope),
+                        org.siloserver.silo.catalog.sort.CatalogSortRelevance.forLibrary(
+                            state.libraryType, state.mediaScope ?: org.siloserver.silo.tv.ui.util.tvCatalogMediaTypeFor(state.libraryType),
+                        ),
                     )
                     var controlsFocused by remember { mutableStateOf(false) }
                     // Scrolling back up lands the pills via minimal
@@ -799,7 +813,7 @@ private fun LibraryGrid(
                     key = { _, item -> item.contentId },
                     contentType = { _, item -> item.type },
                 ) { index, item ->
-                    val (actions, userState) = org.siloserver.silo.tv.ui.components.rememberTvBrowseItemCardActions(item)
+                    val (actions, userState) = org.siloserver.silo.tv.ui.components.rememberTvBrowseItemCardActions(item, libraryId)
                     if (index == restoredItemIndex) {
                         // Report which identity the restore requester is
                         // actually bound to, once composition has applied.
@@ -825,14 +839,16 @@ private fun LibraryGrid(
                         }
                     }
                     val caption = item.tvCardCaption()
+                    val book = item.audiobookCard?.let { if (userState.played) it.copy(progressRatio = null) else it }
                     TvMediaCard(
                         title = caption.title,
-                        caption = caption.line,
+                        caption = book?.let { BookText.cardStatus(localizedResources(), it) } ?: caption.line,
+                        progress = book?.progressRatio?.toFloat(),
                         captionMaxLines = 1,
                         posterUrl = item.posterUrl,
                         posterThumbhash = item.posterThumbhash,
                         userState = userState,
-                        mediaType = item.type,
+                        mediaType = item.artworkType,
                         width = TvCardWidth,
                         fillWidth = true,
                         onClick = {
@@ -840,7 +856,7 @@ private fun LibraryGrid(
                             onItemClick(item.contentId)
                         },
                         focusRequester = restoredItemFocusRequester.takeIf { index == restoredItemIndex },
-                        cardModifier = Modifier.tvCardPlayKey(item.contentId, item.type, libraryId),
+                        cardModifier = Modifier.tvCardPlayKey(item.tvPlayTarget.contentId, item.tvPlayTarget.type, libraryId),
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(retryFocus.cardModifier(index, state.browseItems.size))
@@ -875,7 +891,7 @@ private fun AudiobookGroupsTab(
     state: TvLibraryDetailViewModel.UiState,
     /** What the grid says when there are no groups, e.g. no audiobook authors. */
     @StringRes emptyMessage: Int,
-    onGroupClick: (AudiobookGroup) -> Unit,
+    onGroupClick: (BookGroup) -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
     onInitialContentFocus: () -> Unit,
@@ -973,6 +989,7 @@ private fun AudiobookGroupsTab(
                     ) { index, group ->
                         TvAudiobookGroupCard(
                             group = group,
+                            hasBookCovers = isBooksLibraryType(state.libraryType),
                             onClick = { onGroupClick(group) },
                             modifier = retryFocus.cardModifier(index, state.audiobookGroups.size),
                             focusRequester = firstGroupFocusRequester.takeIf { index == 0 },
@@ -999,7 +1016,7 @@ private fun AudiobookGroupsTab(
 @Composable
 private fun AudiobookGroupDrillInHeader(
     tab: TvLibraryTab,
-    group: AudiobookGroup,
+    group: BookGroup,
     onClear: () -> Unit,
 ) {
     Row(
@@ -1040,7 +1057,9 @@ private fun AudiobookGroupDrillInHeader(
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvAudiobookGroupCard(
-    group: AudiobookGroup,
+    group: BookGroup,
+    /** The covers are books', upright as on their cards. An older server's are audiobooks', which are square. */
+    hasBookCovers: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
@@ -1058,10 +1077,17 @@ private fun TvAudiobookGroupCard(
             modifier = Modifier
                 .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
                 .fillMaxWidth()
-                .aspectRatio(1f),
+                .aspectRatio(if (hasBookCovers) TvPosterCoverAspect else TvSquareCoverAspect),
         ) {
             val posterUrl = group.posterUrls.firstOrNull { it.isNotBlank() }
-            if (posterUrl != null) {
+            if (posterUrl != null && hasBookCovers) {
+                BookCoverImage(
+                    url = posterUrl,
+                    thumbhash = null,
+                    contentDescription = group.name,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (posterUrl != null) {
                 ThumbhashImage(
                     url = posterUrl,
                     thumbhash = null,
@@ -1331,7 +1357,7 @@ private fun CollectionsGroupHeader(name: String) {
 private val CollectionsGroupHeaderNudge = 10.dp
 
 @Composable
-private fun audiobookGroupSubtitle(group: AudiobookGroup): String? {
+private fun audiobookGroupSubtitle(group: BookGroup): String? {
     val parts = mutableListOf<String>()
     if (group.itemCount > 0) {
         parts += pluralStringResource(CommonR.plurals.library_audiobookGroup_books, group.itemCount, group.itemCount, LocaleFormat.integer(group.itemCount))

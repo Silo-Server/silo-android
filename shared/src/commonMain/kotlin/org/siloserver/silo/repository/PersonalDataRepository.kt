@@ -251,7 +251,9 @@ open class PersonalDataRepository(
 
     private fun personalIntentKey(command: org.siloserver.silo.repository.port.PersonalWrite) = command.itemId to command.kind
 
-    fun beginWatched(itemId: String, watched: Boolean) = beginPersonal(org.siloserver.silo.repository.port.PersonalWrite.Watched(itemId, watched))
+    /** [book] when a whole book is marked. */
+    fun beginWatched(itemId: String, watched: Boolean, book: org.siloserver.silo.model.book.MarkedBook? = null) =
+        beginPersonal(org.siloserver.silo.repository.port.PersonalWrite.Watched(itemId, watched, book))
 
     /** [identityGeneration] is the one the viewer rated under; the write is refused once it is no longer active. */
     fun beginRating(itemId: String, rating: Int?, identityGeneration: Long) =

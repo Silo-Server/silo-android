@@ -91,6 +91,7 @@ fun SectionBrowseScreen(
                 }
                 CatalogGrid(
                     items = state.items,
+                    libraryId = args.libraryId,
                     isLoadingMore = state.isLoadingMore,
                     // A failed page waits for Retry instead of re-firing as the grid settles.
                     // A page asked for during a refresh is dropped, so the grid asks after it.

@@ -26,6 +26,11 @@ import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.EbookReaderRepository
 import org.siloserver.silo.repository.ProfileRepository
+import org.siloserver.silo.common.data.repository.RoomUserItemStateRepository
+import org.siloserver.silo.repository.port.EbookPlace
+import org.siloserver.silo.repository.port.EbookTurn
+import org.siloserver.silo.repository.port.NoOpUserItemStatePort
+import org.siloserver.silo.repository.port.UserItemStatePort
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -48,6 +53,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
@@ -138,6 +144,118 @@ class ReaderViewModelReaderTargetSourceTest {
     }
 
     @Test
+    fun openingABookKeepsThePlaceSavedOnTheWebUntilAPageIsTurned() = runTest(dispatcher) {
+        val saved = mutableListOf<String>()
+        val port = object : UserItemStatePort by NoOpUserItemStatePort {
+            override suspend fun lastEbookTurn(contentId: String) =
+                EbookTurn(EbookPlace(FILE_ID, "epubcfi(/6/4!/4/2)", 0.5), atMs = 1, waits = false)
+
+            override suspend fun recordEbookProgress(contentId: String, fileId: Int, location: String, progress: Double) {
+                saved += location
+            }
+        }
+        val vm = viewModel(
+            catalogRepository = catalogRepository(
+                responseBody = itemDetailJson(fileId = FILE_ID, fileName = "book.pdf", container = "pdf"),
+            ),
+            downloadStorage = DownloadStorage(tmp.newFolder("downloads")),
+            userItemStatePort = port,
+        )
+        advanceUntilIdle()
+        vm.awaitLoaded()
+
+        // What the pager reports while it opens on its first page and scrolls to the saved one.
+        vm.onPageCountKnown(11)
+        vm.onPageChanged(0)
+        vm.onPageChanged(5)
+        yield() // a save waits for its turn
+        assertEquals(5, vm.uiState.value.currentPage)
+        assertEquals(emptyList(), saved)
+
+        vm.onPageChanged(6)
+        yield() // a save waits for its turn
+        assertEquals(listOf("page:6"), saved)
+    }
+
+    /** The page of the file read last still waits. Only a reader without the server has to do with another file it has. */
+    @Test
+    fun aDownloadTakesThePlaceOfTheFileReadLastOnlyWithoutTheServer() = runTest(dispatcher) {
+        val scope = org.siloserver.silo.network.AuthScopeSnapshot(SERVER_ID, PROFILE_ID, "https://reader.example", null)
+        val tokens = object : TokenManager by org.siloserver.silo.network.TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = scope
+        }
+        var reachable = true
+        val client = HttpClient(MockEngine {
+            if (reachable) respond("{}", HttpStatusCode.OK, jsonHeaders) else throw java.io.IOException("unreachable")
+        }) { install(ContentNegotiation) { json(SiloJson) } }
+        val v2 = org.siloserver.silo.network.apiv2.EbookReaderV2Api(client, tokens, ApiV2Gate.Unrestricted)
+        val here = RoomUserItemStateRepository(db, { scope })
+        here.recordEbookProgress(CONTENT_ID, FILE_ID, "page:1", 0.1)
+        val storage = DownloadStorage(tmp.newFolder())
+        storage.writeCompletedDownload(fileId = 8, fileName = "book.pdf")
+        suspend fun openedFile() = viewModel(
+            catalogRepository = catalogRepository(
+                responseBody = itemDetailJson(fileName = "book.epub", container = "epub")
+                    .replace("\"versions\": [", """"versions": [{"file_id":"8","file_name":"book.pdf","container":"pdf"},"""),
+            ),
+            downloadStorage = storage,
+            requestedFileId = null,
+            readerRepository = EbookReaderRepository(EbookReaderApi(v2), v2),
+            readerStore = EbookLocalStateStore(tmp.newFolder()),
+            userItemStatePort = here,
+        ).also { advanceUntilIdle() }.awaitLoaded().fileId
+
+        try {
+            assertEquals(FILE_ID, openedFile())
+            reachable = false
+            assertEquals(8, openedFile())
+        } finally { client.close() }
+    }
+
+    /** An ebook opens on the file read last, whichever device that was on, and on its first page once it was marked unread. */
+    @Test
+    fun withoutAFileNamedTheReaderOpensWhereTheEbookWasReadLast() = runTest(dispatcher) {
+        val scope = org.siloserver.silo.network.AuthScopeSnapshot(SERVER_ID, PROFILE_ID, "https://reader.example", null)
+        val tokens = object : TokenManager by org.siloserver.silo.network.TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = scope
+        }
+        var answer: String? = """{"progress":{"content_id":"$CONTENT_ID","file_id":"8","location":"page:40","progress":0.4,"updated_at":"2026-01-01T11:55:00Z"}}"""
+        val client = HttpClient(MockEngine {
+            answer?.let { respond(it, HttpStatusCode.OK, jsonHeaders) } ?: respond("{}", HttpStatusCode.ServiceUnavailable, jsonHeaders)
+        }) {
+            install(ContentNegotiation) { json(SiloJson) }
+        }
+        val v2 = org.siloserver.silo.network.apiv2.EbookReaderV2Api(client, tokens, ApiV2Gate.Unrestricted)
+        val twoFiles = itemDetailJson(fileName = "book.epub", container = "epub")
+            .replace("\"versions\": [", """"versions": [{"file_id":"8","file_name":"book.pdf","container":"pdf"},""")
+        val here = RoomUserItemStateRepository(db, { scope })
+        here.recordEbookProgress(CONTENT_ID, FILE_ID, "page:1", 0.1)
+        // The server has that page, and the later one of another device.
+        db.dirtyOperationDao().run { deleteById(ebookTurns(SERVER_ID, "", PROFILE_ID, listOf(CONTENT_ID)).single().id) }
+        suspend fun open(requestedFileId: Int?) = viewModel(
+            catalogRepository = catalogRepository(responseBody = twoFiles),
+            downloadStorage = DownloadStorage(tmp.newFolder()),
+            requestedFileId = requestedFileId,
+            readerRepository = EbookReaderRepository(EbookReaderApi(v2), v2),
+            readerStore = EbookLocalStateStore(tmp.newFolder()),
+            userItemStatePort = here,
+        ).also { advanceUntilIdle() }.awaitLoaded().let { it.fileId to it.progressPercent }
+
+        try {
+            assertEquals(8 to 0.4, open(requestedFileId = null))
+            // Someone picked the other one: it opens where it was left itself.
+            assertEquals(FILE_ID to 0.1, open(requestedFileId = FILE_ID))
+
+            answer = null
+            assertEquals(FILE_ID to 0.1, open(requestedFileId = null))
+
+            answer = "{}"
+            assertEquals(FILE_ID to 0.0, open(requestedFileId = null))
+            assertEquals(FILE_ID to 0.0, open(requestedFileId = FILE_ID))
+        } finally { client.close() }
+    }
+
+    @Test
     fun pendingAnnotationRecoveryRetainsCreateAndDeleteIdentities() = runTest(dispatcher) {
         val barrier = org.siloserver.silo.network.DefaultIdentityTransitionBarrier()
         val scope = org.siloserver.silo.network.AuthScopeSnapshot(SERVER_ID, PROFILE_ID, "https://reader.example", null,
@@ -196,6 +314,7 @@ class ReaderViewModelReaderTargetSourceTest {
         readerStore: EbookLocalStateStore = EbookLocalStateStore(tmp.newFolder("reader-state")),
         authorities: org.siloserver.silo.network.DurableLoginAuthorityProvider? = null,
         barrier: org.siloserver.silo.network.IdentityTransitionBarrier? = null,
+        userItemStatePort: UserItemStatePort = NoOpUserItemStatePort,
     ): ReaderViewModel =
         ReaderViewModel(
             catalogRepository = catalogRepository,
@@ -212,7 +331,7 @@ class ReaderViewModelReaderTargetSourceTest {
             localStateStore = readerStore,
             serverRegistry = FakeServerRegistry(),
             profileRepository = FakeProfileRepository(),
-            userItemStatePort = org.siloserver.silo.repository.port.NoOpUserItemStatePort,
+            userItemStatePort = userItemStatePort,
             outboxSyncScheduler = org.siloserver.silo.common.data.sync.OutboxSyncScheduler.NONE,
             savedStateHandle = SavedStateHandle(
                 buildMap {

@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.people
 
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.LocaleFormat
 import androidx.activity.compose.BackHandler
@@ -809,7 +810,7 @@ private fun tvPersonFilmographyCountLabel(total: Int, loaded: Int, hasMore: Bool
 }
 
 private fun personWorkCardAspectRatio(item: BrowseItem): Float? =
-    if (item.type == "audiobook") {
+    if (item.artworkType == "audiobook") {
         1f
     } else {
         null

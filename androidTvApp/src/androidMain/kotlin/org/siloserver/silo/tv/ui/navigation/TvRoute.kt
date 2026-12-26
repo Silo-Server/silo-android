@@ -117,6 +117,8 @@ sealed class TvRoute(val route: String) {
         val seasonNumber: Int? = null,
         val episodeContentId: String? = null,
         val libraryId: Int? = null,
+        /** The audiobook a book's page opens on. */
+        val edition: String? = null,
     ) : TvRoute(
         buildString {
             append("item/${contentId.routeEncode()}")
@@ -124,13 +126,15 @@ sealed class TvRoute(val route: String) {
                 libraryId?.let { add("libraryId=$it") }
                 seasonNumber?.let { add("seasonNumber=$it") }
                 episodeContentId?.let { add("episodeContentId=${it.routeEncode()}") }
+                edition?.let { add("edition=${it.routeEncode()}") }
             }
             if (query.isNotEmpty()) append("?${query.joinToString("&")}")
         },
     ) {
         companion object {
             const val ROUTE =
-                "item/{contentId}?seasonNumber={seasonNumber}&episodeContentId={episodeContentId}&libraryId={libraryId}"
+                "item/{contentId}?seasonNumber={seasonNumber}&episodeContentId={episodeContentId}&libraryId={libraryId}&edition={edition}"
+            const val ARG_EDITION = "edition"
             const val ARG_CONTENT_ID = "contentId"
             const val ARG_SEASON_NUMBER = "seasonNumber"
             const val ARG_EPISODE_CONTENT_ID = "episodeContentId"

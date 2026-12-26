@@ -1,5 +1,12 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.book.isBook
+import org.siloserver.silo.model.book.bookPage
+import org.siloserver.silo.model.book.asEdition
+import org.siloserver.silo.android.ui.navigation.rememberDetailListState
+import org.siloserver.silo.android.ui.screens.book.EbookEditionContent
+import org.siloserver.silo.android.ui.screens.book.bookPageEditions
 import org.siloserver.silo.android.ui.components.SiloMenuDivider
 import org.siloserver.silo.android.ui.components.TvRemoteIcon
 import org.siloserver.silo.android.ui.components.TopBarGlassButton
@@ -148,6 +155,14 @@ internal fun seriesDetailRedirect(detail: ItemDetail): SeriesDetailRedirect? {
     return SeriesDetailRedirect(seriesId, seasonNumber, detail.contentId.takeIf { type == "episode" })
 }
 
+/** The book whose page replaces an audiobook's or ebook's own, opened on that edition. */
+internal data class BookRedirect(val bookId: String, val editionId: String)
+
+internal fun bookRedirect(detail: ItemDetail): BookRedirect? {
+    if (!isAudiobookItemType(detail.type) && !isBookLikeItemType(detail.type)) return null
+    return detail.stateId.takeIf { it != detail.contentId }?.let { BookRedirect(it, detail.contentId) }
+}
+
 /**
  * The theme set this page plays. An episode open on its series page plays the
  * set it resolves to (its season's, else its series'), as the episode's own
@@ -196,6 +211,8 @@ fun ItemDetailScreen(
     onPersonClick: (String) -> Unit,
     onSeriesClick: (String) -> Unit,
     onSeriesDetailReplace: (String, Int, String?) -> Unit,
+    /** The page of an audiobook or ebook gives way to its book's, on that edition. */
+    onBookReplace: (bookId: String, editionId: String) -> Unit = { _, _ -> },
     /** A series opened for this episode cannot load; show the episode instead. */
     onEpisodeFallback: (String) -> Unit = {},
     /** False once this page fell back from its series, so it does not redirect there again. */
@@ -242,6 +259,19 @@ fun ItemDetailScreen(
         } else {
             // Keep the original detail usable if its parent cannot be opened.
             seriesRedirectFailed = true
+        }
+    }
+    val bookRedirect = remember(state.detail) { state.detail?.takeUnless { state.isProvisional }?.let(::bookRedirect) }
+    // Asked once. Without its book the edition keeps its own page, as offline
+    // for a download made before there were books.
+    var bookRedirectFailed by rememberSaveable(state.detail?.contentId) { mutableStateOf(false) }
+    LaunchedEffect(bookRedirect) {
+        val redirect = bookRedirect ?: return@LaunchedEffect
+        if (bookRedirectFailed) return@LaunchedEffect
+        if (viewModel.hasBookForRedirect(redirect.bookId, redirect.editionId)) {
+            onBookReplace(redirect.bookId, redirect.editionId)
+        } else {
+            bookRedirectFailed = true
         }
     }
     LaunchedEffect(state.episodeFallbackContentId) {
@@ -341,8 +371,12 @@ fun ItemDetailScreen(
         }
     }
     val audiobookSession = LocalAudiobookSession.current
+    /** What the page shows: on a book's, its open edition. */
+    val shownDetail = remember(state.detail, state.selectedBookEditionId) {
+        state.detail?.let { if (it.isBook) it.bookPage(state.selectedBookEditionId) else it }
+    }
     val guardedAudiobookPlay: (String, Int?, Boolean, Double?) -> Unit = { contentId, fileId, fromStart, start ->
-        state.detail?.takeIf { it.contentId == contentId }?.let { book ->
+        shownDetail?.takeIf { it.contentId == contentId }?.let { book ->
             audiobookSession?.preview = AudiobookPreview(
                 contentId = contentId,
                 title = AudiobookText.title(book),
@@ -351,7 +385,7 @@ fun ItemDetailScreen(
                 coverThumbhash = book.posterThumbhash,
             )
         }
-        soloGuard.run { onAudiobookPlayClick(contentId, fileId, fromStart, start) }
+        soloGuard.run { if (viewModel.stillThere(contentId)) onAudiobookPlayClick(contentId, fileId, fromStart, start) }
     }
     val (partyActions, partyDialogs) = rememberWatchPartyDetailActions(
         onHost = onWatchParty,
@@ -521,7 +555,7 @@ fun ItemDetailScreen(
     ): DetailDownloadActions? {
         val record = downloadState.record ?: return null
         // A file can hold two episodes. Its download can be saved for the other one, and then only be repeated.
-        val savedForThisTitle = record.titleId == (episode ?: state.detail)?.contentId
+        val savedForThisTitle = record.titleId == (episode ?: shownDetail)?.contentId
         val offersQualities = savedForThisTitle && allowedQualities.size > 1
         return DetailDownloadActions(
             onCancel = { pendingCancelDownloadAction = { viewModel.cancelDownload(record) } },
@@ -577,7 +611,7 @@ fun ItemDetailScreen(
     }
 
     val resources = localizedResources()
-    val displayDetail = state.detail?.withSeasonDisplayTitle(resources)
+    val displayDetail = shownDetail?.withSeasonDisplayTitle(resources)
     val detailScroll = remember { DetailScrollState() }
     val ratingEditor = remember(viewModel) { TitleRatingEditor(owner = viewModel::ratingOwner, save = viewModel::rate) }
     // Leaving the page, for the player too, saves an open rating as Done does.
@@ -610,6 +644,7 @@ fun ItemDetailScreen(
             // with the parent series. Hold the skeleton rather than dissolving
             // into a season or episode detail that is on its way out.
             seriesRedirect != null && !seriesRedirectFailed -> "loading"
+            bookRedirect != null && !bookRedirectFailed -> "loading"
             // Likewise while a series that cannot load hands over to its episode.
             state.episodeFallbackContentId != null -> "loading"
             state.detail != null -> "detail"
@@ -704,6 +739,34 @@ fun ItemDetailScreen(
                 } else {
                     null
                 }
+                val bookListState = rememberDetailListState()
+                val bookEditions = remember(state.detail, detail.contentId) {
+                    state.detail?.let { book ->
+                        bookPageEditions(
+                            title = book,
+                            openId = detail.contentId,
+                            onSelect = viewModel::selectBookEdition,
+                            onOpenOtherFormat = { other ->
+                                if (other.isEbook) {
+                                    // A file the reader can't open is saved and opened from its own page.
+                                    val canRead = chooseEbookVersion(book.asEdition(other).versions, requestedFileId = null) != null
+                                    if (!canRead) viewModel.selectBookEdition(other.contentId)
+                                    else if (viewModel.stillThere(other.contentId)) onBookReadClick(other.contentId, null)
+                                } else {
+                                    guardedAudiobookPlay(other.contentId, null, false, null)
+                                }
+                            },
+                        )
+                    }
+                }
+                val edition = EditionActions(
+                    page = detail,
+                    onPlay = { contentId, fromStart, startPosition -> guardedAudiobookPlay(contentId, null, fromStart, startPosition) },
+                    onRead = { contentId, fileId -> if (viewModel.stillThere(contentId)) onBookReadClick(contentId, fileId) },
+                )
+                val toggleFinished = {
+                    if (bookEditions?.editions.isNullOrEmpty()) viewModel.toggleWatched() else viewModel.toggleEditionFinished(detail.contentId)
+                }
                 val effectiveSelectedVersionIndex = if (state.hasExplicitVersionSelection) {
                     state.selectedVersionIndex
                 } else {
@@ -740,18 +803,21 @@ fun ItemDetailScreen(
 
                         org.siloserver.silo.android.ui.screens.audiobook.AudiobookDetailContent(
                             detail = detail,
+                            book = bookEditions,
+                            listState = bookListState,
                             isFavorite = state.isFavorite,
                             isInWatchlist = state.isInWatchlist,
                             selectedFileId = effectiveAudiobookFileId,
                             downloadState = downloadState,
                             downloadActions = audiobookVersion?.let { version ->
-                                downloadActions(downloadState, version, detail.title, allowedQualities = listOf(DownloadQuality.Original))
+                                downloadActions(
+                                    downloadState, version, detail.title, episode = edition.download,
+                                    allowedQualities = listOf(DownloadQuality.Original),
+                                )
                             },
                             // Resume/Play: no fileId — the player VM resolves
                             // the part from the stored whole-book position.
-                            onPlayClick = {
-                                guardedAudiobookPlay(detail.contentId, null, false, null)
-                            },
+                            onPlayClick = { edition.play() },
                             // Inside the guard, so the book stays paused if the
                             // listener chooses to stay in their Watch Party.
                             onResumeActiveClick = { player ->
@@ -760,20 +826,14 @@ fun ItemDetailScreen(
                                     onAudiobookPlayClick(detail.contentId, null, false, null)
                                 }
                             },
-                            onPlayFromStartClick = {
-                                guardedAudiobookPlay(detail.contentId, null, true, null)
-                            },
+                            onPlayFromStartClick = { edition.play(fromStart = true) },
                             // Parts play from a whole-book (global) offset.
-                            onPlayFromPositionClick = { startPosition ->
-                                guardedAudiobookPlay(detail.contentId, null, false, startPosition)
-                            },
+                            onPlayFromPositionClick = { edition.play(startPosition = it) },
                             // Chapters jump to their global start offset.
-                            onChapterClick = { chapter ->
-                                guardedAudiobookPlay(detail.contentId, null, false, chapter.startSeconds)
-                            },
+                            onChapterClick = { edition.play(startPosition = it.startSeconds) },
                             onFavoriteClick = { viewModel.toggleFavorite() },
                             onWatchlistClick = { viewModel.toggleWatchlist() },
-                            onToggleFinished = { viewModel.toggleWatched() },
+                            onToggleFinished = { toggleFinished() },
                             onPersonClick = onPersonClick,
                             onItemClick = onSimilarItemClick,
                             translation = translationSlot,
@@ -788,6 +848,7 @@ fun ItemDetailScreen(
                                                 version,
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
+                                                episode = edition.download,
                                             )
                                         },
                                         qualityAction = { quality ->
@@ -796,6 +857,7 @@ fun ItemDetailScreen(
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                                 downloadQuality = quality,
+                                                episode = edition.download,
                                                 startOnly = true,
                                             )
                                         },
@@ -831,59 +893,85 @@ fun ItemDetailScreen(
                         )
                         val downloadOffer = detailDownloadOffer(downloadCapability, downloadState.hasDownload)
 
-                        org.siloserver.silo.android.ui.screens.book.BookDetailContent(
+                        val canRead = selectedBookVersion?.isInAppReadableEbookVersion(state.kindleConversionAvailable) == true
+                        val startDownload: (() -> Unit)? = selectedBookVersion?.takeIf {
+                            downloadOffer == DetailDownloadOffer.Available && it.isSupportedEbookVersion()
+                        }?.let { version ->
+                            {
+                                runDownloadTap(
+                                    downloadState = downloadState,
+                                    version = version,
+                                    directAction = {
+                                        viewModel.onDownloadTapped(
+                                            version,
+                                            detail.title,
+                                            forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
+                                            episode = edition.download,
+                                        )
+                                    },
+                                    qualityAction = { quality ->
+                                        viewModel.onDownloadTapped(
+                                            version,
+                                            detail.title,
+                                            forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
+                                            downloadQuality = quality,
+                                            episode = edition.download,
+                                            startOnly = true,
+                                        )
+                                    },
+                                    // eBooks have no bitrate variants — download
+                                    // at Original with no picker. GAP 4.
+                                    allowedQualities = listOf(DownloadQuality.Original),
+                                )
+                            }
+                        }
+                        val openExternally: (() -> Unit)? = selectedBookVersion
+                            ?.takeIf { !canRead && downloadState.isDownloaded && selectedBookLocalDownload != null }
+                            ?.let { version -> { openExternalDownload(version, detail.title) } }
+                        val read: (Int?) -> Unit = { edition.read(it, picked = state.hasExplicitVersionSelection) }
+
+                        if (bookEditions != null) EbookEditionContent(
+                            detail = detail,
+                            book = bookEditions,
+                            listState = bookListState,
+                            isFavorite = state.isFavorite,
+                            isInWatchlist = state.isInWatchlist,
+                            selectedVersionIndex = selectedBookVersionIndex,
+                            onVersionSelected = { viewModel.selectVersion(it) },
+                            canReadSelectedVersion = canRead,
+                            downloadState = downloadState,
+                            downloadActions = selectedBookVersion?.let { version ->
+                                downloadActions(
+                                    downloadState, version, detail.title, episode = edition.download,
+                                    allowedQualities = listOf(DownloadQuality.Original),
+                                )
+                            },
+                            downloadOffer = downloadOffer,
+                            onDownloadClick = startDownload,
+                            onReadClick = read,
+                            onOpenExternalClick = openExternally,
+                            onFavoriteClick = { viewModel.toggleFavorite() },
+                            onWatchlistClick = { viewModel.toggleWatchlist() },
+                            onToggleFinished = { toggleFinished() },
+                            onPersonClick = onPersonClick,
+                            onItemClick = onSimilarItemClick,
+                            translation = translationSlot,
+                        ) else org.siloserver.silo.android.ui.screens.book.BookDetailContent(
                             detail = detail,
                             isFavorite = state.isFavorite,
                             isInWatchlist = state.isInWatchlist,
                             selectedVersionIndex = selectedBookVersionIndex,
                             onVersionSelected = { viewModel.selectVersion(it) },
-                            canReadSelectedVersion = selectedBookVersion
-                                ?.isInAppReadableEbookVersion(state.kindleConversionAvailable) == true,
+                            canReadSelectedVersion = canRead,
                             isDownloaded = downloadState.isDownloaded,
                             downloadProgress = downloadState.progress,
-                            onReadClick = { fileId -> onBookReadClick(detail.contentId, fileId) },
+                            onReadClick = read,
                             onFavoriteClick = { viewModel.toggleFavorite() },
                             onWatchlistClick = { viewModel.toggleWatchlist() },
                             // Without an action the book page's own button reads "Download Unavailable".
                             isDownloadLoading = downloadOffer == DetailDownloadOffer.Loading,
-                            onDownloadClick = selectedBookVersion?.takeIf {
-                                downloadOffer == DetailDownloadOffer.Available && it.isSupportedEbookVersion()
-                            }?.let { version ->
-                                {
-                                    runDownloadTap(
-                                        downloadState = downloadState,
-                                        version = version,
-                                        directAction = {
-                                            viewModel.onDownloadTapped(
-                                                version,
-                                                detail.title,
-                                                forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
-                                            )
-                                        },
-                                        qualityAction = { quality ->
-                                            viewModel.onDownloadTapped(
-                                                version,
-                                                detail.title,
-                                                forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
-                                                downloadQuality = quality,
-                                                startOnly = true,
-                                            )
-                                        },
-                                        // eBooks have no bitrate variants — download
-                                        // at Original with no picker. GAP 4.
-                                        allowedQualities = listOf(DownloadQuality.Original),
-                                    )
-                                }
-                            },
-                            onOpenExternalClick = selectedBookVersion
-                                ?.takeIf {
-                                    !it.isInAppReadableEbookVersion(state.kindleConversionAvailable) &&
-                                        downloadState.isDownloaded &&
-                                        selectedBookLocalDownload != null
-                                }
-                                ?.let { version ->
-                                    { openExternalDownload(version, detail.title) }
-                                },
+                            onDownloadClick = startDownload,
+                            onOpenExternalClick = openExternally,
                         )
                     }
 

@@ -21,7 +21,8 @@ class MediaActionsCoordinator(
     suspend fun setWatched(itemId: String, watched: Boolean): ApiResult<Unit> =
         personalDataRepository.setWatched(itemId, watched)
 
-    fun beginWatched(itemId: String, watched: Boolean) = personalDataRepository.beginWatched(itemId, watched)
+    fun beginWatched(itemId: String, watched: Boolean, book: org.siloserver.silo.model.book.MarkedBook? = null) =
+        personalDataRepository.beginWatched(itemId, watched, book)
     suspend fun performPersonalWrite(intent: org.siloserver.silo.repository.port.PersonalWriteIntent) = personalDataRepository.performPersonalWrite(intent)
     fun isCurrent(intent: org.siloserver.silo.repository.port.PersonalWriteIntent) = personalDataRepository.isCurrent(intent)
 

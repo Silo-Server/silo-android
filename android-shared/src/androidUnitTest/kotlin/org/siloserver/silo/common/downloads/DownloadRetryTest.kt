@@ -19,11 +19,13 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -35,6 +37,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.model.download.DownloadQuality
 import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadRequest
 import org.siloserver.silo.model.download.DownloadSidecar
@@ -46,6 +49,7 @@ import org.siloserver.silo.network.DeviceMetadataProvider
 import org.siloserver.silo.network.DurableLoginAuthority
 import org.siloserver.silo.network.DurableLoginAuthorityProvider
 import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.SiloDeviceMetadata
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.CatalogApi
@@ -69,8 +73,8 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 
 /**
- * Retry of a failed download, up to the job WorkManager holds for it, and what
- * that job leaves behind. A job runs only when a test calls [runJob].
+ * Starting a download and retrying a failed one, up to the job WorkManager holds
+ * for it, and what that job leaves behind. A job runs only when a test calls [runJob].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -83,6 +87,8 @@ class DownloadRetryTest {
     private val files by lazy { DownloadStorage(tmp.newFolder("filesDir")) }
     private val server = FakeRegistry()
     private val login = FakeLogin()
+    /** What the server's catalog answers, by content ID. */
+    private val titles = mutableMapOf<String, String>()
     private val transitions = DefaultIdentityTransitionBarrier()
     private val repository = DownloadsRepository(server, authorities = login, devices = login, identityTransitions = transitions)
     private val settings = object : PlayerSettingsStore by notFaked<PlayerSettingsStore>() {
@@ -92,7 +98,10 @@ class DownloadRetryTest {
     private val tasks = WorkManagerTaskExecutor(Runnable::run)
 
     private val enqueuer by lazy {
-        val http = HttpClient(MockEngine { error("no request expected") })
+        val http = HttpClient(MockEngine { request ->
+            val title = checkNotNull(titles[request.url.encodedPath.substringAfterLast('/')]) { "no request expected" }
+            respond(title, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }) { install(ContentNegotiation) { json(SiloJson) } }
         DownloadEnqueuer(
             context = context,
             repository = repository,
@@ -127,6 +136,24 @@ class DownloadRetryTest {
     fun tearDown() {
         WorkManagerImpl.setDelegate(null)
         db.close()
+    }
+
+    @Test
+    fun `an edition without a cover of its own is saved with its book's`() = runBlocking {
+        fun title(fields: String) = """{$fields,"title":"Book","cast":[],"crew":[],"subtitles":[],"versions":[]}"""
+        val ownCover = "https://silo.test/own.webp"
+        val bookCover = "https://silo.test/book.webp"
+        titles["book"] = title(""""content_id":"book","type":"book","poster_url":"$bookCover"""")
+        for ((id, own, shown) in listOf(Triple("first", ownCover, ownCover), Triple("second", "", bookCover))) {
+            titles["edition"] = title(""""content_id":"edition","type":"audiobook","work_id":"book","poster_url":"$own"""")
+            server.created = record(id, "ready")
+            // The file can be downloaded again only once its last download is over.
+            repository.records.value.forEach { repository.upsertLocal(it.copy(status = "failed")) }
+
+            assertIs<ApiResult.Success<Unit>>(enqueuer.start("edition", FILE, "Book", DownloadQuality.Original))
+
+            assertEquals(shown, saved().posterUrl)
+        }
     }
 
     @Test

@@ -23,6 +23,11 @@ Start with the root [README](../README.md) for architecture/build instructions a
   apps can open downloaded videos, audiobooks, and ebooks.
 - Android TV has a dedicated audiobook detail/player flow; ebooks remain
   phone-only.
+- A book is one title with its audiobooks and ebooks as editions. The book has no
+  files: players, the reader, downloads and progress take an edition's ID, while
+  favorites, the watchlist, ratings and collections take the book's.
+  `shared/.../model/book/BookIds.kt` decides which. TV shows the books that have
+  an audiobook, and only their audiobooks.
 - Client diagnostics are Android-native: the hosted Silo collector is the
   default destination, and self-hosted ingest remains an explicit choice.
   Adult profiles can review local reports and choose consent, while child

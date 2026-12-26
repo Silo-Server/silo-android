@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.ui.screens.browse
 
+import org.siloserver.silo.model.book.artworkType
+import org.siloserver.silo.model.book.openTarget
+import org.siloserver.silo.model.book.bookCard
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.components.posterGridMinWidth
@@ -81,6 +84,8 @@ fun CatalogGrid(
     cardSubtitle: ((BrowseItem) -> String?)? = null,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The library whose titles these are, if it is one's. */
+    libraryId: Int? = null,
     letterJump: CatalogLetterJumpState? = null,
     /**
      * Names the list shown, such as its filter state. A change starts the
@@ -105,7 +110,7 @@ fun CatalogGrid(
     val uniqueItems = remember(items) { items.distinctBy { it.contentId } }
     // Titles not read yet take the shape the loaded ones have: square in an
     // audiobook library, so rows keep their height as covers fill in.
-    val placeholderAspectRatio = remember(uniqueItems) { sharedArtworkAspectRatio(uniqueItems.map { it.type }) }
+    val placeholderAspectRatio = remember(uniqueItems) { sharedArtworkAspectRatio(uniqueItems.map { it.artworkType }) }
     // The session density picks the base cell; the window and the server-driven
     // poster-size preference multiply it, shifting the adaptive column count.
     val cardWidth = posterGridMinWidth(viewDensity.minCardWidth)
@@ -220,7 +225,7 @@ fun CatalogGrid(
                 ) { position ->
                     val item = pager.item(position, pages)
                     if (item != null) {
-                        CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick, reserveTextLines = true)
+                        CatalogGridCard(item, libraryId, cellWidth, cardSubtitle, onItemClick, reserveTextLines = true)
                     } else {
                         MediaCardPlaceholder(width = cellWidth, artworkAspectRatio = placeholderAspectRatio)
                     }
@@ -231,7 +236,7 @@ fun CatalogGrid(
                     key = { it.contentId },
                     contentType = { item -> item.type },
                 ) { item ->
-                    CatalogGridCard(item, cellWidth, cardSubtitle, onItemClick)
+                    CatalogGridCard(item, libraryId, cellWidth, cardSubtitle, onItemClick)
                 }
             }
 
@@ -298,13 +303,14 @@ internal fun Density.posterGridColumns(maxWidth: Int, startPadding: Dp, endPaddi
 @Composable
 private fun CatalogGridCard(
     item: BrowseItem,
+    libraryId: Int?,
     cardWidth: Dp,
     cardSubtitle: ((BrowseItem) -> String?)?,
     onItemClick: (String) -> Unit,
     reserveTextLines: Boolean = false,
 ) {
     val heroHandoff = LocalHeroSourceHandoff.current
-    val (actions, userState, positionSeconds) = rememberBrowseItemCardActions(item)
+    val (actions, userState, positionSeconds) = rememberBrowseItemCardActions(item, libraryId)
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
     val hideArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, positionSeconds = positionSeconds)
     val hideDetailArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, selectBackdrop = true, positionSeconds = positionSeconds)
@@ -333,6 +339,9 @@ private fun CatalogGridCard(
         actions = actions,
         sharedContentId = item.contentId,
         reserveTextLines = reserveTextLines,
+        book = item.bookCard,
+        year = item.year,
+        downloadedId = item.openTarget?.contentId,
     )
 }
 

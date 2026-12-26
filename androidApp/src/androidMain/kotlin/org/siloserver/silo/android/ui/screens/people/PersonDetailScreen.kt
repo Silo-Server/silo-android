@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.people
 
+import org.siloserver.silo.model.book.openTarget
+import org.siloserver.silo.model.book.bookCard
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
@@ -267,7 +269,7 @@ private fun PersonDetailContent(
                     posterThumbhash = item.posterThumbhash,
                     detailBackdropUrl = item.backdropUrl,
                     detailBackdropThumbhash = item.backdropThumbhash,
-                    subtitle = item.cardYears()?.text(),
+                    subtitle = item.cardYears()?.text().takeIf { item.bookCard == null },
                     type = item.type,
                     userState = userState,
                     onClick = {
@@ -277,6 +279,9 @@ private fun PersonDetailContent(
                     modifier = Modifier.fillMaxWidth(),
                     overlay = org.siloserver.silo.overlays.OverlayDataExtractor.fromBrowseItem(item),
                     actions = actions,
+                    book = item.bookCard,
+                    year = item.year,
+                    downloadedId = item.openTarget?.contentId,
                 )
             }
 

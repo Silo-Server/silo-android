@@ -751,7 +751,7 @@ private val API_ROUTE_TEMPLATES: Map<String, List<List<String>>> = mapOf(
         listOf("device", "start"), listOf("device", "poll"), listOf("device", "approve"),
         listOf("device", "deny"), listOf("device", "approve-handoff")),
     "calendar" to listOf(emptyList()),
-    "catalog" to listOf(emptyList(), listOf("home"), listOf("filters"), listOf("audiobook-groups"),
+    "catalog" to listOf(emptyList(), listOf("home"), listOf("filters"), listOf("book-groups"),
         listOf("items", DYNAMIC_ROUTE_SEGMENT)),
     "collections" to listOf(emptyList(), listOf(DYNAMIC_ROUTE_SEGMENT),
         listOf(DYNAMIC_ROUTE_SEGMENT, "items", DYNAMIC_ROUTE_SEGMENT), listOf("groups"),

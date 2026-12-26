@@ -110,6 +110,8 @@ data class UserLibrary(
     @SerialName("poster_url") val posterUrl: String? = null,
     /** Box sets exist for this library (search, box set pages, movie rows); false on servers without box sets. */
     @SerialName("box_sets_enabled") val boxSetsEnabled: Boolean = false,
+    /** What a library of type `books` holds, `audiobook` and `ebook`; empty on other libraries. */
+    @SerialName("book_formats") val bookFormats: List<String> = emptyList(),
 )
 
 @Serializable

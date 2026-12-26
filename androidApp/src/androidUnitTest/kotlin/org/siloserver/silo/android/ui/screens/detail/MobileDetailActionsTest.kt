@@ -1,5 +1,19 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.model.download.DownloadQuality
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
+import org.siloserver.silo.model.download.DownloadRequest
+import org.siloserver.silo.model.download.DownloadRecord
+import org.siloserver.silo.android.ui.screens.book.bookPageEditions
+import org.siloserver.silo.android.ui.screens.downloads.DownloadsPageFixture
+import org.robolectric.annotation.Config
+import org.robolectric.RobolectricTestRunner
+import org.junit.runner.RunWith
+import org.junit.rules.TemporaryFolder
+import org.junit.Rule
+import android.app.Application
+import org.siloserver.silo.model.book.bookPage
 import androidx.lifecycle.SavedStateHandle
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -17,6 +31,11 @@ import org.siloserver.silo.repository.port.PersonalWrite
 import org.siloserver.silo.repository.port.PersonalWriteHandle
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.network.api.CatalogApi
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.model.book.BookDetail
+import org.siloserver.silo.model.book.BookEdition
+import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.network.api.DownloadsApi
 import org.siloserver.silo.network.api.EbookReaderApi
 import org.siloserver.silo.network.api.PersonalDataApi
@@ -44,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -55,10 +75,17 @@ import sun.misc.Unsafe
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
 class MobileDetailActionsTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
     @Test
     fun aSecondEpisodeChangeWaitsForTheFirstSoAFailureRestoresTheResumePoint() = runItemDetailTest {
         val answer = CompletableDeferred<Unit>()
@@ -201,6 +228,126 @@ class MobileDetailActionsTest {
         assertTrue(viewModel.uiState.value.error != null)
     }
 
+    /** [unsafeInstance]'s downloader fails when it is asked to start anything. */
+    @Test
+    fun aBookIsNeverDownloadedAndAnEditionThatIsGoneIsNotReplaced() = runItemDetailTest {
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler)),
+        )
+        val book = book(listOf(BookEdition(contentId = "edition-1", format = "audiobook")))
+        viewModel.seed(ItemDetailUiState(isLoading = false, detail = book))
+        val messages = mutableListOf<UiText>()
+        backgroundScope.launch { viewModel.downloadFailureMessages.collect { messages += it } }
+        runCurrent()
+
+        viewModel.onDownloadTapped(FileVersion(fileId = 1), "Book")
+        viewModel.onDownloadTapped(
+            FileVersion(fileId = 2),
+            "Book",
+            episode = ItemDetail(contentId = "edition-2", type = "audiobook", title = "Book"),
+        )
+        runCurrent()
+
+        assertEquals(List<UiText>(2) { UiText.Res(CommonR.string.detail_books_editionGone) }, messages)
+    }
+
+    @Test
+    fun aFailedFinishedTakesBackItsOwnEditionWhicheverIsOpen() = runItemDetailTest {
+        val answer = CompletableDeferred<Unit>()
+        val failure = ApiResult.Error(503, "unavailable", "Unavailable")
+        val repository = RecordingPersonalDataRepository(
+            mutableListOf({ answer.await(); failure }, { failure }),
+            engineDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val viewModel = itemDetailViewModel(repository)
+        val editions = listOf("audio-1", "audio-2").map { BookEdition(it, "audiobook", positionSeconds = 250.0, progressRatio = 0.25) }
+        viewModel.seed(ItemDetailUiState(isLoading = false, detail = book(editions)))
+
+        viewModel.toggleEditionFinished("audio-1")
+        runCurrent()
+        assertEquals(listOf(true, false), viewModel.shownEditions().map { it.played })
+        viewModel.selectBookEdition("audio-2")
+        viewModel.toggleEditionFinished("audio-2")
+        runCurrent()
+        answer.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(listOf("/api/v2/watched/audio-1", "/api/v2/watched/audio-2"), repository.watchedPaths)
+        assertEquals(editions, viewModel.shownEditions())
+        assertEquals("audio-2", viewModel.uiState.value.selectedBookEditionId)
+    }
+
+    /** The edition's page stays open when its book can't be loaded, and its own answer already names the book. */
+    @Test
+    fun anEditionsPageSavesFavoriteAndWatchlistForItsBook() = runItemDetailTest {
+        val repository = RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler))
+        val viewModel = itemDetailViewModel(repository, pendingCatalogRepository(), contentId = "audio-1")
+        viewModel.seed(ItemDetailUiState(isLoading = false, detail = ItemDetail("audio-1", "audiobook", title = "Book", workId = "book-1")))
+
+        viewModel.toggleFavorite()
+        viewModel.toggleWatchlist()
+
+        assertEquals(listOf("book-1", "book-1"), repository.memberships.actions.value.keys.map { it.itemId })
+    }
+
+    /** A book has no files: with its ID, nothing plays, opens or downloads. */
+    @Test
+    fun playReadAndDownloadGetTheEditionOnTheScreen() = runItemDetailTest {
+        val requested = CompletableDeferred<String>()
+        val downloads = DownloadsPageFixture(tmp, DownloadsRepository(object : EmptyDownloadsApi(StandardTestDispatcher(testScheduler)) {
+            override suspend fun create(
+                request: DownloadRequest,
+                scope: AuthScopeSnapshot?,
+            ): ApiResult<DownloadRecord> {
+                requested.complete(request.contentId)
+                return ApiResult.Error(503, "unavailable", "Unavailable")
+            }
+        }))
+        val viewModel = itemDetailViewModel(RecordingPersonalDataRepository(mutableListOf()), downloadEnqueuer = downloads.enqueuer)
+        val book = book(listOf(BookEdition("audio-1", "audiobook"), BookEdition("ebook-1", "ebook")))
+        viewModel.seed(ItemDetailUiState(isLoading = false, detail = book))
+        val played = mutableListOf<String>()
+        val read = mutableListOf<Pair<String, Int?>>()
+        fun actions(edition: String) =
+            EditionActions(book.bookPage(edition), onPlay = { id, _, _ -> played += id }, onRead = { id, file -> read += id to file })
+
+        actions("audio-1").play()
+        actions("ebook-1").read(fileId = 7, picked = false)
+        actions("ebook-1").read(fileId = 7, picked = true)
+        viewModel.onDownloadTapped(
+            FileVersion(fileId = 7), "Book", downloadQuality = DownloadQuality.Original, episode = actions("ebook-1").download,
+        )
+        // It asks the download database first, on that one's own threads.
+        val downloaded = withContext(Dispatchers.Default) { withTimeout(30_000) { requested.await() } }
+        downloads.close()
+
+        assertEquals(listOf("audio-1"), played)
+        // Unless someone picked a file, the reader opens the one read last.
+        assertEquals(listOf("ebook-1" to null, "ebook-1" to 7), read)
+        assertEquals("ebook-1", downloaded)
+    }
+
+    /** A book has the page of a book however few editions it has. An older server's ebook is none and keeps its own. */
+    @Test
+    fun aBookWithOneEbookHasTheBookPageAndAnOlderServersEbookDoesNot() {
+        fun editions(title: ItemDetail, openId: String) = bookPageEditions(title, openId, onSelect = {}, onOpenOtherFormat = {})
+
+        val single = assertNotNull(editions(book(listOf(BookEdition("ebook-1", "ebook"))), "ebook-1"))
+        assertFalse(single.hasChoice)
+        assertNull(single.otherFormat)
+        assertNull(editions(ItemDetail(contentId = "ebook-1", type = "ebook", title = "Book"), "ebook-1"))
+    }
+
+    private fun book(editions: List<BookEdition>) = ItemDetail(
+        contentId = "book-1",
+        type = "book",
+        title = "Book",
+        playContentId = editions.first().contentId,
+        book = BookDetail(editions = editions),
+    )
+
+    private fun ItemDetailViewModel.shownEditions() = uiState.value.detail?.book?.editions.orEmpty()
+
     /**
      * Serves `movie-1` while [available] is true and a 404 problem otherwise.
      * [cached] stands in for the durable detail cache, which a refusal does
@@ -288,13 +435,14 @@ class MobileDetailActionsTest {
         personalDataRepository: RecordingPersonalDataRepository,
         catalogRepository: CatalogRepository? = null,
         contentId: String? = null,
+        downloadEnqueuer: org.siloserver.silo.common.downloads.DownloadEnqueuer = unsafeInstance(),
     ): ItemDetailViewModel {
         val dispatcher = StandardTestDispatcher(testScheduler)
         return ItemDetailViewModel(
             catalogRepository = catalogRepository ?: CatalogRepository(CatalogApi(dummyHttpClient(dispatcher))),
             personalDataRepository = personalDataRepository,
             downloadsRepository = DownloadsRepository(EmptyDownloadsApi(dispatcher)),
-            downloadEnqueuer = unsafeInstance(),
+            downloadEnqueuer = downloadEnqueuer,
             ebookReaderRepository = dummyEbookReaderRepository(dispatcher),
             recommendationRepository = RecommendationRepository(RecommendationApi(dummyHttpClient(dispatcher))),
             metadataAiRepository = org.siloserver.silo.repository.MetadataAiRepository(
@@ -304,7 +452,6 @@ class MobileDetailActionsTest {
         ).also { viewModels += it }
     }
 
-    @Suppress("UNCHECKED_CAST")
     private fun ItemDetailViewModel.seedSeriesDetail(
         seasonOneEpisodes: List<EpisodeListItem> = listOf(
             EpisodeListItem(
@@ -314,9 +461,6 @@ class MobileDetailActionsTest {
             ),
         ),
     ) {
-        val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
-        field.isAccessible = true
-        val flow = field.get(this) as MutableStateFlow<ItemDetailUiState>
         val seasonTwoEpisodes = listOf(
             EpisodeListItem(
                 contentId = "season-2-episode-1",
@@ -324,7 +468,7 @@ class MobileDetailActionsTest {
                 episodeNumber = 1,
             ),
         )
-        flow.value = ItemDetailUiState(
+        seed(ItemDetailUiState(
             isLoading = false,
             detail = ItemDetail(
                 contentId = "series-1",
@@ -341,7 +485,14 @@ class MobileDetailActionsTest {
                 1 to seasonOneEpisodes,
                 2 to seasonTwoEpisodes,
             ),
-        )
+        ))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun ItemDetailViewModel.seed(state: ItemDetailUiState) {
+        val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
+        field.isAccessible = true
+        (field.get(this) as MutableStateFlow<ItemDetailUiState>).value = state
     }
 
     /**
@@ -405,7 +556,7 @@ class MobileDetailActionsTest {
         override suspend fun current(): org.siloserver.silo.network.SiloDeviceMetadata? = null
     }
 
-    private class EmptyDownloadsApi(dispatcher: CoroutineDispatcher) : DownloadsApi(
+    private open class EmptyDownloadsApi(dispatcher: CoroutineDispatcher) : DownloadsApi(
         registry = org.siloserver.silo.network.apiv2.DownloadRegistryV2Api(dummyHttpClient(dispatcher), org.siloserver.silo.network.TokenManagerImpl(), NoDevices, org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted),
         tokens = org.siloserver.silo.network.TokenManagerImpl(),
         creation = org.siloserver.silo.network.apiv2.DownloadCreationV2Api(dummyHttpClient(dispatcher), org.siloserver.silo.network.TokenManagerImpl(), NoDevices,

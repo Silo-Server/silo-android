@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import org.siloserver.silo.model.catalog.ItemCollections
 import org.siloserver.silo.network.SiloJson
-import org.siloserver.silo.model.catalog.AudiobookGroup
+import org.siloserver.silo.model.catalog.BookGroup
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
@@ -32,7 +32,6 @@ data class CatalogQueryV2(
     val groups: List<CatalogRuleGroupV2> = emptyList(),
     val sort: String? = null,
     val order: String? = null,
-    val group: String? = null,
     @SerialName("query_limit") val queryLimit: Int? = null,
     @SerialName("skip_total") val skipTotal: Boolean = false,
     val limit: Int = 50,
@@ -109,6 +108,8 @@ data class CatalogSearchCapabilitiesV2(
     @SerialName("max_sessions_per_account") val maxSessionsPerAccount: Int? = null,
     /** `listCatalogItemCollections` exists: a title page can show the collections holding it. */
     @SerialName("item_collections") val itemCollections: Boolean = false,
+    /** Audiobooks and ebooks are editions of `book` items; `book` is a media scope. */
+    val books: Boolean = false,
 )
 
 /**
@@ -190,8 +191,8 @@ data class CatalogPageV2<T>(
 )
 
 @Serializable
-internal data class AudiobookGroupsWireV2(
-    val items: List<AudiobookGroup>,
+internal data class BookGroupsWireV2(
+    val items: List<BookGroup>,
     val page: PageInfo,
     val total: Int,
     @SerialName("total_exact") val totalExact: Boolean,

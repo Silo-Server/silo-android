@@ -1,5 +1,6 @@
 package org.siloserver.silo.network.apiv2
 
+import org.siloserver.silo.model.book.bookId
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.KSerializer
@@ -87,11 +88,14 @@ internal data class ItemDetailReadV2(
     val recap: TimeRange? = null,
     val preview: TimeRange? = null,
     val audiobook: org.siloserver.silo.model.audiobook.AudiobookMetadata? = null,
-    val book: org.siloserver.silo.model.book.BookMetadata? = null,
+    val book: org.siloserver.silo.model.book.BookDetail? = null,
     val ebook: org.siloserver.silo.model.ebook.EbookMetadata? = null,
     val videos: List<ItemVideo>? = null,
     val extras: List<ItemExtra>? = null,
     val themes: ThemeSelection? = null,
+    @SerialName("play_content_id") val playContentId: String? = null,
+    @SerialName("work_id") val workId: String? = null,
+    @SerialName("work_title") val workTitle: String? = null,
     // The subtitle the profile's preferences resolve to for this item,
     // including a choice remembered for its series. Detail pages preview it
     // (and TV starts from that preview), so dropping it showed the profile's
@@ -181,6 +185,8 @@ internal data class ItemDetailReadV2(
         videos = videos,
         extras = extras,
         themes = themes,
+        playContentId = playContentId,
+        workId = bookId(workId, workTitle),
     )
 }
 

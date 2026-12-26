@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.model.book.MarkedBook
+import org.siloserver.silo.model.book.markedBook
+import org.siloserver.silo.model.book.stateId
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,6 +33,8 @@ import org.koin.compose.koinInject
 @Composable
 fun rememberTvBrowseItemCardActions(
     item: BrowseItem,
+    /** The library whose page shows the card, if one does. */
+    libraryId: Int? = null,
 ): Triple<TvMediaCardActions, MediaItemUserState, Double?> {
     val coordinator: MediaActionsCoordinator = koinInject()
     val scope = rememberCoroutineScope()
@@ -41,11 +46,13 @@ fun rememberTvBrowseItemCardActions(
         mutableStateOf(item)
     }
 
-    val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, scope) {
+    val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, scope, libraryId) {
         // The state before the latest watched change, put back if its write fails.
         var previous = state
         coordinator.tvCardActions(
             contentId = item.contentId,
+            stateId = item.stateId,
+            book = item.markedBook(libraryId),
             scope = scope,
             onWatchedChanged = { watched ->
                 previous = state
@@ -56,7 +63,7 @@ fun rememberTvBrowseItemCardActions(
     }
 
     val membershipActions by coordinator.memberships.actions.collectAsState()
-    val displayed = coordinator.withMembershipChanges(item.contentId, state.userState, membershipActions)
+    val displayed = coordinator.withMembershipChanges(item.stateId, state.userState, membershipActions)
     return Triple(actions, displayed, state.positionSeconds)
 }
 
@@ -85,9 +92,13 @@ fun MediaActionsCoordinator.tvCardActions(
     onWatchedWriteFailed: () -> Unit,
     /** The latest watched write succeeded. */
     onWatchedWriteSucceeded: () -> Unit = {},
+    /** What a favorite and the watchlist keep; an edition's card names its book. */
+    stateId: String = contentId,
+    /** When it is the card of a whole book. */
+    book: MarkedBook? = null,
 ): TvMediaCardActions = TvMediaCardActions(
     onSetWatched = { watched ->
-        val writeIntent = beginWatched(contentId, watched)
+        val writeIntent = beginWatched(contentId, watched, book)
         onWatchedChanged(watched)
         scope.launch {
             val result = performPersonalWrite(writeIntent)
@@ -100,11 +111,11 @@ fun MediaActionsCoordinator.tvCardActions(
         }
     },
     onToggleFavorite = { favorite ->
-        val intent = memberships.begin(contentId, MembershipPort.Kind.FAVORITE, favorite)
+        val intent = memberships.begin(stateId, MembershipPort.Kind.FAVORITE, favorite)
         scope.launch { memberships.perform(intent) }
     },
     onToggleWatchlist = { inWatchlist ->
-        val intent = memberships.begin(contentId, MembershipPort.Kind.WATCHLIST, inWatchlist)
+        val intent = memberships.begin(stateId, MembershipPort.Kind.WATCHLIST, inWatchlist)
         scope.launch { memberships.perform(intent) }
     },
 )

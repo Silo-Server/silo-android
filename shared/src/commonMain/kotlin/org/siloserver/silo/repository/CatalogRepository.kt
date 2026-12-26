@@ -1,5 +1,6 @@
 package org.siloserver.silo.repository
 
+import org.siloserver.silo.catalog.CatalogRules
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import org.siloserver.silo.repository.port.CatalogCacheScope
 import org.siloserver.silo.model.request.SeasonRequestOffer
@@ -10,7 +11,7 @@ import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
 import org.siloserver.silo.model.catalog.CatalogQueryGroup
 import org.siloserver.silo.model.catalog.CatalogResponse
-import org.siloserver.silo.model.catalog.AudiobookGroupsResponse
+import org.siloserver.silo.model.catalog.BookGroupsResponse
 import org.siloserver.silo.model.catalog.EpisodesResponse
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -308,18 +309,23 @@ class CatalogRepository(
             collectionId = collectionId,
         )
 
-    /** Groups audiobook libraries by author, narrator, or series for book-native browsing. */
-    suspend fun getAudiobookGroups(
+    /**
+     * The authors, narrators or series of a books library, each counting its books in the format
+     * [mediaType] names; "book" is any. Null for a library of audiobooks, which an older server has.
+     */
+    suspend fun getBookGroups(
         libraryId: Int,
+        mediaType: String?,
         groupBy: String,
         sort: String = "name",
         continuation: CatalogContinuationV2? = null,
         limit: Int? = null,
         query: String? = null,
         includeTotal: Boolean? = null,
-    ): ApiResult<AudiobookGroupsResponse> =
-        catalogApi.getAudiobookGroups(
+    ): ApiResult<BookGroupsResponse> =
+        catalogApi.getBookGroups(
             libraryId = libraryId,
+            mediaType = mediaType,
             groupBy = groupBy,
             sort = sort,
             continuation = continuation,
@@ -378,6 +384,10 @@ class CatalogRepository(
         return readLocalizedCache { catalogCache.getCachedItemDetail(contentId) }
             ?.let { knownRatings.newest(contentId, it, identityGeneration) }
     }
+
+    /** What kind of title [contentId] is, for a play link that names only its ID. Null when nothing can say. */
+    suspend fun itemType(contentId: String): String? =
+        (getCachedItemDetail(contentId) ?: (getItemDetail(contentId) as? ApiResult.Success)?.data)?.type
 
     /**
      * The server just saved a rating for [identityGeneration]. Every offline
@@ -590,10 +600,12 @@ class CatalogRepository(
         mediaType: String? = null,
         continuation: CatalogContinuationV2? = null,
         limit: Int? = null,
+        rules: CatalogRules? = null,
     ): ApiResult<CatalogResponse> =
         catalogApi.getPersonItems(
             personId = personId,
             mediaType = mediaType,
+            rules = rules,
             continuation = continuation,
             limit = limit,
             widths = if (continuation == null) artwork.request(ArtworkSurface.BROWSE) else null,

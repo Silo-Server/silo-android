@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.collections
 
+import org.siloserver.silo.catalog.readPastEmptyPages
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.common.i18n.detailedErrorText
@@ -124,7 +125,10 @@ class TvCollectionDetailViewModel(
                 if (reset) it.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null)
                 else it.copy(isLoadingMore = true, loadMoreError = null)
             }
-            when (val r = collectionRepository.getItems(collectionId, continuation, pageSize).map { continuation = it.continuation; it.catalog }) {
+            val page = readPastEmptyPages(continuation, isEmpty = { it.catalog.items.visibleOnTv().isEmpty() }, next = { it.continuation }) { cursor ->
+                collectionRepository.getItems(collectionId, cursor, pageSize)
+            }
+            when (val r = page.map { continuation = it.continuation; it.catalog }) {
                 is ApiResult.Success -> _uiState.update {
                     val visible = r.data.items.visibleOnTv()
                     it.copy(

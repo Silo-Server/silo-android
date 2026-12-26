@@ -211,6 +211,7 @@ fun TvMainShell(
         seasonNumber: Int?,
         episodeContentId: String?,
         libraryId: Int?,
+        edition: String?,
     ) -> Unit,
     onOpenLibraryCollectionDetail: (
         libraryId: Int,
@@ -536,12 +537,12 @@ fun TvMainShell(
         suppressFeedRefreshAfterDetail = true
         onOpenLibraryItemDetail(contentId, libraryId)
     }
-    val openHomeItemDetailSelection: (String, Int?, String?, Int?) -> Unit =
-        { contentId, seasonNumber, episodeContentId, libraryId ->
+    val openHomeItemDetailSelection: (String, Int?, String?, Int?, String?) -> Unit =
+        { contentId, seasonNumber, episodeContentId, libraryId, edition ->
             restoreContentAfterDetail = true
             detailReturnRoot = TvMainRoute.Home.route
             suppressFeedRefreshAfterDetail = true
-            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, libraryId)
+            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, libraryId, edition)
         }
     val openForYouItemDetail: (String) -> Unit = { contentId ->
         restoreContentAfterDetail = true
@@ -578,7 +579,8 @@ fun TvMainShell(
     val openScopedCollection: (Int, String, String, String, Boolean) -> Unit = { libraryId, id, title, scope, isUser ->
         restoreContentAfterDetail = true
         detailReturnRoot = null
-        onOpenLibraryCollectionDetail(libraryId, id, title, "mixed", if (isUser) "user_collection" else "library_collection", scope)
+        val libraryType = libraries.firstOrNull { it.id == libraryId }?.type ?: "mixed"
+        onOpenLibraryCollectionDetail(libraryId, id, title, libraryType, if (isUser) "user_collection" else "library_collection", scope)
     }
     val openCollectionDetail: (String, String) -> Unit = { collectionId, title ->
         restoreContentAfterDetail = true
@@ -1392,6 +1394,7 @@ fun TvMainShell(
                         onExploreSection = openHomeSection,
                         onCollectionClick = openHomeCollection,
                         homeCollectionLibraryIds = homeCollectionLibraryIds,
+                        showAudiobooks = showAudiobooksTab || !showAudiobooksTabResolved,
                         onOpenSettings = {
                             navigateToRoute(TvMainRoute.Settings.route)
                             moveFocusToContent(TvMainRoute.Settings.route)
@@ -1423,6 +1426,7 @@ fun TvMainShell(
                         onExploreSection = openHomeSection,
                         onCollectionClick = openHomeCollection,
                         homeCollectionLibraryIds = homeCollectionLibraryIds,
+                        showAudiobooks = showAudiobooksTab || !showAudiobooksTabResolved,
                         onOpenSettings = {
                             navigateToRoute(TvMainRoute.Settings.route)
                             moveFocusToContent(TvMainRoute.Settings.route)
@@ -1662,7 +1666,7 @@ fun TvMainShell(
                 shellComposable(TvMainRoute.Calendar.route) {
                     TvCalendarScreen(
                         onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId ->
-                            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, null)
+                            onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, null, null)
                         },
                         onInitialContentFocus = {
                             focusState.closeProfileMenuForContent()

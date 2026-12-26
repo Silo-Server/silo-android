@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.reader
 
+import org.siloserver.silo.repository.LastEbookPlace
+import org.siloserver.silo.repository.port.EbookLocalProgress
 import androidx.annotation.StringRes
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -40,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * Shared state for the book reader. The [ReaderScreen] reads [format]
@@ -123,12 +126,15 @@ class ReaderViewModel(
     private val ebookAuthorities: org.siloserver.silo.network.DurableLoginAuthorityProvider? = null,
     private val ebookV2: org.siloserver.silo.network.apiv2.EbookReaderV2Api? = null,
     private val identityTransitions: org.siloserver.silo.network.IdentityTransitionBarrier? = null,
+    private val ebookPlaces: org.siloserver.silo.repository.EbookPlaces =
+        org.siloserver.silo.repository.EbookPlaces(userItemStatePort, ebookReaderRepository),
 ) : ViewModel() {
 
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val contentId: String = savedStateHandle.get<String>("contentId") ?: ""
     private val requestedFileId: Int? = savedStateHandle.get<String>("fileId")?.toIntOrNull()
-    private var shouldSuppressInitialPageChange = false
+    /** The page a book is still scrolling to while it opens; the pages before it were not turned to. */
+    private var openingPage: Int? = null
     private var readerAuthority: org.siloserver.silo.network.DurableLoginAuthority? = null
     private var configSession: org.siloserver.silo.repository.EbookConfigSession? = null
     private var displayRevision = 0L
@@ -149,13 +155,23 @@ class ReaderViewModel(
             when (val r = catalogRepository.getItemDetail(contentId, libraryId)) {
                 is ApiResult.Success -> {
                     val d = r.data
-                    val chosen = chooseReaderVersion(d.versions, requestedFileId)
+                    val (serverId, accountId, profileId) = resolveScope()
+                    val last = ebookPlaces.last(contentId, readerAuthority?.scope) ?: return@launch
+                    val downloaded = if (requestedFileId == null && !last.byServer) {
+                        offlineMediaResolver.listLocalMedia(serverId, accountId.orEmpty(), profileId, d.contentId).map { it.fileId }
+                    } else {
+                        emptyList()
+                    }
+                    // Without the server only a downloaded file opens, so one goes before the file read last.
+                    val onlyDownloads = downloaded.isNotEmpty() && last.place?.fileId !in downloaded && !reachesServer(last)
+                    val versions = if (onlyDownloads) d.versions.filter { it.fileId in downloaded }.ifEmpty { d.versions } else d.versions
+                    val chosen = chooseReaderVersion(versions, last.fileToOpen(versions))
                     if (chosen == null) {
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
                                 title = d.title,
-                                author = d.ebook?.authorNames ?: d.book?.author,
+                                author = d.ebook?.authorNames,
                                 error = ReaderErrors.NO_SUPPORTED_FILE,
                             )
                         }
@@ -169,7 +185,6 @@ class ReaderViewModel(
                         ebookReaderRepository.isKindleConversionAvailable()
                     val target = chosen.promotedForKindleConversion(conversionAvailable)
                     val version = target.version
-                    val (serverId, accountId, profileId) = resolveScope()
                     val offlineMedia = offlineMediaResolver.findLocalMedia(
                         serverId = serverId,
                         accountId = accountId.orEmpty(),
@@ -178,9 +193,8 @@ class ReaderViewModel(
                         requestedFileId = version.fileId,
                         allowFallback = false,
                     )
-                    val readerState = loadReaderState(version.fileId)
+                    val readerState = loadReaderState(last.placeIn(version.fileId))
                     val displaySettings = loadDisplaySettings()
-                    shouldSuppressInitialPageChange = readerState.progressLocation != null
                     val format = target.format
                     val fileUrl = when {
                         // Promoted Kindle must come from the server (which converts it to
@@ -202,7 +216,7 @@ class ReaderViewModel(
                         it.copy(
                             isLoading = false,
                             title = d.title,
-                            author = d.ebook?.authorNames ?: d.book?.author,
+                            author = d.ebook?.authorNames,
                             format = format,
                             readMode = target.support.readMode,
                             formatDisplayName = target.support.displayName,
@@ -211,7 +225,6 @@ class ReaderViewModel(
                             localUri = offlineMedia?.uriString,
                             localDisplayName = offlineMedia?.displayName ?: version.fileName,
                             fileId = version.fileId,
-                            pageCount = d.book?.pageCount,
                             capabilities = ReaderCapabilities.forFormat(format),
                             currentPage = readerState.currentPage ?: it.currentPage,
                             progressLocation = readerState.progressLocation,
@@ -236,10 +249,9 @@ class ReaderViewModel(
             profileId = profileId,
             contentId = contentId,
         )
-        val target = chooseReaderVersion(
-            versions = candidates.map { media -> media.toFileVersion() },
-            requestedFileId = requestedFileId,
-        )
+        val versions = candidates.map { media -> media.toFileVersion() }
+        val last = LastEbookPlace(userItemStatePort.lastEbookTurn(contentId)?.place, byServer = false)
+        val target = chooseReaderVersion(versions, last.fileToOpen(versions))
         if (target == null) {
             val message = if (candidates.isEmpty()) {
                 error
@@ -259,9 +271,8 @@ class ReaderViewModel(
             }
             return
         }
-        val readerState = loadLocalReaderState(media.fileId)
+        val readerState = loadLocalReaderState(last.placeIn(media.fileId))
         val displaySettings = loadDisplaySettings()
-        shouldSuppressInitialPageChange = readerState.progressLocation != null
         _uiState.update {
             it.copy(
                 isLoading = false,
@@ -286,28 +297,26 @@ class ReaderViewModel(
         }
     }
 
-    private suspend fun loadReaderState(fileId: Int): InitialReaderState {
-        var currentPage: Int? = null
-        var progressLocation: String? = null
-        var progressPercent: Double? = null
-        var bookmarks: List<EbookAnnotation>? = null
+    private suspend fun reachesServer(last: LastEbookPlace): Boolean =
+        last.reached ?: (ebookReaderRepository.getProgress(contentId, readerAuthority?.scope) !is ApiResult.NetworkError)
 
-        val local = loadLocalReaderState(fileId)
-        currentPage = local.currentPage
-        progressLocation = local.progressLocation
-        progressPercent = local.progressPercent
-        bookmarks = local.bookmarks
+    /** The file to open: the one that was asked for, unless it is gone, or else the one read last. */
+    private fun LastEbookPlace.fileToOpen(versions: List<FileVersion>): Int? =
+        requestedFileId?.takeIf { id -> versions.any { it.fileId == id } } ?: place?.fileId
 
-        when (val progress = ebookReaderRepository.getProgress(contentId, readerAuthority?.scope)) {
-            is ApiResult.Success -> {
-                if (progress.data.fileId == fileId && local.progressLocation == null) {
-                    progressLocation = progress.data.location
-                    progressPercent = progress.data.progress.coerceIn(0.0, 1.0)
-                    currentPage = ebookPageNumberFromProgressLocation(progress.data.location)
-                }
-            }
-            else -> Unit
+    /** Another file than the one read last opens where this device left it, unless the ebook was marked unread. */
+    private suspend fun LastEbookPlace.placeIn(fileId: Int): EbookLocalProgress? {
+        val last = place
+        return when {
+            last?.fileId == fileId -> EbookLocalProgress(last.location, last.progress)
+            byServer && last == null -> null
+            else -> userItemStatePort.localEbookProgress(contentId, fileId)
         }
+    }
+
+    private suspend fun loadReaderState(place: EbookLocalProgress?): InitialReaderState {
+        val local = loadLocalReaderState(place)
+        var bookmarks = local.bookmarks
 
         val authority = readerAuthority
         if (authority != null) annotationMutex.withLock {
@@ -343,27 +352,20 @@ class ReaderViewModel(
             bookmarks = (remaining + remote.filter { it.kind == "bookmark" }).associateBy { it.id }.values.toList()
         }
 
-        return InitialReaderState(
-            currentPage = currentPage,
-            progressLocation = progressLocation,
-            progressPercent = progressPercent,
-            bookmarks = bookmarks,
-        )
+        return local.copy(bookmarks = bookmarks)
     }
 
-    private suspend fun loadLocalReaderState(fileId: Int): InitialReaderState {
+    /** [place] is where the file was left; bookmarks still live in EbookLocalStateStore. */
+    private suspend fun loadLocalReaderState(place: EbookLocalProgress?): InitialReaderState {
         val (serverId, accountId, profileId) = resolveScope()
-        // Reading position now comes from the Track B local projection; bookmarks
-        // still live in EbookLocalStateStore.
-        val progress = userItemStatePort.localEbookProgress(contentId, fileId)
         val bookmarks = withContext(Dispatchers.IO) {
             localStateStore.listBookmarks(serverId, accountId, profileId, contentId)
         }.filter { it.loginId == null || (it.loginId == readerAuthority?.loginId && it.origin == readerAuthority?.scope?.serverUrl) }
             .map { it.toAnnotation() }
         return InitialReaderState(
-            currentPage = ebookPageNumberFromProgressLocation(progress?.location),
-            progressLocation = progress?.location,
-            progressPercent = progress?.progress,
+            currentPage = ebookPageNumberFromProgressLocation(place?.location),
+            progressLocation = place?.location,
+            progressPercent = place?.progress,
             bookmarks = bookmarks.takeIf { it.isNotEmpty() },
         )
     }
@@ -401,11 +403,12 @@ class ReaderViewModel(
         val state = _uiState.value
         val fileId = state.fileId ?: return
         val normalizedPage = page.coerceToKnownPageCount(state.pageCount)
-        if (shouldSuppressInitialPageChange && normalizedPage == state.currentPage) {
-            shouldSuppressInitialPageChange = false
+        openingPage?.let { target ->
+            if (normalizedPage == target) openingPage = null
             return
         }
-        shouldSuppressInitialPageChange = false
+        // The pager also reports the page it opened on. Nothing was read yet.
+        if (normalizedPage == state.currentPage) return
         val location = "page:$normalizedPage"
         val progressPercent = ebookProgressPercentForPage(
             page = normalizedPage,
@@ -425,6 +428,14 @@ class ReaderViewModel(
     fun onPageCountKnown(count: Int) {
         if (count <= 0) return
         val state = _uiState.value
+        val savedShare = state.progressPercent
+        if (savedShare > 0.0 && ebookPageNumberFromProgressLocation(state.progressLocation) == null) {
+            // Saved by a client that does not count pages: only the share of the book is known.
+            val page = (savedShare * (count - 1)).roundToInt().coerceToKnownPageCount(count)
+            openingPage = page.takeIf { it != state.currentPage }
+            _uiState.update { it.copy(pageCount = count, currentPage = page) }
+            return
+        }
         val normalizedPage = state.currentPage.coerceToKnownPageCount(count)
         val progressPercent = ebookProgressPercentForPage(
             page = normalizedPage,
@@ -443,7 +454,8 @@ class ReaderViewModel(
                 progressPercent = progressPercent,
             )
         }
-        if (normalizedPage != state.currentPage) {
+        // Only a page someone went to is corrected. A saved one past the end of the file is not read by opening it.
+        if (normalizedPage != state.currentPage && progressSaveJob != null) {
             state.fileId?.let { fileId ->
                 persistProgress(fileId = fileId, location = "page:$normalizedPage", progressPercent = progressPercent)
             }
@@ -460,7 +472,6 @@ class ReaderViewModel(
         val state = _uiState.value
         val fileId = state.fileId ?: return
         val clampedProgress = progress.coerceIn(0.0, 1.0)
-        shouldSuppressInitialPageChange = false
         _uiState.update {
             it.copy(
                 progressLocation = locationJson,

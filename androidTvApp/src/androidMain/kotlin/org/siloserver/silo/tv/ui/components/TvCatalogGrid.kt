@@ -1,5 +1,10 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.book.BookText
+import org.siloserver.silo.tv.ui.util.tvPlayTarget
+import org.siloserver.silo.tv.ui.util.audiobookCard
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.viewmodel.DetailSeeds
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -133,7 +138,7 @@ fun TvCatalogGrid(
      */
     loadMoreFailed: Boolean? = null,
     artworkAspectRatioForItem: (BrowseItem) -> Float? = { item ->
-        tvArtworkAspectRatioForMediaType(item.type)
+        tvArtworkAspectRatioForMediaType(item.artworkType)
     },
     onBrowseItemClick: ((BrowseItem) -> Unit)? = null,
     /** The one library this page shows; the remote's Play button starts titles in it. */
@@ -292,7 +297,7 @@ fun TvCatalogGrid(
                 key = { _, item -> item.contentId },
                 contentType = { _, item -> item.type },
             ) { index, item ->
-                val (actions, userState, positionSeconds) = rememberTvBrowseItemCardActions(item)
+                val (actions, userState, positionSeconds) = rememberTvBrowseItemCardActions(item, playLibraryId)
                 val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
                 val hideArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, positionSeconds = positionSeconds)
                 val isRestoreTarget =
@@ -326,6 +331,7 @@ fun TvCatalogGrid(
                 }
                 // A box set card opens the box set and has no item menu.
                 val boxSet = item.boxSetCard
+                val book = item.audiobookCard?.let { if (userState.played) it.copy(progressRatio = null) else it }
                 val caption = item.tvCardCaption()
                 TvMediaCard(
                     hideArtwork = hideArtwork,
@@ -333,11 +339,11 @@ fun TvCatalogGrid(
                     posterUrl = item.posterUrl ?: boxSet?.posterUrl,
                     posterThumbhash = item.posterThumbhash ?: boxSet?.posterThumbhash,
                     userState = userState.takeIf { boxSet == null },
-                    progress = boxSet?.watchedFraction,
-                    mediaType = if (boxSet != null) "movie" else item.type,
+                    progress = boxSet?.watchedFraction ?: book?.progressRatio?.toFloat(),
+                    mediaType = if (boxSet != null) "movie" else item.artworkType,
                     badge = if (boxSet != null) stringResource(CommonR.string.shell_card_boxSet) else null,
                     cornerLabel = boxSet?.let { boxSetFilmCount(it.movieCount).text() },
-                    caption = boxSet?.cardCaption()?.text() ?: caption.line,
+                    caption = boxSet?.cardCaption()?.text() ?: book?.let { BookText.cardStatus(localizedResources(), it) } ?: caption.line,
                     // A long episode title cannot make its card taller than its row.
                     captionMaxLines = if (boxSet == null) 1 else Int.MAX_VALUE,
                     sleeves = org.siloserver.silo.tv.ui.theme.BoxSetSleeves.takeIf { boxSet != null },
@@ -353,7 +359,7 @@ fun TvCatalogGrid(
                         firstItemFocusRequester.takeIf { index == 0 }
                     },
                     cardModifier = (if (index == 0) firstItemCardModifier else Modifier)
-                        .tvCardPlayKey(item.contentId, item.type, playLibraryId),
+                        .tvCardPlayKey(item.tvPlayTarget.contentId, item.tvPlayTarget.type, playLibraryId),
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(retryFocus.cardModifier(index, uniqueItems.size))

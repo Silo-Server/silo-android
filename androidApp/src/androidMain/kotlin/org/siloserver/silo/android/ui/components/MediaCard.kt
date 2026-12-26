@@ -1,5 +1,16 @@
 package org.siloserver.silo.android.ui.components
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.Icons
+import androidx.compose.material3.Icon
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.components.BookCoverImage
+import org.siloserver.silo.common.book.BookText
+import org.siloserver.silo.model.book.BookCard
 import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.ui.components.SpoilerImage
@@ -106,7 +117,9 @@ fun MediaCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     width: Dp = posterRowCardWidth(),
-    artworkAspectRatio: Float = cardArtworkAspectRatio(type),
+    /** The book this card stands for: gives it an upright cover, its progress and the line under its title. */
+    book: BookCard? = null,
+    artworkAspectRatio: Float = if (book != null) PosterArtworkAspectRatio else cardArtworkAspectRatio(type),
     overlay: OverlayData? = null,
     actions: MediaCardActions = MediaCardActions(),
     /**
@@ -137,10 +150,15 @@ fun MediaCard(
      * is one height and a [MediaCardPlaceholder] beside it matches.
      */
     reserveTextLines: Boolean = false,
+    /** The item whose download marks the card, when it is not the card's own: the edition a book opens. */
+    downloadedId: String? = null,
 ) {
     val menuActions = if (actions.metadata == null && sharedContentId != null) {
         actions.copy(metadata = MetadataTarget(sharedContentId, type.orEmpty(), title, card = true))
     } else actions
+    // Marked finished here: the server's next answer has no progress either.
+    val shownBook = if (userState?.played == true) book?.copy(progressRatio = null) else book
+    val shownProgress = progress ?: shownBook?.progressRatio?.toFloat()
     val overlayState = LocalCardOverlayUiState.current
     val menu = remember { CardMenuState() }
     // Unique per-placement hero key. Two placements of the same content id (e.g.
@@ -192,17 +210,26 @@ fun MediaCard(
                     },
                 ),
         ) {
-            SpoilerImage(
-                hidden = hideArtwork,
-                url = posterUrl,
-                thumbhash = posterThumbhash,
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-                defaultArtwork = DefaultArtworkKind.forItemType(type),
-            )
+            if (book != null) {
+                BookCoverImage(
+                    url = posterUrl,
+                    thumbhash = posterThumbhash,
+                    contentDescription = title,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                SpoilerImage(
+                    hidden = hideArtwork,
+                    url = posterUrl,
+                    thumbhash = posterThumbhash,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    defaultArtwork = DefaultArtworkKind.forItemType(type),
+                )
+            }
 
-            val hasProgressBar = progress != null && progress > 0f
+            val hasProgressBar = shownProgress != null && shownProgress > 0f
             CardOverlays(
                 data = overlay.takeIf { overlayState.enabled },
                 prefs = overlayState.prefs,
@@ -246,11 +273,11 @@ fun MediaCard(
             // Progress bar at bottom of artwork.
             if (hasProgressBar) {
                 WatchProgressBar(
-                    progress,
+                    shownProgress,
                     belowCornerLabel = cornerLabel != null,
                 )
             }
-            DownloadedMark(menuActions.metadata?.id, clearsProgressBar = hasProgressBar)
+            DownloadedMark(downloadedId ?: menuActions.metadata?.id, clearsProgressBar = hasProgressBar)
 
             // In the artwork box: an open menu adds an empty child, which the spaced Column would add a gap for.
             MediaCardContextMenu(
@@ -270,16 +297,21 @@ fun MediaCard(
             // room goes below.
             Box {
                 MediaCardTextLinesTemplate()
-                MediaCardTitleAndCaption(title, caption, captionMaxLines = 1)
+                MediaCardTitleAndCaption(title, caption, captionMaxLines = 1, book = shownBook.takeIf { subtitle == null })
             }
         } else {
-            MediaCardTitleAndCaption(title, caption, captionMaxLines = if (subtitle != null) subtitleMaxLines else Int.MAX_VALUE)
+            MediaCardTitleAndCaption(
+                title,
+                caption,
+                captionMaxLines = if (subtitle != null) subtitleMaxLines else Int.MAX_VALUE,
+                book = shownBook.takeIf { subtitle == null },
+            )
         }
     }
 }
 
 @Composable
-private fun MediaCardTitleAndCaption(title: String, caption: String?, captionMaxLines: Int = Int.MAX_VALUE) {
+private fun MediaCardTitleAndCaption(title: String, caption: String?, captionMaxLines: Int = Int.MAX_VALUE, book: BookCard? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // iOS titleText: .siloSubheadline (14sp), 2 lines.
         Text(
@@ -290,7 +322,9 @@ private fun MediaCardTitleAndCaption(title: String, caption: String?, captionMax
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (caption != null) {
+        if (book != null) {
+            BookCardLine(book, year = caption)
+        } else if (caption != null) {
             // iOS yearText: .siloCaption (12sp) at secondary text.
             Text(
                 text = caption,
@@ -301,6 +335,39 @@ private fun MediaCardTitleAndCaption(title: String, caption: String?, captionMax
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+    }
+}
+
+/**
+ * The line under a book's title: its formats as small icons, then what is left
+ * of it or how much is read, else its length or pages, else its [year].
+ */
+@Composable
+internal fun BookCardLine(book: BookCard, year: String?, modifier: Modifier = Modifier) {
+    val resources = localizedResources()
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        BookText.formats(resources, book.formats)?.let { formats ->
+            Row(
+                modifier = Modifier.clearAndSetSemantics { contentDescription = formats },
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (book.hasAudiobook) Icon(Icons.Outlined.Headphones, contentDescription = null, tint = color, modifier = Modifier.size(12.dp))
+                if (book.hasEbook) Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null, tint = color, modifier = Modifier.size(12.dp))
+            }
+        }
+        Text(
+            text = BookText.cardStatus(resources, book) ?: year.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 

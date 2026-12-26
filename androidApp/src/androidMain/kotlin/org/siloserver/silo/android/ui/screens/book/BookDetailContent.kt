@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.book
 
+import org.siloserver.silo.android.ui.screens.detail.FeedDetailHeader
+import org.siloserver.silo.common.book.BookText
 import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.screens.detail.LocalDetailActionsReady
 import androidx.compose.foundation.background
@@ -63,13 +65,13 @@ import org.siloserver.silo.android.ui.screens.detail.LocalDetailScrollState
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
-import androidx.compose.ui.res.pluralStringResource
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.currentNumberLocale
 
 /**
- * Phone book detail. Tall cover on the left (2:3 like a movie poster
+ * Phone detail of an older server's ebook, which is no book of its own; a book
+ * has [EbookEditionContent]. Tall cover on the left (2:3 like a movie poster
  * since print covers share that ratio), author + format + page count
  * on the right, then a Read button + overview.
  */
@@ -96,11 +98,13 @@ internal fun bookDetailPrimaryAction(
 }
 
 @Composable
-private fun bookDetailPrimaryActionLabel(
+internal fun bookDetailPrimaryActionLabel(
     selectedVersion: FileVersion?,
     canReadSelectedVersion: Boolean,
     isDownloaded: Boolean,
     canOpenExternal: Boolean,
+    /** How much of it is read, 0 to 1; null unless it is begun. */
+    progressRatio: Double? = null,
 ): String = when (
     bookDetailPrimaryAction(
         selectedVersion = selectedVersion,
@@ -109,7 +113,9 @@ private fun bookDetailPrimaryActionLabel(
         canOpenExternal = canOpenExternal,
     )
 ) {
-    BookDetailPrimaryAction.ReadInApp -> stringResource(CommonR.string.reader_book_read)
+    BookDetailPrimaryAction.ReadInApp -> progressRatio?.takeIf { it > 0 }
+        ?.let { stringResource(CommonR.string.detail_books_readAt, LocaleFormat.integer(BookText.partWayPercent(it))) }
+        ?: stringResource(CommonR.string.reader_book_read)
     BookDetailPrimaryAction.OpenExternally -> stringResource(CommonR.string.reader_book_openInReader)
     BookDetailPrimaryAction.None -> when {
         selectedVersion == null -> stringResource(CommonR.string.audiobook_detail_unavailable)
@@ -137,7 +143,6 @@ fun BookDetailContent(
     onOpenExternalClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val meta = detail.book
     val ebook = detail.ebook
     val selectedVersion = detail.versions.getOrNull(selectedVersionIndex)
     val canDownloadSelectedVersion = selectedVersion?.isSupportedEbookVersion() == true && onDownloadClick != null
@@ -149,28 +154,14 @@ fun BookDetailContent(
         canOpenExternal = onOpenExternalClick != null,
     )
     val format = selectedVersion?.bookFormatFromEbookVersion()
-        ?: meta?.formatEnum()
         ?: BookFormat.Unknown
-    val author = ebook?.authorNames ?: meta?.author
-    val publisher = ebook?.publisher ?: meta?.publisher
+    val author = ebook?.authorNames
+    val publisher = ebook?.publisher
     // Clear the status bar / camera cutout so the cover + title aren't tucked
     // under it (matches the audiobook detail).
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val feedState = rememberDetailListState()
-    // Feed the pinned header (see DetailScrollState).
-    val detailScroll = LocalDetailScrollState.current
-    if (detailScroll != null) {
-        val density = LocalDensity.current
-        LaunchedEffect(feedState, detailScroll, density) {
-            snapshotFlow {
-                if (feedState.firstVisibleItemIndex > 0) {
-                    HeaderSettledDp
-                } else {
-                    with(density) { feedState.firstVisibleItemScrollOffset.toDp().value }
-                }
-            }.collect { detailScroll.update(it) }
-        }
-    }
+    FeedDetailHeader(feedState)
     DeferImagePresentationWhileScrolling(feedState) {
     LazyColumn(
         state = feedState,
@@ -226,12 +217,6 @@ fun BookDetailContent(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     FormatBadge(format)
-                    meta?.pageCount?.let {
-                        Text(
-                            "· " + pluralStringResource(CommonR.plurals.reader_book_pageCount, it, it, LocaleFormat.integer(it)),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
                 }
                 publisher?.takeIf { it.isNotBlank() }?.let { publisherName ->
                     Text(

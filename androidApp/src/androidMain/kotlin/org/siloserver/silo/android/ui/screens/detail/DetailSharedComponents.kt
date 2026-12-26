@@ -1646,6 +1646,8 @@ fun HeroActionStack(
     playEnabled: Boolean = true,
     /** On a landscape tablet, the pickers to draw beside Play; the stack then lines up at the start. */
     besidePlay: (@Composable () -> Unit)? = null,
+    /** A second button under Play, such as Read on the page of an audiobook. */
+    secondary: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1665,6 +1667,7 @@ fun HeroActionStack(
             }
             if (besidePlay != null) LandscapePlayRow(play = playPill, pickers = besidePlay) else playPill()
         }
+        secondary?.invoke()
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(if (besidePlay != null) LandscapeActionSpacing else 0.dp),

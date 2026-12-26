@@ -1,5 +1,6 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.model.book.BookCard
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.MediaItemUserState
@@ -109,5 +110,27 @@ class LocalUserStateOverlayTest {
         // The server's key named file 11's edition; file 22's edition decides now.
         assertEquals(null, overlaid.userData?.lastEditionKey)
         assertEquals(true, overlaid.userData?.isInProgress)
+    }
+
+    /** The player reports an edition's position; the book's card and its Continue card must both show it. */
+    @Test
+    fun `a book's card shows its edition's local progress and a Continue card its book's favorite`() {
+        val book = SectionItem(
+            "book-1", "book", "Book", playContentId = "audio-1",
+            book = BookCard(formats = listOf("audiobook"), format = "audiobook", durationSeconds = 1_000, progressRatio = 0.1),
+        )
+        val continueCard = SectionItem("audio-1", "audiobook", "Book", workId = "book-1", positionSeconds = 100.0, durationSeconds = 1_000.0)
+
+        val (card, resumed) = applyLocalStateOverlay(
+            sections = listOf(ResolvedSection("row", "recently_added", "Row", items = listOf(book, continueCard))),
+            contentStates = mapOf("book-1" to LocalContentState(watched = null, favorite = true)),
+            progressStates = mapOf("audio-1" to LocalPlaybackProgress(fileId = 1, positionSeconds = 600.0, durationSeconds = null)),
+            readAtMs = 0,
+        ).single().items
+
+        assertEquals(0.6, card.book?.progressRatio)
+        assertEquals(600.0, resumed.positionSeconds)
+        assertEquals(true, resumed.userState?.isFavorite)
+        assertEquals(setOf("book-1", "audio-1"), continueCard.localStateIds().toSet() + book.localStateIds())
     }
 }

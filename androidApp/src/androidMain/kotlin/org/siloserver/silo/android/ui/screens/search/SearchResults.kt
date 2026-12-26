@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.search
 
+import org.siloserver.silo.model.book.openTarget
+import org.siloserver.silo.model.book.bookCard
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
@@ -198,6 +200,9 @@ fun SearchResults(
                 width = gridCellMinWidth,
                 overlay = org.siloserver.silo.overlays.OverlayDataExtractor.fromBrowseItem(item),
                 actions = actions,
+                book = item.bookCard,
+                year = item.year,
+                downloadedId = item.openTarget?.contentId,
             )
         }
 

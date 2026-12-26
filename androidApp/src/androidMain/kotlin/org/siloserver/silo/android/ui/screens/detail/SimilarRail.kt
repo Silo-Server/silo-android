@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.model.book.bookCard
+import org.siloserver.silo.model.book.artworkType
 import androidx.compose.runtime.remember
 import org.siloserver.silo.android.ui.components.sharedArtworkAspectRatio
 import org.siloserver.silo.viewmodel.DetailSeeds
@@ -57,7 +59,7 @@ private fun SimilarRailContent(
 ) {
     val rowState = rememberLazyListState()
     // Square covers when every title is an audiobook; one card height otherwise.
-    val posterAspectRatio = remember(items) { sharedArtworkAspectRatio(items.map { it.type }) }
+    val posterAspectRatio = remember(items) { sharedArtworkAspectRatio(items.map { it.artworkType }) }
     DeferImagePresentationWhileScrolling(rowState) {
     LazyRow(
         state = rowState,
@@ -76,7 +78,9 @@ private fun SimilarRailContent(
                 posterThumbhash = item.posterThumbhash,
                 detailBackdropUrl = item.backdropUrl,
                 detailBackdropThumbhash = item.backdropThumbhash,
-                subtitle = item.cardYears()?.text(),
+                subtitle = item.cardYears()?.text().takeIf { item.bookCard == null },
+                    book = item.bookCard,
+                    year = item.year,
                 subtitleMaxLines = 1,
                 type = item.type,
                 userState = null,

@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.model.book.bookCard
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -270,7 +271,7 @@ internal class CardCaption(val title: String, val episode: String?, val years: S
 /** An episode leads with its series, then "S01E02 \u2022 Title", as in a Home row. */
 @Composable
 internal fun BrowseItem.cardCaption(): CardCaption {
-    val label = episodeCardLabel() ?: return CardCaption(title, episode = null, years = cardYears()?.text())
+    val label = episodeCardLabel() ?: return CardCaption(title, episode = null, years = cardYears()?.text().takeIf { bookCard == null })
     return CardCaption(
         title = label.seriesTitle,
         episode = episodeCaption(seasonNumber, episodeNumber, label.episodeTitle, episodeLabels, airDate),

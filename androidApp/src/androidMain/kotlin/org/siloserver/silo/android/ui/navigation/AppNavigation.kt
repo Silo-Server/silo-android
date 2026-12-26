@@ -485,6 +485,8 @@ fun AppNavigation(
         }
     }
     val watchTogetherRepository: WatchTogetherRepository = koinInject()
+    val catalogRepository: org.siloserver.silo.repository.CatalogRepository = koinInject()
+    val savedDownloads: org.siloserver.silo.common.downloads.DownloadMetadataStore = koinInject()
     val watchPartyHandoff: WatchPartyHandoff = koinInject()
     // D5: an external link that starts solo playback asks to leave a party first.
     val externalSoloGuard = rememberWatchPartySoloGuard()
@@ -860,15 +862,6 @@ fun AppNavigation(
         }
     }
 
-    // A party player still open under the link gives up the playback engine first.
-    suspend fun openExternalVideo(route: String, askedBy: String) {
-        if (navController.currentBackStackEntry?.destination?.route == Route.Player.ROUTE) {
-            navController.popBackStack(Route.Player.ROUTE, inclusive = true)
-            withTimeoutOrNull(PARTY_PLAYER_CLOSE_MS) { navController.awaitPlayerGone() }
-        }
-        soloPlayer.open(context, route, askedBy = askedBy)
-    }
-
     fun navigateExternalRoute(route: String) {
         // An external link to a TAB (silo://downloads) must switch tabs,
         // not push a second copy of that tab. A duplicate tab entry also
@@ -906,25 +899,46 @@ fun AppNavigation(
             // The switch brings back the pages left open in the tab; a link names the tab itself.
             navController.popBackStack(route, inclusive = false)
         } else {
-            // Single-top only when the arguments agree it really is the
-            // same screen. AndroidX matches the destination NODE, so an
-            // external link to item B while item A's detail is showing
-            // reused A's entry and Back skipped A entirely — the same
-            // defect this branch fixes for in-app navigation.
-            val useSingleTop = navController.currentBackStackEntry?.arguments?.getString("libraryId") == null &&
-                shouldLaunchExternalRouteSingleTop(
+            // AndroidX matches the destination NODE, so single-top would
+            // reuse item A's entry for a link to item B, and Back would skip
+            // A. Navigating to the title already on screen is no better: a
+            // page that replaced an episode or an edition with its series or
+            // book would go back to the view model it replaced, and stay
+            // empty. There is nothing to open then.
+            val alreadyShown = navController.currentBackStackEntry?.arguments?.getString("libraryId") == null &&
+                isExternalRouteAlreadyShown(
                     currentDestinationRoute = navController.currentBackStackEntry
                         ?.destination?.route,
                     currentContentId = navController.currentBackStackEntry?.displayedDetailContentId(),
                     targetRoute = route,
                 )
-            navController.navigate(route) {
-                // Decided from the finite external-route producer set,
-                // not punctuation. A route's spelling does not say
-                // whether its arguments identify a distinct request.
-                launchSingleTop = useSingleTop
-            }
+            if (!alreadyShown) navController.navigate(route)
         }
+    }
+
+    /** What a download saved here is; it plays without the server, which can't be asked then. */
+    suspend fun savedDownloadType(contentId: String): String? {
+        val owner = serverRegistry.activeEntry.value ?: return null
+        val profileId = owner.profileId ?: return null
+        return savedDownloads.listSidecars(owner.id, owner.accountId.orEmpty(), profileId)
+            .firstOrNull { (it.record.episodeId ?: it.record.contentId) == contentId }
+            ?.mediaType?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun openExternalVideo(route: String, askedBy: String) {
+        // The link names only an ID, and only a video belongs in the video player.
+        val contentId = android.net.Uri.decode(route.removePrefix("player/").substringBefore('?'))
+        val itemType = savedDownloadType(contentId) ?: catalogRepository.itemType(contentId)
+        otherPlayRoute(contentId, itemType)?.let {
+            if (soloPlayer.viewer() == askedBy) navigateExternalRoute(it)
+            return
+        }
+        // A party player still open under the link gives up the playback engine first.
+        if (navController.currentBackStackEntry?.destination?.route == Route.Player.ROUTE) {
+            navController.popBackStack(Route.Player.ROUTE, inclusive = true)
+            withTimeoutOrNull(PARTY_PLAYER_CLOSE_MS) { navController.awaitPlayerGone() }
+        }
+        soloPlayer.open(context, route, askedBy = askedBy)
     }
 
     val playerSettingsStore: org.siloserver.silo.common.settings.PlayerSettingsStore = koinInject()
@@ -2472,7 +2486,7 @@ fun AppNavigation(
                     title = backStackEntry.arguments?.getString("title").orEmpty(),
                     libraryId = libraryId,
                     mediaScope = backStackEntry.arguments?.getString("mediaScope")
-                        ?.takeIf { it in setOf("movie", "series") },
+                        ?.takeIf { it in org.siloserver.silo.catalog.LIBRARY_MEDIA_SCOPES },
                 ),
                 onBackClick = { navController.popBackStack() },
                 onItemClick = { item -> navController.navigate(sectionBrowseDetailRoute(item, libraryId)) },
@@ -2544,6 +2558,11 @@ fun AppNavigation(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("edition") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) { backStackEntry ->
             val libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull()
@@ -2560,11 +2579,13 @@ fun AppNavigation(
                 heroSourceHandoff.pendingArtworkThumbhash = null
             }
             // A season or episode detail replaces this page's content with its
-            // series in place, preserving the Back destination. Saved across
-            // recreation so the redirect does not have to run again.
+            // series in place, preserving the Back destination, and an
+            // audiobook or ebook with its book. Saved across recreation so the
+            // redirect does not have to run again.
             var resolvedSeriesId by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
             var resolvedSeason by rememberSaveable(initialContentId) { mutableStateOf<Int?>(null) }
             var resolvedEpisodeId by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
+            var resolvedEdition by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
             // The reverse: a series opened for one of its episodes that cannot
             // load shows that episode, which then stays put.
             var fallbackEpisodeId by rememberSaveable(initialContentId) { mutableStateOf<String?>(null) }
@@ -2588,6 +2609,7 @@ fun AppNavigation(
                             "libraryId" to libraryId?.toString(),
                             "seasonNumber" to resolvedSeason?.toString(),
                             "episodeContentId" to resolvedEpisodeId,
+                            "edition" to resolvedEdition,
                         ))
                     },
                 )
@@ -2665,6 +2687,12 @@ fun AppNavigation(
                     resolvedSeason = seasonNumber
                     resolvedEpisodeId = episodeId
                     resolvedSeriesId = seriesId
+                },
+                onBookReplace = { bookId, editionId ->
+                    resolvedSeason = null
+                    resolvedEpisodeId = null
+                    resolvedEdition = editionId
+                    resolvedSeriesId = bookId
                 },
                 onEpisodeFallback = { episodeId ->
                     resolvedSeason = null

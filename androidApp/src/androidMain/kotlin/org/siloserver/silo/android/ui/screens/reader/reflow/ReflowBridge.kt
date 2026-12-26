@@ -5,7 +5,8 @@ import org.json.JSONObject
 sealed interface ReflowEvent {
     object Ready : ReflowEvent
     data class Paginated(val pageCount: Int) : ReflowEvent
-    data class Relocated(val page: Int, val pageProgression: Double) : ReflowEvent
+    /** [turned] to by the person, and not because the pages were counted again. */
+    data class Relocated(val page: Int, val pageProgression: Double, val turned: Boolean) : ReflowEvent
     data class Error(val message: String) : ReflowEvent
 }
 
@@ -20,7 +21,7 @@ fun decodeReflowEvent(message: String): ReflowEvent? = runCatching {
     when (o.getString("type")) {
         "ready" -> ReflowEvent.Ready
         "paginated" -> ReflowEvent.Paginated(o.getInt("pageCount"))
-        "relocated" -> ReflowEvent.Relocated(o.getInt("page"), o.getDouble("pageProgression"))
+        "relocated" -> ReflowEvent.Relocated(o.getInt("page"), o.getDouble("pageProgression"), o.getBoolean("turned"))
         "error" -> ReflowEvent.Error(o.optString("message"))
         else -> null
     }

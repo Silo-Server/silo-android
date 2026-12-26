@@ -1,5 +1,10 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.book.BookText
+import org.siloserver.silo.tv.ui.util.tvPlayTarget
+import org.siloserver.silo.tv.ui.util.audiobookCard
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.viewmodel.DetailSeeds
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -414,7 +419,7 @@ fun TvMediaRow(
                     slotFocusModifier(index, isRestoreFocusTarget),
                 ).then(
                     if (playKeyStartsCards) {
-                        Modifier.tvCardPlayKey(item.contentId, item.type, playLibraryId, item.positionSeconds)
+                        Modifier.tvCardPlayKey(item.tvPlayTarget.contentId, item.tvPlayTarget.type, playLibraryId, item.positionSeconds)
                     } else {
                         Modifier
                     },
@@ -499,14 +504,14 @@ fun TvMediaRow(
                             title = rowItem.episodeLabel?.seriesTitle ?: item.title,
                             caption = rowItem.episodeLabel?.let {
                                 tvEpisodeTitleLine(item.seasonNumber, item.episodeNumber, it.episodeTitle.orEmpty(), item.episodeLabels, item.airDate)
-                            } ?: item.cardYears()?.text(),
+                            } ?: item.audiobookCard?.let { BookText.cardStatus(localizedResources(), it) } ?: item.cardYears()?.text(),
                             // A caption stays on one line, so a long title cannot make its card taller than the row.
                             captionMaxLines = 1,
                             posterUrl = item.posterUrl,
                             posterThumbhash = item.posterThumbhash,
                             userState = item.userState,
-                            progress = rowItem.progress,
-                            mediaType = item.type,
+                            progress = rowItem.progress ?: item.audiobookCard?.progressRatio?.toFloat(),
+                            mediaType = item.artworkType,
                             width = posterWidth ?: tvCardWidth(),
                             onClick = openItem,
                             focusRequester = itemFocusRequester,
@@ -537,7 +542,7 @@ fun TvMediaRow(
                         style = style,
                         cardLayout = cardLayout,
                         // Square like the row's cards when they are (audiobooks).
-                        artworkAspectRatio = tvArtworkAspectRatioForMediaType(rowItems.lastOrNull()?.item?.type),
+                        artworkAspectRatio = tvArtworkAspectRatioForMediaType(rowItems.lastOrNull()?.item?.artworkType),
                         posterWidth = posterWidth ?: tvCardWidth(),
                         onClick = onExploreAllClick,
                         cardModifier = itemCardModifier

@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.recommendations
 
+import org.siloserver.silo.model.book.asAudiobook
 import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.components.ReportTabHeaderScrim
@@ -68,7 +69,8 @@ internal fun RecommendationsScreen(
     OnTabReselected(menu.scrollToTop)
     val sections = remember(state.sections, menu.media) {
         if (menu.media == ForYouMedia.All) state.sections else state.sections.mapNotNull { section ->
-            val items = section.items.filter { menu.media.includes(it.type) }
+            val items = section.items.filter { menu.media.includes(it) }
+                .let { cards -> if (menu.media == ForYouMedia.Audiobooks) cards.map { it.asAudiobook() } else cards }
             if (items.isEmpty()) null else section.copy(items = items)
         }
     }

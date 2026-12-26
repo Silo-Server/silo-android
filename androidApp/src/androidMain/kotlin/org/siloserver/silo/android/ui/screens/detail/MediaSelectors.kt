@@ -216,6 +216,8 @@ private val SelectorPillHeight = 52.dp
 @Composable
 fun PlaybackSelectorCard(
     modifier: Modifier = Modifier,
+    /** The height of the three rows a movie always has; null for a card with fewer. */
+    minHeight: Dp? = 133.dp,
     content: @Composable () -> Unit,
 ) {
     if (LocalPlaybackSelectorPills.current) {
@@ -225,7 +227,7 @@ fun PlaybackSelectorCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 133.dp)
+            .heightIn(min = minHeight ?: 0.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(Color.White.copy(alpha = 0.05f))
             .border(0.5.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp)),

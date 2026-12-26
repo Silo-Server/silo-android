@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.watchnext
 
+import org.siloserver.silo.model.book.bookId
+import org.siloserver.silo.model.catalog.isBookLikeItemType
+import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.model.catalog.EpisodeLabel
@@ -41,6 +44,8 @@ object WatchNextProgramMapper {
         spoilerPrefs: EpisodeSpoilerPrefs = EpisodeSpoilerPrefs.NONE,
         seriesArtwork: ItemDetail? = null,
     ): WatchNextProgramFields? {
+        // A tile plays at once, and TV has nothing to read an ebook with.
+        if (isBookItemType(item.type) || isBookLikeItemType(item.type)) return null
         val isEpisode = item.type.equals("episode", ignoreCase = true)
         val protect = isEpisode && spoilerPrefs.hidesImage(EpisodeSpoilers.isUnwatched(item))
         val backdrop = item.backdropUrl?.takeIf { it.isNotBlank() && (!protect || item.backdropIsEpisodeStill == false) }
@@ -72,7 +77,7 @@ object WatchNextProgramMapper {
         }
         // Safe parent posters keep their portrait aspect ratio.
         val aspectRatio = when {
-            isAudiobook -> ASPECT_RATIO_1_1
+            isAudiobook -> if (item.bookId == null) ASPECT_RATIO_1_1 else ASPECT_RATIO_2_3
             protect && backdrop == null && seriesBackdrop == null -> ASPECT_RATIO_2_3
             else -> ASPECT_RATIO_16_9
         }

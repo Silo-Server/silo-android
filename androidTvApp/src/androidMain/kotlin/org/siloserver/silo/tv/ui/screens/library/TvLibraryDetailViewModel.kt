@@ -1,5 +1,10 @@
 package org.siloserver.silo.tv.ui.screens.library
 
+import org.siloserver.silo.model.book.markedBook
+import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.navigation.isBooksLibraryType
+import org.siloserver.silo.model.book.BookFormats
+import org.siloserver.silo.viewmodel.localStateIds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.common.i18n.detailedErrorText
@@ -15,7 +20,7 @@ import org.siloserver.silo.common.catalog.labelRes
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.BrowsePrefsStore
 import org.siloserver.silo.domain.MediaActionsCoordinator
-import org.siloserver.silo.model.catalog.AudiobookGroup
+import org.siloserver.silo.model.catalog.BookGroup
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.model.catalog.isEpisodeItemType
 import org.siloserver.silo.model.catalog.BrowseItem
@@ -169,7 +174,7 @@ data class TvLibrarySortOption(
             shownRatingSources: Set<String> = emptySet(),
             current: String? = null,
         ): List<TvLibrarySortOption> {
-            val relevance = CatalogSortRelevance.forLibrary(libraryType, mediaScope)
+            val relevance = CatalogSortRelevance.forLibrary(libraryType, mediaScope ?: tvCatalogMediaTypeFor(libraryType))
             return CatalogSortField.options(
                 relevance = relevance,
                 includePersonalized = true,
@@ -192,7 +197,7 @@ data class TvLibrarySortOption(
             shownRatingSources: Set<String> = emptySet(),
             current: String? = null,
         ): List<TvLibrarySortOption> {
-            val relevance = CatalogSortRelevance.forLibrary(libraryType, mediaScope)
+            val relevance = CatalogSortRelevance.forLibrary(libraryType, mediaScope ?: tvCatalogMediaTypeFor(libraryType))
             return listOf(CollectionOrder) + CatalogSortField.options(
                 relevance = relevance,
                 includePersonalized = false,
@@ -273,13 +278,13 @@ class TvLibraryDetailViewModel(
         /** A later Browse page failed; the titles stay and paging can be retried. */
         val browseLoadMoreError: UiText? = null,
         val browseFilter: TvLibraryBrowseFilter = TvLibraryBrowseFilter(),
-        val audiobookGroups: List<AudiobookGroup> = emptyList(),
+        val audiobookGroups: List<BookGroup> = emptyList(),
         val audiobookGroupsHasMore: Boolean = false,
         val audiobookGroupsLoading: Boolean = false,
         val audiobookGroupsLoadingMore: Boolean = false,
         val audiobookGroupsError: UiText? = null,
         val audiobookGroupsLoadMoreError: UiText? = null,
-        val selectedAudiobookGroup: AudiobookGroup? = null,
+        val selectedAudiobookGroup: BookGroup? = null,
         val collections: List<LibraryCollection> = emptyList(),
         val collectionSections: List<TvCollectionSection> = emptyList(),
         val collectionsLoading: Boolean = false,
@@ -318,7 +323,7 @@ class TvLibraryDetailViewModel(
             state.copy(sections = state.sections.mapCards { item ->
                 val pending = watched[item.contentId]?.takeIf { coordinator.isCurrent(it.intent) }
                 val updated = pending?.let { item.withWatched(it.watched) } ?: item
-                changes[item.contentId].orEmpty().fold(updated) { card, change ->
+                changes[item.stateId].orEmpty().fold(updated) { card, change ->
                     val userState = card.userState ?: MediaItemUserState()
                     when (change.key.kind) {
                         MembershipPort.Kind.FAVORITE -> card.copy(userState = userState.copy(isFavorite = change.present))
@@ -480,7 +485,7 @@ class TvLibraryDetailViewModel(
         loadAudiobookGroups(groupBy = groupBy, reset = audiobookContinuation == null)
     }
 
-    fun onAudiobookGroupSelected(group: AudiobookGroup) {
+    fun onAudiobookGroupSelected(group: BookGroup) {
         val field = _uiState.value.selectedTab.audiobookCatalogField ?: return
         val queryGroup = CatalogQueryGroup(
             match = "all",
@@ -537,12 +542,13 @@ class TvLibraryDetailViewModel(
         hasShownRecommended = true
     }
 
-    private fun cardOwner(itemId: String): AuthScopeSnapshot? {
+    /** The profile whose cards are shown, while one of them has [itemId] as its [id]. */
+    private fun cardOwner(itemId: String, id: (SectionItem) -> String = SectionItem::contentId): AuthScopeSnapshot? {
         val owner = recommendedOwner ?: return null
         val state = _uiState.value
         if (state.selectedTab != TvLibraryTab.Recommended ||
             owner.identityGeneration != mediaActions?.memberships?.generation?.value ||
-            state.sections.none { row -> row.items.any { it.contentId == itemId } }
+            state.sections.none { row -> row.items.any { id(it) == itemId } }
         ) return null
         return owner
     }
@@ -550,7 +556,7 @@ class TvLibraryDetailViewModel(
     fun setWatched(itemId: String, watched: Boolean) {
         val owner = cardOwner(itemId) ?: return
         val coordinator = checkNotNull(mediaActions)
-        val intent = coordinator.beginWatched(itemId, watched)
+        val intent = coordinator.beginWatched(itemId, watched, _uiState.value.sections.markedBook(itemId, libraryId))
         pendingWatched.update { it + (itemId to WatchedChange(intent, watched)) }
         viewModelScope.launch {
             val result = coordinator.performPersonalWrite(intent)
@@ -573,7 +579,8 @@ class TvLibraryDetailViewModel(
         setMembership(itemId, MembershipPort.Kind.WATCHLIST, inWatchlist)
 
     private fun setMembership(itemId: String, kind: MembershipPort.Kind, present: Boolean) {
-        cardOwner(itemId) ?: return
+        // A Continue card is an edition, and its book is the favorite.
+        cardOwner(itemId, SectionItem::stateId) ?: return
         val memberships = checkNotNull(mediaActions).memberships
         val intent = memberships.begin(itemId, kind, present)
         viewModelScope.launch { memberships.perform(intent) }
@@ -831,7 +838,7 @@ class TvLibraryDetailViewModel(
                 }
             }.awaitAll()
             val rows = scoped.map { it.section }.visibleOnTv()
-            val ids = rows.flatMap { row -> row.items.map { it.contentId } }.distinct()
+            val ids = rows.flatMap { row -> row.items.flatMap { it.localStateIds() } }.distinct()
             val displayed = if (ids.isEmpty()) rows else applyLocalStateOverlay(
                 rows, userItemState.localContentStates(ids), userItemState.localPlaybackProgressForContent(ids), readAtMs,
             )
@@ -1039,8 +1046,9 @@ class TvLibraryDetailViewModel(
             }
 
             when (
-                val result = catalogRepository.getAudiobookGroups(
+                val result = catalogRepository.getBookGroups(
                     libraryId = libraryId,
+                    mediaType = BookFormats.AUDIOBOOK.takeIf { isBooksLibraryType(libraryType) },
                     groupBy = groupBy,
                     sort = "name",
                     continuation = if (reset) null else audiobookContinuation,

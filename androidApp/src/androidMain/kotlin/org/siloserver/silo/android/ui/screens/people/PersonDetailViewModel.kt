@@ -43,7 +43,7 @@ enum class PersonMediaFilter(
     Series("series", CommonR.string.person_filter_series, "series"),
     Audiobooks("audiobook", CommonR.string.person_filter_audiobooks, "audiobook"),
     Music("music", CommonR.string.person_filter_music, "music"),
-    Reading("reading", CommonR.string.person_filter_reading, null, listOf("ebook", "manga"), { isReadingMediaType(it.type) });
+    Reading("reading", CommonR.string.person_filter_reading, null, listOf("ebook", "manga"), { it.book?.hasEbook ?: isReadingMediaType(it.type) });
 
     companion object {
         fun fromKey(key: String): PersonMediaFilter? =

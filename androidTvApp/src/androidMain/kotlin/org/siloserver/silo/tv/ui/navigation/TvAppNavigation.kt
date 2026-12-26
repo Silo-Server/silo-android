@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.navigation
 
+import org.siloserver.silo.tv.ui.util.tvMediaScope
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.whileRemoteAppVisible
 import org.siloserver.silo.common.remote.IncomingRemotePlayback
@@ -460,6 +461,7 @@ private fun NavHostController.navigateToTvItemDetail(
     seasonNumber: Int? = null,
     episodeContentId: String? = null,
     libraryId: Int? = null,
+    edition: String? = null,
 ) {
     val top = currentBackStackEntry
     if (
@@ -479,7 +481,7 @@ private fun NavHostController.navigateToTvItemDetail(
     ) {
         return
     }
-    navigate(TvRoute.ItemDetail(contentId, seasonNumber, episodeContentId, libraryId).route)
+    navigate(TvRoute.ItemDetail(contentId, seasonNumber, episodeContentId, libraryId, edition).route)
 }
 
 /**
@@ -616,6 +618,7 @@ fun TvAppNavigation(
     val watchNextSeeder: WatchNextSeeder = koinInject()
     val siloCastReceiver: TvSiloCastReceiver = koinInject()
     val watchPartyRepository: WatchTogetherRepository = koinInject()
+    val catalogRepository: org.siloserver.silo.repository.CatalogRepository = koinInject()
     val diagnosticsViewModel = koinViewModel<TvDiagnosticsViewModel>()
     val diagnosticsState by diagnosticsViewModel.state.collectAsState()
     val pendingDeepLink: MutableStateFlow<Uri?> =
@@ -893,6 +896,20 @@ fun TvAppNavigation(
                 pendingDeepLink.value = uri.buildUpon().authority("item").clearQuery().build()
                 return@collect
             }
+            // A play link without a type (an older launcher tile, another app)
+            // could name anything, and only a video belongs in the video
+            // player. Look the title up; one that can't be looked up opens its
+            // page, which says why and can retry.
+            if (uri.host == "play" && uri.getQueryParameter("type") == null) {
+                val type = catalogRepository.itemType(contentId)
+                val known = if (type != null) {
+                    uri.buildUpon().appendQueryParameter("type", type)
+                } else {
+                    uri.buildUpon().authority("item").clearQuery()
+                }
+                pendingDeepLink.compareAndSet(uri, known.build())
+                return@collect
+            }
             // Arrived: the current destination is this link's target, so the
             // link is spent. This is the only place a successful content link
             // is cleared — see the bookkeeping comment above.
@@ -949,10 +966,7 @@ fun TvAppNavigation(
                     // The Watch Next mapper tags play intents with the item type
                     // (`silo://play/<contentId>?type=<type>`) so audiobook tiles
                     // route to [TvRoute.AudiobookPlayer] instead of the video
-                    // player. Older already-published tiles carry no type param —
-                    // [tvPlayDestinationFor] treats a null type as non-audiobook
-                    // and falls through to [TvRoute.Player], preserving today's
-                    // behavior for movie/episode tiles.
+                    // player; a link without one was looked up above.
                     val requested = checkNotNull(playbackArgs)
                     // A retried link (arrival-gated above) must not stack a
                     // second player over one already being created.
@@ -1629,12 +1643,13 @@ fun TvAppNavigation(
                 onOpenBoxSet = { boxSet ->
                     navController.navigate(TvRoute.BoxSet(boxSet.id, boxSet.libraryId).route) { launchSingleTop = true }
                 },
-                onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId, libraryId ->
+                onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId, libraryId, edition ->
                     navController.navigateToTvItemDetail(
                         contentId = contentId,
                         seasonNumber = seasonNumber,
                         episodeContentId = episodeContentId,
                         libraryId = libraryId,
+                        edition = edition,
                     )
                 },
                 onOpenWatchParty = {
@@ -1765,6 +1780,11 @@ fun TvAppNavigation(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument(TvRoute.ItemDetail.ARG_EDITION) {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) { backStack ->
             val libraryId = backStack.arguments?.getString("libraryId")?.toIntOrNull()
@@ -1781,6 +1801,7 @@ fun TvAppNavigation(
                 contentId = contentId,
                 seasonNumber = seasonNumber,
                 initialEpisodeContentId = episodeContentId,
+                editionId = backStack.arguments?.getString(TvRoute.ItemDetail.ARG_EDITION),
                 // The detail screen's playback selector row writes the chosen
                 // version's fileId into [TvItemDetailViewModel.selectedFileId];
                 // we forward it through the route so the player session
@@ -1853,6 +1874,13 @@ fun TvAppNavigation(
                         ).route,
                     ) {
                         current?.let { popUpTo(it) { inclusive = true } }
+                    }
+                },
+                onBookReplace = replaceByBook@{ bookId, editionId ->
+                    // The book was asked for first; see onSeriesDetailReplace.
+                    if (navController.currentBackStackEntry?.id != backStack.id) return@replaceByBook
+                    navController.navigate(TvRoute.ItemDetail(bookId, libraryId = libraryId, edition = editionId).route) {
+                        backStack.destination.route?.let { popUpTo(it) { inclusive = true } }
                     }
                 },
                 onSeriesClick = { seriesId ->
@@ -2359,7 +2387,7 @@ fun TvAppNavigation(
                 ?.getString(TvRoute.LibraryCollectionDetail.ARG_LIBRARY_TYPE)
                 .orEmpty()
             TvLibraryCollectionDetailScreen(
-                mediaScope = backStack.arguments?.getString(TvRoute.LibraryCollectionDetail.ARG_MEDIA_SCOPE)?.takeIf { it in setOf("movie", "series") },
+                mediaScope = tvMediaScope(backStack.arguments?.getString(TvRoute.LibraryCollectionDetail.ARG_MEDIA_SCOPE)),
                 collectionSource = backStack.arguments?.getString(TvRoute.LibraryCollectionDetail.ARG_SOURCE) ?: "library_collection",
                 libraryId = libraryId,
                 collectionId = collectionId,
@@ -2406,8 +2434,7 @@ fun TvAppNavigation(
                     sectionId = sectionId,
                     title = backStack.arguments?.getString(TvRoute.SectionBrowse.ARG_TITLE).orEmpty(),
                     libraryId = libraryId,
-                    mediaScope = backStack.arguments?.getString(TvRoute.SectionBrowse.ARG_MEDIA_SCOPE)
-                        ?.takeIf { it in setOf("movie", "series") },
+                    mediaScope = tvMediaScope(backStack.arguments?.getString(TvRoute.SectionBrowse.ARG_MEDIA_SCOPE)),
                 ),
                 // An episode opens its series at that episode, as Home's rows do.
                 onItemClick = { item ->

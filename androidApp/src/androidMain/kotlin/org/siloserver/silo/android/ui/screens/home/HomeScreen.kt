@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.ui.screens.home
 
+import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.model.book.withoutContinueListening
 import android.widget.Toast
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
@@ -87,7 +90,7 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSurface
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.ui.components.avatarRef
-import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.book.openTarget
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
@@ -164,7 +167,10 @@ fun HomeScreen(
     // No hero billboard on phone (matches iOS): a `featured` section is just
     // another row. The server already orders and hides rows for this
     // profile, so Home shows its populated rows exactly in that order.
-    val regularSections = remember(sections) { sections.filter { it.hasCards } }
+    val showAudiobooks by koinInject<PlayerSettingsStore>().showAudiobooksFlow.collectAsState(initial = true)
+    val regularSections = remember(sections, showAudiobooks) {
+        (if (showAudiobooks) sections else sections.withoutContinueListening()).filter { it.hasCards }
+    }
     val context = LocalContext.current
     val catalogRepository: CatalogRepository = koinInject()
     val catalogLanguage: CatalogLanguageRevision = koinInject()
@@ -431,7 +437,7 @@ fun HomeScreen(
                                                 tapWarmupScope.startSeriesWarmup(catalogRepository, target)
                                             }
                                             onContinueWatchingItemClick(item, libraryId)
-                                        } else if (opensUnifiedSeriesDetail && item != null) {
+                                        } else if (item != null && (opensUnifiedSeriesDetail || item.stateId != item.contentId)) {
                                             onContinueWatchingItemClick(item, libraryId)
                                         } else {
                                             onItemClick(contentId, libraryId)
@@ -443,11 +449,13 @@ fun HomeScreen(
                                         // has no callback reaching Route.AudiobookPlayer (that
                                         // route needs a fileId SectionItem doesn't carry), so
                                         // send audiobooks to their detail page, which dispatches
-                                        // audiobook playback correctly.
-                                        if (isAudiobookItemType(item.type)) {
-                                            onItemClick(item.contentId, libraryId)
+                                        // audiobook playback correctly. So do books, whose
+                                        // own ID must never reach a player.
+                                        val target = item.openTarget
+                                        if (target?.isVideo == true) {
+                                            onPlayClick(target.contentId, item.positionSeconds, libraryId)
                                         } else {
-                                            onPlayClick(item.contentId, item.positionSeconds, libraryId)
+                                            onItemClick(item.contentId, libraryId)
                                         }
                                     },
                                     onSetWatched = viewModel::setWatched,

@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.home
 
+import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.book.withoutContinueListening
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -70,7 +72,8 @@ fun TvHomeScreen(
         seasonNumber: Int?,
         episodeContentId: String?,
         libraryId: Int?,
-    ) -> Unit = { contentId, _, _, libraryId -> onItemClick(contentId, libraryId) },
+        edition: String?,
+    ) -> Unit = { contentId, _, _, libraryId, _ -> onItemClick(contentId, libraryId) },
     onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit =
         { _, _, _, _ -> },
     onSeeAll: () -> Unit = {},
@@ -95,14 +98,17 @@ fun TvHomeScreen(
      * [withTvShownCollections].
      */
     homeCollectionLibraryIds: Set<Int>? = null,
+    /** Off leaves Continue Listening out, as the shell leaves the Audiobooks tab out. */
+    showAudiobooks: Boolean = true,
     viewModel: HomeViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     // The server already orders and hides rows for this profile, so Home
     // shows its populated rows in that order. A split-off Continue Listening
     // row sits right after the row it came from.
-    val visibleSections = remember(state.sections, homeCollectionLibraryIds) {
-        state.sections.normalizeTvHomeSections()
+    val visibleSections = remember(state.sections, homeCollectionLibraryIds, showAudiobooks) {
+        (if (showAudiobooks) state.sections else state.sections.withoutContinueListening())
+            .normalizeTvHomeSections()
             .withTvShownCollections(homeCollectionLibraryIds)
             .filter { it.hasCards }
     }
@@ -241,7 +247,7 @@ private fun TvHomeEmptyState(
 private fun TvHomeContent(
     sections: List<ResolvedSection>,
     onItemClick: (contentId: String, libraryId: Int?) -> Unit,
-    onItemDetailSelection: (String, Int?, String?, Int?) -> Unit,
+    onItemDetailSelection: (String, Int?, String?, Int?, String?) -> Unit,
     onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     onSeeAll: () -> Unit = {},
     onOpenForYou: () -> Unit = {},
@@ -303,6 +309,7 @@ private fun TvHomeContent(
                         target.seasonNumber,
                         target.episodeContentId,
                         libraryId,
+                        target.edition,
                     )
                 }
             } else {
@@ -357,8 +364,8 @@ internal fun tvSectionCardActions(
             },
             playLabel = if (item.positionSeconds != null) resumeText else playText,
             onSetWatched = { watched -> onSetWatched(item.contentId, watched) },
-            onToggleFavorite = { fav -> onToggleFavorite(item.contentId, fav) },
-            onToggleWatchlist = { wl -> onToggleWatchlist(item.contentId, wl) },
+            onToggleFavorite = { fav -> onToggleFavorite(item.stateId, fav) },
+            onToggleWatchlist = { wl -> onToggleWatchlist(item.stateId, wl) },
             onRemoveFromHome = dismissal?.let { { onRemoveFromHome(item) } },
             removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
         )
@@ -369,9 +376,11 @@ internal data class TvContinueWatchingDetailTarget(
     val contentId: String,
     val seasonNumber: Int? = null,
     val episodeContentId: String? = null,
+    /** The audiobook a book's page opens on. */
+    val edition: String? = null,
 )
 
-/** Opens episode progress on the combined Series page; movies keep their own detail. */
+/** Opens episode progress on the combined Series page, and an audiobook on its book's; movies keep their own detail. */
 internal fun SectionItem.tvContinueWatchingDetailTarget(): TvContinueWatchingDetailTarget {
     val seriesContentId = seriesId?.takeIf { it.isNotBlank() }
     val isEpisode = type.equals("episode", ignoreCase = true) || episodeNumber != null
@@ -382,7 +391,7 @@ internal fun SectionItem.tvContinueWatchingDetailTarget(): TvContinueWatchingDet
             episodeContentId = contentId,
         )
     } else {
-        TvContinueWatchingDetailTarget(contentId = contentId)
+        TvContinueWatchingDetailTarget(contentId = stateId, edition = contentId.takeIf { it != stateId })
     }
 }
 

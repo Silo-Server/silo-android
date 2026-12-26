@@ -8,7 +8,9 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
+import org.siloserver.silo.model.book.BookFormats
+import org.siloserver.silo.model.navigation.holdsAudiobooks
+import org.siloserver.silo.model.navigation.holdsBothBookFormats
 import org.siloserver.silo.model.personal.UserLibrary
 
 /**
@@ -70,7 +72,7 @@ enum class TvLibraryTabType {
      * - Movies → the `movies` video type.
      * - Series → series/show video types.
      * - Music → the `music` audio type.
-     * - Audiobooks → audiobook-like types (delegated to the shared set).
+     * - Audiobooks → libraries that hold audiobooks, with or without ebooks.
      */
     fun matches(library: UserLibrary): Boolean {
         val type = library.type.trim().lowercase()
@@ -78,14 +80,22 @@ enum class TvLibraryTabType {
             Movies -> type in MOVIE_TYPES || type == "mixed"
             Series -> type in SERIES_TYPES || type == "mixed"
             Music -> type in MUSIC_TYPES
-            Audiobooks -> isAudiobookLikeLibraryType(library.type)
+            Audiobooks -> library.holdsAudiobooks
         }
     }
 
-    /** A mixed source keeps its server identity while each video tab has its own view. */
-    fun mediaScope(library: UserLibrary): String? =
-        if (!library.type.trim().equals("mixed", ignoreCase = true)) null
-        else when (this) { Movies -> "movie"; Series -> "series"; else -> null }
+    /**
+     * What of the library this tab shows, or null for all of it. A mixed source
+     * keeps its server identity while each video tab has its own view, and a
+     * library that also has ebooks shows only its books with an audiobook.
+     */
+    fun mediaScope(library: UserLibrary): String? = when {
+        this == Audiobooks && library.holdsBothBookFormats -> BookFormats.AUDIOBOOK
+        !library.type.trim().equals("mixed", ignoreCase = true) -> null
+        this == Movies -> "movie"
+        this == Series -> "series"
+        else -> null
+    }
 
     companion object {
         // Subsets of the shared videoLibraryTypes set, split by tvOS's
