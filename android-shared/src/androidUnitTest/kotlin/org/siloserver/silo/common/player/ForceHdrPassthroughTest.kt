@@ -119,6 +119,22 @@ class ForceHdrPassthroughTest {
     }
 
     @Test
+    fun profile10PlanChecksSelectedTrackEvenWithoutDolbyVisionSignalling() {
+        fun selected(mime: String, codecs: String) = Tracks(listOf(Tracks.Group(
+            TrackGroup(Format.Builder().setSampleMimeType(mime).setCodecs(codecs).build()),
+            false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(true),
+        )))
+        val route = PlannedVideoRoute.DolbyVisionBaseLayer(10, "hlg")
+        val av1 = selected(MediaFormat.MIMETYPE_VIDEO_AV1, "av01.0.13M.10")
+        val hevc = selected(MediaFormat.MIMETYPE_VIDEO_HEVC, "hvc1.2.4.L153.B0")
+
+        assertEquals(Playability.Supported, detector.evaluateTracks(av1, route.copy(baseRange = "hdr10")))
+        assertEquals(Playability.Supported, detector.evaluateTracks(hevc))
+        assertEquals("dv10_base_layer_output_mismatch", detector.evaluateTracks(av1, route).failureClassification())
+        assertEquals("dv10_base_layer_metadata_mismatch", detector.evaluateTracks(hevc, route).failureClassification())
+    }
+
+    @Test
     @Config(sdk = [34], shadows = [ForcedSdrDisplayManager::class])
     fun systemForcedSdrWinsOverTheOverride() {
         val display = DisplayHdrProbe.probeDetailed(context, forcePassthrough = true)

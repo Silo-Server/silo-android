@@ -230,7 +230,17 @@ class PlaybackCapabilityDetector(
             //        — and unnecessary on hardware that can already
             //        produce HDR10 frames from the base layer.)
             //   P10 — `dav1.10.x` (AV1); see [preflightDolbyVisionProfile].
-            val profile = preflightDolbyVisionProfile(codec, route)
+            val signalled = preflightDolbyVisionProfile(codec, route)
+            // An extractor can expose the compatible base as ordinary AV1.
+            // A different selected track cannot fulfil a Profile 10 plan.
+            val profile = if (signalled == null && route is PlannedVideoRoute.DolbyVisionBaseLayer && route.profile == 10) {
+                if (selectedVideo.sampleMimeType != MimeTypes.VIDEO_AV1) {
+                    return Playability.DvBaseLayerMetadataMismatch(null, route.baseRange, route.profile)
+                }
+                route.profile
+            } else {
+                signalled
+            }
             if (profile != null) {
                 val codecProbe = MediaCodecCapabilitiesProbe.probe()
                 val displayHdr = DisplayHdrProbe.probeDetailed(

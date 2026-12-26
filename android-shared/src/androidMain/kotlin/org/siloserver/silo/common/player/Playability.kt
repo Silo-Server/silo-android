@@ -15,7 +15,7 @@ sealed class Playability {
 
     /** The plan promised a [promisedProfile] base-layer route but the track is [profile]. */
     data class DvBaseLayerMetadataMismatch(
-        val profile: Int,
+        val profile: Int?,
         val baseRange: String,
         val promisedProfile: Int,
     ) : Playability()
@@ -43,10 +43,10 @@ fun Playability.failureDiagnostics(): Map<String, String> = when (this) {
         "buffered_ahead_ms" to bufferedAheadMs.toString(),
         "stalled_for_ms" to stalledForMs.toString(),
     )
-    is Playability.DvBaseLayerMetadataMismatch -> mapOf(
-        "dolby_vision_profile" to profile.toString(),
-        "promised_base_range" to baseRange,
-    )
+    is Playability.DvBaseLayerMetadataMismatch -> buildMap {
+        profile?.let { put("dolby_vision_profile", it.toString()) }
+        put("promised_base_range", baseRange)
+    }
     is Playability.DvBaseLayerOutputMismatch -> mapOf(
         "dolby_vision_profile" to profile.toString(),
         "promised_base_range" to baseRange,

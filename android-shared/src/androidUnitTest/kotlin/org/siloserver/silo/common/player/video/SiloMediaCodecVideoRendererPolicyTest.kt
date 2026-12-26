@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.player.video
 
+import android.media.MediaCodecInfo.CodecCapabilities
+import android.media.MediaCodecInfo.CodecProfileLevel
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.C
@@ -13,6 +15,7 @@ import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.RendererConfiguration
 import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.SampleStream
@@ -34,69 +37,30 @@ class SiloMediaCodecVideoRendererPolicyTest {
 
     @Test
     fun codecReusePolicyVetoesBothEnteringAndLeavingDolbyVisionBaseLayerRoute() {
-        // Entering base-layer route from native DV decoder: must discard and reselect HEVC.
-        assertTrue(
-            shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
-                codecMimeType = MimeTypes.VIDEO_DOLBY_VISION,
-                codecHardwareAccelerated = true,
-                newBaseLayer = DolbyVisionBaseLayer.PROFILE_8,
-                baseLayerRouteActive = true,
-                codecOpenedForBaseLayerRoute = false,
-            ),
-        )
-        // Entering base-layer route from software HEVC decoder: must discard.
-        assertTrue(
-            shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
-                codecMimeType = MimeTypes.VIDEO_H265,
-                codecHardwareAccelerated = false,
-                newBaseLayer = DolbyVisionBaseLayer.PROFILE_8,
-                baseLayerRouteActive = true,
-                codecOpenedForBaseLayerRoute = false,
-            ),
-        )
-        // Staying on base-layer route with hardware HEVC decoder: reuse allowed.
-        assertFalse(
-            shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
-                codecMimeType = MimeTypes.VIDEO_H265,
-                codecHardwareAccelerated = true,
-                newBaseLayer = DolbyVisionBaseLayer.PROFILE_8,
-                baseLayerRouteActive = true,
-                codecOpenedForBaseLayerRoute = true,
-            ),
-        )
-        // Leaving base-layer route to native DV8 mount: must NOT keep forced HEVC decoder.
-        assertTrue(
-            shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
-                codecMimeType = MimeTypes.VIDEO_H265,
-                codecHardwareAccelerated = true,
-                newBaseLayer = DolbyVisionBaseLayer.PROFILE_8,
-                baseLayerRouteActive = false,
-                codecOpenedForBaseLayerRoute = true,
-            ),
-        )
-        // A Profile 10 route needs an AV1 decoder, not the HEVC one Profile 8 uses.
-        listOf(MimeTypes.VIDEO_H265 to true, MimeTypes.VIDEO_AV1 to false).forEach { (mimeType, veto) ->
-            assertEquals(
-                veto,
-                shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
-                    codecMimeType = mimeType,
-                    codecHardwareAccelerated = true,
-                    newBaseLayer = DolbyVisionBaseLayer.PROFILE_10,
-                    baseLayerRouteActive = true,
-                    codecOpenedForBaseLayerRoute = true,
-                ),
-            )
+        fun decoder(mime: String, hardware: Boolean = true, profile: Int = 0): MediaCodecInfo {
+            val caps = CodecCapabilities().apply {
+                profileLevels = arrayOf(CodecProfileLevel().also { it.profile = profile })
+            }
+            return MediaCodecInfo.newInstance("test", mime, mime, caps, hardware, !hardware, hardware, false, false)
         }
-        // Formats without a base-layer route are unaffected by the reuse veto.
-        assertFalse(
-            shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
-                codecMimeType = MimeTypes.VIDEO_H265,
-                codecHardwareAccelerated = true,
-                newBaseLayer = null,
-                baseLayerRouteActive = false,
-                codecOpenedForBaseLayerRoute = true,
-            ),
-        )
+        fun veto(
+            codec: MediaCodecInfo,
+            layer: DolbyVisionBaseLayer? = DolbyVisionBaseLayer.PROFILE_8,
+            active: Boolean = true,
+            wasActive: Boolean = false,
+        ) = shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(codec, layer, active, wasActive)
+
+        val hevc = decoder(MimeTypes.VIDEO_H265)
+        assertTrue(veto(decoder(MimeTypes.VIDEO_DOLBY_VISION)))
+        assertTrue(veto(decoder(MimeTypes.VIDEO_H265, hardware = false)))
+        assertFalse(veto(hevc, wasActive = true))
+        assertTrue(veto(hevc, active = false, wasActive = true))
+        assertFalse(veto(hevc, layer = null, active = false, wasActive = true))
+
+        val av1 = DolbyVisionBaseLayer.PROFILE_10
+        assertTrue(veto(hevc, av1, wasActive = true))
+        assertTrue(veto(decoder(MimeTypes.VIDEO_AV1, profile = CodecProfileLevel.AV1ProfileMain8), av1))
+        assertFalse(veto(decoder(MimeTypes.VIDEO_AV1, profile = CodecProfileLevel.AV1ProfileMain10), av1))
     }
 
     @Test

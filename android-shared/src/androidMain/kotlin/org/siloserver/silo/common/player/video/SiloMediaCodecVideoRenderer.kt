@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import org.siloserver.silo.common.player.BaseLayerDecoderMismatch
+import org.siloserver.silo.common.player.MediaCodecCapabilitiesProbe
 import org.siloserver.silo.common.player.DecodedVideoDynamicRange
 import org.siloserver.silo.common.player.decodedVideoDynamicRange
 import org.siloserver.silo.common.player.SiloMediaTransformTag
@@ -71,6 +72,15 @@ internal enum class DolbyVisionBaseLayer(
     ),
     ;
 
+    fun accepts(decoder: MediaCodecInfo): Boolean {
+        if (!decoder.hardwareAccelerated || !decoder.codecMimeType.equals(decoderMimeType, ignoreCase = true)) {
+            return false
+        }
+        return this != PROFILE_10 || decoder.profileLevels.any {
+            MediaCodecCapabilitiesProbe.profileBitDepth("av1", it.profile) == 10
+        }
+    }
+
     companion object {
         fun of(format: Format): DolbyVisionBaseLayer? {
             if (!format.sampleMimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true)) return null
@@ -86,15 +96,13 @@ internal enum class DolbyVisionBaseLayer(
  */
 @UnstableApi
 internal fun shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
-    codecMimeType: String?,
-    codecHardwareAccelerated: Boolean,
+    codecInfo: MediaCodecInfo,
     newBaseLayer: DolbyVisionBaseLayer?,
     baseLayerRouteActive: Boolean,
     codecOpenedForBaseLayerRoute: Boolean,
 ): Boolean {
     if (newBaseLayer == null) return false
-    val isBaseLayerDecoder = codecMimeType.equals(newBaseLayer.decoderMimeType, ignoreCase = true) &&
-        codecHardwareAccelerated
+    val isBaseLayerDecoder = newBaseLayer.accepts(codecInfo)
     if (baseLayerRouteActive && !isBaseLayerDecoder) return true
     if (!baseLayerRouteActive && codecOpenedForBaseLayerRoute && isBaseLayerDecoder) return true
     return false
@@ -151,6 +159,16 @@ internal class SiloMediaCodecVideoRenderer(
 
     private fun isRuntimeCorrectionEnabled(correctionId: String): Boolean =
         activeTransformTag?.runtimeCorrections?.contains(correctionId) == true
+
+    // A Profile 10 file exposed as plain AV1 still needs the promised hardware decoder.
+    private fun baseLayerFor(format: Format): DolbyVisionBaseLayer? =
+        if (format.sampleMimeType == MimeTypes.VIDEO_AV1 &&
+            isRuntimeCorrectionEnabled(CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM)
+        ) {
+            DolbyVisionBaseLayer.PROFILE_10
+        } else {
+            DolbyVisionBaseLayer.of(format)
+        }
 
     /** Whether the active plan authorised the base-layer route for this format's own profile. */
     private fun isBaseLayerRouteActive(baseLayer: DolbyVisionBaseLayer?): Boolean =
@@ -239,10 +257,9 @@ internal class SiloMediaCodecVideoRenderer(
         newFormat: Format,
         isAdaptiveFormatChange: Boolean,
     ): DecoderReuseEvaluation {
-        val newBaseLayer = DolbyVisionBaseLayer.of(newFormat)
+        val newBaseLayer = baseLayerFor(newFormat)
         if (shouldVetoCodecReuseForDolbyVisionBaseLayerRoute(
-                codecMimeType = codecInfo.codecMimeType,
-                codecHardwareAccelerated = codecInfo.hardwareAccelerated,
+                codecInfo = codecInfo,
                 newBaseLayer = newBaseLayer,
                 baseLayerRouteActive = isBaseLayerRouteActive(newBaseLayer),
                 codecOpenedForBaseLayerRoute = codecOpenedForBaseLayerRoute,
@@ -273,14 +290,15 @@ internal class SiloMediaCodecVideoRenderer(
         format: Format,
         requiresSecureDecoder: Boolean,
     ): List<MediaCodecInfo> {
-        if (isBaseLayerRouteActive(DolbyVisionBaseLayer.of(format))) {
-            val alternatives = MediaCodecUtil.getAlternativeDecoderInfos(
-                mediaCodecSelector,
-                format,
-                requiresSecureDecoder,
-                /* requiresTunnelingDecoder = */ false,
-            ).filter { it.hardwareAccelerated }
-            if (alternatives.isNotEmpty()) {
+        val layer = baseLayerFor(format)
+        if (layer != null && isBaseLayerRouteActive(layer)) {
+            val candidates = if (format.sampleMimeType == MimeTypes.VIDEO_AV1) {
+                mediaCodecSelector.getDecoderInfos(MimeTypes.VIDEO_AV1, requiresSecureDecoder, false)
+            } else {
+                MediaCodecUtil.getAlternativeDecoderInfos(mediaCodecSelector, format, requiresSecureDecoder, false)
+            }
+            val alternatives = candidates.filter(layer::accepts)
+            if (alternatives.isNotEmpty() || layer == DolbyVisionBaseLayer.PROFILE_10) {
                 return MediaCodecUtil.getDecoderInfosSortedByFormatSupport(context, alternatives, format)
             }
         }
@@ -297,14 +315,11 @@ internal class SiloMediaCodecVideoRenderer(
             MimeTypes.VIDEO_DOLBY_VISION,
             ignoreCase = true,
         ) && configuration.codecInfo.hardwareAccelerated
-        val baseLayer = DolbyVisionBaseLayer.of(configuration.format)
+        val baseLayer = baseLayerFor(configuration.format)
         profile8Input = baseLayer == DolbyVisionBaseLayer.PROFILE_8
         val tag = activeTransformTag
         val routeActive = isBaseLayerRouteActive(baseLayer)
-        val honoursBaseLayer = configuration.codecInfo.codecMimeType.equals(
-            baseLayer?.decoderMimeType,
-            ignoreCase = true,
-        ) && configuration.codecInfo.hardwareAccelerated
+        val honoursBaseLayer = baseLayer?.accepts(configuration.codecInfo) == true
         codecOpenedForBaseLayerRoute = routeActive && honoursBaseLayer
         if (tag != null && baseLayer != null && routeActive && !honoursBaseLayer) {
             onBaseLayerDecoderMismatch(
