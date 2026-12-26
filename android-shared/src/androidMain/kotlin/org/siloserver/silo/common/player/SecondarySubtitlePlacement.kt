@@ -20,7 +20,7 @@ import kotlin.math.ceil
 internal const val SECONDARY_SLOT_FRACTION = 0.09f
 
 /** Always kept free between the two, also where one line fills nearly the whole [SECONDARY_SLOT_FRACTION]. */
-private const val SECONDARY_GAP_FRACTION = 0.015f
+internal const val SECONDARY_GAP_FRACTION = 0.015f
 
 /** What a first subtitle that isn't among the cues (ASS, burned in) is taken to fill. */
 private const val UNSEEN_PRIMARY_LINES = 2

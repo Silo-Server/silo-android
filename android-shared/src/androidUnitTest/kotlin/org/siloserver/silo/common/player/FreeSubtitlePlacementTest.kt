@@ -28,6 +28,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.player.subtitle.ClockedCueTrack
+import org.siloserver.silo.common.player.subtitle.ClockedCueTrack.TimedCue
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
@@ -52,7 +54,7 @@ class FreeSubtitlePlacementTest {
 
     private fun layOut(primary: List<Cue>, secondary: List<Cue> = emptyList(), x: Int = 0, y: Int = 0, below: Boolean = false) =
         FreeSubtitleLayout(1600, 1000, textSizePx = 40f, typeface = null, pane = pane, titleSafeFraction = 0f)
-            .layOut(primary, secondary, below, secondarySlot = 0f, x = x) { freeStackTop(y, it, 50f, 950f) }
+            .layOut(primary, secondary, below, x = x) { freeStackTop(y, it, 50f, 950f) }
 
     @Test
     fun `height runs from the lowest to the highest place the block fits`() {
@@ -271,6 +273,23 @@ class FreeSubtitlePlacementTest {
         val top = manager.heightOf(SubtitlePlacement(SubtitlePositionPreset.Top), view)
         assertTrue(top in 50..75, "$top")
         assertEquals(40, manager.heightOf(SubtitlePlacement(SubtitlePositionPreset.Top, y = 40), view))
+    }
+
+    @Test
+    fun `a menu starts from where shifted text and a second subtitle put the block`() {
+        val long = text(List(3) { "A line of dialogue that wraps when it is moved to one side of the picture" }.joinToString(" "))
+        fun checkHeight(what: String) {
+            for (preset in SubtitlePositionPreset.entries) {
+                manager.moveSample = null
+                show(SubtitleAppearance(position = preset, positionX = 20), long)
+                val inMenu = manager.heightOf(SubtitlePlacement(preset, x = 20), view)
+                manager.moveSample = "Sample"
+                assertEquals(manager.moveLayout.value!!.height, inMenu, "$what $preset")
+            }
+        }
+        checkHeight("shifted")
+        manager.secondaryTrack = ClockedCueTrack(listOf(TimedCue(0L, Long.MAX_VALUE, text("Zweite Zeile"))))
+        checkHeight("two subtitles")
     }
 
     @Test

@@ -16,9 +16,6 @@ import kotlin.math.roundToInt
 /** Kept free on either side of the lines, in percent of the player's width. */
 private const val SIDE_MARGIN_PERCENT = 3f
 
-/** Between two captions stacked in one block. */
-private const val STACK_GAP_FRACTION = 0.015f
-
 /** A dragged line this close to the middle, in percent of the width, goes to the middle. */
 private const val CENTRE_SNAP = 2
 
@@ -54,6 +51,13 @@ internal data class FreeSubtitlePane(
     val controlsTop: Int = bottom,
     val controlsBottom: Int = top,
 ) {
+    /** The top of a block [stackHeight] tall at height [y]. */
+    fun topAt(y: Int, stackHeight: Float): Float = freeStackTop(y, stackHeight, top.toFloat(), bottom.toFloat())
+
+    /** The height of a block [stackHeight] tall whose top is at [stackTop]. */
+    fun heightAt(stackTop: Float, stackHeight: Float): Int =
+        freeStackHeight(stackTop, stackHeight, top.toFloat(), bottom.toFloat())
+
     /** Where a block that belongs at [wantedTop] goes while controls are up. */
     fun clearOfControls(wantedTop: Float, stackHeight: Float): Float {
         val lifted = if (wantedTop + stackHeight > controlsTop && controlsTop < bottom) controlsTop - stackHeight else wantedTop
@@ -91,16 +95,26 @@ internal class FreeSubtitleStack(
     val top: Float,
     val height: Float,
     val width: Float,
+    /** The middle of the lines, in pixels from the left. */
+    private val centre: Float,
     /** The player's height, or more when the block reaches below it. */
     val canvasHeight: Int,
-)
+) {
+    val bounds: Rect
+        get() = Rect(
+            (centre - width / 2f).roundToInt(),
+            top.roundToInt(),
+            (centre + width / 2f).roundToInt(),
+            (top + height).roundToInt(),
+        )
+}
 
 /**
  * Lays out the captions that follow the viewer's position as one block:
  * [primary] at the bottom in the order it already has, [secondary] above it
  * ([secondaryBelow]: under it, for a viewer whose captions used to sit at the
- * top). [secondarySlot] is the room, as a fraction of the height, the first
- * subtitle keeps so the second one doesn't move with each of its lines.
+ * top). The first subtitle keeps the room of [SECONDARY_SLOT_FRACTION] so the
+ * second one doesn't move with each of its lines.
  */
 @UnstableApi
 internal class FreeSubtitleLayout(
@@ -115,17 +129,16 @@ internal class FreeSubtitleLayout(
 
     private class Line(val cue: Cue, val top: Float)
 
-    private class Block(val lines: List<Line>, val height: Float, val width: Float)
+    private class Block(val lines: List<Line>, val height: Float, val width: Float, val centre: Float)
 
     fun layOut(
         primary: List<Cue>,
         secondary: List<Cue>,
         secondaryBelow: Boolean,
-        secondarySlot: Float,
         x: Int,
         topFor: (stackHeight: Float) -> Float,
     ): FreeSubtitleStack {
-        val block = block(primary, secondary, secondaryBelow, secondarySlot * playerHeight, x)
+        val block = block(primary, secondary, secondaryBelow, x)
         val top = topFor(block.height).coerceAtLeast(pane.top.toFloat())
         val canvasHeight = max(playerHeight, ceil(top + block.height).toInt())
         val cues = block.lines.map { line ->
@@ -134,20 +147,19 @@ internal class FreeSubtitleLayout(
                 .setLineAnchor(Cue.ANCHOR_TYPE_START)
                 .build()
         }
-        return FreeSubtitleStack(cues, top, block.height, block.width, canvasHeight)
+        return FreeSubtitleStack(cues, top, block.height, block.width, block.centre, canvasHeight)
     }
 
     private fun block(
         primary: List<Cue>,
         secondary: List<Cue>,
         secondaryBelow: Boolean,
-        slot: Float,
         x: Int,
     ): Block {
         val paneWidth = (pane.right - pane.left).toFloat()
         val lineWidth = freeLineWidth(x, titleSafeFraction) * paneWidth
-        val centre = (pane.left + paneWidth * (50 + x) / 100f) / playerWidth
-        val gap = STACK_GAP_FRACTION * playerHeight
+        val centre = pane.left + paneWidth * (50 + x) / 100f
+        val gap = SECONDARY_GAP_FRACTION * playerHeight
         var widest = 0f
 
         fun column(cues: List<Cue>): Pair<List<Line>, Float> {
@@ -155,7 +167,7 @@ internal class FreeSubtitleLayout(
             val lines = cues.map { cue ->
                 val placed = canvas.hugged(
                     cue.buildUpon()
-                        .setPosition(centre)
+                        .setPosition(centre / playerWidth)
                         .setPositionAnchor(Cue.ANCHOR_TYPE_MIDDLE)
                         .setSize(lineWidth / playerWidth)
                         .build(),
@@ -169,12 +181,12 @@ internal class FreeSubtitleLayout(
 
         val (firstLines, firstHeight) = column(primary)
         val (secondLines, secondHeight) = column(secondary)
-        if (secondary.isEmpty()) return Block(firstLines, firstHeight, widest)
-        val reserved = max(slot, if (primary.isEmpty()) 0f else firstHeight + gap)
+        if (secondary.isEmpty()) return Block(firstLines, firstHeight, widest, centre)
+        val reserved = max(SECONDARY_SLOT_FRACTION * playerHeight, if (primary.isEmpty()) 0f else firstHeight + gap)
         val height = reserved + secondHeight
         val (firstTop, secondTop) = if (secondaryBelow) 0f to reserved else height - firstHeight to 0f
         val lines = firstLines.map { Line(it.cue, it.top + firstTop) } + secondLines.map { Line(it.cue, it.top + secondTop) }
-        return Block(lines, height, widest)
+        return Block(lines, height, widest, centre)
     }
 }
 
