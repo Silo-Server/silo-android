@@ -902,9 +902,10 @@ class DefaultServerSettingsFlusher(
      * Decided here, at send time, rather than at enqueue: a value queued
      * before the revision was known has to reach a revision-14 server whole,
      * because a PUT replaces the stored object and a stripped one would reset
-     * the textOpacity stored there (positionX and positionY at 40 likewise). While the revision is unknown the write is
-     * held — kept queued and retried like a transient failure — because both
-     * alternatives lose data: sent whole, a server below 14 rejects it as a
+     * the textOpacity stored there. The free position arrived the same way at
+     * revision 40. While the revision is unknown the write is held — kept
+     * queued and retried like a transient failure — because both alternatives
+     * lose data: sent whole, a server below 14 rejects it as a
      * contract error, the op is dropped and the next refresh reverts every
      * field in it; sent stripped, it can reset a revision-14 server's value.
      */

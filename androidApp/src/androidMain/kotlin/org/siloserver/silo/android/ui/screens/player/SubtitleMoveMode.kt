@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,6 +41,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -47,6 +49,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.SubtitleManager
@@ -168,9 +171,12 @@ private fun SubtitleMoveBar(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         FlowRow(horizontalArrangement = Arrangement.Center) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                MOVE_BUTTONS.forEach { (key, icon, label) ->
-                    PlayerIconDisc(icon = icon, contentDescription = stringResource(label), onClick = { onStep(key) })
+            // Left is left in every language.
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MOVE_BUTTONS.forEach { (key, icon, label) ->
+                        PlayerIconDisc(icon = icon, contentDescription = stringResource(label), onClick = { onStep(key) })
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -211,7 +217,7 @@ private fun MoveBarButton(label: String, onClick: () -> Unit, enabled: Boolean =
     )
 }
 
-// Arrows point where the text goes, so they aren't mirrored for right-to-left languages.
+// Not the auto-mirrored arrows: these point where the text goes.
 @Suppress("DEPRECATION")
 private val MOVE_BUTTONS = listOf(
     Triple(SubtitleMoveKey.Left, Icons.Rounded.KeyboardArrowLeft, CommonR.string.player_subtitles_move_left),
