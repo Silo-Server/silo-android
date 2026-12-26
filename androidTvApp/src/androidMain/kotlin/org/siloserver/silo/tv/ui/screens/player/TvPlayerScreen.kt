@@ -12,7 +12,6 @@ import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
 import org.siloserver.silo.common.remote.isPlayingInGroup
 import org.siloserver.silo.common.remote.isCueing
-import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.common.player.PlaybackStatsContext
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
@@ -3734,9 +3733,7 @@ private fun TvSiloCastPlayerRegistration(
             },
             setSubtitleSyncMs = viewModel::onSubtitleDelayChanged,
             setSubtitlePosition = { value ->
-                // Remotes from before free positions send a preset, which replaces one.
-                val placement = SubtitlePlacement.ofPreset(value.toSiloCastSubtitlePosition())
-                viewModel.onEditSubtitleAppearance { it.withPlacement(placement) }
+                viewModel.subtitlePosition.usePreset(value.toSiloCastSubtitlePosition())
             },
             setVolume = { volume ->
                 latestSiloCastMediaController?.let { controller ->

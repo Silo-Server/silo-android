@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitlePlacement
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import java.lang.reflect.Proxy
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -109,6 +110,35 @@ class SubtitlePositionEditorTest {
         runCurrent()
         assertEquals(recoloured, store.appearance.value)
         assertFalse(editor.saveFailed.value)
+    }
+
+    @Test
+    fun `a preset from an older app wins over a move not saved yet, on any server`() = runTest {
+        val editor = editor()
+        editor.moveTo(50)
+        editor.usePreset(SubtitlePositionPreset.Top)
+        advanceTimeBy(5_000)
+        assertEquals(SubtitlePlacement(SubtitlePositionPreset.Top), store.appearance.value.placement)
+        assertEquals(SubtitlePlacement(SubtitlePositionPreset.Top), editor.placement.value)
+
+        store.subtitleFreePositionSupportedFlow.value = false
+        editor.usePreset(SubtitlePositionPreset.Bottom)
+        advanceTimeBy(5_000)
+        assertEquals(SubtitlePlacement.DEFAULT, store.appearance.value.placement)
+    }
+
+    @Test
+    fun `a reset wins over a move being saved, and keeps edits made meanwhile`() = runTest {
+        val editor = editor()
+        val slow = CompletableDeferred<Unit>().also { store.hold = it }
+        editor.moveTo(50)
+        editor.flush()
+        store.hold = null
+        editor.reset()
+        store.updateSubtitleAppearance { it.copy(fontColor = "#facc15") }
+        slow.complete(Unit)
+        advanceTimeBy(5_000)
+        assertEquals(SubtitleAppearance(fontColor = "#facc15"), store.appearance.value)
     }
 
     @Test

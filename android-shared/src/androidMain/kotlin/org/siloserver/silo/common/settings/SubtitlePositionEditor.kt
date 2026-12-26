@@ -23,6 +23,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitlePlacement
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
 
 /**
  * Moves the subtitles: shows each step at once and saves the last one a moment
@@ -94,6 +95,12 @@ class SubtitlePositionEditor(
     }
 
     fun reset() = move { SubtitlePlacement.DEFAULT }
+
+    /** A preset from an app that only knows those. It replaces any free position, also a move not saved yet. */
+    fun usePreset(position: SubtitlePositionPreset) {
+        draft.value = SubtitlePlacement.ofPreset(position)
+        flush()
+    }
 
     /** Saves a move still waiting. Started at once, so a screen that is closing doesn't lose it. */
     fun flush() {
