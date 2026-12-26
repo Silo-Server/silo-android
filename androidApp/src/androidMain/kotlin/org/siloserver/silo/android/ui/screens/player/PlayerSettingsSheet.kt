@@ -97,7 +97,7 @@ internal fun PlayerSettingsSheet(
     onLockTouches: () -> Unit,
     subtitleStyleLabel: String = "",
     onOpenSubtitleStyle: () -> Unit = {},
-    // Null hides the rows, for a server that can't store a free position.
+    // Null hides the rows: subtitles are off, or the server can't store a free position.
     subtitlePosition: SubtitlePositionRow? = null,
     onOpenSleepTimer: () -> Unit = {},
     stats: PlayerStatsSnapshot = PlayerStatsSnapshot(),

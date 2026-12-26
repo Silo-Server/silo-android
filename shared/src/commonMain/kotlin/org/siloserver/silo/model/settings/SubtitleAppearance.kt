@@ -3,7 +3,6 @@ package org.siloserver.silo.model.settings
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
-import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
@@ -65,34 +64,23 @@ data class SubtitleAppearance(
     val textOutline: Boolean = false,
     val textOutlineColor: String = "#000000",
     /**
-     * Where subtitles sat before they could be moved freely. Still what
-     * decides while [positionY] is absent; with it, only the nearest preset
-     * for apps that don't know the two fields below.
+     * Where subtitles sat before they could be moved freely. Moving them
+     * doesn't change it: it still places subtitles that can't be moved, text
+     * while [positionY] is absent, and everything in older apps.
      */
     val position: SubtitlePositionPreset = SubtitlePositionPreset.Bottom,
     /** Sideways shift of the text's centre in percent of the player's width, positive to the right. Absent is 0. */
     val positionX: Int? = null,
     /** Height from 0 (lowest) to 100 (highest). Absent: [position] decides. */
     val positionY: Int? = null,
-    /**
-     * The preset in effect before [positionY] took over, as far as this device
-     * knows. Kept on the device only: picture subtitles can't be moved freely
-     * and stay where that preset put them ([fixedPosition]).
-     */
-    @Transient val positionBeforeMove: SubtitlePositionPreset? = null,
 ) {
-    /** The preset for everything the free position doesn't move. */
-    val fixedPosition: SubtitlePositionPreset
-        get() = if (positionY == null) position else positionBeforeMove ?: SubtitlePositionPreset.Bottom
-
     val placement: SubtitlePlacement
-        get() = SubtitlePlacement(position, positionX, positionY, positionBeforeMove)
+        get() = SubtitlePlacement(position, positionX, positionY)
 
     fun withPlacement(placement: SubtitlePlacement): SubtitleAppearance = copy(
         position = placement.position,
         positionX = placement.x,
         positionY = placement.y,
-        positionBeforeMove = placement.positionBeforeMove,
     )
 
     fun sanitized(): SubtitleAppearance {

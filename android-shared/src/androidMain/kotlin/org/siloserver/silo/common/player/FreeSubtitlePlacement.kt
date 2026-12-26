@@ -7,6 +7,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
+import kotlin.math.ceil
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import kotlin.math.abs
 import kotlin.math.max
@@ -17,9 +18,6 @@ private const val SIDE_MARGIN_PERCENT = 3f
 
 /** Between two captions stacked in one block. */
 private const val STACK_GAP_FRACTION = 0.015f
-
-/** How small text may get so that a tall block still fits, tried from its own size down. */
-private val STACK_TEXT_SCALES = listOf(1f, 0.9f, 0.8f, 0.7f, 0.6f)
 
 /** A dragged line this close to the middle, in percent of the width, goes to the middle. */
 private const val CENTRE_SNAP = 2
@@ -87,8 +85,15 @@ data class SubtitleMoveLayout(
     }
 }
 
-/** Cues laid out as one block, ready for a canvas that covers the player view. */
-internal class FreeSubtitleStack(val cues: List<Cue>, val top: Float, val height: Float, val width: Float)
+/** Cues laid out as one block, for a canvas as wide as the player view and [canvasHeight] tall. */
+internal class FreeSubtitleStack(
+    val cues: List<Cue>,
+    val top: Float,
+    val height: Float,
+    val width: Float,
+    /** The player's height, or more when the block reaches below it. */
+    val canvasHeight: Int,
+)
 
 /**
  * Lays out the captions that follow the viewer's position as one block:
@@ -120,18 +125,16 @@ internal class FreeSubtitleLayout(
         x: Int,
         topFor: (stackHeight: Float) -> Float,
     ): FreeSubtitleStack {
-        val room = (pane.bottom - pane.top).toFloat()
-        val blocks = STACK_TEXT_SCALES.asSequence().map { block(primary, secondary, secondaryBelow, secondarySlot * playerHeight, x, it) }
-        val block = blocks.firstOrNull { it.height <= room } ?: blocks.last()
-        // Taller than the pane even at the smallest size: its top is what shows.
+        val block = block(primary, secondary, secondaryBelow, secondarySlot * playerHeight, x)
         val top = topFor(block.height).coerceAtLeast(pane.top.toFloat())
+        val canvasHeight = max(playerHeight, ceil(top + block.height).toInt())
         val cues = block.lines.map { line ->
             line.cue.buildUpon()
-                .setLine((top + line.top) / playerHeight, Cue.LINE_TYPE_FRACTION)
+                .setLine((top + line.top) / canvasHeight, Cue.LINE_TYPE_FRACTION)
                 .setLineAnchor(Cue.ANCHOR_TYPE_START)
                 .build()
         }
-        return FreeSubtitleStack(cues, top, block.height, block.width)
+        return FreeSubtitleStack(cues, top, block.height, block.width, canvasHeight)
     }
 
     private fun block(
@@ -140,7 +143,6 @@ internal class FreeSubtitleLayout(
         secondaryBelow: Boolean,
         slot: Float,
         x: Int,
-        scale: Float,
     ): Block {
         val paneWidth = (pane.right - pane.left).toFloat()
         val lineWidth = freeLineWidth(x, titleSafeFraction) * paneWidth
@@ -151,7 +153,7 @@ internal class FreeSubtitleLayout(
         fun column(cues: List<Cue>): Pair<List<Line>, Float> {
             var next = 0f
             val lines = cues.map { cue ->
-                val placed = cue.withTextScale(scale).buildUpon()
+                val placed = cue.buildUpon()
                     .setPosition(centre)
                     .setPositionAnchor(Cue.ANCHOR_TYPE_MIDDLE)
                     .setSize(lineWidth / playerWidth)

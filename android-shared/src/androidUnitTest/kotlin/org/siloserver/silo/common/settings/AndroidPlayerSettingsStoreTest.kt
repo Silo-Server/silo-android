@@ -17,6 +17,8 @@ import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SettingScopeIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
@@ -247,6 +249,28 @@ class AndroidPlayerSettingsStoreTest {
         assertEquals(SettingWriteScope.Profile(clearDevice = true), call.scope)
         assertEquals("#ffff00", SubtitleAppearance.decode(call.value.orEmpty()).fontColor)
         assertFalse(PlaybackSettingsKeys.SubtitleAppearance in store.deviceOverrideKeysFlow.first())
+    }
+
+    @Test
+    fun `a move leaves the preset alone and a reset clears both`() = runTest {
+        val store = newStore()
+        store.updateSubtitleAppearance { it.copy(position = SubtitlePositionPreset.LowerThird) }
+
+        store.updateSubtitleAppearance { it.withPlacement(it.placement.atHeight(80).shiftedTo(-4)) }
+
+        val moved = store.subtitleAppearanceFlow.first()
+        assertEquals(80 to -4, moved.positionY to moved.positionX)
+        assertEquals(SubtitlePositionPreset.LowerThird, moved.position)
+        // An edit of something else keeps all of it.
+        store.updateSubtitleAppearance { it.copy(fontColor = "#ffff00") }
+        assertEquals(moved.placement, store.subtitleAppearanceFlow.first().placement)
+
+        store.updateSubtitleAppearance { it.withPlacement(SubtitlePlacement.DEFAULT) }
+        val reset = store.subtitleAppearanceFlow.first()
+        assertEquals(SubtitlePlacement.DEFAULT, reset.placement)
+        assertEquals("#ffff00", reset.fontColor)
+        val sent = fakeFlusher.calls.last { it.key == PlaybackSettingsKeys.SubtitleAppearance }.value.orEmpty()
+        assertFalse("positionY" in sent || "positionX" in sent, sent)
     }
 
     // ---- Server-sync surface ------------------------------------------

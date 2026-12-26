@@ -1,0 +1,252 @@
+package org.siloserver.silo.common.player
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Looper
+import android.view.View
+import androidx.annotation.OptIn
+import androidx.media3.common.Format
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
+import androidx.test.core.app.ApplicationProvider
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.siloserver.silo.common.R
+import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitlePlacement
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import java.lang.reflect.Proxy
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@OptIn(UnstableApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36]) // Older ones measure text of every size alike.
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class FreeSubtitlePlacementTest {
+    private val pane = FreeSubtitlePane(left = 0, right = 1600, top = 50, bottom = 950)
+
+    private fun text(value: String): Cue = Cue.Builder().setText(value).build()
+
+    private fun lines(count: Int) = text(List(count) { "A line" }.joinToString("\n"))
+
+    private fun layOut(primary: List<Cue>, secondary: List<Cue> = emptyList(), x: Int = 0, y: Int = 0, below: Boolean = false) =
+        FreeSubtitleLayout(1600, 1000, textSizePx = 40f, typeface = null, pane = pane, titleSafeFraction = 0f)
+            .layOut(primary, secondary, below, secondarySlot = 0f, x = x) { freeStackTop(y, it, 50f, 950f) }
+
+    @Test
+    fun `height runs from the lowest to the highest place the block fits`() {
+        for (height in listOf(100f, 400f)) {
+            assertEquals(950f - height, freeStackTop(0, height, 50f, 950f))
+            assertEquals(50f, freeStackTop(100, height, 50f, 950f))
+            // And back, so starting to move changes nothing on screen.
+            for (y in 0..100) assertEquals(y, freeStackHeight(freeStackTop(y, height, 50f, 950f), height, 50f, 950f))
+        }
+    }
+
+    @Test
+    fun `a block with no room left stays inside the pane`() {
+        assertEquals(50f, freeStackTop(0, 1200f, 50f, 950f))
+        assertEquals(0, freeStackHeight(50f, 1200f, 50f, 950f))
+
+        val tall = layOut(listOf(lines(60)), y = 0)
+        assertEquals(50f, tall.top)
+        // Full size and cut off at the bottom, not squeezed or pushed up.
+        assertEquals(tall.top, tall.cues.single().line * tall.canvasHeight, 0.5f)
+        assertTrue(tall.canvasHeight >= tall.top + tall.height)
+    }
+
+    @Test
+    fun `shifted text gets narrower lines, so it wraps instead of leaving the screen`() {
+        val long = text("A line of dialogue that needs more than half of the picture")
+        val centred = layOut(listOf(long))
+        for (x in listOf(-20, 20)) {
+            val shifted = layOut(listOf(long), x = x)
+            val centre = 1600 * (50 + x) / 100f
+            assertTrue(centre - shifted.width / 2 >= 0f && centre + shifted.width / 2 <= 1600f, "x=$x width=${shifted.width}")
+            assertTrue(shifted.height > centred.height, "wraps at x=$x")
+            assertEquals(950f, shifted.top + shifted.height, 0.5f)
+        }
+    }
+
+    @Test
+    fun `two subtitles move as one block and keep their order`() {
+        fun order(below: Boolean): Boolean {
+            val stack = layOut(listOf(text("first")), listOf(text("second")), y = 50, below = below)
+            assertTrue(stack.top >= 50f && stack.top + stack.height <= 950f)
+            fun line(value: String) = stack.cues.single { it.text.toString() == value }.line
+            return line("second") > line("first")
+        }
+        assertFalse(order(below = false))
+        assertTrue(order(below = true))
+    }
+
+    @Test
+    fun `controls push text out of the way only while they show`() {
+        val covered = pane.copy(controlsTop = 700, controlsBottom = 200)
+        assertEquals(600f, covered.clearOfControls(850f, 100f))
+        assertEquals(200f, covered.clearOfControls(50f, 100f))
+        assertEquals(400f, covered.clearOfControls(400f, 100f))
+        assertEquals(850f, pane.clearOfControls(850f, 100f))
+    }
+
+    @Test
+    fun `dragging follows the finger and snaps to the middle`() {
+        val start = SubtitleMoveLayout(Rect(700, 850, 900, 950), Rect(700, 850, 900, 950), height = 0, pane = Rect(0, 50, 1600, 950))
+        val from = SubtitlePlacement()
+
+        assertEquals(SubtitlePlacement(x = 10, y = 50), start.dragged(from, 160f, -400f))
+        assertEquals(0, start.dragged(from, 32f, -400f).x)
+        assertEquals(3, start.dragged(from, 48f, -400f).x)
+        assertNull(start.dragged(from, 160f, 0f).y, "sideways only: the height stays unset")
+        assertEquals(20 to 100, start.dragged(from, 5_000f, -5_000f).let { it.x to it.y })
+    }
+
+    @Test
+    fun `only text without a place of its own can be moved`() {
+        assertTrue(followsFreePosition(text("Hello")))
+        assertFalse(followsFreePosition(text("Sign").buildUpon().setLine(0.2f, Cue.LINE_TYPE_FRACTION).build()))
+        assertFalse(followsFreePosition(text("Row").buildUpon().setLine(-3f, Cue.LINE_TYPE_NUMBER).build()))
+        assertFalse(followsFreePosition(text("Side").buildUpon().setPosition(0.1f).setPositionAnchor(Cue.ANCHOR_TYPE_START).build()))
+        assertFalse(followsFreePosition(text("縦").buildUpon().setVerticalType(Cue.VERTICAL_TYPE_RL).build()))
+        assertFalse(followsFreePosition(picture))
+    }
+
+    // ---- In a player view ----------------------------------------------------
+
+    private val picture = Cue.Builder()
+        .setBitmap(Bitmap.createBitmap(200, 40, Bitmap.Config.ARGB_8888))
+        .setPosition(0.4f).setLine(0.85f, Cue.LINE_TYPE_FRACTION).setSize(0.2f).setBitmapHeight(0.05f)
+        .build()
+
+    private val manager = SubtitleManager()
+    private var cues: List<Cue> = emptyList()
+    private var tracks: Tracks = textTrack(MimeTypes.APPLICATION_SUBRIP)
+    private val listeners = mutableListOf<Player.Listener>()
+
+    private fun textTrack(mimeType: String) = Tracks(
+        listOf(Tracks.Group(TrackGroup(Format.Builder().setSampleMimeType(mimeType).build()), false, intArrayOf(4), booleanArrayOf(true))),
+    )
+
+    private val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) { self, method, args ->
+        when (method.name) {
+            "getApplicationLooper" -> Looper.getMainLooper()
+            "getCurrentTracks" -> tracks
+            "getCurrentCues" -> CueGroup(cues, 0L)
+            "getVideoSize" -> VideoSize.UNKNOWN
+            "getMediaMetadata" -> MediaMetadata.EMPTY
+            "getCurrentTimeline" -> Timeline.EMPTY
+            "getPlaybackState" -> Player.STATE_READY
+            "isCommandAvailable" -> true
+            "addListener" -> listeners.add(args[0] as Player.Listener).let { null }
+            "hashCode" -> System.identityHashCode(self)
+            "equals" -> self === args[0]
+            else -> when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> false
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                Float::class.javaPrimitiveType -> 1f
+                else -> null
+            }
+        }
+    } as Player
+
+    private val view = PlayerView(ApplicationProvider.getApplicationContext<Context>()).also {
+        it.useController = false
+        it.measure(View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
+        it.layout(0, 0, 1600, 900)
+    }
+
+    private fun show(appearance: SubtitleAppearance, vararg shown: Cue) {
+        if (view.player == null) view.player = player
+        cues = shown.toList()
+        manager.applyAppearance(view, appearance, 100)
+        manager.syncSubtitleVideoBounds(view)
+        listeners.toList().forEach {
+            it.onTracksChanged(tracks)
+            it.onCues(CueGroup(cues, 0L))
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun drawn(layer: SubtitleView?): List<Cue> = layer?.let {
+        SubtitleView::class.java.getDeclaredField("cues").apply { isAccessible = true }.get(it) as List<Cue>
+    }.orEmpty()
+
+    private val moved: List<Cue> get() = drawn(view.findViewById(R.id.free_subtitle_view))
+    private val usual: List<Cue> get() = drawn(view.subtitleView)
+
+    @Test
+    fun `plain text is drawn where the viewer put it, an authored sign stays`() {
+        val sign = text("SIGN").buildUpon().setLine(0.2f, Cue.LINE_TYPE_FRACTION).build()
+        show(SubtitleAppearance(), text("Hello"), sign)
+        assertEquals(emptyList(), moved, "nothing changes until the subtitles are moved")
+        val before = usual.single { it.text.toString() == "SIGN" }
+
+        show(SubtitleAppearance(position = SubtitlePositionPreset.Top, positionY = 100), text("Hello"), sign)
+        assertEquals("Hello", moved.single().text.toString())
+        assertTrue(moved.single().line < 0.1f)
+        val after = usual.single()
+        assertEquals("SIGN", after.text.toString())
+        assertEquals(before.line, after.line)
+
+        manager.freePositionEnabled = false
+        assertEquals(emptyList(), moved, "picture in picture keeps the usual place")
+        assertEquals(2, usual.size)
+    }
+
+    @Test
+    fun `a picture subtitle stays put`() {
+        tracks = textTrack(MimeTypes.APPLICATION_PGS)
+        show(SubtitleAppearance(), picture)
+        val before = usual.single()
+
+        show(SubtitleAppearance().withPlacement(SubtitlePlacement().atHeight(90)), picture)
+        assertEquals(emptyList(), moved)
+        assertEquals(before.line to before.position, usual.single().let { it.line to it.position })
+        assertTrue(manager.fixedPlace.value)
+    }
+
+    @Test
+    fun `starting to move leaves the text where the preset had it`() {
+        for (preset in SubtitlePositionPreset.entries) {
+            manager.moveSample = null
+            show(SubtitleAppearance(position = preset), text("Hello"))
+            manager.moveSample = "Sample"
+            val start = assertNotNull(manager.moveLayout.value)
+            show(SubtitleAppearance(position = preset).withPlacement(SubtitlePlacement(preset).atHeight(start.height)), text("Hello"))
+            val placed = assertNotNull(manager.moveLayout.value)
+            // One step of height is about 8 px here.
+            assertTrue(kotlin.math.abs(placed.text.top - start.text.top) <= 8, "$preset ${start.text} ${placed.text}")
+        }
+        assertFalse(manager.fixedPlace.value)
+    }
+
+    @Test
+    fun `a sample stands in while no line is on screen`() {
+        show(SubtitleAppearance(positionY = 40))
+        assertEquals(emptyList(), moved)
+        manager.moveSample = "Subtitles will appear here"
+        assertEquals("Subtitles will appear here", moved.single().text.toString())
+        manager.moveSample = null
+        assertEquals(emptyList(), moved)
+        assertNull(manager.moveLayout.value)
+    }
+}

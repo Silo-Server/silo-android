@@ -972,6 +972,10 @@ fun TvPlayerScreen(
         viewModel.setControlsVisible(true)
         openPlayerMenu(TvPlayerMenu.Subtitles)
     }
+    val subtitlesHaveFixedPlace by subtitleManager.fixedPlace.collectAsState()
+    LaunchedEffect(subtitlesHaveFixedPlace) {
+        if (subtitlesHaveFixedPlace) movingSubtitles = false
+    }
     val latestFinishMoving by rememberUpdatedState(::finishMovingSubtitles)
     LaunchedEffect(state.hudOpen) {
         if (!state.hudOpen) subtitleMenuAtPosition = false
@@ -1518,7 +1522,8 @@ fun TvPlayerScreen(
                 return@handler true
             }
             if (latestMovingSubtitles) {
-                when (val action = moveKeys.onKey(event.keyCode, event.action, event.downTime)) {
+                val action = moveKeys.onKey(event)
+                when (action) {
                     is SubtitleMoveKeys.Action.Move -> viewModel.subtitlePosition.move { placement ->
                         val height = subtitleManager.moveLayout.value?.height ?: placement.shownHeight
                         placement.movedBy(action.key.right, action.key.up, height)
@@ -1533,10 +1538,10 @@ fun TvPlayerScreen(
                         latestFinishMoving()
                     }
                     SubtitleMoveKeys.Action.Nothing -> Unit
-                    // Volume and Play/Pause keep working; no other key opens anything.
-                    null -> return@handler !KeyEvent.isMediaSessionKey(event.keyCode) && event.keyCode !in VOLUME_KEYS
+                    null -> Unit
                 }
-                return@handler true
+                // Volume and Play/Pause keep working; no other key seeks or opens anything.
+                if (action != null || event.keyCode !in KEYS_WORKING_WHILE_MOVING) return@handler true
             }
             // Until the item's first frame there are no controls to drive, so
             // the remote does nothing but Back (the BackHandler), as during the
@@ -3147,7 +3152,7 @@ fun TvPlayerScreen(
                             subtitlePosition = if (subtitlesCanMove) {
                                 TvHudSubtitlePosition(
                                     placement = subtitlePlacement,
-                                    fixed = subtitleManager.fixedPlace.collectAsState().value ||
+                                    fixed = subtitlesHaveFixedPlace ||
                                         (subtitlePresentation.committedIdentity is SubtitleIdentity.ServerBurnIn &&
                                             liveSubtitles.track == null),
                                     openHere = subtitleMenuAtPosition,
@@ -5039,7 +5044,15 @@ private fun VideoQualityOption.toSiloCastQualityOption(): SiloCastQualityOption 
         detail = resolution,
     )
 
-private val VOLUME_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)
+private val KEYS_WORKING_WHILE_MOVING = setOf(
+    KeyEvent.KEYCODE_VOLUME_UP,
+    KeyEvent.KEYCODE_VOLUME_DOWN,
+    KeyEvent.KEYCODE_VOLUME_MUTE,
+    KeyEvent.KEYCODE_MEDIA_PLAY,
+    KeyEvent.KEYCODE_MEDIA_PAUSE,
+    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+    KeyEvent.KEYCODE_HEADSETHOOK,
+)
 
 // Apple SubtitlePositionPreset raw values: "bottom", "lower-third", "top".
 private fun SubtitlePositionPreset.toSiloCastPositionValue(): String = when (this) {

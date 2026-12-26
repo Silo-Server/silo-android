@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.SubtitleMoveKey
+import org.siloserver.silo.common.player.SubtitleMoveKeys
 import org.siloserver.silo.common.player.SubtitleMoveLayout
 import org.siloserver.silo.common.player.subtitleMoveKey
 import org.siloserver.silo.common.player.subtitlePlacementLabel
@@ -88,6 +89,7 @@ internal fun SubtitleMoveMode(
     // Android's Back, which newer versions don't deliver as a key.
     BackHandler(onBack = onDone)
     val focus = remember { FocusRequester() }
+    val keys = remember { SubtitleMoveKeys() }
     LaunchedEffect(focus) { focus.requestFocus() }
 
     Box(
@@ -96,19 +98,17 @@ internal fun SubtitleMoveMode(
             .semantics { paneTitle = title }
             .onPreviewKeyEvent { event ->
                 val native = event.nativeKeyEvent
-                when (val key = subtitleMoveKey(native.keyCode)) {
-                    null -> false
-                    SubtitleMoveKey.Done -> {
-                        // Enter presses the focused button, and Back has its own handler.
-                        if (native.keyCode != KeyEvent.KEYCODE_ESCAPE) return@onPreviewKeyEvent false
-                        if (native.action == KeyEvent.ACTION_UP) onDone()
-                        true
-                    }
-                    else -> {
-                        if (native.action == KeyEvent.ACTION_DOWN) step(key)
-                        true
-                    }
+                // Enter presses the focused button, and Back has its own handler.
+                if (subtitleMoveKey(native.keyCode) == SubtitleMoveKey.Done && native.keyCode != KeyEvent.KEYCODE_ESCAPE) {
+                    return@onPreviewKeyEvent false
                 }
+                when (val action = keys.onKey(native)) {
+                    null -> return@onPreviewKeyEvent false
+                    is SubtitleMoveKeys.Action.Move -> step(action.key)
+                    SubtitleMoveKeys.Action.Done -> onDone()
+                    SubtitleMoveKeys.Action.Nothing -> Unit
+                }
+                true
             }
             .focusRequester(focus)
             .focusable(),

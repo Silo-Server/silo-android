@@ -1319,7 +1319,8 @@ private fun HudSubtitlesMenu(
     val fontFamilies = TvSubtitleAppearanceOptions.fontFamilies(labelResources)
     val backgroundStyles = TvSubtitleAppearanceOptions.backgroundStyles(labelResources)
     val hasTracks = presentation.rows.any { row -> row.identity != SubtitleIdentity.Off }
-    val entersAtPosition = hasTracks && canMove && position?.openHere == true
+    val subtitlesOn = presentation.rows.any { row -> row.checked && row.identity != SubtitleIdentity.Off }
+    val entersAtPosition = subtitlesOn && canMove && position?.openHere == true
 
     // Moving between the menu and a page removes the focused row, so focus is
     // handed on explicitly: into a page's first row, or back to the row that
@@ -1520,7 +1521,7 @@ private fun HudSubtitlesMenu(
                         modifier = Modifier.trackPageFocus("root:appearance"),
                         onActivate = { onPageChange(HudSubtitlePage.Appearance) },
                     )
-                    if (position != null) {
+                    if (position != null && subtitlesOn) {
                         HudFocusedSettingRow(
                             label = stringResource(CommonR.string.player_subtitles_move_row),
                             value = if (position.fixed) {

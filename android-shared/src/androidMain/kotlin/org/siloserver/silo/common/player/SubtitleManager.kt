@@ -388,9 +388,7 @@ class SubtitleManager(
         val safeBrightness = brightness.coerceIn(SubtitleBrightness.MIN, SubtitleBrightness.MAX)
         libassBridge?.setBrightness(safeBrightness / 100f)
         libassBridge?.attachTo(subtitleView)
-        // Everything that reads the preset from here on is what the free
-        // position leaves alone.
-        val safe = appearance.sanitized().let { it.copy(position = it.fixedPosition) }
+        val safe = appearance.sanitized()
         this.appearance = safe
         // Before the caption styles below: each sync re-forwards the cue on
         // screen when either changes, so a paused PGS cue dims at once.
@@ -2022,6 +2020,11 @@ private class SubtitleVideoRectSync(
             topFor = topFor,
         )
         val stack = stackAt(x) { pane.clearOfControls(wantedTop(it), it) }
+        // A block taller than the pane is cut off at the pane's end. The
+        // painter would push its lines up instead if they left the canvas, so
+        // the canvas reaches as far as they do.
+        layer.setPadding(0, 0, 0, height - stack.canvasHeight)
+        layer.clipBounds = Rect(pane.left, pane.top, pane.right, pane.bottom)
         layer.setCues(stack.cues)
         showsFreeCues = true
         if (sample != null) {

@@ -9,7 +9,6 @@ data class SubtitlePlacement(
     val position: SubtitlePositionPreset = SubtitlePositionPreset.Bottom,
     val x: Int? = null,
     val y: Int? = null,
-    val positionBeforeMove: SubtitlePositionPreset? = null,
 ) {
     /** The usual place: nothing moved, and no older preset either. */
     val isDefault: Boolean
@@ -23,15 +22,8 @@ data class SubtitlePlacement(
             SubtitlePositionPreset.Top -> 99
         }
 
-    /** At [height], keeping the nearest preset beside it for apps that only know those. */
-    fun atHeight(height: Int): SubtitlePlacement {
-        val next = height.coerceIn(Y_RANGE)
-        return copy(
-            position = presetFor(next),
-            y = next,
-            positionBeforeMove = if (y == null) position else positionBeforeMove,
-        )
-    }
+    /** [position] stays as it was: older apps and subtitles that can't be moved go on following it. */
+    fun atHeight(height: Int): SubtitlePlacement = copy(y = height.coerceIn(Y_RANGE))
 
     /** One press of a Height control in a menu: to the next multiple of 5 up or down. */
     fun heightStep(up: Boolean): SubtitlePlacement =
@@ -58,11 +50,5 @@ data class SubtitlePlacement(
 
         /** A preset chosen in an app that only knows presets; it replaces a free position. */
         fun ofPreset(position: SubtitlePositionPreset) = SubtitlePlacement(position)
-
-        fun presetFor(height: Int): SubtitlePositionPreset = when {
-            height < 18 -> SubtitlePositionPreset.Bottom
-            height < 50 -> SubtitlePositionPreset.LowerThird
-            else -> SubtitlePositionPreset.Top
-        }
     }
 }

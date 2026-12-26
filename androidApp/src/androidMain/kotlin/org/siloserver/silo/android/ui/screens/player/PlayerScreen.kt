@@ -2495,6 +2495,10 @@ fun PlayerScreen(
                 )
             }
 
+            val subtitlesHaveFixedPlace by subtitleManager.fixedPlace.collectAsState()
+            LaunchedEffect(subtitlesHaveFixedPlace) {
+                if (subtitlesHaveFixedPlace) movingSubtitles = false
+            }
             if (movingSubtitles) {
                 SubtitleMoveMode(
                     subtitleManager = subtitleManager,
@@ -2546,7 +2550,7 @@ fun PlayerScreen(
                         },
                         touchesLocked = touchesLocked,
                         onLockTouches = { touchesLocked = true },
-                        subtitlesHaveFixedPlace = subtitleManager.fixedPlace.collectAsState().value,
+                        subtitlesHaveFixedPlace = subtitlesHaveFixedPlace,
                         onMoveSubtitles = { movingSubtitles = true },
                         onControlsReachChanged = { top, bottom ->
                             controlsTopReach = top

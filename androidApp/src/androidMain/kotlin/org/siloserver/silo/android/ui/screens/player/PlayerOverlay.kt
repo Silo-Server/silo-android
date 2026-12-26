@@ -972,7 +972,9 @@ fun PlayerOverlay(
                 settingsSheetVisible = false
                 subtitleStyleVisible = true
             },
-            subtitlePosition = subtitlePlacement?.let {
+            subtitlePosition = subtitlePlacement?.takeIf {
+                state.selectedSubtitleIndex >= 0 || liveSubtitles.track != null
+            }?.let {
                 SubtitlePositionRow(
                     placement = it,
                     fixed = subtitlesHaveFixedPlace ||

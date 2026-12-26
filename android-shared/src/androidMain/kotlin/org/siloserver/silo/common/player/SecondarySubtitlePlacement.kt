@@ -79,7 +79,7 @@ internal fun placeSecondaryCue(
 }
 
 @UnstableApi
-internal fun Cue.withTextScale(scale: Float): Cue {
+private fun Cue.withTextScale(scale: Float): Cue {
     val text = text
     if (scale == 1f || text == null) return this
     val scaled = SpannableString(text)
