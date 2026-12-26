@@ -2,9 +2,11 @@ package org.siloserver.silo.tv.ui.screens.library
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -13,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
@@ -20,10 +23,13 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.ui.rememberShuffleLauncher
 import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.model.shuffle.Shuffle
 import org.siloserver.silo.tv.ui.components.TvCatalogEmptyState
 import org.siloserver.silo.tv.ui.components.TvCatalogGrid
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
@@ -43,6 +49,8 @@ fun TvSectionBrowseScreen(
     args: SectionBrowseArgs,
     onItemClick: (BrowseItem) -> Unit,
     onBack: () -> Unit,
+    // Plays the first pick of a shuffle started from the title row.
+    onShuffleStarted: (Shuffle) -> Unit,
     viewModel: SectionBrowseViewModel = koinViewModel(
         key = sectionBrowseKey(args),
         parameters = { parametersOf(args) },
@@ -50,6 +58,8 @@ fun TvSectionBrowseScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val gridState = rememberLazyGridState()
+    val shuffleLauncher = rememberShuffleLauncher(koinInject(), onShuffleStarted)
+    val collection = state.collection
 
     BackHandler(onBack = onBack)
 
@@ -66,8 +76,14 @@ fun TvSectionBrowseScreen(
         errorMessage = (state.error ?: state.loadMoreError)?.text(),
         surfaceKey = sectionBrowseKey(args),
         onLoadMore = viewModel::loadMore,
-        // The title is a spanning grid item ahead of the cards.
-        scrollToItem = { itemIndex -> gridState.scrollToItem(itemIndex + 1) },
+        scrollToItem = { itemIndex ->
+            // The title row is one slot ahead of the cards. Scroll only to a
+            // card that is off screen, so the title and Shuffle stay in view.
+            val gridIndex = itemIndex + 1
+            if (gridState.layoutInfo.visibleItemsInfo.none { it.index == gridIndex }) {
+                gridState.scrollToItem(gridIndex)
+            }
+        },
         requestFocus = restoreItemFocusRequester::requestFocus,
         onRestored = {},
     )
@@ -118,7 +134,17 @@ fun TvSectionBrowseScreen(
                         restoration.onItemFocusLost(item.contentId)
                     }
                 },
-                header = { PageTitle(args.title) },
+                header = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PageTitle(args.title, Modifier.weight(1f))
+                        if (collection != null && state.items.isNotEmpty() && shuffleLauncher.supports(collection.shuffleKind)) {
+                            TvShufflePill(onClick = { shuffleLauncher.start(collection.shuffleKind, collection.id) })
+                        }
+                    }
+                },
                 emptyState = { TvCatalogEmptyState(message = stringResource(CommonR.string.rowPage_noTitles)) },
             )
         }
@@ -129,12 +155,12 @@ private fun sectionBrowseKey(args: SectionBrowseArgs) =
     "section-${args.libraryId ?: "home"}-${args.sectionId}-${args.mediaScope.orEmpty()}"
 
 @Composable
-private fun PageTitle(title: String) {
+private fun PageTitle(title: String, modifier: Modifier = Modifier) {
     Text(
         text = title,
         style = MaterialTheme.typography.displaySmall,
         color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     )
 }
 

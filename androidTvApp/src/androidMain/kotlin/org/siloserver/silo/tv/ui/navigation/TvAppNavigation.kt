@@ -1650,8 +1650,8 @@ fun TvAppNavigation(
                         launchSingleTop = true
                     }
                 },
-                onOpenSectionBrowse = { sectionId, title, libraryId, mediaScope ->
-                    navController.navigate(TvRoute.SectionBrowse(sectionId, title, libraryId, mediaScope).route) {
+                onOpenSectionBrowse = { sectionId, title, libraryId, mediaScope, isCollection ->
+                    navController.navigate(TvRoute.SectionBrowse(sectionId, title, libraryId, mediaScope, isCollection).route) {
                         launchSingleTop = true
                     }
                 },
@@ -2394,6 +2394,10 @@ fun TvAppNavigation(
                     type = NavType.StringType
                     defaultValue = ""
                 },
+                navArgument(TvRoute.SectionBrowse.ARG_COLLECTION) {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
             ),
         ) { backStack ->
             val sectionId = backStack.arguments
@@ -2408,7 +2412,13 @@ fun TvAppNavigation(
                     libraryId = libraryId,
                     mediaScope = backStack.arguments?.getString(TvRoute.SectionBrowse.ARG_MEDIA_SCOPE)
                         ?.takeIf { it in setOf("movie", "series") },
+                    isCollection = backStack.arguments?.getBoolean(TvRoute.SectionBrowse.ARG_COLLECTION) == true,
                 ),
+                onShuffleStarted = { shuffle ->
+                    cardPlayGuard.requestPlay {
+                        navController.navigateToTvShufflePlayback(shuffle, null, lastPlaybackNavigation)
+                    }
+                },
                 // An episode opens its series at that episode, as Home's rows do.
                 onItemClick = { item ->
                     val seriesId = item.seriesId?.takeIf { it.isNotBlank() }
