@@ -5,7 +5,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,7 +42,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -60,6 +64,7 @@ import org.siloserver.silo.common.player.subtitleMoveKey
 import org.siloserver.silo.common.player.subtitlePlacementLabel
 import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.model.settings.SubtitlePlacement
+import kotlin.math.abs
 
 /**
  * Moves the subtitles by touch, buttons or a keyboard. Covers the player, so
@@ -123,16 +128,10 @@ internal fun SubtitleMoveMode(
                 .pointerInput(Unit) { detectTapGestures { } }
                 .pointerInput(subtitleManager, editor) {
                     var from: Pair<SubtitlePlacement, SubtitleMoveLayout>? = null
-                    var moved = Offset.Zero
-                    detectDragGestures(
-                        onDragStart = {
-                            moved = Offset.Zero
-                            from = subtitleManager.moveLayout.value?.let { editor.placement.value to it }
-                        },
-                    ) { change, amount ->
-                        change.consume()
-                        moved += amount
-                        val (placed, start) = from ?: return@detectDragGestures
+                    detectSubtitleDrag(
+                        onStart = { from = subtitleManager.moveLayout.value?.let { editor.placement.value to it } },
+                    ) { moved ->
+                        val (placed, start) = from ?: return@detectSubtitleDrag
                         val height = subtitleManager.moveLayout.value?.text?.height() ?: start.text.height()
                         editor.move { start.dragged(placed, moved.x, moved.y, height) }
                     }
@@ -152,6 +151,33 @@ internal fun SubtitleMoveMode(
         )
     }
 }
+
+/**
+ * One finger's drag: [onDrag] gets how far it is from where the drag began.
+ * Fingers that join later don't count, also once the first one lifts. The
+ * vertical part stays 0 until the finger has clearly left its level, so a
+ * sideways drag leaves the height alone.
+ */
+internal suspend fun PointerInputScope.detectSubtitleDrag(onStart: () -> Unit, onDrag: (Offset) -> Unit) =
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        var moved = Offset.Zero
+        val start = awaitTouchSlopOrCancellation(down.id) { change, overSlop ->
+            change.consume()
+            moved = overSlop
+        }
+        if (start?.id != down.id) return@awaitEachGesture
+        onStart()
+        var vertical = false
+        while (true) {
+            onDrag(if (vertical) moved else moved.copy(y = 0f))
+            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) break
+            moved += change.positionChange()
+            change.consume()
+            if (abs(change.position.y - down.position.y) > viewConfiguration.touchSlop) vertical = true
+        }
+    }
 
 @Composable
 private fun SubtitleMoveBar(
