@@ -637,10 +637,17 @@ class CatchMeUpControllerTest {
         page.preview(movie)
         advanceTimeBy(1_000)
         assertFalse(page.state.value.offers(movie))
-        // It can lose them while the panel opens.
+        // It can lose them after the page read them.
+        api.onRead = { ok(read(previously = NONE, soFar = MISSING, target = playing)) }
+        page.setBackground(true)
+        page.setBackground(false)
+        advanceTimeBy(1_000)
+        assertTrue(page.state.value.offers(movie))
+        api.onRead = { ok(read(previously = NONE, soFar = none, target = playing)) }
         page.open(movie)
         advanceTimeBy(30_000)
         assertFalse(page.state.value.hasSoFar)
+        assertFalse(page.state.value.offers(movie))
         assertEquals("no_subtitles", page.state.value.soFar.emptyReason)
         assertTrue(api.asked.isEmpty())
     }

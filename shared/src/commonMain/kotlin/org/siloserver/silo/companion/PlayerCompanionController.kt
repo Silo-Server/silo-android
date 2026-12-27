@@ -216,12 +216,12 @@ class PlayerCompanionController(
             this@PlayerCompanionController.owner = owner
             val capability = untilAnswered { repository.capability(owner) }.data ?: return@launch
             // A library can be off while the server is on; only this read knows. It starts nothing.
-            val read = if (capability.recaps) {
-                untilAnswered(onMissed = { showOffer(playback, capability, read = null) }) { repository.api.read(owner, query(playback)) }.data
-            } else {
-                null
+            if (!capability.recaps) return@launch showOffer(playback, capability, read = null)
+            val answer = untilAnswered(onMissed = { showOffer(playback, capability, read = null) }) {
+                repository.api.read(owner, query(playback))
             }
-            showOffer(playback, capability, read)
+            // Just said can be open by now, with lines the viewer may no longer read.
+            if (answer.isAccessLost) withdraw() else showOffer(playback, capability, answer.data)
         }
     }
 
@@ -353,10 +353,7 @@ class PlayerCompanionController(
                         query(playback, at = at(), openLastSeason = RecapKind.LastSeason in kinds),
                     )
                 },
-                ask = {
-                    if (slot(it).reopen()) publish()
-                    ask(owner, playback, it)
-                },
+                ask = { ask(owner, playback, it) },
                 // Reading pictures takes minutes, and the film can have played on meanwhile. The server takes no
                 // request that far back, so the one for the new language is for where the viewer is now.
                 isOutdated = { read ->
@@ -423,6 +420,7 @@ class PlayerCompanionController(
     ): CompanionAnswer<RecapSection> = repository.ask(owner, playback.contentId, grants, RecapKey(kind)) {
         // Too far from it, the server refuses the point. The viewer can choose the one they are at.
         if (kind == RecapKind.SoFar && isFarFromSoFar()) return@ask null
+        if (slot(kind).reopen()) publish()
         // The server binds a request to the attempt's last accepted report, so that goes first.
         val position = player.positionSeconds
         val accepted = player.reportProgress(playback.sessionId, position)
@@ -443,8 +441,8 @@ class PlayerCompanionController(
 
     /** Makes "Try again" available once the server would accept it, while the section stays open. */
     private fun offerRetry(slot: RecapSlot) {
-        val wait = slot.retryAfterSeconds ?: return
         retryTimers.remove(slot)?.cancel()
+        val wait = slot.retryAfterSeconds ?: return
         retryTimers[slot] = scope.launch {
             delay(wait * 1_000L)
             slot.allowRetry()

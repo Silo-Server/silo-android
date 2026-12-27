@@ -37,8 +37,9 @@ class WatchCompanionRepository(
                 known = Known(owner, result.data, nowMs())
                 answer(result.data.offered())
             }
-            // A busy server or a lost connection leaves the last answer standing.
-            CompanionAnswer(result).isTransient -> if (cached != null) answer(cached.capability.offered()) else CompanionAnswer(result)
+            // A busy server or a lost connection leaves the last offer standing. That there was none may be over.
+            CompanionAnswer(result).isTransient ->
+                cached?.capability?.offered()?.takeIf { it.recaps }?.let(::answer) ?: CompanionAnswer(result)
             // A refusal is an answer.
             else -> {
                 known = null
@@ -80,13 +81,14 @@ class WatchCompanionRepository(
     }
 
     private fun notSent(retryAfterSeconds: Int) =
-        CompanionAnswer<RecapSection>(ApiResult.Error(429, "not_sent", "Not sent."), retryAfterSeconds)
+        CompanionAnswer<RecapSection>(ApiResult.Error(429, NOT_SENT, "Not sent."), retryAfterSeconds)
 
     private fun WatchCompanionCapability.offered(): WatchCompanionCapability? =
         takeIf { state == AVAILABLE && (justSaid || recaps) }
 
-    private companion object {
-        const val AVAILABLE = "available"
-        const val FRESH_MS = 60_000L
+    internal companion object {
+        const val NOT_SENT = "not_sent"
+        private const val AVAILABLE = "available"
+        private const val FRESH_MS = 60_000L
     }
 }

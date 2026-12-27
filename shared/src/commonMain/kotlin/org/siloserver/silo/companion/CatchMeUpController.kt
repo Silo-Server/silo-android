@@ -109,7 +109,7 @@ class CatchMeUpController(
 
     /** The wait the server asked for before the earlier episodes are read again. */
     private var earlierPause: Job? = null
-    private var retryTimer: Job? = null
+    private val retryTimers = mutableMapOf<RecapSlot, Job>()
     private var background = false
     private var soFarBusy = false
     private val grants = RecapGrants()
@@ -290,7 +290,14 @@ class CatchMeUpController(
         previously.receive(read.previously, busy = false)
         soFar.receive(read.soFar, soFarBusy)
         if (lastSeason.section == null) lastSeason.receive(read.lastSeason, busy = false)
-        _state.value = _state.value.copy(hasLastSeason = read.lastSeason.offersRecap)
+        val state = _state.value
+        // The page's menu follows: what it was offered for can be gone.
+        val isPreviewed = state.previewed != null && state.previewed.contentId == state.target?.contentId &&
+            (state.previewed.fileId == null || state.previewed.fileId == state.target.fileId)
+        _state.value = state.copy(
+            hasLastSeason = read.lastSeason.offersRecap,
+            previewHasRecap = if (isPreviewed) read.offersRecap else state.previewHasRecap,
+        )
         publish()
         followOriginal()
     }
@@ -338,7 +345,8 @@ class CatchMeUpController(
         fun isPast(point: Int?) = point != null && (read.soFar == null || point > resume)
         val shownIsPast = isPast(soFar.shownUpTo)
         val waitingIsPast = isPast(soFar.latestUpTo)
-        if (isOtherFile) grants.revokeRead()
+        // Off ends what the viewer asked for, whichever read says so.
+        if (read.isOff) grants.clear() else if (isOtherFile) grants.revokeRead()
         if (read.isOff || isOtherFile) {
             clearDetails()
             listOf(previously, soFar, lastSeason).forEach { it.clear() }
@@ -382,11 +390,11 @@ class CatchMeUpController(
         if (failure !is RecapFailure.Failed) return end(failure)
         if (!slot.fail(failure)) return
         publish()
+        retryTimers.remove(slot)?.cancel()
         val wait = failure.retryAfterSeconds ?: return
-        retryTimer?.cancel()
-        retryTimer = scope.launch {
+        retryTimers[slot] = scope.launch {
             delay(wait * 1_000L)
-            listOf(previously, soFar, lastSeason).forEach { it.allowRetry() }
+            slot.allowRetry()
             publish()
         }
     }
@@ -731,7 +739,9 @@ class CatchMeUpController(
     private fun stopWork() {
         // A read cut short is read again.
         if (details.isEmpty() || detailsWork?.isActive == true) detailsFor = null
-        listOf(work, detailsWork, groupWork, episodeWork, originalWork, retryTimer).forEach { it?.cancel() }
+        listOf(work, detailsWork, groupWork, episodeWork, originalWork).forEach { it?.cancel() }
+        retryTimers.values.forEach { it.cancel() }
+        retryTimers.clear()
     }
 
     private suspend fun ask(
@@ -739,17 +749,15 @@ class CatchMeUpController(
         target: CatchMeUpTarget,
         kind: RecapKind,
         episodeId: String? = null,
-    ): CompanionAnswer<RecapSection> {
+    ): CompanionAnswer<RecapSection> = repository.ask(owner, target.contentId, grants, RecapKey(kind, episodeId)) {
         if (episodeId == null && slot(kind).reopen()) publish()
-        return repository.ask(owner, target.contentId, grants, RecapKey(kind, episodeId)) {
-            // No attempt and no position: the server uses the profile's own resume point.
-            RecapRequest(
-                fileId = (readFile ?: target.fileId)?.toString(),
-                kind = kind.wire,
-                episodeId = episodeId,
-                appLanguage = repository.appLanguage(),
-            )
-        }
+        // No attempt and no position: the server uses the profile's own resume point.
+        RecapRequest(
+            fileId = (readFile ?: target.fileId)?.toString(),
+            kind = kind.wire,
+            episodeId = episodeId,
+            appLanguage = repository.appLanguage(),
+        )
     }
 
     private fun slot(kind: RecapKind): RecapSlot = when (kind) {

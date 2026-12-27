@@ -67,6 +67,7 @@ internal class RecapSlot(private val events: Boolean = false) {
     private var originalFailed = false
     private var translationFailed = false
     private var failure: RecapFailure? = null
+    private var failedLanguage: String? = null
     private var retryAllowed = false
     private var opened = false
 
@@ -125,8 +126,10 @@ internal class RecapSlot(private val events: Boolean = false) {
 
     fun receive(section: RecapSection?, busy: Boolean) {
         latest = section
-        // Somebody wrote it after all.
-        if (section?.status == RecapState.Ready && failure is RecapFailure.Failed) failure = null
+        val inNewLanguage = section?.status == RecapState.Preparing &&
+            section.language != null && failedLanguage != null && section.language != failedLanguage
+        // Somebody wrote it after all, or writes it in another language now.
+        if ((section?.status == RecapState.Ready || inNewLanguage) && failure is RecapFailure.Failed) failure = null
         if (!busy || shown?.text().isNullOrEmpty()) settle()
     }
 
@@ -146,6 +149,9 @@ internal class RecapSlot(private val events: Boolean = false) {
     fun fail(failure: RecapFailure): Boolean {
         if (this.failure != null && failure is RecapFailure.Failed) return false
         this.failure = failure
+        failedLanguage = latest?.language
+        // An earlier failure's wait can have ended meanwhile. This one has its own.
+        retryAllowed = false
         return true
     }
 

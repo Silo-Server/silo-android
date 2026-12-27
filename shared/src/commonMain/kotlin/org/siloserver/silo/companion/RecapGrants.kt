@@ -78,7 +78,7 @@ internal class RecapGrants {
 
         /** A server that names no language has not changed it. */
         fun turnsTo(language: String?): Boolean =
-            (grant == Grant.Waiting || grant == Grant.Spent) && language != null && used.isNotEmpty() && language !in used
+            grant != Grant.Translation && language != null && used.isNotEmpty() && language !in used
 
         fun use(language: String?) {
             language?.let(used::add)
@@ -111,6 +111,9 @@ internal class RecapGrants {
         now.grant = Grant.Spent
     }
 
+    /** Whether a recap may be asked for because it turned to another language, after a request in the first. */
+    fun isFollowUp(key: RecapKey): Boolean = held[key]?.let { it.grant == Grant.Recap && it.used.isNotEmpty() } == true
+
     /** Whether a recap the viewer asked for is missing in a [language] that is still to be asked for. */
     fun turnsTo(key: RecapKey, need: RecapNeed, language: String?): Boolean =
         need == RecapNeed.Recap && held[key]?.turnsTo(language) == true
@@ -120,17 +123,20 @@ internal class RecapGrants {
         val now = held[key] ?: return false
         val next = when (need) {
             RecapNeed.Recap -> when {
-                now.grant == Grant.Opened || now.grant == Grant.Recap || now.turnsTo(language) -> Grant.Recap
                 now.grant == Grant.Translation -> null
+                // Allowed, and not sent: by now it can be back in a language that was.
+                now.grant == Grant.Recap && now.used.isEmpty() -> Grant.Recap
+                now.grant == Grant.Opened || now.turnsTo(language) -> Grant.Recap
                 else -> Grant.Spent
             }
-            RecapNeed.Writing -> when (now.grant) {
-                Grant.Translation -> null
-                Grant.Spent -> Grant.Spent
+            // Whoever has it written in a new language, it is the recap the viewer asked for.
+            RecapNeed.Writing -> when {
+                now.grant == Grant.Translation -> null
+                now.grant == Grant.Spent && !now.turnsTo(language) -> Grant.Spent
                 else -> Grant.Waiting
             }
             RecapNeed.Failed -> Grant.Spent.takeIf { now.grant != Grant.Translation }
-            RecapNeed.Translation -> Grant.Translation.takeIf { now.grant != Grant.Spent }
+            RecapNeed.Translation -> Grant.Translation.takeIf { now.grant != Grant.Spent || now.turnsTo(language) }
             RecapNeed.Nothing, RecapNeed.Translating -> null
         }
         if (next == null) {

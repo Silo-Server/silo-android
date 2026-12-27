@@ -405,17 +405,6 @@ class PlayerCompanionControllerTest {
     }
 
     @Test
-    fun aFileWithoutSubtitlesIsSaidToHaveNoneAndNothingIsAskedFor() = runTest {
-        api.onRead = { ok(read(soFar = it.at?.let { RecapSection("empty", reason = "no_subtitles") })) }
-        val companion = started()
-        companion.open()
-        advanceTimeBy(30_000)
-        assertEquals(RecapStatus.Empty, companion.state.value.soFar.status)
-        assertEquals("no_subtitles", companion.state.value.soFar.emptyReason)
-        assertTrue(api.asked.isEmpty())
-    }
-
-    @Test
     fun aServerThatIsBackShowsTheRecapsWithoutAnotherStart() = runTest {
         val down = listOf<() -> Unit>(
             { api.capability = ApiResult.NetworkError(IllegalStateException("lost")) },
@@ -435,5 +424,34 @@ class PlayerCompanionControllerTest {
             companion.onPlayback(null)
             advanceTimeBy(61_000)
         }
+    }
+
+    @Test
+    fun lostAccessThatOnlyALateOfferReadLearnsOfTakesTheLines() = runTest {
+        api.onRead = { refused(503) }
+        api.onLines = { ok(DialogueLines("ready", listOf(DialogueLine("Said.", 760.0)))) }
+        val companion = started()
+        advanceTimeBy(10_000)
+        assertEquals(CompanionOffer.JustSaid, companion.state.value.offer)
+        companion.open()
+        runCurrent()
+        assertEquals(1, companion.state.value.justSaid.lines.size)
+        api.onRead = { refused(404) }
+        advanceTimeBy(35_000)
+        assertEquals(PlayerCompanionState(), companion.state.value)
+    }
+
+    @Test
+    fun recapsTurnedOnMeanwhileAreFoundOnceTheServerIsBack() = runTest {
+        val on = ApiResult.Success(WatchCompanionCapability("available", justSaid = true, recaps = true))
+        api.capability = ApiResult.Success(WatchCompanionCapability("available", justSaid = true))
+        val companion = started()
+        advanceTimeBy(61_000)
+        api.capability = ApiResult.NetworkError(IllegalStateException("lost"))
+        companion.onPlayback(playback.copy(contentId = "ep1-5", sessionId = "s2"))
+        advanceTimeBy(10_000)
+        api.capability = on
+        advanceTimeBy(35_000)
+        assertEquals(CompanionOffer.CatchUp, companion.state.value.offer)
     }
 }

@@ -1101,4 +1101,107 @@ class PaidRequestCasesTest {
         advanceTimeBy(10_000)
         assertEquals(listOf("last_season", "last_season"), asked)
     }
+
+    @Test
+    fun case18_theReaderReadsWhereTheFilmIsNowBeforeItAsks() = runTest {
+        var language = "en"
+        api.onRead = {
+            ok(read(soFar = it.at?.let { at -> if (at > 800) upTo(900, "Now.") else if (asked.isEmpty()) missing(language) else if (language == "es") missing("es") else writing("en") }))
+        }
+        val reader = reader()
+        reader.open()
+        advanceTimeBy(10_000)
+        player.positionSeconds = 905.0
+        reader.onPosition(905.0)
+        language = "es"
+        advanceTimeBy(10_000)
+        assertEquals(1, asked.size)
+        assertEquals("Now.", reader.state.value.soFar.bullets.single().text)
+    }
+
+    @Test
+    fun case18_aRequestCutShortDoesNotGoOutInAUsedLanguage() = runTest {
+        var language = "en"
+        api.onRead = { ok(read(soFar = it.at?.let { missing(language) })) }
+        api.onAsk = { language = "es"; ok(writing("en")) }
+        val reader = reader()
+        reader.open()
+        runCurrent()
+        reportDelayMs = 1_000
+        advanceTimeBy(3_500)
+        reader.setBackground(true)
+        language = "en"
+        reader.setBackground(false)
+        advanceTimeBy(30_000)
+        assertEquals(1, asked.size)
+    }
+
+    @Test
+    fun case18_anotherReadThatSaysOffEndsTheAction() = runTest {
+        val shown = upTo(750, "Bis 750.").copy(translation = RecapTranslation("ready", "en"))
+        var wentOff = false
+        api.onRead = {
+            if (it.original) wentOff = true
+            ok(
+                when {
+                    it.original -> resumed(null, previously = OFF, lastSeason = OFF)
+                    wentOff -> resumed(shown, previously = missing("es"))
+                    else -> resumed(shown, previously = writing("en"))
+                },
+            )
+        }
+        val page = page()
+        page.open(target)
+        runCurrent()
+        page.showOriginal(true)
+        advanceTimeBy(30_000)
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun case18_theServersWaitHoldsTheNewLanguageBackWithoutUsingItUp() = runTest {
+        val asks = mutableListOf<Long>()
+        answer(*listOf(missing("en"), missing("en"), missing("es")).map { ok(resumed(it, previously = WRITING)) }.toTypedArray())
+        api.onAsk = {
+            asks += testScheduler.currentTime
+            if (asks.size == 1) refused(503, retryAfter = 30) else ok(writing("es"))
+        }
+        page().open(target)
+        advanceTimeBy(29_000)
+        assertEquals(1, asks.size)
+        advanceTimeBy(30_000)
+        assertEquals(2, asks.size)
+        assertTrue(asks.last() >= 30_000)
+    }
+
+    @Test
+    fun case18_aNewLanguageSomebodyElseHasWrittenIsWaitedForAndTranslated() = runTest {
+        answer(
+            *listOf(missing("en"), writing("es"), untranslated().copy(language = "es"))
+                .map { ok(resumed(it, previously = WRITING)) }.toTypedArray(),
+        )
+        api.onAsk = { if (asked.size == 1) refused(500) else ok(untranslated().copy(translation = RecapTranslation("preparing", "en"))) }
+        val page = page()
+        page.open(target)
+        advanceTimeBy(3_100)
+        assertEquals(RecapStatus.Preparing, page.state.value.soFar.status)
+        assertFalse(page.state.value.soFar.canRetry)
+        advanceTimeBy(3_000)
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun case18_aSecondFailureHasItsOwnWait() = runTest {
+        fun failed(language: String, wait: Int) = RecapSection("failed", language = language, retryAfterSeconds = wait)
+        answer(
+            *listOf(failed("en", 5), missing("es"), failed("es", 900)).map { ok(resumed(it, previously = WRITING)) }.toTypedArray(),
+        )
+        val page = page()
+        page.open(target)
+        advanceTimeBy(100_000)
+        assertEquals(RecapStatus.Failed, page.state.value.soFar.status)
+        assertFalse(page.state.value.soFar.canRetry)
+        advanceTimeBy(900_000)
+        assertTrue(page.state.value.soFar.canRetry)
+    }
 }

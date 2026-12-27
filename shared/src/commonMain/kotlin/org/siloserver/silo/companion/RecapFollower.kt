@@ -27,6 +27,10 @@ internal val CompanionAnswer<*>.isTransient: Boolean
         is ApiResult.Error -> r.code == 408 || r.code == 429 || r.code in 500..599
     }
 
+/** Nothing was sent, because the server had asked for a wait that is not over. */
+internal val CompanionAnswer<*>.isHeldBack: Boolean
+    get() = (result as? ApiResult.Error)?.error == WatchCompanionRepository.NOT_SENT && (retryAfterSeconds ?: 0) > 0
+
 /** Whether the server, or a profile switch, took the title away. */
 internal val CompanionAnswer<*>.isAccessLost: Boolean
     get() = (result as? ApiResult.Error)?.let { it.code in setOf(401, 403, 404) || it.error == "identity_changed" } == true
@@ -132,6 +136,8 @@ internal class RecapFollower(
                 val sent = (asked.result as? ApiResult.Success)?.data
                 val failure = asked.asRecapFailure()
                 when {
+                    // The server still wants its wait. The first request is refused by that; this one keeps its turn.
+                    asked.isHeldBack && grants.isFollowUp(RecapKey(kind)) -> waitFor(POLL_MS)
                     sent != null && sent.need() == RecapNeed.Failed ->
                         fail(kind, need, RecapFailure.Failed(sent.retryAfterSeconds ?: 0))
                     // A stored answer needs no wait: the next read shows it.
