@@ -1483,7 +1483,8 @@ internal fun TitleMenuActions(
             },
         )
     }
-    if (trailerFetch.visible) {
+    val trailersAtOpen = remember(detail.contentId) { trailerFetch.visible }
+    if (trailersAtOpen && trailerFetch.visible) {
         MediaActionRow(
             text = stringResource(CommonR.string.detail_more_findTrailers),
             icon = Icons.Outlined.Movie,
@@ -1494,7 +1495,7 @@ internal fun TitleMenuActions(
             },
         )
     }
-    NotInterestedActionRow(detail.contentId, detail.type, detail.userState?.notInterested, dismiss)
+    NotInterestedActionRow(detail.contentId, detail.type, detail.userState?.notInterested, dismiss, preloaded = true)
 }
 
 @Composable
