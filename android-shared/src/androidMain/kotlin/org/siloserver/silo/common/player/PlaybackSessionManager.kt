@@ -85,6 +85,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -688,6 +689,8 @@ open class PlaybackSessionManager(
         val route: PlaybackRoute,
         val transport: String,
         val requireHttp11: Boolean,
+        /** The route still serves the plan: the screen's recovery waits for its buffer to run low. */
+        @Volatile var whenBufferLow: Boolean,
     ) {
         /** A failure-recovery replan is sending it now. */
         val carried = AtomicBoolean(false)
@@ -710,14 +713,27 @@ open class PlaybackSessionManager(
 
     override fun isPlaying(route: PlaybackRoute): Boolean = sessionOf(route) != null
 
-    override suspend fun replanForDirect(route: PlaybackRoute, mediaTransport: String, requireHttp11: Boolean): DirectReplanOutcome {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class) // select's onTimeout
+    override suspend fun replanForDirect(
+        route: PlaybackRoute,
+        mediaTransport: String,
+        requireHttp11: Boolean,
+        whenBufferLow: Boolean,
+    ): DirectReplanOutcome {
         val sessionId = sessionOf(route) ?: return DirectReplanOutcome.NOT_PLAYING
-        val order = DirectReplanOrder(sessionId, route, mediaTransport, requireHttp11)
+        val order = DirectReplanOrder(sessionId, route, mediaTransport, requireHttp11, whenBufferLow)
         var superseded: DirectReplanOrder? = null
         val placed = directReplanOrders.compute(sessionId) { _, existing ->
             if (existing != null && existing.route === route) existing else order.also { superseded = existing }
         }
-        if (placed !== order) return DirectReplanOutcome.BUSY
+        if (placed !== order) {
+            // The path that was only slow is gone now: the order kept for it waits no longer.
+            if (!whenBufferLow && placed != null) {
+                placed.whenBufferLow = false
+                placed.ready.trySend(Unit)
+            }
+            return DirectReplanOutcome.BUSY
+        }
         // An order for a route the session no longer plays: closing that route answered its action.
         superseded?.outcome?.complete(DirectReplanOutcome.ENDED)
         try {
@@ -728,6 +744,9 @@ open class PlaybackSessionManager(
                 select<Unit> {
                     order.outcome.onAwait { }
                     order.ready.onReceive { offerDirectRecovery(order) }
+                    if (order.whenBufferLow && order.startOwed.get()) {
+                        onTimeout(SLOW_PATH_BUFFER_CHECK_MS) { offerDirectRecovery(order) }
+                    }
                 }
             }
             return order.outcome.await()
@@ -746,9 +765,13 @@ open class PlaybackSessionManager(
         if (!order.startOwed.compareAndSet(true, false)) return
         var started = false
         try {
-            if (order.outcome.isCompleted || order.carried.get()) return
             started = try {
-                directRecoveryTarget?.recoverForDirect(order.sessionId) == true
+                val target = directRecoveryTarget
+                if (order.whenBufferLow && target?.playsOnFromBuffer(order.sessionId) == true) return
+                // Checked after the screen's answer: another replan may have carried the order meanwhile.
+                if (order.outcome.isCompleted || order.carried.get()) return
+                if (order.whenBufferLow && isDirectOnly) return // No other path to leave for.
+                target?.recoverForDirect(order.sessionId) == true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -802,6 +825,8 @@ open class PlaybackSessionManager(
         if (sessionId == null || !carriesDirectReplanOrder(operation, userIntent)) return null
         val order = directReplanOrders[sessionId] ?: return null
         if (order.outcome.isCompleted) return null
+        // Direct only, chosen while a slow path's order waits, leaves no path to name.
+        if (order.whenBufferLow && isDirectOnly) return null
         return order.takeIf { it.carried.compareAndSet(false, true) }
     }
 
@@ -1134,9 +1159,18 @@ open class PlaybackSessionManager(
      *
      * So nothing moves a session that went regular back to Direct but a
      * user-intent replan or a new start; this is left as it is on purpose.
+     *
+     * A replan the app starts while a slow path's order waits for the buffer
+     * rebuilds the source anyway, so it leaves that path: it sends the
+     * order's transport.
      */
     private fun replanTransport(active: ActiveVideoAttempt, userIntent: Boolean, actionTransport: String? = null) =
-        ReplanTransportContext(userIntent, active.plan.mediaTransport ?: MEDIA_TRANSPORT_REGULAR, actionTransport)
+        ReplanTransportContext(
+            userIntent,
+            active.plan.mediaTransport ?: MEDIA_TRANSPORT_REGULAR,
+            actionTransport ?: directReplanOrders[active.sessionId]
+                ?.takeIf { !userIntent && it.whenBufferLow && !isDirectOnly }?.transport,
+        )
 
     private fun rememberPlan(attempt: ActiveVideoAttempt, bandwidthEstimateKbps: Int?) {
         if (attempt.plan.bandwidthLimit != null) {
@@ -4790,6 +4824,9 @@ open class PlaybackSessionManager(
 
     companion object {
         private const val TAG = "PlaybackSessionMgr"
+
+        /** How often a play on a slow direct path is asked whether its buffer still lasts. */
+        private const val SLOW_PATH_BUFFER_CHECK_MS = 1_000L
         private const val COMMITTED_SESSION_CLEANUP_ATTEMPTS = 2
 
         /**
