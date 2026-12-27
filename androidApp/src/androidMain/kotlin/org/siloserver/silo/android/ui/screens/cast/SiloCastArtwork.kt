@@ -19,8 +19,9 @@ import org.siloserver.silo.repository.CatalogRepository
  * needed. Mirrors silo-apple's `SiloControlArtworkResolver`: cached item
  * detail first, then the API, degrading silently to no artwork.
  *
- * Episodes use a wide backdrop on the remote and a portrait series poster
- * on the mini card. The Android media session shares the same resolver.
+ * Episodes use the portrait series poster on the remote and the mini card,
+ * and a wide backdrop only when the show has no poster. The Android media
+ * session shares the same resolver.
  */
 @Composable
 fun rememberSiloCastArtwork(contentId: String?): SiloCastArtwork {
