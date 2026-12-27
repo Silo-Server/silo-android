@@ -97,6 +97,7 @@ internal data class ItemDetailReadV2(
     // (and TV starts from that preview), so dropping it showed the profile's
     // defaults instead of the series choice.
     @SerialName("effective_subtitle_language") val effectiveSubtitleLanguage: String? = null,
+    @SerialName("effective_subtitle_fallback_language") val effectiveSubtitleFallbackLanguage: String? = null,
     @SerialName("effective_subtitle_mode") val effectiveSubtitleMode: String? = null,
     @SerialName("effective_show_forced_subtitles") val effectiveShowForcedSubtitles: Boolean? = null,
     @SerialName("effective_subtitle_track_signature")
@@ -105,6 +106,7 @@ internal data class ItemDetailReadV2(
     fun toDomain() = ItemDetail(
         contentId = contentId,
         effectiveSubtitleLanguage = effectiveSubtitleLanguage,
+        effectiveSubtitleFallbackLanguage = effectiveSubtitleFallbackLanguage,
         effectiveSubtitleMode = effectiveSubtitleMode,
         effectiveShowForcedSubtitles = effectiveShowForcedSubtitles,
         effectiveSubtitleTrackSignature = effectiveSubtitleTrackSignature,

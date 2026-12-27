@@ -1,0 +1,8 @@
+repository=https://github.com/Silo-Server/silo-server
+path=contracts/playback/subtitle-selection-conformance.json
+branch=feat/issue-7211-fallback-subtitle-language
+commit=fd7e2f1b56d0170e1cb3909588eb63b26ce2f545
+sha256=9914eb43b29004e56438f6e565eea1853888617aaea1fb5cbbe46b08ac3bb594
+
+A byte-identical copy of the shared subtitle selection cases; do not hand-edit
+it. SubtitleSelectionConformanceTest replays them.

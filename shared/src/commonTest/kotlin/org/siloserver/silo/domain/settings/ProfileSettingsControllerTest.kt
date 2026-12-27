@@ -34,14 +34,17 @@ class ProfileSettingsControllerTest {
         },
         val deleteResult: ApiResult<Unit> = ApiResult.Success(Unit),
         val deleteHook: suspend () -> Unit = {},
+        var revision: Int? = 1,
     ) : SettingsApi(org.siloserver.silo.network.apiv2.SettingsV2Api(HttpClient(), org.siloserver.silo.network.TokenManagerImpl(), org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted)) {
 
         val calls = mutableListOf<Call>()
         val writeAuthorities = mutableListOf<AuthScopeSnapshot?>()
         val readAuthorities = mutableListOf<AuthScopeSnapshot?>()
+        val readKeys = mutableListOf<List<String>>()
 
         override suspend fun getContractCapabilities(): ApiResult<SettingsContractCapabilities> =
-            ApiResult.Success(SettingsContractCapabilities(manifestRevision = 1))
+            revision?.let { ApiResult.Success(SettingsContractCapabilities(manifestRevision = it)) }
+                ?: ApiResult.NetworkError(IllegalStateException("offline"))
 
         override suspend fun getEffectiveValues(
             keys: List<String>,
@@ -50,6 +53,7 @@ class ProfileSettingsControllerTest {
             authority: org.siloserver.silo.network.AuthScopeSnapshot?,
         ): ApiResult<EffectiveSettingValuesResponse> {
             readAuthorities += authority
+            readKeys += keys
             return ApiResult.Success(EffectiveSettingValuesResponse())
         }
 
@@ -120,6 +124,22 @@ class ProfileSettingsControllerTest {
             ),
             api.calls,
         )
+    }
+
+    @Test
+    fun `the fallback language is read only from a server that has it`() = runTest {
+        // A server without the key answers 404 for every key in the read.
+        for ((revision, supported) in listOf(39 to false, 40 to true)) {
+            val api = FakeSettingsApi(revision = revision)
+            val controller = controllerFor(api)
+            assertEquals(supported, controller.load().subtitleFallbackSupported)
+            controller.setSubtitleMode("always")
+            assertEquals(2, api.readKeys.size)
+            assertTrue(api.readKeys.all { (SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE in it) == supported })
+            // Still known while the server can't be reached.
+            api.revision = null
+            assertEquals(supported, controller.load().subtitleFallbackSupported)
+        }
     }
 
     @Test

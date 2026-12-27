@@ -118,6 +118,7 @@ internal fun resolveMobileAutoSubtitleSelection(
     subtitleMode: String?,
     showForcedSubtitles: Boolean,
     trackSignature: SubtitleTrackSignature? = null,
+    fallbackLanguage: String? = null,
 ): MobileSubtitleAutoSelection {
     if (subtitles.isEmpty()) return MobileSubtitleAutoSelection.NoChange
     // An ORDINAL into audioTracks: audio carries no index on the wire.
@@ -132,6 +133,7 @@ internal fun resolveMobileAutoSubtitleSelection(
             showForced = showForcedSubtitles,
             audioLanguage = audioLanguage,
             trackSignature = trackSignature,
+            fallbackLanguage = fallbackLanguage,
         ),
     )
     return when (resolution) {

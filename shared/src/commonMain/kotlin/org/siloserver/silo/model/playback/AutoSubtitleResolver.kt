@@ -90,6 +90,12 @@ data class AutoSubtitleContext(
      * between tracks in the wanted language.
      */
     val trackSignature: SubtitleTrackSignature? = null,
+    /**
+     * Cascaded `subtitle_fallback_language`, tried when no playable track is in
+     * [preferredLanguage]. Without a preferred language, or in the same one, it
+     * does nothing.
+     */
+    val fallbackLanguage: String? = null,
 )
 
 sealed class AutoSubtitleResolution {
@@ -114,8 +120,10 @@ fun AutoSubtitleResolution.selectedCandidate(): AutoSubtitleCandidate? =
  * subs are enabled (web parity); an explicitly empty preferred language → off; no preferred
  * language → only mode `always` picks anything; audio already in the preferred
  * language under mode `auto` → off, or the language's forced track when forced
- * subs are enabled; otherwise the best track in the preferred language, falling
- * back to any forced track when forced subs are enabled.
+ * subs are enabled; otherwise the best track in the preferred language, then
+ * the best one in the fallback language, then any forced track when forced subs
+ * are enabled. Under mode `auto`, audio already in the fallback language needs
+ * no full subtitles either, so that step is skipped.
  *
  * Within a pool, [autoSubtitlePreferenceOrder] ranks the tracks; a track that
  * needs a burn-in is DEPRIORITISED, never excluded, so it still wins when it is
@@ -184,13 +192,20 @@ fun resolveAutoSubtitle(
         return AutoSubtitleResolution.Disable
     }
 
-    val target = bestAutoSubtitleCandidate(playable, preferred, signature)
-        ?: if (context.showForced) {
-            playable.filter { it.forced }.minWithOrNull(autoSubtitlePreferenceOrder(preferred))
-        } else {
-            null
-        }
-    return target?.let(AutoSubtitleResolution::Select) ?: AutoSubtitleResolution.NoChange
+    bestAutoSubtitleCandidate(playable, preferred, signature)?.let { return AutoSubtitleResolution.Select(it) }
+
+    val fallbackLanguage = autoSubtitleLanguageKey(context.fallbackLanguage)?.takeIf { it != targetLanguage }
+    val audioInFallback = mode == "auto" && fallbackLanguage != null && audioLanguage == fallbackLanguage
+    if (fallbackLanguage != null && !audioInFallback) {
+        bestAutoSubtitleCandidate(playable, context.fallbackLanguage, signature)
+            ?.let { return AutoSubtitleResolution.Select(it) }
+    }
+
+    if (context.showForced) {
+        playable.filter { it.forced }.minWithOrNull(autoSubtitlePreferenceOrder(preferred))
+            ?.let { return AutoSubtitleResolution.Select(it) }
+    }
+    return if (audioInFallback) AutoSubtitleResolution.Disable else AutoSubtitleResolution.NoChange
 }
 
 /**

@@ -538,6 +538,7 @@ class TvVideoPlaybackStarter(
                 // non-null blank language as an explicit "subtitles off".
                 preferredTextLanguage = watchDetail.effectiveSubtitleLanguage.orNullIfBlank()
                     ?: activeProfile?.subtitleLanguage.orNullIfBlank(),
+                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles

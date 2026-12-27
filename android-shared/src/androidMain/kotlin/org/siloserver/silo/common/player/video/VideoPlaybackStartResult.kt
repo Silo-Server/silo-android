@@ -52,6 +52,8 @@ sealed interface VideoPlaybackStartResult {
         val subtitleUrls: List<PlayerSubtitleInfo> = emptyList(),
         val preferredAudioLanguage: String? = null,
         val preferredTextLanguage: String? = null,
+        /** Tried when no subtitle is in [preferredTextLanguage]. */
+        val fallbackTextLanguage: String? = null,
         val preferredSubtitleMode: String? = null,
         val showForcedSubtitles: Boolean = true,
         /** The series' remembered subtitle track (WatchDetail `effective_subtitle_track_signature`). */

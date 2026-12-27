@@ -180,9 +180,12 @@ fun PinnedSubtitlePreview(
 fun SubtitleTracksSection(
     subtitleLanguage: String,
     subtitleLanguageSuggestions: List<String>,
+    /** Null hides the fallback, for a server without it. */
+    subtitleFallbackLanguage: String?,
     subtitleMode: SubtitleMode,
     showForcedSubtitles: Boolean,
     onLanguageChanged: (String) -> Unit,
+    onFallbackLanguageChanged: (String) -> Unit,
     onModeChanged: (SubtitleMode) -> Unit,
     onForcedSubtitlesChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -208,6 +211,23 @@ fun SubtitleTracksSection(
             onIndexSelected = { onLanguageChanged(subtitleLanguageOptions[it].first) },
             showDivider = false,
         )
+        if (subtitleFallbackLanguage != null) {
+            val fallbackOptions = remember(subtitleFallbackLanguage, subtitleLanguageSuggestions) {
+                LanguageOptions.options(
+                    key = SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE,
+                    currentValue = subtitleFallbackLanguage,
+                    runtimeValues = subtitleLanguageSuggestions,
+                )
+            }
+            SettingsIndexedDropdownRow(
+                label = stringResource(CommonR.string.settingsManifest_playback_subtitle_fallback_language_label),
+                description = stringResource(CommonR.string.settingsManifest_playback_subtitle_fallback_language_description),
+                value = LanguageOptions.label(subtitleFallbackLanguage, SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE).text(),
+                options = fallbackOptions.map { it.second.text() },
+                selectedIndex = fallbackOptions.indexOfFirst { it.first == subtitleFallbackLanguage },
+                onIndexSelected = { onFallbackLanguageChanged(fallbackOptions[it].first) },
+            )
+        }
 
         SettingsSegmentedRow(
             label = stringResource(CommonR.string.settings_control_behavior),

@@ -680,9 +680,11 @@ private fun SettingsSubtitlesHost(
             SubtitleTracksSection(
                 subtitleLanguage = state.subtitleLanguage,
                 subtitleLanguageSuggestions = state.subtitleLanguageSuggestions,
+                subtitleFallbackLanguage = state.subtitleFallbackLanguage.takeIf { state.subtitleFallbackSupported },
                 subtitleMode = state.subtitleMode,
                 showForcedSubtitles = state.showForcedSubtitles,
                 onLanguageChanged = viewModel::setSubtitleLanguage,
+                onFallbackLanguageChanged = viewModel::setSubtitleFallbackLanguage,
                 onModeChanged = viewModel::setSubtitleMode,
                 onForcedSubtitlesChanged = viewModel::setShowForcedSubtitles,
             )

@@ -310,6 +310,7 @@ internal fun TvItemDetailUiState.subtitleAutoContext(
         showForced = detail?.effectiveShowForcedSubtitles ?: showForcedSubtitles,
         audioLanguage = audioLanguage,
         trackSignature = detail?.effectiveSubtitleTrackSignature,
+        fallbackLanguage = detail?.effectiveSubtitleFallbackLanguage?.takeIf { it.isNotBlank() },
     )
 }
 

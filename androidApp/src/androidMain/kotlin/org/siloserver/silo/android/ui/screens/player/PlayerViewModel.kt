@@ -2982,6 +2982,7 @@ class PlayerViewModel(
                 subtitleMode = playbackState.preferredSubtitleMode,
                 showForcedSubtitles = playbackState.showForcedSubtitles,
                 trackSignature = seriesSubtitleSignature,
+                fallbackLanguage = playbackState.fallbackTextLanguage,
             )
         } else {
             MobileSubtitleAutoSelection.NoChange
@@ -8976,7 +8977,7 @@ class PlayerViewModel(
         val sidecarSubtitles = withContext(Dispatchers.IO) {
             offlineSidecarSubtitleRows(offlineTracks?.subtitles.orEmpty())
         }
-        val subtitlePreferences = offlineSubtitlePreferences(watchDetail)
+        val subtitlePreferences = offlineSubtitlePreferences(contentId, watchDetail)
         if (!ownsLoad(loadOwner)) return false
 
         val published = loadOwners.runIfOwned(loadOwner) {
@@ -9213,6 +9214,7 @@ class PlayerViewModel(
             preferredLanguage = preferences.preferredLanguage,
             subtitleMode = preferences.mode,
             showForcedSubtitles = preferences.showForced,
+            fallbackLanguage = preferences.fallbackLanguage,
         )
         return when (selection) {
             is MobileSubtitleAutoSelection.Select ->
@@ -9231,6 +9233,7 @@ class PlayerViewModel(
      * delay the local file.
      */
     private suspend fun offlineSubtitlePreferences(
+        contentId: String,
         watchDetail: org.siloserver.silo.model.catalog.WatchDetail?,
     ): OfflineSubtitlePreferences {
         val language = watchDetail?.effectiveSubtitleLanguage.orNullIfBlank()
@@ -9246,7 +9249,23 @@ class PlayerViewModel(
             preferredLanguage = language ?: profile?.subtitleLanguage.orNullIfBlank(),
             mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
             showForced = forced ?: profile?.showForcedSubtitles ?: true,
+            fallbackLanguage = offlineFallbackLanguage(contentId, watchDetail).orNullIfBlank(),
         )
+    }
+
+    /**
+     * The server's answer for this item when it could be read. Offline, what
+     * Settings last set here, else the answer saved with the item's page:
+     * the server's profile doesn't carry this preference.
+     */
+    private suspend fun offlineFallbackLanguage(
+        contentId: String,
+        watchDetail: org.siloserver.silo.model.catalog.WatchDetail?,
+    ): String? {
+        if (watchDetail != null) return watchDetail.effectiveSubtitleFallbackLanguage
+        val activeId = profileRepository.getActiveProfileId()
+        return activeProfileStore?.activeProfile?.value?.takeIf { it.id == activeId }?.subtitleFallbackLanguage
+            ?: catalogRepository.getCachedItemDetail(contentId)?.effectiveSubtitleFallbackLanguage
     }
 
     private suspend fun resolveDownloadScope(): Pair<String, String> {

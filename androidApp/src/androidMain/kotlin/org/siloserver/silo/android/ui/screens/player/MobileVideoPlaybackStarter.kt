@@ -677,6 +677,7 @@ internal class MobileVideoPlaybackStarter(
                 // chose a language.
                 preferredTextLanguage = watchDetail.effectiveSubtitleLanguage.orNullIfBlank()
                     ?: activeProfile?.subtitleLanguage.orNullIfBlank(),
+                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles
