@@ -710,7 +710,11 @@ class PlaybackSessionManagerDirectRouteTest {
         /** What happens while the manager waits for the answer. */
         var whileAsked: suspend () -> Unit = {}
 
+        /** How often the manager asked. */
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+
         override suspend fun playsOnFromBuffer(sessionId: String): Boolean {
+            asked.incrementAndGet()
             whileAsked()
             return buffered
         }
@@ -831,16 +835,18 @@ class PlaybackSessionManagerDirectRouteTest {
                 harness.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = false, whenBufferLow = true,
             )
         }
-        onDefault { kotlinx.coroutines.delay(100) }
+        // By the time it asks again, it has acted on the answer before.
+        suspend fun askedTwiceMore() = screen.asked.get().let { before -> until { screen.asked.get() >= before + 2 } }
+        until { screen.asked.get() > 0 }
         // Other work of the screen ends: still nothing to leave for.
         harness.manager.directRecoveryMayStart()
-        onDefault { kotlinx.coroutines.delay(1_200) }
+        askedTwiceMore()
         assertEquals(emptyList(), screen.recoveries.snapshot())
 
         // Direct only leaves no path to go to, until the viewer changes it back.
         harness.opener.directOnly = true
         screen.buffered = false
-        onDefault { kotlinx.coroutines.delay(1_200) }
+        askedTwiceMore()
         assertEquals(emptyList(), screen.recoveries.snapshot())
         harness.opener.directOnly = false
         assertEquals(DirectReplanOutcome.OPENED, waiting.within())
@@ -849,13 +855,13 @@ class PlaybackSessionManagerDirectRouteTest {
         // The path that was only slow is gone: the order that waits goes ahead.
         val gone = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)))
         gone.ready()
-        Screen(gone.manager).also(gone.manager::attachDirectRecoveryTarget)
+        val goneScreen = Screen(gone.manager).also(gone.manager::attachDirectRecoveryTarget)
         val slow = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
             gone.manager.replanForDirect(
                 gone.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = false, whenBufferLow = true,
             )
         }
-        onDefault { kotlinx.coroutines.delay(100) }
+        until { goneScreen.asked.get() > 0 }
         assertEquals(DirectReplanOutcome.BUSY, waitingReplan(gone).within())
         assertEquals(DirectReplanOutcome.OPENED, slow.within())
 
@@ -863,6 +869,30 @@ class PlaybackSessionManagerDirectRouteTest {
         lost.ready()
         Screen(lost.manager).also(lost.manager::attachDirectRecoveryTarget)
         assertEquals(DirectReplanOutcome.OPENED, waitingReplan(lost).within())
+    }
+
+    /** The engine asks for HTTP/1.1 because UDP is slow, and HTTP/3 is UDP too. */
+    @Test
+    fun `a replan the app starts while a slow path's order waits leaves that path, over HTTP 1_1`() = runTest {
+        val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)))
+        harness.ready()
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        val waiting = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+            harness.manager.replanForDirect(
+                harness.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = true, whenBufferLow = true,
+            )
+        }
+        until { screen.asked.get() > 0 }
+        val answer = onDefault {
+            harness.manager.replanActiveVideoSession(
+                classification = "quality_changed", positionSeconds = 10.0, audioTrackIndex = null, subtitleTrackIndex = null,
+                bufferingQuality = org.siloserver.silo.domain.player.BufferingQualityReplan("720p"),
+            )
+        }
+        val lowered = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(answer).data)
+        assertEquals(DirectReplanOutcome.OPENED, waiting.within())
+        assertEquals(MEDIA_TRANSPORT_REGULAR, harness.replanBodies.single()["media_transport"]?.jsonPrimitive?.content)
+        assertTrue(harness.manager.requiresHttp11(lowered.plan.stream.url))
     }
 
     @Test

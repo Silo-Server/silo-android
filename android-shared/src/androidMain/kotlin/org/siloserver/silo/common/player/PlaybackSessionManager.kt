@@ -1162,15 +1162,23 @@ open class PlaybackSessionManager(
      *
      * A replan the app starts while a slow path's order waits for the buffer
      * rebuilds the source anyway, so it leaves that path: it sends the
-     * order's transport.
+     * order's transport and holds the attempt to the order's HTTP/1.1.
      */
-    private fun replanTransport(active: ActiveVideoAttempt, userIntent: Boolean, actionTransport: String? = null) =
-        ReplanTransportContext(
+    private fun replanTransport(active: ActiveVideoAttempt, userIntent: Boolean, actionTransport: String? = null): ReplanTransportContext {
+        val slowPath = directReplanOrders[active.sessionId]
+            ?.takeIf { !userIntent && it.whenBufferLow && !it.outcome.isCompleted && !isDirectOnly }
+        if (slowPath?.requireHttp11 == true) pinHttp11(active.sessionId)
+        return ReplanTransportContext(
             userIntent,
             active.plan.mediaTransport ?: MEDIA_TRANSPORT_REGULAR,
-            actionTransport ?: directReplanOrders[active.sessionId]
-                ?.takeIf { !userIntent && it.whenBufferLow && !isDirectOnly }?.transport,
+            actionTransport ?: slowPath?.transport,
         )
+    }
+
+    /** Holds the rest of [sessionId]'s attempt to HTTP/1.1, as a `replan` action asks. */
+    private fun pinHttp11(sessionId: String) {
+        activeVideoAttempt.updateAndGet { live -> if (live?.sessionId == sessionId) live.copy(http11Only = true) else live }
+    }
 
     private fun rememberPlan(attempt: ActiveVideoAttempt, bandwidthEstimateKbps: Int?) {
         if (attempt.plan.bandwidthLimit != null) {
@@ -2320,9 +2328,7 @@ open class PlaybackSessionManager(
         // A Silo Direct `replan` action waiting on this session's failure recovery: this
         // replan sends the action's transport and answers it.
         val order = takeDirectReplanOrder(activeVideoAttempt.get()?.sessionId, operation, userIntent)
-        if (order?.requireHttp11 == true) {
-            activeVideoAttempt.updateAndGet { live -> if (live?.sessionId == order.sessionId) live.copy(http11Only = true) else live }
-        }
+        if (order?.requireHttp11 == true) pinHttp11(order.sessionId)
         suspend fun send(transport: String?): ApiResult<VideoSessionStartV3> = when (
             val prepared = prepareActiveVideoSessionReplanLocked(
                 classification = classification,
