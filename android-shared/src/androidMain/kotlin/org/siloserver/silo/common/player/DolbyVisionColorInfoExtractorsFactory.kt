@@ -111,6 +111,7 @@ internal class DolbyVisionColorInfoExtractorsFactory(
 
         override fun track(id: Int, type: Int): TrackOutput = tracks.getOrPut(id) {
             val output = delegate.track(id, type)
+            if (type == C.TRACK_TYPE_AUDIO) return@getOrPut MatroskaAlacTrackOutput(output)
             if (type == C.TRACK_TYPE_VIDEO) {
                 val colorInfoOutput = ColorInfoTrackOutput(
                     output,
@@ -134,6 +135,7 @@ internal class DolbyVisionColorInfoExtractorsFactory(
 
         fun reset() {
             tracks.values.filterIsInstance<DolbyVisionTransformingTrackOutput>().forEach { it.reset() }
+            tracks.values.filterIsInstance<MatroskaAlacTrackOutput>().forEach { it.reset() }
         }
     }
 
