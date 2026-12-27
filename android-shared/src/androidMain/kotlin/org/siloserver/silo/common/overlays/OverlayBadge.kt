@@ -44,6 +44,7 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -205,6 +206,8 @@ internal class OverlayMetrics(
                 trim = LineHeightStyle.Trim.Both,
             ),
             platformStyle = PlatformTextStyle(includeFontPadding = false),
+            // Badge text is only a few pixels tall, so letters rounded to whole pixels look unevenly spaced.
+            textMotion = TextMotion.Animated,
             shadow = shadow,
         )
 }
