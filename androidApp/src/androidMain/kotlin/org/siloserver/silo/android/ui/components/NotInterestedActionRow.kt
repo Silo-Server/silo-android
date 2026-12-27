@@ -25,15 +25,22 @@ internal fun NotInterestedActionRow(
     type: String,
     isNotInterested: Boolean?,
     onDismiss: () -> Unit,
+    preloaded: Boolean = false,
 ) {
     if (isNotInterested == null || !NotInterested.canMark(type) || contentId.isBlank()) return
     val controller: NotInterestedActions = koinInject()
     val menuGeneration = remember(controller, contentId) { controller.generation.value }
     val generation by controller.generation.collectAsState()
     if (menuGeneration != generation) return
-    LaunchedEffect(controller, menuGeneration) { controller.checkAvailability(menuGeneration) }
-    val availableFor by controller.availableGeneration.collectAsState()
-    if (availableFor != menuGeneration) return
+    if (preloaded) {
+        // Detail checks while the page loads. A late answer belongs to the next opening.
+        val availableAtOpen = remember(controller, contentId) { controller.availableGeneration.value }
+        if (availableAtOpen != menuGeneration) return
+    } else {
+        LaunchedEffect(controller, menuGeneration) { controller.checkAvailability(menuGeneration) }
+        val availableFor by controller.availableGeneration.collectAsState()
+        if (availableFor != menuGeneration) return
+    }
 
     // The screen outlives the popup. MembershipNoticeHost handles unconfirmed writes.
     val scope = LocalLifecycleOwner.current.lifecycleScope
