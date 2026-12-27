@@ -23,16 +23,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asAndroidPath
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.IntrinsicMeasurable
 import androidx.compose.ui.layout.IntrinsicMeasureScope
@@ -511,9 +506,6 @@ internal data class BadgeMeasurePolicy(
     }
 }
 
-/** A CSS `box-shadow` (spread 0) in pixels. */
-private class BoxShadow(val color: Color, val dx: Float, val dy: Float, val radius: Float)
-
 /**
  * A badge's fill, border, accent bar and box shadow. Lengths in pixels; the
  * border sits inside the box, as CSS draws it. A rail tab has square corners
@@ -577,27 +569,9 @@ private class BadgeFrame(
         } else {
             null
         }
-        // A hardware canvas draws a shadow layer under shapes only from API 28;
-        // before that it draws text shadows only. On API 24-27 badges draw no
-        // box shadow: the black shape the layer hangs off is clipped away
-        // below, so nothing else shows. Text shadows draw on every level.
-        val shadowPaint = boxShadow?.let { shadow ->
-            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.BLACK
-                setShadowLayer(max(shadow.radius, Float.MIN_VALUE), shadow.dx, shadow.dy, shadow.color.toArgb())
-            }
-        }
-        val androidOuter = if (shadowPaint != null) outer.asAndroidPath() else null
+        val shadow = BoxShadowImage.of(outer, size, listOfNotNull(boxShadow))
         onDrawBehind {
-            if (shadowPaint != null && androidOuter != null) {
-                // CSS draws a box shadow only outside the box.
-                drawIntoCanvas { canvas ->
-                    canvas.save()
-                    canvas.clipPath(outer, ClipOp.Difference)
-                    canvas.nativeCanvas.drawPath(androidOuter, shadowPaint)
-                    canvas.restore()
-                }
-            }
+            shadow?.draw(this)
             if (background.alpha > 0f) drawPath(outer, background)
             if (ring != null && border != null) drawPath(ring, border)
             if (bar != null && accentBar != null) drawPath(bar, accentBar)
