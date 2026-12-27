@@ -957,4 +957,148 @@ class PaidRequestCasesTest {
         assertEquals("Later.", page.state.value.soFar.bullets.single().text)
         assertTrue(page.state.value.stops.isEmpty())
     }
+
+    private fun missing(language: String) = MISSING.copy(language = language)
+    private fun writing(language: String) = WRITING.copy(language = language)
+
+    /** What the server said of a recap in turn, and how many requests one opening may send for it. */
+    private val languageTurns = listOf(
+        "asked for, then another language" to (listOf(missing("en"), writing("en"), missing("es"), writing("es")) to 2),
+        "another client was writing it" to (listOf(writing("en"), missing("es"), writing("es")) to 1),
+        "each language once" to (listOf(missing("en"), missing("es"), missing("fr"), missing("es"), missing("en")) to 3),
+        "back to a language that was used" to (listOf(missing("en"), missing("es"), missing("en")) to 2),
+        "its writer is gone" to (listOf(missing("en"), writing("en"), missing("en")) to 1),
+        "gone, and only then another language" to (listOf(missing("en"), missing("en"), missing("es"), writing("es")) to 2),
+        "failed, then another language" to (listOf(RecapSection("failed", language = "en"), missing("es"), writing("es")) to 1),
+        "a server that names no language" to (listOf(missing("en"), MISSING, missing("en")) to 1),
+        "nothing left to read" to (listOf(writing("en"), RecapSection("empty", reason = "no_subtitles", language = "en")) to 0),
+        "stored after all, then gone" to (listOf(missing("en"), upTo(750, "Now."), missing("es")) to 1),
+    )
+
+    @Test
+    fun case18_aRecapThatTurnsToAnotherLanguageIsAskedForOnceInEach() = runTest {
+        for ((what, turn) in languageTurns) {
+            val (sections, requests) = turn
+            api.asked.clear()
+            // Previously keeps the page reading, whatever becomes of So far.
+            answer(*sections.map { ok(resumed(it, previously = WRITING)) }.toTypedArray())
+            val page = page()
+            page.open(target)
+            advanceTimeBy(60_000)
+            assertEquals(requests, asked.size, what)
+            page.setBackground(true)
+            page.setBackground(false)
+            advanceTimeBy(30_000)
+            assertEquals(requests, asked.size, "$what, then the background")
+            page.close()
+        }
+    }
+
+    @Test
+    fun case18_aRefusalUsesUpItsOwnLanguageOnly() = runTest {
+        for (refusal in listOf(429, 503, 422)) {
+            api.asked.clear()
+            answer(
+                *listOf(missing("en"), missing("en"), missing("es"), writing("es"), untranslated().copy(language = "es"))
+                    .map { ok(resumed(it, previously = WRITING)) }.toTypedArray(),
+            )
+            api.onAsk = { if (asked.size == 1) refused(refusal) else ok(writing("es")) }
+            val page = page()
+            page.open(target)
+            advanceTimeBy(3_100)
+            assertEquals(RecapStatus.Failed, page.state.value.soFar.status)
+            advanceTimeBy(3_000)
+            assertEquals(2, asked.size)
+            assertEquals(RecapStatus.Preparing, page.state.value.soFar.status)
+            assertFalse(page.state.value.soFar.canRetry)
+            // The recap in the new language brings its translation, as the first would have.
+            advanceTimeBy(30_000)
+            assertEquals(3, asked.size)
+            page.close()
+        }
+    }
+
+    @Test
+    fun case18_theLanguageARequestWasAnsweredInCountsAsUsed() = runTest {
+        answer(*listOf(missing("en"), missing("es")).map { ok(resumed(it, previously = WRITING)) }.toTypedArray())
+        api.onAsk = { ok(writing("es")) }
+        page().open(target)
+        advanceTimeBy(30_000)
+        assertEquals(1, asked.size)
+    }
+
+    @Test
+    fun case18_aLanguageThatChangesForWhatNobodyChoseAsksForNothing() = runTest {
+        // Last season stays closed, and So far turns up only later.
+        answer(
+            ok(resumed(null, previously = writing("en"), lastSeason = missing("en"))),
+            ok(resumed(missing("en"), previously = writing("en"), lastSeason = missing("es"))),
+            ok(resumed(missing("es"), previously = writing("en"), lastSeason = missing("fr"))),
+        )
+        val page = page()
+        page.open(target)
+        advanceTimeBy(30_000)
+        page.close()
+        // Nor does it once the recap is for another point.
+        answer(ok(resumed(writing("en"), previously = WRITING)), ok(resumed(missing("es"), previously = WRITING, at = 300.0)))
+        page.open(target)
+        advanceTimeBy(30_000)
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun case18_theReaderAsksInTheNewLanguageForWhereTheFilmIsNow() = runTest {
+        for (now in listOf(770.0, 900.0)) {
+            api.asked.clear()
+            player.positionSeconds = 766.0
+            var language = "en"
+            api.onRead = {
+                val isAsked = asked.size == if (language == "en") 1 else 2
+                ok(read(soFar = it.at?.let { if (isAsked) writing(language) else missing(language) }))
+            }
+            val reader = reader()
+            reader.open()
+            // The server reads the pictures, and gives up on them.
+            advanceTimeBy(130_000)
+            player.positionSeconds = now
+            reader.onPosition(now)
+            language = "es"
+            advanceTimeBy(30_000)
+            // The server takes a point only from close to where playback is.
+            assertEquals(listOf(766.0, if (now > 800) now else 766.0), api.asked.map { it.second.atSeconds })
+            assertEquals(RecapStatus.Preparing, reader.state.value.soFar.status)
+            reader.close()
+        }
+    }
+
+    @Test
+    fun case18_aRewindEndsTheActionForEveryLanguage() = runTest {
+        api.onRead = { ok(read(soFar = it.at?.let { writing("en") })) }
+        val reader = reader()
+        reader.open()
+        runCurrent()
+        player.positionSeconds = 400.0
+        reader.onPosition(400.0)
+        api.onRead = { ok(read(soFar = it.at?.let { missing("es") })) }
+        advanceTimeBy(30_000)
+        assertTrue(asked.isEmpty())
+        assertTrue(reader.state.value.soFar.canRetry)
+    }
+
+    @Test
+    fun case18_theReaderCoversPreviouslyAndLastSeasonToo() = runTest {
+        var language = "en"
+        api.onRead = { ok(read(previously = missing(language), lastSeason = missing(language))) }
+        api.onAsk = { language = "es"; ok(writing("en")) }
+        val reader = reader()
+        reader.open(10.0, wasPaused = false)
+        advanceTimeBy(10_000)
+        assertEquals(listOf("previously", "previously"), asked)
+        assertTrue(api.asked.all { it.second.atSeconds == null })
+        api.asked.clear()
+        language = "en"
+        reader.setLastSeasonOpen(true)
+        advanceTimeBy(10_000)
+        assertEquals(listOf("last_season", "last_season"), asked)
+    }
 }

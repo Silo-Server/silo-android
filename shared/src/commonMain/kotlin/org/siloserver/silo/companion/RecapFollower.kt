@@ -38,6 +38,23 @@ internal fun CompanionAnswer<*>.asRecapFailure(): RecapFailure = when {
     else -> RecapFailure.Failed(retryAfterSeconds = null)
 }
 
+/**
+ * Asks until the server gives an answer, so that a restart does not hide what
+ * it offers for as long as a screen stays. [onMissed] runs once a few tries
+ * have failed. For free reads only.
+ */
+internal suspend fun <T> untilAnswered(onMissed: () -> Unit = {}, call: suspend () -> CompanionAnswer<T>): CompanionAnswer<T> {
+    var failures = 0
+    while (true) {
+        val answer = call()
+        if (!answer.isTransient) return answer
+        if (++failures > RecapFollower.MAX_RETRIES) onMissed()
+        delay(RecapFollower.waitMs(answer.retryAfterSeconds, failures))
+    }
+}
+
+internal val <T> CompanionAnswer<T>.data: T? get() = (result as? ApiResult.Success)?.data
+
 internal fun WatchCompanionRead.section(kind: RecapKind): RecapSection? = when (kind) {
     RecapKind.Previously -> previously
     RecapKind.LastSeason -> lastSeason
@@ -52,8 +69,9 @@ internal fun WatchCompanionRead.section(kind: RecapKind): RecapSection? = when (
  * server says, and reads again before it asks again. It asks only for what
  * [grants] allows. Anything else a read says is missing counts as failed until
  * the viewer asks: a writer that is gone, a refusal, or a recap that only
- * turned up now. Cancelling the caller, as closing the surface does, ends
- * everything.
+ * turned up now. A server can take minutes to read a file's subtitles, so
+ * there is no end to waiting while it says it writes. Cancelling the caller,
+ * as closing the surface does, ends everything.
  */
 internal class RecapFollower(
     private val grants: RecapGrants,
@@ -65,6 +83,8 @@ internal class RecapFollower(
     private val onTranslationFailed: (RecapKind) -> Unit,
     /** Nothing more comes for any of them. */
     private val onReadFailed: (RecapFailure) -> Unit,
+    /** The read is for a point that nothing can be asked for any more, so another one takes its place. */
+    private val isOutdated: (WatchCompanionRead) -> Boolean = { false },
 ) {
     suspend fun follow(kinds: List<RecapKind>) {
         var failedReads = 0
@@ -81,11 +101,12 @@ internal class RecapFollower(
                 continue
             }
             failedReads = 0
+            if (isOutdated(data)) continue
             onRead(data)
 
             val needs = kinds.associateWith { data.section(it).need() }
             // For all of them before the first request: this read is the one that says what each may ask for.
-            val allowed = needs.filter { (kind, need) -> grants.onRead(RecapKey(kind), need) }.keys
+            val allowed = needs.filter { (kind, need) -> grants.onRead(RecapKey(kind), need, data.section(kind)?.language) }.keys
             var waitMs: Long? = null
             fun waitFor(ms: Long) {
                 waitMs = maxOf(waitMs ?: 0L, ms)
@@ -129,8 +150,13 @@ internal class RecapFollower(
     }
 
     private fun fail(kind: RecapKind, need: RecapNeed, failure: RecapFailure.Failed) {
-        grants.revoke(RecapKey(kind))
-        if (need == RecapNeed.Translation) onTranslationFailed(kind) else onFailed(kind, failure)
+        if (need == RecapNeed.Translation) {
+            grants.revoke(RecapKey(kind))
+            onTranslationFailed(kind)
+        } else {
+            grants.spend(RecapKey(kind))
+            onFailed(kind, failure)
+        }
     }
 
     internal companion object {
@@ -144,7 +170,9 @@ internal class RecapFollower(
         fun waitMs(retryAfterSeconds: Int?, attempt: Int): Long = when {
             retryAfterSeconds != null -> maxOf(retryAfterSeconds, 1) * 1_000L
             attempt == 0 -> POLL_MS
-            else -> 1_000L shl (attempt - 1)
+            else -> 1_000L shl (attempt - 1).coerceAtMost(MAX_DOUBLINGS)
         }
+
+        private const val MAX_DOUBLINGS = 5
     }
 }

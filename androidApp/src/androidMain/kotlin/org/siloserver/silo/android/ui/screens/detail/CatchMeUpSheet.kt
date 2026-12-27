@@ -184,6 +184,7 @@ private fun CatchMeUpSheet(
                     .padding(horizontal = 18.dp, vertical = 6.dp),
             ) {
                 state.translation?.let { CompanionTranslationRow(it, controller::showOriginal, Modifier.padding(bottom = 8.dp)) }
+                state.otherTranslation?.let { CompanionTranslationRow(it, controller::showOriginal, Modifier.padding(bottom = 8.dp)) }
                 if (state.hasLastSeason && state.opensSeason) LastSeasonStop(state, controller, openLine, toggleLine)
                 val alone = state.stops.isEmpty() && !state.hasSoFar && !state.hasLastSeason
                 earlierRecapNotice(subject, state)?.let {

@@ -13,6 +13,7 @@ import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.model.companion.RecapRequest
 import org.siloserver.silo.model.companion.RecapSection
 import org.siloserver.silo.model.companion.RecappedEpisode
+import org.siloserver.silo.model.companion.WatchCompanionCapability
 import org.siloserver.silo.model.companion.WatchCompanionRead
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -213,40 +214,38 @@ class PlayerCompanionController(
         offerJob = scope.launch {
             val owner = repository.api.captureOwner() ?: return@launch
             this@PlayerCompanionController.owner = owner
-            val capability = repository.capability(owner) ?: return@launch
+            val capability = untilAnswered { repository.capability(owner) }.data ?: return@launch
             // A library can be off while the server is on; only this read knows. It starts nothing.
-            val read = if (capability.recaps) firstRead(owner, playback) else null
-            if (playback != this@PlayerCompanionController.playback) return@launch
-            val recaps = read != null && !read.isOff
-            read?.takeIf { recaps }?.let(::receiveEarlier)
-            val offer = when {
-                recaps -> CompanionOffer.CatchUp
-                capability.justSaid && playback.hasTextSubtitles -> CompanionOffer.JustSaid
-                else -> CompanionOffer.None
+            val read = if (capability.recaps) {
+                untilAnswered(onMissed = { showOffer(playback, capability, read = null) }) { repository.api.read(owner, query(playback)) }.data
+            } else {
+                null
             }
-            _state.value = _state.value.copy(
-                offer = offer,
-                sections = when {
-                    offer == CompanionOffer.None -> emptyList()
-                    !recaps -> listOf(CompanionSection.JustSaid)
-                    playback.isEpisode -> CompanionSection.entries
-                    else -> listOf(CompanionSection.SoFar, CompanionSection.JustSaid)
-                },
-                isEpisode = playback.isEpisode,
-                isPart = playback.isPart,
-            )
-            publish()
+            showOffer(playback, capability, read)
         }
     }
 
-    private suspend fun firstRead(owner: AuthScopeSnapshot, playback: CompanionPlayback): WatchCompanionRead? {
-        repeat(RecapFollower.MAX_RETRIES + 1) { attempt ->
-            val answer = repository.api.read(owner, query(playback))
-            (answer.result as? ApiResult.Success)?.let { return it.data }
-            if (!answer.isTransient) return null
-            delay(RecapFollower.waitMs(answer.retryAfterSeconds, attempt + 1))
+    private fun showOffer(playback: CompanionPlayback, capability: WatchCompanionCapability, read: WatchCompanionRead?) {
+        if (playback != this.playback) return
+        val recaps = read != null && !read.isOff
+        read?.takeIf { recaps }?.let(::receiveEarlier)
+        val offer = when {
+            recaps -> CompanionOffer.CatchUp
+            capability.justSaid && playback.hasTextSubtitles -> CompanionOffer.JustSaid
+            else -> CompanionOffer.None
         }
-        return null
+        _state.value = _state.value.copy(
+            offer = offer,
+            sections = when {
+                offer == CompanionOffer.None -> emptyList()
+                !recaps -> listOf(CompanionSection.JustSaid)
+                playback.isEpisode -> CompanionSection.entries
+                else -> listOf(CompanionSection.SoFar, CompanionSection.JustSaid)
+            },
+            isEpisode = playback.isEpisode,
+            isPart = playback.isPart,
+        )
+        publish()
     }
 
     /** Opens the panel. [positionSeconds] and [wasPaused] are how the film stood before the panel changed anything. */
@@ -354,7 +353,18 @@ class PlayerCompanionController(
                         query(playback, at = at(), openLastSeason = RecapKind.LastSeason in kinds),
                     )
                 },
-                ask = { ask(owner, playback, it) },
+                ask = {
+                    if (slot(it).reopen()) publish()
+                    ask(owner, playback, it)
+                },
+                // Reading pictures takes minutes, and the film can have played on meanwhile. The server takes no
+                // request that far back, so the one for the new language is for where the viewer is now.
+                isOutdated = { read ->
+                    val outdated = RecapKind.SoFar in kinds && isFarFromSoFar() &&
+                        grants.turnsTo(SO_FAR, read.soFar.need(), read.soFar?.language)
+                    if (outdated) soFarSettled = false
+                    outdated
+                },
                 onRead = onRead@{ read ->
                     if (read.isOff) return@onRead turnedOff()
                     receiveEarlier(read)
@@ -411,10 +421,10 @@ class PlayerCompanionController(
         playback: CompanionPlayback,
         kind: RecapKind,
     ): CompanionAnswer<RecapSection> = repository.ask(owner, playback.contentId, grants, RecapKey(kind)) {
+        // Too far from it, the server refuses the point. The viewer can choose the one they are at.
+        if (kind == RecapKind.SoFar && isFarFromSoFar()) return@ask null
         // The server binds a request to the attempt's last accepted report, so that goes first.
         val position = player.positionSeconds
-        // Too far from it, the server refuses the point. The viewer can choose the one they are at.
-        if (kind == RecapKind.SoFar && position > soFarAt + REPORT_WINDOW_SECONDS) return@ask null
         val accepted = player.reportProgress(playback.sessionId, position)
         val attempt = if (accepted) player.attemptId(playback.sessionId) else null
         attempt?.let {
@@ -428,6 +438,8 @@ class PlayerCompanionController(
             )
         }
     }
+
+    private fun isFarFromSoFar(): Boolean = player.positionSeconds > soFarAt + REPORT_WINDOW_SECONDS
 
     /** Makes "Try again" available once the server would accept it, while the section stays open. */
     private fun offerRetry(slot: RecapSlot) {
@@ -462,6 +474,8 @@ class PlayerCompanionController(
         while (true) {
             val answer = repository.api.lines(owner, playback.contentId, playback.fileId, at, language)
             val data = (answer.result as? ApiResult.Success)?.data
+            // The server can take minutes to read the subtitles: only failures in a row end the wait.
+            if (data != null) failures = 0
             when {
                 answer.isAccessLost -> return withdraw()
                 data == null -> {

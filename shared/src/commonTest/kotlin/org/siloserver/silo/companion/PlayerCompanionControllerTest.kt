@@ -14,6 +14,7 @@ import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.model.companion.RecapSection
 import org.siloserver.silo.model.companion.RecapTranslation
 import org.siloserver.silo.model.companion.RecappedEpisode
+import org.siloserver.silo.model.companion.WatchCompanionCapability
 import org.siloserver.silo.network.ApiResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -375,5 +376,64 @@ class PlayerCompanionControllerTest {
         assertEquals(CompanionSection.JustSaid, initialCompanionSection(119.0, wasPaused = true, hasEarlierRecap = false))
         assertEquals(CompanionSection.SoFar, initialCompanionSection(120.0, wasPaused = true, hasEarlierRecap = true))
         assertEquals(CompanionSection.JustSaid, initialCompanionSection(120.0, wasPaused = false, hasEarlierRecap = true))
+    }
+
+    @Test
+    fun readingPicturesForMinutesIsNoFailure() = runTest {
+        var tries = 0
+        // A try in every few is lost on the way, never three in a row.
+        api.onLines = {
+            when {
+                testScheduler.currentTime > 300_000 -> ok(DialogueLines("ready", listOf(DialogueLine("Said.", 760.0))))
+                ++tries % 3 == 0 -> refused(503)
+                else -> ok(DialogueLines("preparing"))
+            }
+        }
+        api.onRead = { ok(read(soFar = it.at?.let { if (testScheduler.currentTime > 600_000) upTo(750, "Now.") else WRITING })) }
+        val companion = started()
+        companion.open()
+        companion.select(CompanionSection.JustSaid)
+        advanceTimeBy(290_000)
+        assertEquals(JustSaidStatus.Preparing, companion.state.value.justSaid.status)
+        advanceTimeBy(20_000)
+        assertEquals("Said.", companion.state.value.justSaid.lines.single().text)
+        companion.select(CompanionSection.SoFar)
+        advanceTimeBy(280_000)
+        assertEquals(RecapStatus.Preparing, companion.state.value.soFar.status)
+        advanceTimeBy(20_000)
+        assertEquals("Now.", companion.state.value.soFar.bullets.single().text)
+    }
+
+    @Test
+    fun aFileWithoutSubtitlesIsSaidToHaveNoneAndNothingIsAskedFor() = runTest {
+        api.onRead = { ok(read(soFar = it.at?.let { RecapSection("empty", reason = "no_subtitles") })) }
+        val companion = started()
+        companion.open()
+        advanceTimeBy(30_000)
+        assertEquals(RecapStatus.Empty, companion.state.value.soFar.status)
+        assertEquals("no_subtitles", companion.state.value.soFar.emptyReason)
+        assertTrue(api.asked.isEmpty())
+    }
+
+    @Test
+    fun aServerThatIsBackShowsTheRecapsWithoutAnotherStart() = runTest {
+        val down = listOf<() -> Unit>(
+            { api.capability = ApiResult.NetworkError(IllegalStateException("lost")) },
+            { api.onRead = { refused(503) } },
+        )
+        for (fail in down) {
+            fail()
+            val companion = controller()
+            companion.onPlayback(playback)
+            advanceTimeBy(60_000)
+            assertFalse(companion.state.value.offer == CompanionOffer.CatchUp)
+            api.capability = ApiResult.Success(WatchCompanionCapability("available", justSaid = true, recaps = true))
+            api.onRead = { ok(read()) }
+            advanceTimeBy(35_000)
+            assertEquals(CompanionOffer.CatchUp, companion.state.value.offer)
+            assertTrue(api.asked.isEmpty())
+            companion.onPlayback(null)
+            advanceTimeBy(61_000)
+        }
     }
 }

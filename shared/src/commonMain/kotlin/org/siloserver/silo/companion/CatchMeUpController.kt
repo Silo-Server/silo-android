@@ -57,7 +57,7 @@ data class CatchMeUpState(
     val resumeSeconds: Double? = null,
     val previously: RecapView = RecapView(),
     val stops: List<RecapStop> = emptyList(),
-    /** The server recaps [target] up to the resume point. */
+    /** The server recaps [target] up to the resume point, and has subtitles to do it from. */
     val hasSoFar: Boolean = false,
     val soFar: RecapView = RecapView(),
     /** The point being written while older text stays readable. */
@@ -65,8 +65,10 @@ data class CatchMeUpState(
     val hasLastSeason: Boolean = false,
     val lastSeasonOpen: Boolean = false,
     val lastSeason: RecapView = RecapView(),
-    /** The whole recap's translation, whichever part of it carries one. */
+    /** The whole recap's translation, whichever part of it carries one: first the one the viewer can switch. */
     val translation: RecapTranslationView? = null,
+    /** How the other part's translation stands, while that differs: it is still written, or could not be. */
+    val otherTranslation: RecapTranslationView? = null,
 ) {
     val open: Boolean get() = target != null
 
@@ -156,18 +158,16 @@ class CatchMeUpController(
             // Browsing a rail changes the target with every card.
             delay(PREVIEW_SETTLE_MS)
             val owner = repository.api.captureOwner() ?: return@launch
-            if (repository.capability(owner)?.recaps != true) {
+            if (untilAnswered { repository.capability(owner) }.data?.recaps != true) {
                 _state.value = _state.value.copy(offered = false, previewed = null, previewHasRecap = false)
                 return@launch
             }
-            val answer = repository.api.read(owner, query(target))
-            val read = (answer.result as? ApiResult.Success)?.data
+            val answer = untilAnswered { repository.api.read(owner, query(target)) }
+            val read = answer.data
             val panel = _state.value.target?.takeIf { it.contentId == target.contentId }
             if (answer.isAccessLost && panel != null && (target.fileId == null || target.fileId == panel.fileId)) {
                 return@launch withdraw()
             }
-            // A read that failed says nothing of the library, so an earlier answer stands.
-            if (read == null && answer.isTransient) return@launch
             _state.value = _state.value.copy(
                 offered = if (read != null) !read.isOff else _state.value.offered,
                 previewed = target,
@@ -347,7 +347,7 @@ class CatchMeUpController(
         _state.value = _state.value.copy(
             offered = !read.isOff,
             resumeSeconds = resume,
-            hasSoFar = read.soFar != null,
+            hasSoFar = read.soFar != null && read.soFar.status != RecapState.Empty,
         )
         return read.isOff || isOtherFile || shownIsPast || waitingIsPast
     }
@@ -739,14 +739,17 @@ class CatchMeUpController(
         target: CatchMeUpTarget,
         kind: RecapKind,
         episodeId: String? = null,
-    ): CompanionAnswer<RecapSection> = repository.ask(owner, target.contentId, grants, RecapKey(kind, episodeId)) {
-        // No attempt and no position: the server uses the profile's own resume point.
-        RecapRequest(
-            fileId = (readFile ?: target.fileId)?.toString(),
-            kind = kind.wire,
-            episodeId = episodeId,
-            appLanguage = repository.appLanguage(),
-        )
+    ): CompanionAnswer<RecapSection> {
+        if (episodeId == null && slot(kind).reopen()) publish()
+        return repository.ask(owner, target.contentId, grants, RecapKey(kind, episodeId)) {
+            // No attempt and no position: the server uses the profile's own resume point.
+            RecapRequest(
+                fileId = (readFile ?: target.fileId)?.toString(),
+                kind = kind.wire,
+                episodeId = episodeId,
+                appLanguage = repository.appLanguage(),
+            )
+        }
     }
 
     private fun slot(kind: RecapKind): RecapSlot = when (kind) {
@@ -770,6 +773,8 @@ class CatchMeUpController(
         val soFarView = soFar.view()
         val writing = soFarView.status == RecapStatus.Preparing && soFarView.bullets.isNotEmpty()
         val showsOriginal = previously.asksOriginal && (previously.hasOriginal || soFar.hasOriginal)
+        val translations = listOfNotNull(previouslyView.translation, soFarView.translation)
+        val translation = translations.firstOrNull { it.canSwitch } ?: translations.firstOrNull()
         val shownDetails = if (showsOriginal) originalDetails ?: details else details
         _state.value = _state.value.copy(
             previously = previouslyView,
@@ -780,7 +785,8 @@ class CatchMeUpController(
             stops = recapTimeline(previouslyView.bullets, shownDetails) {
                 it.translationView(refused = it.episode.id in refusedEpisodes)
             },
-            translation = previouslyView.translation ?: soFarView.translation,
+            translation = translation,
+            otherTranslation = translations.firstOrNull { it != translation && !it.canSwitch },
         )
     }
 

@@ -27,25 +27,27 @@ class WatchCompanionRepository(
     private val mutex = Mutex()
     private var known: Known? = null
 
-    /** What the server offers [owner]; null when nothing is, or it could not be asked yet. */
-    suspend fun capability(owner: AuthScopeSnapshot): WatchCompanionCapability? = mutex.withLock {
+    /** What the server offers [owner]; null when nothing is. An error means it could not be asked yet. */
+    suspend fun capability(owner: AuthScopeSnapshot): CompanionAnswer<WatchCompanionCapability?> = mutex.withLock {
         val cached = known?.takeIf { it.owner.isSameIdentityAs(owner) && it.owner.profileId == owner.profileId }
-        if (cached != null && nowMs() - cached.atMs < FRESH_MS) return@withLock cached.capability.offered()
-        when (val result = api.capability(owner)) {
-            is ApiResult.Success -> {
+        if (cached != null && nowMs() - cached.atMs < FRESH_MS) return@withLock answer(cached.capability.offered())
+        val result = api.capability(owner)
+        when {
+            result is ApiResult.Success -> {
                 known = Known(owner, result.data, nowMs())
-                result.data.offered()
+                answer(result.data.offered())
             }
-            // A refusal is an answer; a lost connection leaves the last one standing.
-            is ApiResult.Error -> if (result.code in 400..499) {
+            // A busy server or a lost connection leaves the last answer standing.
+            CompanionAnswer(result).isTransient -> if (cached != null) answer(cached.capability.offered()) else CompanionAnswer(result)
+            // A refusal is an answer.
+            else -> {
                 known = null
-                null
-            } else {
-                cached?.capability?.offered()
+                answer(null)
             }
-            is ApiResult.NetworkError -> cached?.capability?.offered()
         }
     }
+
+    private fun answer(offered: WatchCompanionCapability?) = CompanionAnswer(ApiResult.Success(offered))
 
     private val asking = Mutex()
 
@@ -72,7 +74,7 @@ class WatchCompanionRepository(
         // Taken last, so whatever cancels the wait or the preparation leaves it for the next try.
         if (!grants.take(key)) return@withLock notSent(retryAfterSeconds = 0)
         val answer = api.requestRecap(owner, contentId, request)
-        (answer.result as? ApiResult.Success)?.let { grants.onAnswer(key, it.data.need()) }
+        (answer.result as? ApiResult.Success)?.let { grants.onAnswer(key, it.data.need(), it.data.language) }
         answer.retryAfterSeconds?.takeIf { answer.isTransient }?.let { refusedUntilMs[owner.serverId] = nowMs() + it * 1_000L }
         answer
     }

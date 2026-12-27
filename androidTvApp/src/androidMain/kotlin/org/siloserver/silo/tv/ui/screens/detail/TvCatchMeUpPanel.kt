@@ -357,6 +357,7 @@ private fun CatchMeUpPageContent(
     when (page) {
         CatchMeUpPage.Timeline -> {
             wholeNote?.takeIf { it.switchRes == null }?.text?.let { StatusLine(it) }
+            state.otherTranslation?.let { translationNote(it).text }?.let { StatusLine(it) }
             val hasOther = state.stops.isNotEmpty() || state.hasSoFar || state.hasLastSeason
             earlierRecapNotice(subject, state)?.let {
                 TvCompanionNotice(it, Modifier.fillMaxWidth().then(if (hasOther) Modifier.padding(vertical = 12.dp) else Modifier.heightIn(min = 250.dp)))
@@ -403,6 +404,7 @@ private fun CatchMeUpPageContent(
             if (state.hasSoFar) PageHeading(recapCurrentHeading(subject, state))
             soFarStatus(state)?.let { StatusLine(it) }
             wholeNote?.takeIf { it.switchRes == null }?.text?.let { StatusLine(it) }
+            state.otherTranslation?.let { translationNote(it).text }?.let { StatusLine(it) }
             val notice = if (state.hasSoFar) recapNotice(state.soFar, RecapKind.SoFar) else earlierRecapNotice(subject, state)
             if (state.soFar.bullets.isEmpty()) notice?.let { TvCompanionNotice(it, Modifier.fillMaxWidth().heightIn(min = 220.dp)) }
             Sentences(state.soFar.bullets, openLine, rowModifier, onToggleLine)

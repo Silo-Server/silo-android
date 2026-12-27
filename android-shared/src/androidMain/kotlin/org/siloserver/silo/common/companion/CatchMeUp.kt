@@ -23,6 +23,7 @@ import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.companion.RecapEpisode
 import org.siloserver.silo.model.companion.RecapKind
+import org.siloserver.silo.model.companion.RecapSection
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.playback.selectPlaybackVersion
 import org.siloserver.silo.repository.CatalogRepository
@@ -224,7 +225,10 @@ fun soFarStatus(state: CatchMeUpState): String? {
 fun earlierRecapNotice(subject: CatchMeUpSubject, state: CatchMeUpState): CompanionNotice? {
     val view = state.previously
     val hasMore = state.hasSoFar || state.hasLastSeason
+    // The title's own recap was all there could be, and the file has no subtitles to write it from.
+    val lacksSubtitles = state.soFar.status == RecapStatus.Empty && state.soFar.emptyReason == RecapSection.REASON_NO_SUBTITLES
     return when {
+        lacksSubtitles && view.status == RecapStatus.Empty && !hasMore -> recapNotice(state.soFar, RecapKind.SoFar)
         subject.target.isMovie -> when {
             state.hasSoFar -> null
             view.status == RecapStatus.Empty -> CompanionNotice(stringResource(R.string.watchCompanion_state_nothingSoFar))

@@ -47,7 +47,9 @@ internal fun RecapTranslation?.need(): RecapNeed = when (this?.status) {
  * The first read sent after that action says what the permission is for: a
  * recap nobody has written, and then its translation once it is there. Whatever
  * a later read turns up was not what the viewer asked for. A permission is good
- * for one request, and is gone once anything fails.
+ * for one request in each language the recap turns to: a server that cannot
+ * read the subtitles it meant to use turns to another language, and what was
+ * asked for in the first is then never written. No language is asked for twice.
  */
 internal class RecapGrants {
     private enum class Grant {
@@ -60,14 +62,33 @@ internal class RecapGrants {
         /** The recap is being written. Its translation may be asked for if it is missing then. */
         Waiting,
 
+        /** It was refused, failed or its writer is gone. Only another language may still be asked for. */
+        Spent,
+
         /** The translation may be asked for. */
         Translation,
     }
 
-    private val held = mutableMapOf<RecapKey, Grant>()
+    private class Held(var grant: Grant) {
+        /** The languages asked for, or seen being written, since the viewer's action. */
+        val used = mutableSetOf<String>()
+
+        /** The one the last read named. */
+        var language: String? = null
+
+        /** A server that names no language has not changed it. */
+        fun turnsTo(language: String?): Boolean =
+            (grant == Grant.Waiting || grant == Grant.Spent) && language != null && used.isNotEmpty() && language !in used
+
+        fun use(language: String?) {
+            language?.let(used::add)
+        }
+    }
+
+    private val held = mutableMapOf<RecapKey, Held>()
 
     /** The viewer opened [keys], or chose Try again on them. */
-    fun open(vararg keys: RecapKey) = keys.forEach { held[it] = Grant.Opened }
+    fun open(vararg keys: RecapKey) = keys.forEach { held[it] = Held(Grant.Opened) }
 
     fun revoke(key: RecapKey) {
         held -= key
@@ -77,36 +98,75 @@ internal class RecapGrants {
 
     /** What was read of [key] is about another point now. What nobody has read yet still waits for its first read. */
     fun revokeRead(key: RecapKey) {
-        if (held[key] != Grant.Opened) held -= key
+        if (held[key]?.grant != Grant.Opened) held -= key
     }
 
     /** As [revokeRead], for everything: the file is another one. */
     fun revokeRead() = held.keys.toList().forEach(::revokeRead)
 
-    /** A read sent since the viewer's action found that [key] needs [need]. Whether that may be asked for. */
-    fun onRead(key: RecapKey, need: RecapNeed): Boolean {
+    /** The recap of [key] will not be written in the language last read. */
+    fun spend(key: RecapKey) {
+        val now = held[key] ?: return
+        now.use(now.language)
+        now.grant = Grant.Spent
+    }
+
+    /** Whether a recap the viewer asked for is missing in a [language] that is still to be asked for. */
+    fun turnsTo(key: RecapKey, need: RecapNeed, language: String?): Boolean =
+        need == RecapNeed.Recap && held[key]?.turnsTo(language) == true
+
+    /** A read sent since the viewer's action found that [key] needs [need], in [language]. Whether that may be asked for. */
+    fun onRead(key: RecapKey, need: RecapNeed, language: String? = null): Boolean {
+        val now = held[key] ?: return false
         val next = when (need) {
-            RecapNeed.Recap -> Grant.Recap.takeIf { held[key] == Grant.Opened || held[key] == Grant.Recap }
-            RecapNeed.Writing -> Grant.Waiting.takeIf { key in held && held[key] != Grant.Translation }
-            RecapNeed.Translation -> Grant.Translation.takeIf { key in held }
-            RecapNeed.Nothing, RecapNeed.Translating, RecapNeed.Failed -> null
+            RecapNeed.Recap -> when {
+                now.grant == Grant.Opened || now.grant == Grant.Recap || now.turnsTo(language) -> Grant.Recap
+                now.grant == Grant.Translation -> null
+                else -> Grant.Spent
+            }
+            RecapNeed.Writing -> when (now.grant) {
+                Grant.Translation -> null
+                Grant.Spent -> Grant.Spent
+                else -> Grant.Waiting
+            }
+            RecapNeed.Failed -> Grant.Spent.takeIf { now.grant != Grant.Translation }
+            RecapNeed.Translation -> Grant.Translation.takeIf { now.grant != Grant.Spent }
+            RecapNeed.Nothing, RecapNeed.Translating -> null
         }
-        if (next == null) held -= key else held[key] = next
+        if (next == null) {
+            held -= key
+            return false
+        }
+        now.grant = next
+        now.language = language
+        if (next == Grant.Waiting || next == Grant.Spent) now.use(language)
         return next == Grant.Recap || next == Grant.Translation
     }
 
     /** Whether a request for [key] may go out now. */
-    fun allows(key: RecapKey): Boolean = held[key] == Grant.Recap || held[key] == Grant.Translation
+    fun allows(key: RecapKey): Boolean = held[key]?.grant.let { it == Grant.Recap || it == Grant.Translation }
 
-    /** The request for [key] was answered with [need]: only what the server writes now can still need a translation. */
-    fun onAnswer(key: RecapKey, need: RecapNeed) {
-        if (need != RecapNeed.Writing && need != RecapNeed.Translation) held -= key
+    /** The request for [key] was answered with [need], in [language]: only what the server writes now can still need a translation. */
+    fun onAnswer(key: RecapKey, need: RecapNeed, language: String?) {
+        val now = held[key] ?: return
+        now.use(language)
+        when (need) {
+            RecapNeed.Writing, RecapNeed.Translation -> Unit
+            RecapNeed.Recap, RecapNeed.Failed -> now.grant = Grant.Spent
+            RecapNeed.Nothing, RecapNeed.Translating -> held -= key
+        }
     }
 
     /** Uses up the permission for the request that goes out now. False when there is none. */
     fun take(key: RecapKey): Boolean {
-        val grant = held[key]
-        if (grant == Grant.Recap) held[key] = Grant.Waiting else held -= key
-        return grant == Grant.Recap || grant == Grant.Translation
+        val now = held[key] ?: return false
+        if (!allows(key)) return false
+        if (now.grant == Grant.Recap) {
+            now.use(now.language)
+            now.grant = Grant.Waiting
+        } else {
+            held -= key
+        }
+        return true
     }
 }

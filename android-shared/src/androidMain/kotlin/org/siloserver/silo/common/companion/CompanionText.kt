@@ -69,6 +69,7 @@ fun recapNotice(view: RecapView, kind: RecapKind): CompanionNotice? = when (view
     RecapStatus.Empty -> CompanionNotice(
         stringResource(
             when {
+                view.emptyReason == RecapSection.REASON_NO_SUBTITLES -> R.string.watchCompanion_justSaid_noSubtitles
                 kind == RecapKind.SoFar -> R.string.watchCompanion_state_nothingSoFar
                 view.emptyReason == RecapSection.REASON_NOT_A_PREMIERE -> R.string.watchCompanion_state_notAPremiere
                 kind == RecapKind.LastSeason -> R.string.watchCompanion_state_noEarlierSeason

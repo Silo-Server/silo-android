@@ -10,6 +10,7 @@ import org.siloserver.silo.model.companion.CompanionTarget
 import org.siloserver.silo.model.companion.EarlierEpisodes
 import org.siloserver.silo.model.companion.RecapBullet
 import org.siloserver.silo.model.companion.RecapKind
+import org.siloserver.silo.model.companion.RecapSection
 import org.siloserver.silo.model.companion.RecapTranslation
 import org.siloserver.silo.model.companion.RecappedEpisode
 import org.siloserver.silo.network.ApiResult
@@ -625,5 +626,49 @@ class CatchMeUpControllerTest {
         assertEquals(listOf(1, 2, 3), stops.map { it.episode.number })
         assertEquals(listOf("A.", "B. C.", ""), stops.map { it.summary })
         assertEquals(listOf("A.", "Event.", "Quiet."), stops.map { it.sentences.first().text })
+    }
+
+    @Test
+    fun aFileWithoutSubtitlesHasNoSoFar() = runTest {
+        val none = RecapSection("empty", reason = "no_subtitles")
+        api.onRead = { ok(read(previously = NONE, soFar = none, target = playing)) }
+        val movie = target.copy(isMovie = true)
+        val page = controller()
+        page.preview(movie)
+        advanceTimeBy(1_000)
+        assertFalse(page.state.value.offers(movie))
+        // It can lose them while the panel opens.
+        page.open(movie)
+        advanceTimeBy(30_000)
+        assertFalse(page.state.value.hasSoFar)
+        assertEquals("no_subtitles", page.state.value.soFar.emptyReason)
+        assertTrue(api.asked.isEmpty())
+    }
+
+    @Test
+    fun aServerThatIsBackLetsThePageOfferItsRecap() = runTest {
+        val movie = target.copy(isMovie = true)
+        api.onRead = { refused(503) }
+        val page = controller()
+        page.preview(movie)
+        advanceTimeBy(30_000)
+        assertFalse(page.state.value.offers(movie))
+        api.onRead = { ok(read(soFar = MISSING, target = playing)) }
+        advanceTimeBy(35_000)
+        assertTrue(page.state.value.offers(movie))
+        assertTrue(api.asked.isEmpty())
+    }
+
+    @Test
+    fun eachPartOfTheRecapSaysHowItsTranslationStands() = runTest {
+        fun RecapSection.translated(state: String) = copy(translation = RecapTranslation(state, "en"))
+        api.onRead = {
+            ok(read(previously = ready("Eins.").translated("preparing"), soFar = upTo(750, "Now.").translated("ready"), target = playing))
+        }
+        val page = controller()
+        page.open(target)
+        runCurrent()
+        assertTrue(page.state.value.translation is RecapTranslationView.Translated)
+        assertEquals(RecapTranslationView.Translating, page.state.value.otherTranslation)
     }
 }

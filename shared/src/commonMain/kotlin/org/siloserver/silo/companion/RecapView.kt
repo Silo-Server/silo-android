@@ -24,6 +24,9 @@ enum class RecapStatus {
 
 /** How the text on screen relates to the language it was written in. */
 sealed interface RecapTranslationView {
+    /** Both the original and the translation are there to choose from. */
+    val canSwitch: Boolean get() = this is Translated || this == Original
+
     /** The text is the original while its translation is written. */
     data object Translating : RecapTranslationView
 
@@ -101,6 +104,9 @@ internal class RecapSlot(private val events: Boolean = false) {
         translationFailed = false
         retryAllowed = false
     }
+
+    /** It is asked for once more under the same action, so an earlier failure is over. False when there was none. */
+    fun reopen(): Boolean = hasFailed.also { if (it) open() }
 
     fun close() {
         opened = false
@@ -199,7 +205,7 @@ internal class RecapSlot(private val events: Boolean = false) {
             status = status,
             bullets = if (status == RecapStatus.Off || status == RecapStatus.Closed) emptyList() else text,
             emptyReason = current?.reason,
-            canRetry = retryAllowed,
+            canRetry = retryAllowed && failure != null,
             range = current?.range,
             upToSeconds = shown?.upToSeconds,
             translation = shown?.takeIf { text.isNotEmpty() }?.let { translationOf(it, showsOriginal) },

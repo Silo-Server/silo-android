@@ -74,7 +74,7 @@ data class RecapSection(
     val state: String,
     val reason: String? = null,
     @SerialName("retry_after_seconds") val retryAfterSeconds: Int? = null,
-    /** The language the recap was written in. */
+    /** The language the recap is, or would be, written in. It can change until the recap is there. */
     val language: String? = null,
     val translation: RecapTranslation? = null,
     val bullets: List<RecapBullet> = emptyList(),
@@ -93,6 +93,9 @@ data class RecapSection(
     companion object {
         const val REASON_NOT_AN_EPISODE = "not_an_episode"
         const val REASON_NOT_A_PREMIERE = "not_a_premiere"
+
+        /** On So far: the file has no subtitles the server can read. */
+        const val REASON_NO_SUBTITLES = "no_subtitles"
     }
 }
 
