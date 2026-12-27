@@ -203,6 +203,7 @@ fun SearchScreen(
             fun RequestSearchFooter() {
                 RequestSearchSection(
                     query = state.query,
+                    selectedMediaType = state.mediaType,
                     requestsEnabled = requestsEnabled,
                     onRequestMediaClick = onRequestMediaClick,
                     onRequestLibraryItemClick = onRequestLibraryItemClick,

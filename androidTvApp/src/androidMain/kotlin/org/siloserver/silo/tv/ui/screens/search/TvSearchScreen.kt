@@ -253,7 +253,7 @@ fun TvSearchScreen(
     val visibleRequestResults = matchingRequestResults.withoutLibraryTitles()
     // Every match is already in the library results, so there is nothing to say here.
     val onlyLibraryRequestMatches = matchingRequestResults.isNotEmpty() && visibleRequestResults.isEmpty()
-    val canSearchRequests = requestsEnabled && state.query.trim().length >= 2
+    val canSearchRequests = requestsEnabled && requestMediaType != null && state.query.trim().length >= 2
     val shouldShowRequestSection = canSearchRequests &&
         (visibleRequestResults.isNotEmpty() ||
             requestState.isLoading ||
@@ -280,7 +280,7 @@ fun TvSearchScreen(
     val submitQuery: (String) -> Unit = { rawQuery ->
         pendingSearchFocus = true
         val query = rawQuery.trim()
-        if (requestsEnabled && query.length >= 2) {
+        if (requestsEnabled && requestMediaType != null && query.length >= 2) {
             requestSearchViewModel.onMediaTypeChanged(requestMediaType)
             requestSearchViewModel.onQueryChanged(query)
             requestSearchViewModel.search()
@@ -308,7 +308,7 @@ fun TvSearchScreen(
 
     LaunchedEffect(requestsEnabled, state.query, requestMediaType) {
         val query = state.query.trim()
-        if (!requestsEnabled || query.length < 2) {
+        if (!requestsEnabled || requestMediaType == null || query.length < 2) {
             requestSearchViewModel.onQueryChanged("")
             return@LaunchedEffect
         }
@@ -326,7 +326,10 @@ fun TvSearchScreen(
         // A spoken query is set and submitted in the same moment, so this
         // effect starts while that search is in flight; searching again here
         // would cancel it and start over.
-        val alreadyAnswered = requestState.submittedQuery == query &&
+        //
+        // A search that finished after a filter cleared its query does not count.
+        val alreadyAnswered = requestState.hasSubmittedQuery &&
+            requestState.submittedQuery == query &&
             requestState.mediaType == requestMediaType &&
             requestState.error == null
         // Nothing to do: the answer on screen is for this exact query. Staleness
@@ -1436,18 +1439,20 @@ private fun searchStatusText(
  * TvRequestsScreen); a private duplicate here collided with it.
  */
 
-/** Only movies and series can be requested, so Audiobooks offers both, as All does. */
-private fun TvSearchMediaType.toRequestMediaType(): String = when (this) {
-    TvSearchMediaType.All, TvSearchMediaType.Audiobooks -> RequestMediaType.All
+/** Null for a filter with nothing to request: only movies and series can be. */
+private fun TvSearchMediaType.toRequestMediaType(): String? = when (this) {
+    TvSearchMediaType.All -> RequestMediaType.All
     TvSearchMediaType.Movies -> RequestMediaType.Movie
     TvSearchMediaType.Series -> RequestMediaType.Series
+    TvSearchMediaType.Audiobooks -> null
 }
 
 private fun TvSearchMediaType.allowsRequestResult(item: RequestMediaResult): Boolean =
     when (this) {
-        TvSearchMediaType.All, TvSearchMediaType.Audiobooks -> true
+        TvSearchMediaType.All -> true
         TvSearchMediaType.Movies -> item.mediaType == RequestMediaType.Movie
         TvSearchMediaType.Series -> item.mediaType == RequestMediaType.Series
+        TvSearchMediaType.Audiobooks -> false
     }
 
 /**
