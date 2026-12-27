@@ -437,6 +437,9 @@ class PlayerCompanionController(
         }
     }
 
+    /** The point the server stores for [soFarAt]. */
+    private fun soFarPoint(): Int = soFarAt.toInt() / SO_FAR_STEP_SECONDS * SO_FAR_STEP_SECONDS
+
     private fun isFarFromSoFar(): Boolean = player.positionSeconds > soFarAt + REPORT_WINDOW_SECONDS
 
     /** Makes "Try again" available once the server would accept it, while the section stays open. */
@@ -561,7 +564,10 @@ class PlayerCompanionController(
             if (answer.isAccessLost) return@launch withdraw()
             val read = (answer.result as? ApiResult.Success)?.data
             if (read?.isOff == true) return@launch turnedOff()
-            read?.let { grants.onAnyRead(RecapKey(kind), it.section(kind)) }
+            // An older recap of So far says nothing of the point that is asked for.
+            if (read != null && (kind != RecapKind.SoFar || at?.toInt() == soFarPoint())) {
+                grants.onAnyRead(RecapKey(kind), read.section(kind))
+            }
             // Another point's recap can have come meanwhile. It shows as it is, with its own switch.
             if (!slot.asksOriginal) return@launch
             val section = read?.section(kind)
@@ -584,8 +590,7 @@ class PlayerCompanionController(
         val current = _state.value
         if (current.offer == CompanionOffer.None) return
         // The point asked for counts too: its answer would be dropped, and nothing would ask again.
-        val soFarPoint = soFarAt.toInt() / SO_FAR_STEP_SECONDS * SO_FAR_STEP_SECONDS
-        val soFarPast = listOf(soFar.latestUpTo, soFar.shownUpTo, soFarPoint).any { isPastPlayhead(it, positionSeconds) }
+        val soFarPast = listOf(soFar.latestUpTo, soFar.shownUpTo, soFarPoint()).any { isPastPlayhead(it, positionSeconds) }
         val linesPast = current.justSaid.isPast(positionSeconds)
         if (!soFarPast && !linesPast) return
         if (soFarPast) {
@@ -679,7 +684,7 @@ class PlayerCompanionController(
             lastSeason = lastSeason.view(),
             earlierAvailable = earlierAvailable,
             soFar = soFarView,
-            soFarWritingUpTo = if (writing) (soFarAt.toInt() / SO_FAR_STEP_SECONDS) * SO_FAR_STEP_SECONDS else null,
+            soFarWritingUpTo = if (writing) soFarPoint() else null,
         )
     }
 

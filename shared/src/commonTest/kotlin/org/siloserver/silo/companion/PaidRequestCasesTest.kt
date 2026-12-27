@@ -1269,4 +1269,64 @@ class PaidRequestCasesTest {
         advanceTimeBy(900_000)
         assertTrue(page.state.value.soFar.canRetry)
     }
+
+    @Test
+    fun case18_offForAPanelThatStillLooksForItsVersionEndsTheAction() = runTest {
+        api.onRead = { ok(if (api.reads.size == 1) resumed(null, previously = OFF, lastSeason = OFF) else resumed(missing("en"))) }
+        val page = page()
+        page.preview(target.copy(fileId = null))
+        page.open(target.copy(fileId = null)) { delay(2_000); 9 }
+        advanceTimeBy(30_000)
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun case18_theOriginalOfAnOlderPointTakesNothingFromTheNewOne() = runTest {
+        var language = "en"
+        api.onRead = {
+            val at = it.at ?: 0.0
+            if (at > 800 && !it.original) delay(2_000)
+            ok(read(soFar = when {
+                at > 800 -> missing(language)
+                it.original -> upTo(750, "Now.")
+                else -> upTo(750, "Jetzt.").copy(translation = RecapTranslation("ready", "en"))
+            }.takeIf { _ -> at > 0 }))
+        }
+        val reader = reader()
+        reader.open()
+        runCurrent()
+        player.positionSeconds = 905.0
+        reader.onPosition(905.0)
+        reader.select(CompanionSection.SoFar)
+        reader.showOriginal(true)
+        advanceTimeBy(2_500)
+        assertEquals(1, asked.size)
+        reader.showOriginal(false)
+        reader.showOriginal(true)
+        runCurrent()
+        language = "es"
+        advanceTimeBy(10_000)
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun case18_aLateAnswerThatItIsWrittenDoesNotLoseTheTranslation() = runTest {
+        val shown = ready("Eins.").copy(translation = RecapTranslation("ready", "en"))
+        var polls = 0
+        api.onRead = {
+            if (it.original) {
+                ok(resumed(upTo(750, "Ahora.").copy(language = "es"), previously = shown))
+            } else {
+                val poll = ++polls
+                if (poll == 2) delay(1_000)
+                ok(resumed(if (poll <= 2) writing("es") else untranslated().copy(language = "es"), previously = shown))
+            }
+        }
+        val page = page()
+        page.open(target)
+        advanceTimeBy(3_100)
+        page.showOriginal(true)
+        advanceTimeBy(30_000)
+        assertEquals(listOf("so_far"), asked)
+    }
 }

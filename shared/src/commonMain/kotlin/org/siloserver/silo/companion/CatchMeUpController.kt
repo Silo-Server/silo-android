@@ -115,6 +115,10 @@ class CatchMeUpController(
 
     /** Counts the panel's own answers, so a page's read that was sent before one is known. */
     private var panelReads = 0
+
+    /** What the panel last had an answer about, and whether that had something to recap. */
+    private var lastPanel: CatchMeUpTarget? = null
+    private var lastPanelOffers = false
     private val grants = RecapGrants()
 
     /** Whose panel it is. */
@@ -176,18 +180,23 @@ class CatchMeUpController(
                 return@launch withdraw()
             }
             // The panel can have read since, and knows better then.
-            val isOlder = _state.value.previewed == target && isPreviewed() && panelReads != panelReadsBefore
+            val isOlder = panelReads != panelReadsBefore && lastPanel?.isFor(target) == true
             _state.value = _state.value.copy(
                 offered = if (read != null) !read.isOff else _state.value.offered,
                 previewed = target,
-                previewHasRecap = if (isOlder) _state.value.previewHasRecap else read?.offersRecap == true,
+                previewHasRecap = if (isOlder) lastPanelOffers else read?.offersRecap == true,
             )
             // It can know more than the open panel does, when it is about the same version.
             val open = panel ?: return@launch
             val file = read?.target?.fileId?.toIntOrNull() ?: target.fileId
-            if (read == null || !read.isAbout(open) || file == null || file != (readFile ?: open.fileId)) return@launch
-            // The panel's own first read can be older than this one.
-            if (readFile == null && !read.isOff) load() else takeOther(read)
+            if (read == null || !read.isAbout(open) || file == null) return@launch
+            val known = readFile ?: open.fileId
+            when {
+                known != null && file != known -> Unit
+                readFile != null || read.isOff -> takeOther(read)
+                // The panel's own first read can be older than this one.
+                known != null -> load()
+            }
         }
     }
 
@@ -300,21 +309,21 @@ class CatchMeUpController(
         soFar.receive(read.soFar, soFarBusy)
         if (lastSeason.section == null) lastSeason.receive(read.lastSeason, busy = false)
         panelReads++
+        lastPanel = _state.value.target
+        lastPanelOffers = read.offersRecap
+        val isPreviewed = _state.value.previewed?.let { lastPanel?.isFor(it) } == true
         _state.value = _state.value.copy(
             hasLastSeason = read.lastSeason.offersRecap,
             // The page's menu follows: what it was offered for can be gone.
-            previewHasRecap = if (isPreviewed()) read.offersRecap else _state.value.previewHasRecap,
+            previewHasRecap = if (isPreviewed) read.offersRecap else _state.value.previewHasRecap,
         )
         publish()
         followOriginal()
     }
 
-    /** Whether the open panel is about what the page last read about. */
-    private fun isPreviewed(): Boolean {
-        val previewed = _state.value.previewed ?: return false
-        val panel = _state.value.target ?: return false
-        return previewed.contentId == panel.contentId && (previewed.fileId == null || previewed.fileId == panel.fileId)
-    }
+    /** Whether a panel for this is about what the [page] offers. */
+    private fun CatchMeUpTarget.isFor(page: CatchMeUpTarget): Boolean =
+        contentId == page.contentId && (page.fileId == null || page.fileId == fileId)
 
     /** Who asks and reads. The panel is not another profile's: its text and permissions go with the first one. */
     private suspend fun owner(): AuthScopeSnapshot? {
@@ -557,7 +566,15 @@ class CatchMeUpController(
                     lastSeason.failTranslation()
                     publish()
                 },
-                onReadFailed = { fail(lastSeason, it) },
+                onReadFailed = { failure ->
+                    // Text on screen is only waiting for its translation.
+                    if (failure is RecapFailure.Failed && lastSeason.hasText) {
+                        lastSeason.failTranslation()
+                        publish()
+                    } else {
+                        fail(lastSeason, failure)
+                    }
+                },
             ).follow(listOf(RecapKind.LastSeason))
         }
     }

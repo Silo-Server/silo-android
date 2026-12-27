@@ -699,8 +699,27 @@ class CatchMeUpControllerTest {
         page.setBackground(false)
         advanceTimeBy(500)
         page.open(movie)
+        advanceTimeBy(1_000)
+        page.close()
         advanceTimeBy(10_000)
         assertFalse(page.state.value.offers(movie))
+    }
+
+    @Test
+    fun lastSeasonsTranslationNobodyReadsForAnyMoreSaysSoToo() = runTest {
+        var down = false
+        api.onRead = {
+            if (down) refused(503) else ok(read(previously = NONE, lastSeason = ready("Damals.").copy(translation = RecapTranslation("preparing", "en")), target = playing))
+        }
+        val page = controller()
+        page.open(target)
+        runCurrent()
+        page.setLastSeasonOpen(true)
+        runCurrent()
+        down = true
+        advanceTimeBy(30_000)
+        assertEquals(RecapTranslationView.Failed, page.state.value.lastSeason.translation)
+        assertEquals(RecapStatus.Ready, page.state.value.lastSeason.status)
     }
 
     @Test

@@ -116,10 +116,11 @@ internal class RecapGrants {
 
     /**
      * Any read, whatever it was sent for, says how the recap of [key] stands. One that is there, or cannot be, ends
-     * what may be asked for, but for the translation of the one that is there.
+     * what may be asked for, but for the translation of the one that is there. What the viewer has only just opened
+     * waits for its own first read, which is newer.
      */
     fun onAnyRead(key: RecapKey, section: RecapSection?) {
-        val now = held[key] ?: return
+        val now = held[key]?.takeIf { it.grant != Grant.Opened } ?: return
         when (section?.status) {
             RecapState.Empty, RecapState.Off -> held -= key
             RecapState.Ready -> if (now.grant == Grant.Spent && !now.turnsTo(section.language)) held -= key else now.grant = Grant.Translation
@@ -144,7 +145,8 @@ internal class RecapGrants {
             }
             // Whoever has it written in a new language, it is the recap the viewer asked for.
             RecapNeed.Writing -> when {
-                now.grant == Grant.Translation -> null
+                // Older than the read that found it there. Its translation is still to come.
+                now.grant == Grant.Translation -> Grant.Translation
                 now.grant == Grant.Spent && !now.turnsTo(language) -> Grant.Spent
                 else -> Grant.Waiting
             }
@@ -159,7 +161,7 @@ internal class RecapGrants {
         now.grant = next
         now.language = language
         if (next == Grant.Waiting || next == Grant.Spent) now.use(language)
-        return next == Grant.Recap || next == Grant.Translation
+        return (need == RecapNeed.Recap || need == RecapNeed.Translation) && allows(key)
     }
 
     /** Whether a request for [key] may go out now. */
