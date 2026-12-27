@@ -385,7 +385,7 @@ class SiloPlayerFactory(
         // Seek-safe direct passthrough output (#1132), behind the app-packed
         // one: with app packing off (the default) every format reaches it
         // unchanged.
-        val audioOutputProvider = DirectPassthroughAudioOutputProvider(context)
+        val audioOutputProvider = DirectPassthroughAudioOutputProvider(context, primeTrueHd = isTv)
         val defaultAudioSink = DefaultAudioSink.Builder(context)
             .setAudioProcessorChain(
                 DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor),
@@ -577,7 +577,7 @@ class SiloPlayerFactory(
         // bounded by the device's memory budget in SiloLoadControl; the gap
         // between min and max is fixed so the connection is never idle long
         // enough for an upstream proxy to close it.
-        val loadControl = SiloLoadControl(bufferPolicy)
+        val loadControl = SiloLoadControl(bufferPolicy, audioOutputProvider::waitingForTrueHd)
 
         val builder = ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)

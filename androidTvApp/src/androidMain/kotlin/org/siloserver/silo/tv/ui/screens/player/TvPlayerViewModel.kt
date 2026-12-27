@@ -5422,7 +5422,8 @@ class TvPlayerViewModel(
     /**
      * Sends the first skip to the player at once, and rapid presses after it as
      * one route-aware seek. For a remux or transcode the server would start
-     * again at every target, so those wait for the last press.
+     * again at every target. TrueHD passthrough would reopen HDMI for each
+     * target. Both wait for the last press, but preview each tap immediately.
      */
     fun onSkipBy(deltaSeconds: Double): Double {
         damageRecovery.cancelPending()
@@ -5448,7 +5449,7 @@ class TvPlayerViewModel(
         val targetSec = pending.targetPositionMs / 1_000.0
         armSeekPresentation(pending.committedPositionMs ?: quickSkipOriginMs, pending.targetPositionMs, nowMs)
         _uiState.update { it.copy(position = targetSec) }
-        if (startsBurst && canSeekAtOnce(targetSec)) {
+        if (startsBurst && audioOutput.value?.trueHdPassthrough != true && canSeekAtOnce(targetSec)) {
             quickSkipAccumulator.commitNow()?.let { commit -> executeSeekTarget(commit.targetPositionMs / 1_000.0) }
         }
         quickSkipCommitJob?.cancel()
