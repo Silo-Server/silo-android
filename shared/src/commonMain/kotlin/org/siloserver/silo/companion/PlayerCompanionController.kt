@@ -561,6 +561,7 @@ class PlayerCompanionController(
             if (answer.isAccessLost) return@launch withdraw()
             val read = (answer.result as? ApiResult.Success)?.data
             if (read?.isOff == true) return@launch turnedOff()
+            read?.let { grants.onAnyRead(RecapKey(kind), it.section(kind)) }
             // Another point's recap can have come meanwhile. It shows as it is, with its own switch.
             if (!slot.asksOriginal) return@launch
             val section = read?.section(kind)

@@ -112,6 +112,9 @@ class CatchMeUpController(
     private val retryTimers = mutableMapOf<RecapSlot, Job>()
     private var background = false
     private var soFarBusy = false
+
+    /** Counts the panel's own answers, so a page's read that was sent before one is known. */
+    private var panelReads = 0
     private val grants = RecapGrants()
 
     /** Whose panel it is. */
@@ -162,27 +165,29 @@ class CatchMeUpController(
                 _state.value = _state.value.copy(offered = false, previewed = null, previewHasRecap = false)
                 return@launch
             }
-            val answer = untilAnswered { repository.api.read(owner, query(target)) }
+            var panelReadsBefore = 0
+            val answer = untilAnswered {
+                panelReadsBefore = panelReads
+                repository.api.read(owner, query(target))
+            }
             val read = answer.data
             val panel = _state.value.target?.takeIf { it.contentId == target.contentId }
             if (answer.isAccessLost && panel != null && (target.fileId == null || target.fileId == panel.fileId)) {
                 return@launch withdraw()
             }
+            // The panel can have read since, and knows better then.
+            val isOlder = _state.value.previewed == target && isPreviewed() && panelReads != panelReadsBefore
             _state.value = _state.value.copy(
                 offered = if (read != null) !read.isOff else _state.value.offered,
                 previewed = target,
-                previewHasRecap = read?.offersRecap == true,
+                previewHasRecap = if (isOlder) _state.value.previewHasRecap else read?.offersRecap == true,
             )
             // It can know more than the open panel does, when it is about the same version.
             val open = panel ?: return@launch
             val file = read?.target?.fileId?.toIntOrNull() ?: target.fileId
-            if (read == null || !read.isAbout(open) || file == null) return@launch
-            when (readFile) {
-                file -> takeOther(read)
-                // The panel's own first read can be older than this one.
-                null -> if (file == open.fileId) load()
-                else -> Unit
-            }
+            if (read == null || !read.isAbout(open) || file == null || file != (readFile ?: open.fileId)) return@launch
+            // The panel's own first read can be older than this one.
+            if (readFile == null && !read.isOff) load() else takeOther(read)
         }
     }
 
@@ -277,7 +282,11 @@ class CatchMeUpController(
                     if (failure !is RecapFailure.Failed) {
                         end(failure)
                     } else {
-                        listOf(previously, soFar).filter { it.section?.status != RecapState.Ready }.forEach { fail(it, failure) }
+                        val (stored, missing) = listOf(previously, soFar).partition { it.section?.status == RecapState.Ready }
+                        // Nothing reads on for a translation either. The original stays.
+                        stored.filter { it.section?.translation.need() != RecapNeed.Nothing }.forEach { it.failTranslation() }
+                        publish()
+                        missing.forEach { fail(it, failure) }
                     }
                 },
                 // So far is the quicker one, and the server writes it first.
@@ -290,16 +299,21 @@ class CatchMeUpController(
         previously.receive(read.previously, busy = false)
         soFar.receive(read.soFar, soFarBusy)
         if (lastSeason.section == null) lastSeason.receive(read.lastSeason, busy = false)
-        val state = _state.value
-        // The page's menu follows: what it was offered for can be gone.
-        val isPreviewed = state.previewed != null && state.previewed.contentId == state.target?.contentId &&
-            (state.previewed.fileId == null || state.previewed.fileId == state.target.fileId)
-        _state.value = state.copy(
+        panelReads++
+        _state.value = _state.value.copy(
             hasLastSeason = read.lastSeason.offersRecap,
-            previewHasRecap = if (isPreviewed) read.offersRecap else state.previewHasRecap,
+            // The page's menu follows: what it was offered for can be gone.
+            previewHasRecap = if (isPreviewed()) read.offersRecap else _state.value.previewHasRecap,
         )
         publish()
         followOriginal()
+    }
+
+    /** Whether the open panel is about what the page last read about. */
+    private fun isPreviewed(): Boolean {
+        val previewed = _state.value.previewed ?: return false
+        val panel = _state.value.target ?: return false
+        return previewed.contentId == panel.contentId && (previewed.fileId == null || previewed.fileId == panel.fileId)
     }
 
     /** Who asks and reads. The panel is not another profile's: its text and permissions go with the first one. */
@@ -347,6 +361,7 @@ class CatchMeUpController(
         val waitingIsPast = isPast(soFar.latestUpTo)
         // Off ends what the viewer asked for, whichever read says so.
         if (read.isOff) grants.clear() else if (isOtherFile) grants.revokeRead()
+        for (key in listOf(PREVIOUSLY, SO_FAR, LAST_SEASON)) grants.onAnyRead(key, read.section(key.kind))
         if (read.isOff || isOtherFile) {
             clearDetails()
             listOf(previously, soFar, lastSeason).forEach { it.clear() }

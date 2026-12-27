@@ -111,8 +111,21 @@ internal class RecapGrants {
         now.grant = Grant.Spent
     }
 
-    /** Whether a recap may be asked for because it turned to another language, after a request in the first. */
-    fun isFollowUp(key: RecapKey): Boolean = held[key]?.let { it.grant == Grant.Recap && it.used.isNotEmpty() } == true
+    /** Whether what [key] allows now follows a request, or another client's: a recap in a new language, or its translation. */
+    fun isFollowUp(key: RecapKey): Boolean = allows(key) && held[key]?.used?.isNotEmpty() == true
+
+    /**
+     * Any read, whatever it was sent for, says how the recap of [key] stands. One that is there, or cannot be, ends
+     * what may be asked for, but for the translation of the one that is there.
+     */
+    fun onAnyRead(key: RecapKey, section: RecapSection?) {
+        val now = held[key] ?: return
+        when (section?.status) {
+            RecapState.Empty, RecapState.Off -> held -= key
+            RecapState.Ready -> if (now.grant == Grant.Spent && !now.turnsTo(section.language)) held -= key else now.grant = Grant.Translation
+            else -> Unit
+        }
+    }
 
     /** Whether a recap the viewer asked for is missing in a [language] that is still to be asked for. */
     fun turnsTo(key: RecapKey, need: RecapNeed, language: String?): Boolean =

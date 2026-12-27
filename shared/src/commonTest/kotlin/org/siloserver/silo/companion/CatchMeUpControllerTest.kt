@@ -678,4 +678,44 @@ class CatchMeUpControllerTest {
         assertTrue(page.state.value.translation is RecapTranslationView.Translated)
         assertEquals(RecapTranslationView.Translating, page.state.value.otherTranslation)
     }
+
+    @Test
+    fun aPageReadOlderThanThePanelsDoesNotBringTheMenuBack() = runTest {
+        val movie = target.copy(isMovie = true)
+        api.onRead = { ok(read(previously = NONE, soFar = MISSING, target = playing)) }
+        val page = controller()
+        page.preview(movie)
+        advanceTimeBy(1_000)
+        page.setBackground(true)
+        val before = api.reads.size
+        api.onRead = {
+            if (api.reads.size == before + 1) {
+                delay(5_000)
+                ok(read(previously = NONE, soFar = MISSING, target = playing))
+            } else {
+                ok(read(previously = NONE, soFar = RecapSection("empty", reason = "no_subtitles"), target = playing))
+            }
+        }
+        page.setBackground(false)
+        advanceTimeBy(500)
+        page.open(movie)
+        advanceTimeBy(10_000)
+        assertFalse(page.state.value.offers(movie))
+    }
+
+    @Test
+    fun aTranslationNobodyReadsForAnyMoreDoesNotSayItIsOnItsWay() = runTest {
+        var down = false
+        api.onRead = {
+            if (down) refused(503) else ok(read(previously = NONE, soFar = upTo(750, "Jetzt.").copy(translation = RecapTranslation("preparing", "en")), target = playing))
+        }
+        val page = controller()
+        page.open(target)
+        runCurrent()
+        assertEquals(RecapTranslationView.Translating, page.state.value.translation)
+        down = true
+        advanceTimeBy(30_000)
+        assertEquals(RecapTranslationView.Failed, page.state.value.translation)
+        assertEquals("Jetzt.", page.state.value.soFar.bullets.single().text)
+    }
 }

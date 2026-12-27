@@ -1204,4 +1204,69 @@ class PaidRequestCasesTest {
         advanceTimeBy(900_000)
         assertTrue(page.state.value.soFar.canRetry)
     }
+
+    @Test
+    fun case18_aPageReadThatSaysOffBeforeThePanelsFirstEndsTheActionToo() = runTest {
+        api.onRead = {
+            when (api.reads.size) {
+                1 -> { delay(1_000); ok(resumed(null, previously = OFF, lastSeason = OFF)) }
+                2 -> { delay(5_000); ok(resumed(missing("en"))) }
+                else -> ok(resumed(missing("en")))
+            }
+        }
+        val page = page()
+        page.preview(target)
+        advanceTimeBy(500)
+        page.open(target)
+        advanceTimeBy(30_000)
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun case18_anotherReadThatFindsNothingToWriteOrTheRecapStoredEndsTheAction() = runTest {
+        val shown = ready("Eins.").copy(translation = RecapTranslation("ready", "en"))
+        for (found in listOf(RecapSection("empty", reason = "no_subtitles", language = "en"), upTo(750, "Now."))) {
+            var looked = false
+            api.onRead = {
+                if (it.original) looked = true
+                ok(resumed(if (it.original) found else if (looked) missing("es") else writing("en"), previously = shown))
+            }
+            val page = page()
+            page.open(target)
+            runCurrent()
+            page.showOriginal(true)
+            advanceTimeBy(30_000)
+            assertTrue(asked.isEmpty())
+            page.close()
+        }
+    }
+
+    @Test
+    fun case18_theServersWaitHoldsTheNewTranslationBackToo() = runTest {
+        answer(
+            *listOf(missing("en"), writing("es"), untranslated().copy(language = "es"))
+                .map { ok(resumed(it, previously = WRITING)) }.toTypedArray(),
+        )
+        api.onAsk = { if (asked.size == 1) refused(503, retryAfter = 30) else ok(untranslated().copy(translation = RecapTranslation("preparing", "en"))) }
+        val page = page()
+        page.open(target)
+        advanceTimeBy(20_000)
+        assertEquals(1, asked.size)
+        assertEquals(RecapTranslationView.Translating, page.state.value.translation)
+        advanceTimeBy(15_000)
+        assertEquals(2, asked.size)
+    }
+
+    @Test
+    fun case18_aFailureThatFollowsAnotherLanguagesFailureHasItsOwnWait() = runTest {
+        fun failed(language: String, wait: Int) = RecapSection("failed", language = language, retryAfterSeconds = wait)
+        answer(*listOf(failed("en", 5), failed("es", 900)).map { ok(resumed(it, previously = WRITING)) }.toTypedArray())
+        val page = page()
+        page.open(target)
+        advanceTimeBy(100_000)
+        assertEquals(RecapStatus.Failed, page.state.value.soFar.status)
+        assertFalse(page.state.value.soFar.canRetry)
+        advanceTimeBy(900_000)
+        assertTrue(page.state.value.soFar.canRetry)
+    }
 }

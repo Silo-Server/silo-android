@@ -126,9 +126,9 @@ internal class RecapSlot(private val events: Boolean = false) {
 
     fun receive(section: RecapSection?, busy: Boolean) {
         latest = section
-        val inNewLanguage = section?.status == RecapState.Preparing &&
+        val inNewLanguage = (section?.status == RecapState.Preparing || section?.status == RecapState.Failed) &&
             section.language != null && failedLanguage != null && section.language != failedLanguage
-        // Somebody wrote it after all, or writes it in another language now.
+        // Somebody wrote it after all, or has turned to another language, where it can fail anew.
         if ((section?.status == RecapState.Ready || inNewLanguage) && failure is RecapFailure.Failed) failure = null
         if (!busy || shown?.text().isNullOrEmpty()) settle()
     }
