@@ -6621,7 +6621,7 @@ class TvPlayerViewModel(
         }
         if (nextUpTransitionGate.isActive) return
         if (videoEnded) {
-            if (servicePlayer != null && !settleAtEnd(servicePlayer)) return
+            if (!settleAtEnd(servicePlayer)) return
             if (handleEarlyEnd()) return
         }
         // Watch Together is authoritative — never auto-advance a room member
@@ -6757,8 +6757,17 @@ class TvPlayerViewModel(
      * False when the end is not the playing video's: another one has replaced
      * it, or a load or skip on its way decides what plays next.
      */
-    private fun settleAtEnd(player: androidx.media3.common.Player): Boolean {
-        if (!player.hasEnded(_uiState.value.transportMountNonce)) return false
+    private fun settleAtEnd(player: androidx.media3.common.Player?): Boolean {
+        if (player != null && !player.hasEnded(_uiState.value.transportMountNonce)) return false
+        // The old position can reach EOF during the skip debounce. Give an
+        // uncommitted rewind priority over reporting completion or closing.
+        val skip = quickSkipAccumulator.pending
+        if (skip != null && skip.targetPositionMs < (skip.committedPositionMs ?: quickSkipOriginMs)) {
+            cancelPendingQuickSkip()
+            executeSeekTarget(skip.targetPositionMs / 1_000.0)
+            return false
+        }
+        if (player == null) return true
         if (transportMountGate.suppressPositionReports || pendingNativeSeekAfterMount != null) {
             endedWhileBlocked = player
             return false

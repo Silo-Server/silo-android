@@ -9,19 +9,23 @@ import org.junit.Test
 class SiloLoadControlTest {
     @Test
     fun directTrueHdWaitsForTheTrackToFillOrPushBackButNeverIndefinitely() {
-        val track = TrueHdPreroll(765_625)
+        var capacity = 765_625
+        val track = TrueHdPreroll { capacity }
         track.wrote(264_744, consumed = true)
         assertTrue(track.shouldWait(100))
         track.wrote(140_610, consumed = true)
         assertTrue(track.shouldWait(600))
         track.wrote(360_271, consumed = true)
-        assertFalse(track.shouldWait(700))
+        capacity = 1_048_576
+        assertTrue(track.shouldWait(700))
+        track.wrote(282_951, consumed = true)
+        assertFalse(track.shouldWait(800))
 
-        val shortWrite = TrueHdPreroll(765_625)
+        val shortWrite = TrueHdPreroll { 765_625 }
         shortWrite.wrote(700_000, consumed = false)
         assertFalse(shortWrite.shouldWait(100))
 
-        val stalled = TrueHdPreroll(765_625)
+        val stalled = TrueHdPreroll { 765_625 }
         assertTrue(stalled.shouldWait(100))
         assertFalse(stalled.shouldWait(2_100))
     }

@@ -32,16 +32,18 @@ import kotlin.math.abs
  * Let the renderer keep writing before play(), stopping on backpressure or a
  * bounded wait if a short stream or decoder cannot supply a full track.
  */
-internal class TrueHdPreroll(private val capacity: Int) {
+internal class TrueHdPreroll(private val capacity: () -> Int) {
     private var queued = 0
+    private var backpressured = false
     private var startMs: Long? = null
 
     fun wrote(bytes: Int, consumed: Boolean) {
-        if (queued < capacity) queued = if (consumed) queued + bytes else capacity
+        queued += bytes
+        if (!consumed) backpressured = true
     }
 
     fun shouldWait(nowMs: Long): Boolean {
-        if (queued >= capacity) return false
+        if (backpressured || queued >= capacity()) return false
         val start = startMs ?: nowMs.also { startMs = it }
         return nowMs - start < 2_000
     }
@@ -191,13 +193,17 @@ internal class DirectPassthroughAudioOutputProvider(
         if (!primeTrueHd || outputConfig.encoding != C.ENCODING_DOLBY_TRUEHD || outputConfig.isTunneling) {
             return output
         }
-        val fill = TrueHdPreroll(outputConfig.bufferSize)
+        // For compressed tracks a frame is one byte. Routing can enlarge
+        // the buffer after construction, so read the current size at readiness.
+        val fill = TrueHdPreroll {
+            track.bufferSizeInFrames.takeIf { it > 0 } ?: outputConfig.bufferSize
+        }
         preroll = fill
         return object : ForwardingAudioOutput(output) {
             override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
                 val before = buffer.position()
                 val consumed = super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
-                fill.wrote(buffer.position() - before, consumed)
+                if (preroll === fill) fill.wrote(buffer.position() - before, consumed)
                 return consumed
             }
 
