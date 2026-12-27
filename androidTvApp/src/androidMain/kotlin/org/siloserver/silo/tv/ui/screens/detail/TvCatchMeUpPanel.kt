@@ -55,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -360,7 +361,7 @@ private fun CatchMeUpPageContent(
             state.otherTranslation?.let { translationNote(it).text }?.let { StatusLine(it) }
             val hasOther = state.stops.isNotEmpty() || state.hasSoFar || state.hasLastSeason
             earlierRecapNotice(subject, state)?.let {
-                TvCompanionNotice(it, Modifier.fillMaxWidth().then(if (hasOther) Modifier.padding(vertical = 12.dp) else Modifier.heightIn(min = 250.dp)))
+                TvCompanionNotice(it, Modifier.fillMaxWidth().then(if (hasOther) Modifier.padding(vertical = 12.dp) else Modifier.heightIn(min = noticeHeight(250.dp, canRetry))))
             }
             state.stops.forEach { stop ->
                 Stop(
@@ -406,7 +407,7 @@ private fun CatchMeUpPageContent(
             wholeNote?.takeIf { it.switchRes == null }?.text?.let { StatusLine(it) }
             state.otherTranslation?.let { translationNote(it).text }?.let { StatusLine(it) }
             val notice = if (state.hasSoFar) recapNotice(state.soFar, RecapKind.SoFar) else earlierRecapNotice(subject, state)
-            if (state.soFar.bullets.isEmpty()) notice?.let { TvCompanionNotice(it, Modifier.fillMaxWidth().heightIn(min = 220.dp)) }
+            if (state.soFar.bullets.isEmpty()) notice?.let { TvCompanionNotice(it, Modifier.fillMaxWidth().heightIn(min = noticeHeight(220.dp, canRetry))) }
             Sentences(state.soFar.bullets, openLine, rowModifier, onToggleLine)
             if (subject.target.isMovie) Footer()
         }
@@ -415,7 +416,9 @@ private fun CatchMeUpPageContent(
             val note = state.lastSeason.translation?.let { translationNote(it) }
             note?.takeIf { it.switchRes == null }?.text?.let { StatusLine(it) }
             if (state.lastSeason.bullets.isEmpty()) {
-                recapNotice(state.lastSeason, RecapKind.LastSeason)?.let { TvCompanionNotice(it, Modifier.fillMaxWidth().heightIn(min = 220.dp)) }
+                recapNotice(state.lastSeason, RecapKind.LastSeason)?.let {
+                    TvCompanionNotice(it, Modifier.fillMaxWidth().heightIn(min = noticeHeight(220.dp, state.lastSeason.canRetry)))
+                }
             }
             Sentences(state.lastSeason.bullets, openLine, rowModifier, onToggleLine, showEpisode = true)
             if (state.lastSeason.canRetry) {
@@ -429,6 +432,9 @@ private fun CatchMeUpPageContent(
         }
     }
 }
+
+/** A notice fills the page, but leaves room for Try again under it, clear of the fade at the edge. */
+private fun noticeHeight(page: Dp, canRetry: Boolean): Dp = if (canRetry) page - 56.dp else page
 
 @Composable
 private fun PageHeading(text: String) =
