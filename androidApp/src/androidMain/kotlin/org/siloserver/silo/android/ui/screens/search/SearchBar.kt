@@ -7,9 +7,9 @@ import android.speech.SpeechRecognizer
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -39,6 +40,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.HazeState
+import org.siloserver.silo.android.ui.components.SiloGlassCapsule
 import org.siloserver.silo.common.R as CommonR
 
 /**
@@ -79,6 +82,7 @@ fun rememberVoiceSearchAvailability(): MutableState<Boolean> {
  * The trailing area is always `[mic][clear-if-non-empty]` so voice search stays
  * one tap away regardless of what has been typed.
  *
+ * @param glass The backdrop behind the search controls.
  * @param query The current search query text.
  * @param onQueryChanged Callback as the user types.
  * @param onClear Callback when the clear button is tapped.
@@ -92,6 +96,7 @@ fun rememberVoiceSearchAvailability(): MutableState<Boolean> {
  */
 @Composable
 fun SearchBar(
+    glass: HazeState,
     query: String,
     onQueryChanged: (String) -> Unit,
     onClear: () -> Unit,
@@ -129,76 +134,77 @@ fun SearchBar(
         }
     }
 
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChanged,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .focusRequester(focusRequester),
-        placeholder = {
-            Text(
-                text = stringResource(CommonR.string.search_placeholder),
-                style = MaterialTheme.typography.bodyLarge,
-            )
-        },
-        leadingIcon = {
-            Icon(
-                imageVector = Icons.Default.Search,
-                contentDescription = stringResource(CommonR.string.nav_search),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        },
-        trailingIcon = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (voiceAvailable) {
-                    IconButton(
-                        onClick = {
-                            try {
-                                voiceLauncher.launch(voiceSearchIntent(voicePrompt))
-                            } catch (_: ActivityNotFoundException) {
-                                onVoiceUnavailable()
-                                Toast.makeText(
-                                    context,
-                                    strings.getString(CommonR.string.search_voiceUnavailable),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Mic,
-                            contentDescription = stringResource(CommonR.string.search_voice),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+    Box(modifier.fillMaxWidth()) {
+        SiloGlassCapsule(glass, Modifier.matchParentSize())
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChanged,
+            modifier = Modifier.fillMaxWidth()
+                .focusRequester(focusRequester),
+            placeholder = {
+                Text(
+                    text = stringResource(CommonR.string.search_placeholder),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = stringResource(CommonR.string.nav_search),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            trailingIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (voiceAvailable) {
+                        IconButton(
+                            onClick = {
+                                try {
+                                    voiceLauncher.launch(voiceSearchIntent(voicePrompt))
+                                } catch (_: ActivityNotFoundException) {
+                                    onVoiceUnavailable()
+                                    Toast.makeText(
+                                        context,
+                                        strings.getString(CommonR.string.search_voiceUnavailable),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = stringResource(CommonR.string.search_voice),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = onClear) {
+                            Icon(
+                                imageVector = Icons.Default.Clear,
+                                contentDescription = stringResource(CommonR.string.search_clear),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = onClear) {
-                        Icon(
-                            imageVector = Icons.Default.Clear,
-                            contentDescription = stringResource(CommonR.string.search_clear),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        },
-        singleLine = true,
-        shape = RoundedCornerShape(28.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-            focusedBorderColor = MaterialTheme.colorScheme.primary,
-            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-        ),
-        keyboardOptions = KeyboardOptions(
-            capitalization = KeyboardCapitalization.None,
-            autoCorrect = false,
-            imeAction = ImeAction.Search,
-        ),
-        keyboardActions = KeyboardActions(
-            onSearch = { keyboardController?.hide() },
-        ),
-    )
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(28.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent,
+            ),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrect = false,
+                imeAction = ImeAction.Search,
+            ),
+            keyboardActions = KeyboardActions(
+                onSearch = { keyboardController?.hide() },
+            ),
+        )
+    }
 }
