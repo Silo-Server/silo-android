@@ -15,7 +15,12 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.common.player.MediaCodecCapabilitiesProbe
+import org.siloserver.silo.common.player.MediaCodecCapabilitiesProbe.takesLiveHevc
+import org.siloserver.silo.model.playback.HdrCapabilities
+import org.siloserver.silo.model.playback.VideoDecodeCapability
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.apiv2.TvHevc
 import org.siloserver.silo.network.apiv2.TvStreamAnswer
 import org.siloserver.silo.network.apiv2.TvStreamApi
 import org.siloserver.silo.network.apiv2.TvStreamSession
@@ -26,7 +31,7 @@ class LiveStreamSessionTest {
     /** A server with one session per start, and a network that can be cut. */
     private class Server(private val scope: TestScope) : TvStreamApi {
         class Start(
-            val channel: String, val attempt: String, val replacing: String?, val atMs: Long, val wanted: () -> Boolean,
+            val channel: String, val attempt: String, val replacing: String?, val atMs: Long, val hevc: TvHevc?, val wanted: () -> Boolean,
         )
 
         val beats = mutableListOf<String>()
@@ -52,11 +57,14 @@ class LiveStreamSessionTest {
 
         override fun playlist(session: TvStreamSession) = session.id
 
+        var takesHevc = true
+        override suspend fun takesHevc() = takesHevc
+
         override suspend fun start(
-            channel: String, player: String, attempt: String, replacing: String?, wanted: () -> Boolean,
+            channel: String, player: String, attempt: String, replacing: String?, hevc: TvHevc?, wanted: () -> Boolean,
         ): TvStreamAnswer {
             if (!online) return TvStreamAnswer.NoAnswer
-            val start = Start(channel, attempt, replacing, scope.currentTime, wanted).also { starts += it }
+            val start = Start(channel, attempt, replacing, scope.currentTime, hevc, wanted).also { starts += it }
             return onStart(start)
         }
 
@@ -80,7 +88,7 @@ class LiveStreamSessionTest {
         }
     }
 
-    private class Rig(private val test: TestScope) {
+    private class Rig(private val test: TestScope, limits: suspend () -> TvHevc? = { null }) {
         val server = Server(test)
         val loads = mutableListOf<String>()
         private val picture = object : LivePicture {
@@ -93,6 +101,7 @@ class LiveStreamSessionTest {
         val movedToLive = mutableListOf<MovedToLive>()
         val session = LiveStreamSession(
             test.backgroundScope, test.backgroundScope, picture, { test.currentTime }, onState = {},
+            limits = limits,
             onMovedToLive = { movedToLive += it },
         )
 
@@ -108,6 +117,95 @@ class LiveStreamSessionTest {
         }
 
         fun refusal() = assertIs<LiveSessionState.Stopped>(session.state)
+    }
+
+    @Test
+    fun oneHardwareDecoderMustTakeBothProfilesAndOnlyTheCurrentOutputGetsHdr() {
+        val decoder = VideoDecodeCapability("hevc", profiles = listOf("main", "main 10"), hardware = true)
+        assertTrue(decoder.takesLiveHevc())
+        assertFalse(decoder.copy(hardware = false).takesLiveHevc())
+        for (profile in decoder.profiles) assertFalse(decoder.copy(profiles = listOf(profile)).takesLiveHevc())
+        val hdr = HdrCapabilities(hdr10 = true, hlg = true, dolbyVisionProfiles = listOf(5))
+        val codec = MediaCodecCapabilitiesProbe.ProbeResult(
+            setOf("hevc"), listOf(decoder), hdr, "2160p", false, hevcHdr10Decoder = true, liveHevcSize = 1920 to 1080,
+        )
+        assertNull(liveLimits(codec.copy(liveHevcSize = null), hdr, null))
+        assertEquals(hevc, liveLimits(codec, hdr.copy(hdr10 = false), 2_000))
+        assertEquals(listOf("hdr10", "hlg"), liveLimits(codec, hdr, null)?.ranges)
+        assertEquals(emptyList(), liveLimits(codec.copy(hevcHdr10Decoder = false), hdr, null)?.ranges)
+        assertNull(liveLimits(codec, hdr, 0)?.bitrate)
+    }
+
+    private val hevc = TvHevc(1920, 1080, listOf("hlg"), 2_000_000)
+    @Test
+    fun oldServerOrSlowProbeStartsWithoutHevc() = runTest {
+        val old = Rig(this) { hevc }
+        old.server.takesHevc = false
+        old.watch("news")
+        assertNull(old.server.starts.single().hevc)
+        val slow = Rig(this) { awaitCancellation() }
+        slow.watch("news")
+        advanceTimeBy(501)
+        assertNull(slow.server.starts.single().hevc)
+    }
+
+    @Test
+    fun lostAnswerRepeatsTheSameLimitsAndRefusalUsesTheNormalRetry() = runTest {
+        var limits = hevc
+        val rig = Rig(this) { limits }
+        rig.server.onStart = {
+            when (rig.server.starts.size) {
+                1 -> TvStreamAnswer.NoAnswer
+                2 -> TvStreamAnswer.Refused(503, "dependency_unavailable", retryAfterSeconds = 20)
+                else -> rig.server.ready(it)
+            }
+        }
+        rig.watch("news")
+        limits = hevc.copy(bitrate = null)
+        advanceTimeBy(20_999)
+        assertEquals(2, rig.server.starts.size)
+        val (first, repeated) = rig.server.starts
+        assertEquals(first.attempt, repeated.attempt)
+        assertEquals(hevc, repeated.hevc)
+        advanceTimeBy(2)
+        val fresh = rig.server.starts.last()
+        assertTrue(fresh.attempt != first.attempt)
+        assertEquals(limits, fresh.hevc)
+    }
+
+    @Test
+    fun playerFailureReplacesOnlyAnUnseenSessionAndOmitsHevcUntilTheNextPick() = runTest {
+        val rig = Rig(this) { hevc }
+        rig.play("news")
+        rig.session.frameShown()
+        assertFalse(rig.session.failedBeforeFrame())
+        rig.server.end("s1", "expired")
+        rig.session.pictureBroke()
+        advanceTimeBy(1_001)
+        assertTrue(rig.session.failedBeforeFrame())
+        runCurrent()
+        assertEquals(listOf(hevc, hevc, null), rig.server.starts.map { it.hevc })
+        assertEquals("s2", rig.server.starts.last().replacing)
+        assertFalse(rig.session.failedBeforeFrame())
+        rig.server.end("s3", "expired")
+        rig.session.pictureBroke()
+        advanceTimeBy(2_001)
+        assertEquals("s4", rig.loads.last())
+        assertNull(rig.server.starts.last().hevc)
+        rig.watch("sport")
+        rig.watch("news")
+        assertEquals(hevc, rig.server.starts.last().hevc)
+    }
+
+    @Test
+    fun aRefusedReplacementStopsWithTheOriginalConversionReason() = runTest {
+        val rig = Rig(this) { hevc }
+        rig.watch("news")
+        rig.server.onStart = { TvStreamAnswer.Refused(409, "tv_stream_limit_reached", "conversion_off") }
+        assertTrue(rig.session.failedBeforeFrame())
+        runCurrent()
+        assertEquals(LiveStop.ConversionOff, rig.refusal().why)
+        assertEquals(listOf(hevc, null), rig.server.starts.map { it.hevc })
     }
 
     @Test

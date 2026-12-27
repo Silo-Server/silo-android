@@ -16,6 +16,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.livetv.RECOVERY_RETRY_MS
+import org.siloserver.silo.network.apiv2.TvHevc
 import org.siloserver.silo.network.apiv2.TvStreamAnswer
 import org.siloserver.silo.network.apiv2.TvStreamApi
 import org.siloserver.silo.network.apiv2.TvStreamSession
@@ -153,13 +154,15 @@ internal class LiveStreamSession(
     private val now: () -> Long,
     private val onState: (LiveSessionState) -> Unit,
     private val onSession: (TvStreamSession) -> Unit = {},
+    private val limits: suspend () -> TvHevc? = { null },
     /** The picture is back after a pause, and at live. */
     private val onMovedToLive: (MovedToLive) -> Unit = {},
 ) {
     /** One pick of a channel, with what its recovery has to remember. */
     private class Watch(val channelId: String, val canGoBack: Boolean, val connect: suspend () -> TvStreamApi?) {
         /** Sent again only while its answer is missing, so the repeat finds the session the first one made. */
-        var attempt = newId()
+        var attempt: Attempt? = null
+        var omitHevc = false
 
         /** The requests of this attempt, until one of them is answered. The first can still land after a repeat. */
         val flights = mutableListOf<Deferred<TvStreamAnswer>>()
@@ -178,6 +181,12 @@ internal class LiveStreamSession(
         var pickedAt: Long? = null
         var restarts = 0
     }
+
+    private class Attempt(val replacing: String?, val hevc: TvHevc?, val id: String = newId())
+    private var openingHevc = false
+    private var heldHevc = false
+    private var shown = false
+    private var replacing: String? = null
 
     private class Trouble(val why: LiveStop? = null, val notAnswering: Boolean = false, val retryAfterMs: Long = 0)
 
@@ -234,7 +243,10 @@ internal class LiveStreamSession(
     /** The viewer's own try, with a fresh ten minutes. */
     fun retry() {
         val last = watch ?: return
-        begin(Watch(last.channelId, canGoBack = false, last.connect).also { it.started = last.started })
+        begin(Watch(last.channelId, canGoBack = false, last.connect).also {
+            it.started = last.started
+            it.omitHevc = last.omitHevc
+        })
     }
 
     fun leave() {
@@ -321,6 +333,23 @@ internal class LiveStreamSession(
     /** The picture stands still. It may go on by itself; [pictureBroke] says it will not. */
     fun pictureStalled() {
         if (state is LiveSessionState.Playing) recovering()
+    }
+
+    fun frameShown() {
+        shown = true
+    }
+
+    /** A ready player need not have rendered its first frame yet. */
+    fun failedBeforeFrame(): Boolean {
+        val current = watch ?: return false
+        val session = held ?: return false
+        if (!heldHevc || shown || session.id == replacing || session.channelId != current.channelId) return false
+        current.omitHevc = true
+        replacing = session.id
+        picture.halt()
+        recovering()
+        run(current)
+        return true
     }
 
     fun pictureBroke() {
@@ -437,7 +466,7 @@ internal class LiveStreamSession(
             }
         }
         if (sessionOf(current)?.state == "ready") return null
-        val before = held?.takeIf { it.channelId != current.channelId }
+        val before = held
         return keepingAlive(connection, before) {
             val refused = if (sessionOf(current) == null) start(connection, current, before) else null
             refused ?: untilReady(connection, current)
@@ -445,7 +474,7 @@ internal class LiveStreamSession(
     }
 
     private fun sessionOf(current: Watch): TvStreamSession? =
-        listOfNotNull(opening, held).firstOrNull { it.channelId == current.channelId }
+        listOfNotNull(opening, held?.takeUnless { it.id == replacing }).firstOrNull { it.channelId == current.channelId }
 
     private suspend fun untilReady(connection: TvStreamApi, current: Watch): Trouble? {
         val readyBy = now() + START_LIMIT_MS
@@ -475,13 +504,19 @@ internal class LiveStreamSession(
         // A stop on its way frees the stream this start may need.
         withTimeoutOrNull(ANSWER_MS) { releasing.toList().joinAll() }
         releasing.clear()
+        val attempt = current.attempt ?: run {
+            val hevc = if (current.omitHevc) null else negotiate(connection)
+            Attempt(before?.id, hevc).also { current.attempt = it }
+        }
         // The pick before this one. The server lets go of it for the new start.
         val passed = opening
         opening = null
         before?.let { givenUp += it.id }
         val flight = cleanup.async {
             withTimeoutOrNull(START_ANSWER_MS) {
-                connection.start(current.channelId, player, current.attempt, before?.id) { watch === current }
+                connection.start(current.channelId, player, attempt.id, attempt.replacing, attempt.hevc) {
+                    watch === current && current.attempt === attempt
+                }
             } ?: TvStreamAnswer.NoAnswer
         }
         current.flights += flight
@@ -493,8 +528,21 @@ internal class LiveStreamSession(
         }
         if (answer == TvStreamAnswer.NoAnswer) return Trouble()
         current.flights.clear()
-        current.attempt = newId()
-        return if (answer is TvStreamAnswer.Session) take(answer.session) else trouble(answer as TvStreamAnswer.Refused)
+        current.attempt = null
+        if (answer is TvStreamAnswer.Session) return take(answer.session, attempt.hevc != null)
+        return trouble(answer as TvStreamAnswer.Refused)
+    }
+
+    private suspend fun negotiate(connection: TvStreamApi): TvHevc? {
+        // A slow codec enumeration must not hold up the tune.
+        val probe = scope.async {
+            runCatching { limits()?.takeIf { connection.takesHevc() } }.getOrNull()
+        }
+        return try {
+            withTimeoutOrNull(500L) { probe.await() }
+        } finally {
+            probe.cancel()
+        }
     }
 
     /** The channel before keeps its session while the change away from it is undecided. */
@@ -542,7 +590,10 @@ internal class LiveStreamSession(
     }
 
     /** Keeps the session as it is now; one that ended is let go and answered with what its end means. */
-    private fun take(session: TvStreamSession): Trouble? {
+    private fun take(
+        session: TvStreamSession,
+        hevc: Boolean = if (session.id == opening?.id) openingHevc else heldHevc,
+    ): Trouble? {
         drop(session)
         if (session.state == "ended") {
             session.refusal?.let { return trouble(TvStreamAnswer.Refused(it)) }
@@ -555,10 +606,14 @@ internal class LiveStreamSession(
         // One that was playing stays the one to replace while its source is dialed again.
         if (session.state == "starting") {
             opening = session
+            openingHevc = hevc
         } else {
             held = session
+            heldHevc = hevc
+            replacing = null
             if (countedId != session.id) {
                 countedId = session.id
+                shown = false
                 stalls = StallCount(now)
             }
         }

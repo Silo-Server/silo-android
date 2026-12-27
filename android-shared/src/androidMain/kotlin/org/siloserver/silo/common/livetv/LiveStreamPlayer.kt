@@ -28,6 +28,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import java.lang.ref.WeakReference
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,7 @@ import org.siloserver.silo.common.R
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.player.probe.LiveStreamActivity
 import org.siloserver.silo.network.apiv2.LiveTvV2Api
+import org.siloserver.silo.network.apiv2.TvHevc
 
 data class StreamStatus(
     val loading: Boolean = true,
@@ -74,7 +76,9 @@ class LiveStreamPlayer(
     private val transport: HttpDataSource.Factory,
     /** Speed tests wait while a channel opens or plays: one would take the bandwidth the picture needs. */
     private val liveActivity: LiveStreamActivity = LiveStreamActivity(),
+    private val hevc: suspend (Context) -> TvHevc? = { null },
 ) : ViewModel() {
+    private var output = WeakReference<Context>(null)
     private val status = MutableStateFlow(StreamStatus())
     val state = status.asStateFlow()
 
@@ -110,6 +114,7 @@ class LiveStreamPlayer(
         picture = picture,
         now = SystemClock::elapsedRealtime,
         onState = { publish() },
+        limits = { output.get()?.let { hevc(it) } },
         onSession = { current ->
             val advertised = current.inventory?.captions.orEmpty()
             timeshiftSeconds = current.timeshiftSeconds
@@ -262,6 +267,8 @@ class LiveStreamPlayer(
                     publish()
                 }
 
+                override fun onRenderedFirstFrame() = session.frameShown()
+
                 override fun onPlayerError(error: PlaybackException) {
                     val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
                     val retired = code == 410 || error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
@@ -269,6 +276,7 @@ class LiveStreamPlayer(
                     when {
                         // The place is kept for the viewer, who asks for the picture by resuming.
                         !player.playWhenReady -> brokeWhilePaused = true
+                        session.failedBeforeFrame() -> Unit
                         // A retired media playlist needs a fresh master, not a second session.
                         retired && now - quickReloadAt > QUICK_RELOAD_MS -> {
                             quickReloadAt = now
@@ -289,6 +297,7 @@ class LiveStreamPlayer(
         if (player.mediaItemCount == 0) return
         if (brokeWhilePaused) {
             brokeWhilePaused = false
+            if (session.failedBeforeFrame()) return
             player.prepare()
         }
         if (started) {
@@ -349,6 +358,7 @@ class LiveStreamPlayer(
     }
 
     fun tune(api: LiveTvV2Api, id: String, context: Context, canGoBack: Boolean, startPaused: Boolean = false) {
+        output = WeakReference(context)
         val player = player(context)
         if (session.state.channelId == id && session.state !is LiveSessionState.Stopped) return
         player.stop()
@@ -362,6 +372,7 @@ class LiveStreamPlayer(
     }
 
     fun retry(context: Context) {
+        output = WeakReference(context)
         val player = player(context)
         session.retry()
         begin(player, play = true)
