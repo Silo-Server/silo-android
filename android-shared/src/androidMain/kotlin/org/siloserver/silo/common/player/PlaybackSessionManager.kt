@@ -11,6 +11,7 @@ import org.siloserver.silo.domain.player.BufferingQualityReplan
 import org.siloserver.silo.domain.player.KeptStepDownEstimate
 import org.siloserver.silo.domain.player.withKeptStepDownEstimate
 import org.siloserver.silo.common.player.probe.PlaybackBandwidthEstimates
+import org.siloserver.silo.common.player.video.forVideoSource
 import org.siloserver.silo.model.playback.BANDWIDTH_ESTIMATE_SOURCE_OBSERVED_REBUFFER
 import org.siloserver.silo.model.playback.BANDWIDTH_ESTIMATE_SOURCE_PROBE
 import org.siloserver.silo.model.playback.BUFFERING_QUALITY_V1_FEATURE
@@ -2471,7 +2472,7 @@ open class PlaybackSessionManager(
             is PendingReplanReconciliation.Ready -> reconciled.active
             is PendingReplanReconciliation.Failed -> return reconciled.error
         }
-        val currentCapabilities = capabilities ?: active.capabilities
+        val currentCapabilities = capabilities?.forVideoSource(active.plan.source) ?: active.capabilities
         val currentContext = clientPlaybackContext ?: active.context
         val effectiveBandwidthCapKbps = if (qualityPair != null) {
             qualityPair.bandwidthCapKbps?.takeIf { it > 0 }
@@ -4194,7 +4195,7 @@ open class PlaybackSessionManager(
         val attemptedPlans = cursor?.attemptedPlans ?: active.attemptedPlans
         val nextAttemptCount = requestAttemptCount + 1
         val nextAttemptId = UUID.randomUUID().toString()
-        val effectiveCapabilities = capabilities ?: active.capabilities
+        val effectiveCapabilities = capabilities?.forVideoSource(active.plan.source) ?: active.capabilities
         val effectiveContext = clientPlaybackContext ?: active.context
         val request = PlaybackReplanRequestV3(
             clientFeatures = playbackClientFeaturesV3(effectiveContext, active.pausedTimeout),

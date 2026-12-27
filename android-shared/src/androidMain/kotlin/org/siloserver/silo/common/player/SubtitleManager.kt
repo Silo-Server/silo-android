@@ -111,9 +111,9 @@ class SubtitleManager(
     /**
      * Subtitle brightness in percent ([SubtitleBrightness.MIN]..100) last
      * handed to [applyAppearance]. Text cues take it through the caption
-     * style; bitmap cues are redrawn dimmed by the sync.
+     * style; the sync adjusts bitmap cues separately.
      */
-    private var brightness: Int = SubtitleBrightness.MAX
+    private var brightness = CueBrightness()
         set(value) {
             if (field == value) return
             field = value
@@ -335,6 +335,7 @@ class SubtitleManager(
         playerView: PlayerView,
         appearance: SubtitleAppearance,
         brightness: Int = SubtitleBrightness.MAX,
+        normalizeHdrPgs: Boolean = false,
     ) {
         val subtitleView = playerView.subtitleView ?: return
         val safeBrightness = brightness.coerceIn(SubtitleBrightness.MIN, SubtitleBrightness.MAX)
@@ -344,7 +345,7 @@ class SubtitleManager(
         this.appearance = safe
         // Before the caption styles below: each sync re-forwards the cue on
         // screen when either changes, so a paused PGS cue dims at once.
-        this.brightness = safeBrightness
+        this.brightness = CueBrightness(safeBrightness, normalizeHdrPgs)
 
         val captionStyle = try {
             buildCaptionStyle(safe, safeBrightness)
@@ -1182,15 +1183,16 @@ internal fun remapBitmapCue(
     titleSafeFraction: Float,
     bottomPaddingFraction: Float =
         subtitleBottomPaddingFraction(appearance.position, titleSafeFraction),
-    brightness: Int = SubtitleBrightness.MAX,
-    dimBitmap: (Bitmap, Int) -> Bitmap = ::dimSubtitleBitmap,
+    brightness: CueBrightness = CueBrightness(),
+    dimBitmap: (Bitmap, CueBrightness) -> Bitmap = ::applyBitmapBrightness,
 ): Cue {
     val source = cue.bitmap ?: return cue
     // Geometry and brightness are independent: a cue whose fractions are
     // unusable still dims.
     val placed = remapBitmapCueGeometry(cue, appearance, bottomPaddingFraction)
-    if (brightness >= SubtitleBrightness.MAX) return placed
-    return placed.buildUpon().setBitmap(dimBitmap(source, brightness)).build()
+    if (brightness.percent == SubtitleBrightness.MAX && !brightness.normalizeHdrPgs) return placed
+    val bitmap = dimBitmap(source, brightness)
+    return if (bitmap === source) placed else placed.buildUpon().setBitmap(bitmap).build()
 }
 
 @UnstableApi
@@ -1276,13 +1278,50 @@ internal fun scaleSubtitleColorBrightness(color: Int, brightness: Int): Int {
     return (color and 0xFF000000.toInt()) or channel(16) or channel(8) or channel(0)
 }
 
+internal data class CueBrightness(
+    val percent: Int = SubtitleBrightness.MAX,
+    val normalizeHdrPgs: Boolean = false,
+)
+
 /**
- * [source] redrawn with its colour channels scaled to [brightness] percent and
- * its alpha untouched. A new bitmap the size of the cue; [BitmapCueDimmer]
- * keeps it so the same cue is not redrawn on every forward.
+ * Some HDR discs encode white letters as mid-gray. Media3 draws their PGS
+ * palette directly on the SDR overlay. Only raise neutral captions with an
+ * opaque midtone peak. Leave dark art, highlights and colored signs alone.
+ * Read in strips to bound temporary storage even for a full-frame cue.
  */
-internal fun dimSubtitleBitmap(source: Bitmap, brightness: Int): Bitmap {
-    val scale = brightness.coerceIn(0, SubtitleBrightness.MAX) / 100f
+private fun Bitmap.pgsWhiteLevel(): Int {
+    // A full-frame graphic can require another 32 MiB on a 4K TV.
+    if (width.toLong() * height > 1_048_576) return 255
+    val rows = (16_384 / width).coerceIn(1, height)
+    val pixels = IntArray(width * rows)
+    var peak = 0
+    for (y in 0 until height step rows) {
+        val count = minOf(rows, height - y)
+        getPixels(pixels, 0, width, 0, y, width, count)
+        for (i in 0 until width * count) {
+            val pixel = pixels[i]
+            // Premultiplied antialiasing can round a faint gray edge to white.
+            val alpha = Color.alpha(pixel)
+            if (alpha < 32) continue
+            val r = Color.red(pixel)
+            val g = Color.green(pixel)
+            val b = Color.blue(pixel)
+            val high = maxOf(r, g, b)
+            if (high - minOf(r, g, b) > 8) return 255
+            if (alpha == 255) {
+                if (high >= 220) return 255
+                peak = maxOf(peak, high)
+            }
+        }
+    }
+    // Bound the gain to 2x even for unusually dark scenes.
+    return if (peak >= 128) peak else 255
+}
+
+internal fun applyBitmapBrightness(source: Bitmap, brightness: CueBrightness): Bitmap {
+    val white = if (brightness.normalizeHdrPgs) source.pgsWhiteLevel() else 255
+    val scale = brightness.percent / 100f * (255f / white)
+    if (scale == 1f) return source
     val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
     val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
         colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(scale, scale, scale, 1f) })
@@ -1292,19 +1331,19 @@ internal fun dimSubtitleBitmap(source: Bitmap, brightness: Int): Bitmap {
 }
 
 /**
- * The dimmed copies of the bitmap cues on screen, keyed by the source bitmap's
+ * The brightness-adjusted bitmap cues on screen, keyed by the source bitmap's
  * identity and the brightness. Holding them means a re-forward (a layout pass,
  * a position change) reuses the copy instead of redrawing it; [retainOnly]
  * drops the copies of cues that have left the screen.
  */
 internal class BitmapCueDimmer(
-    private val dim: (Bitmap, Int) -> Bitmap = ::dimSubtitleBitmap,
+    private val dim: (Bitmap, CueBrightness) -> Bitmap = ::applyBitmapBrightness,
 ) {
-    private class Entry(val source: Bitmap, val brightness: Int, val dimmed: Bitmap)
+    private class Entry(val source: Bitmap, val brightness: CueBrightness, val dimmed: Bitmap)
 
     private val entries = ArrayList<Entry>(2)
 
-    fun dimmed(source: Bitmap, brightness: Int): Bitmap {
+    fun dimmed(source: Bitmap, brightness: CueBrightness): Bitmap {
         entries.firstOrNull { it.source === source && it.brightness == brightness }?.let { return it.dimmed }
         entries.removeAll { it.source === source }
         return dim(source, brightness).also { entries += Entry(source, brightness, it) }
@@ -1326,8 +1365,8 @@ internal fun remapBitmapCues(
     titleSafeFraction: Float,
     bottomPaddingFraction: Float =
         subtitleBottomPaddingFraction(appearance.position, titleSafeFraction),
-    brightness: Int = SubtitleBrightness.MAX,
-    dimBitmap: (Bitmap, Int) -> Bitmap = ::dimSubtitleBitmap,
+    brightness: CueBrightness = CueBrightness(),
+    dimBitmap: (Bitmap, CueBrightness) -> Bitmap = ::applyBitmapBrightness,
 ): CueGroup {
     if (cueGroup.cues.isEmpty()) return cueGroup
     var changed = false
@@ -1543,8 +1582,7 @@ private class SubtitleVideoRectSync(
             reforwardLastCues()
         }
 
-    /** Percent; below 100 bitmap cues are forwarded as dimmed copies ([bitmapDimmer]). */
-    var brightness: Int = SubtitleBrightness.MAX
+    var brightness = CueBrightness()
         set(value) {
             if (field == value) return
             field = value
@@ -1822,7 +1860,7 @@ private class SubtitleVideoRectSync(
         val primaryCues = remapBitmapCues(
             cueGroup = remapDefaultTextCuePlacements(
                 cueGroup = cueStacker.stack(
-                    neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness, appearance.boxColor())),
+                    neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness.percent, appearance.boxColor())),
                 ),
                 position = appearance.position,
             ),

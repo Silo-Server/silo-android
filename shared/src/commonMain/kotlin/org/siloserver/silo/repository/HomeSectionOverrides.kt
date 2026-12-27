@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.model.section.SectionOverride
+import org.siloserver.silo.model.shuffle.ShuffleScopeKind
 
 /** Recomputing display metadata does not change a profile's row choices. */
 internal fun List<ProfileSectionSetting>.sameHomeLayout(other: List<ProfileSectionSetting>): Boolean =
@@ -180,19 +181,24 @@ private const val LIBRARY_COLLECTION_KEY = "library_collection_id"
 /** A collection that Home or a library page can show as a row of its titles. */
 data class PinnableCollection(val id: String, val isUserCollection: Boolean) {
     internal val configKey = if (isUserCollection) USER_COLLECTION_KEY else LIBRARY_COLLECTION_KEY
+
+    val shuffleKind: ShuffleScopeKind
+        get() = if (isUserCollection) ShuffleScopeKind.USER_COLLECTION else ShuffleScopeKind.LIBRARY_COLLECTION
 }
 
 private val CollectionRowTypes = setOf("collection", "user_collection", "library_collection")
 
-/** This row shows the titles of [collection], whether or not the row is hidden. */
-internal fun ProfileSectionSetting.isRowOf(collection: PinnableCollection): Boolean {
-    if (sectionType.lowercase() !in CollectionRowTypes) return false
+/** The collection whose titles this row shows, or null for any other row. */
+internal fun ProfileSectionSetting.rowCollection(): PinnableCollection? {
+    if (sectionType.lowercase() !in CollectionRowTypes) return null
     fun id(key: String) = (config?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
     // A row that names both shows the personal one, as the server decides it.
-    val userId = id(USER_COLLECTION_KEY)
-    return if (collection.isUserCollection) userId == collection.id
-    else userId == null && id(LIBRARY_COLLECTION_KEY) == collection.id
+    return id(USER_COLLECTION_KEY)?.let { PinnableCollection(it, isUserCollection = true) }
+        ?: id(LIBRARY_COLLECTION_KEY)?.let { PinnableCollection(it, isUserCollection = false) }
 }
+
+/** This row shows the titles of [collection], whether or not the row is hidden. */
+internal fun ProfileSectionSetting.isRowOf(collection: PinnableCollection): Boolean = rowCollection() == collection
 
 internal fun List<ProfileSectionSetting>.show(collection: PinnableCollection): Boolean =
     any { !it.hidden && it.isRowOf(collection) }

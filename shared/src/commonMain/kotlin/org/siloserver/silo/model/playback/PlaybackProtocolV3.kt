@@ -163,6 +163,17 @@ const val CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM = "client_dv8_base_layer_fallb
 const val DECISION_REASON_CLIENT_DV8_BASE_LAYER = "client_dv8_base_layer"
 
 /**
+ * The AV1 counterpart of [CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM]: a
+ * single-layer Dolby Vision Profile 10 stream is read by an ordinary AV1
+ * decoder. Neither claim covers the other profile. Servers that do not know
+ * the claim ignore it.
+ */
+const val CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM = "client_dv10_base_layer_fallback_v1"
+
+/** Server decision reason for a plan that used [CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM]. */
+const val DECISION_REASON_CLIENT_DV10_BASE_LAYER = "client_dv10_base_layer"
+
+/**
  * How a capability list was obtained. The server validates strictly against
  * [CAPABILITY_EVIDENCE_EXACT] and only grants audio passthrough at that tier;
  * weaker tiers exist so a platform that cannot enumerate decoders does not have
@@ -1540,8 +1551,8 @@ fun PlaybackPlanV3.activeOriginalHttpClaims(): List<String> =
     activeOriginalHttpClaimsFor(delivery, decisionReason)
 
 private fun activeOriginalHttpClaimsFor(delivery: PlaybackDelivery, decisionReason: String?): List<String> =
-    if (delivery == PlaybackDelivery.ORIGINAL_HTTP && decisionReason == DECISION_REASON_CLIENT_DV8_BASE_LAYER) {
-        listOf(CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM)
-    } else {
-        emptyList()
+    when (decisionReason.takeIf { delivery == PlaybackDelivery.ORIGINAL_HTTP }) {
+        DECISION_REASON_CLIENT_DV8_BASE_LAYER -> listOf(CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM)
+        DECISION_REASON_CLIENT_DV10_BASE_LAYER -> listOf(CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM)
+        else -> emptyList()
     }

@@ -5,8 +5,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -30,9 +33,11 @@ import org.siloserver.silo.android.ui.components.LoadingIndicator
 import org.siloserver.silo.android.ui.components.PullableEmptyPage
 import org.siloserver.silo.android.ui.components.PullablePage
 import org.siloserver.silo.android.ui.components.SiloTopBar
+import org.siloserver.silo.android.ui.screens.shuffle.rememberShuffleLauncher
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.model.shuffle.Shuffle
 import org.siloserver.silo.viewmodel.SectionBrowseArgs
 import org.siloserver.silo.viewmodel.SectionBrowseViewModel
 
@@ -45,15 +50,34 @@ fun SectionBrowseScreen(
     args: SectionBrowseArgs,
     onBackClick: () -> Unit,
     onItemClick: (BrowseItem) -> Unit,
+    // Plays the first pick of a shuffle started from the top bar.
+    onShuffleStarted: (Shuffle) -> Unit,
     viewModel: SectionBrowseViewModel = koinViewModel(
         key = "section-${args.libraryId ?: "home"}-${args.sectionId}-${args.mediaScope.orEmpty()}",
         parameters = { parametersOf(args) },
     ),
 ) = CompositionLocalProvider(LocalManagement provides null) {
     val state by viewModel.uiState.collectAsState()
+    val shuffleLauncher = rememberShuffleLauncher(onShuffleStarted)
+    val collection = state.collection
 
     Scaffold(
-        topBar = { SiloTopBar(title = args.title, onBackClick = onBackClick) },
+        topBar = {
+            SiloTopBar(
+                title = args.title,
+                onBackClick = onBackClick,
+                actions = {
+                    if (collection != null && state.items.isNotEmpty() && shuffleLauncher.supports(collection.shuffleKind)) {
+                        IconButton(
+                            onClick = { shuffleLauncher.start(collection.shuffleKind, collection.id) },
+                            enabled = !shuffleLauncher.isStarting,
+                        ) {
+                            Icon(Icons.Filled.Shuffle, contentDescription = stringResource(CommonR.string.shuffle_action))
+                        }
+                    }
+                },
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         val contentModifier = Modifier.padding(padding)

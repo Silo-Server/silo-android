@@ -19,6 +19,7 @@ import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.settings.LetterboxExpansion
 import org.siloserver.silo.domain.player.IntroSkipMode
+import org.siloserver.silo.model.settings.PlaybackSpeedOptions
 
 /**
  * Where the settings menu currently is. [Root] is one grouped list — Picture,
@@ -239,7 +240,7 @@ fun PlayerSettingsSheet(
                 SettingsRoute.Speed -> if (showPlaybackSpeed) {
                     val normalSpeed = stringResource(CommonR.string.player_settings_speedNormal)
                     ChoiceGroup(
-                        options = SPEEDS,
+                        options = PlaybackSpeedOptions.presets,
                         isSelected = { isSameSpeed(it, playbackSpeed) },
                         label = { speedLabel(it) },
                         detail = { if (it == 1.0) normalSpeed else null },
@@ -351,8 +352,6 @@ private fun <T> ChoiceGroup(
         }
     }
 }
-
-private val SPEEDS = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 
 private fun speedLabel(speed: Double): String = "${formatPlaybackSpeed(speed)}×"
 

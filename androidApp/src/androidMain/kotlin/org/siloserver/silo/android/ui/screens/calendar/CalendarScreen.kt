@@ -704,7 +704,7 @@ private fun DayShelf(
  * Poster card for a single calendar event. Mirrors CalendarEventCard.swift
  * (iOS phone): a 120x198 poster with a corner-radius clip, badge pills
  * (top-leading), watched check (top-trailing), and an air-time pill
- * (bottom-trailing); a two-line title + context subtitle caption below.
+ * (bottom-trailing); a title of up to two lines and a context subtitle below.
  */
 @Composable
 private fun CalendarEventCard(
@@ -785,13 +785,11 @@ private fun CalendarEventCard(
             }
         }
 
-        // Caption: two-line title reserved + context subtitle.
         Text(
             text = item.title,
             fontSize = 14.sp, // iOS siloSubheadline = 14 bold
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-            minLines = 2, // iOS lineLimit(2, reservesSpace: true)
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )

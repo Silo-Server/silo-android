@@ -671,7 +671,7 @@ val androidTvModule = module {
     }
     // TV never shows reading items, so a row's page drops them as the row does.
     viewModel { params ->
-        org.siloserver.silo.viewmodel.SectionBrowseViewModel(get(), params.get()) { item ->
+        org.siloserver.silo.viewmodel.SectionBrowseViewModel(get(), get(), params.get()) { item ->
             !org.siloserver.silo.tv.ui.util.isTvHiddenMediaType(item.type)
         }
     }

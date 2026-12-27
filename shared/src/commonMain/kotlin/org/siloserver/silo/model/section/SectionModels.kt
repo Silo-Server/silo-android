@@ -104,6 +104,9 @@ data class ResolvedSection(
     /** A row whose cards are collections, not titles (`collection_posters`). */
     val isCollectionRow: Boolean get() = sectionType == COLLECTION_POSTERS_SECTION_TYPE
 
+    /** A row of one collection's titles (`collection`). */
+    val listsCollection: Boolean get() = sectionType == COLLECTION_SECTION_TYPE
+
     /**
      * Whether the row has anything to show: its collections for a row of
      * collections, its titles for every other row.
@@ -113,6 +116,7 @@ data class ResolvedSection(
 
 /** `section_type` of a row of collections. */
 const val COLLECTION_POSTERS_SECTION_TYPE = "collection_posters"
+const val COLLECTION_SECTION_TYPE = "collection"
 
 /**
  * One card of a row of collections. A [SOURCE_LIBRARY] card opens the server

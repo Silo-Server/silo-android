@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.annotation.OptIn
 import androidx.compose.runtime.RememberObserver
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -34,6 +35,7 @@ import org.siloserver.silo.model.playback.NATIVE_HLS_PLAYBACK_V1_FEATURE
 import org.siloserver.silo.model.playback.NATIVE_EMBEDDED_SUBTITLE_CODECS
 import org.siloserver.silo.model.playback.NativeEmbeddedSubtitleCapability
 import org.siloserver.silo.model.playback.CLIENT_SELECTED_AUDIO_TRACK_V1_CLAIM
+import org.siloserver.silo.model.playback.CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM
 import org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM
 import org.siloserver.silo.model.playback.HdrCapabilities
 import org.siloserver.silo.model.playback.PlaybackDeviceContext
@@ -228,31 +230,36 @@ class PlaybackCapabilityDetector(
             //        stream is wrong on a server that blocks 4K transcodes
             //        — and unnecessary on hardware that can already
             //        produce HDR10 frames from the base layer.)
-            val dvMatch = Regex("""dv(he|h1|av|a1)\.(\d{2})""").find(codec)
-            if (dvMatch != null) {
-                val profile = dvMatch.groupValues[2].toIntOrNull()
-                if (profile != null) {
-                    val codecProbe = MediaCodecCapabilitiesProbe.probe()
-                    val displayHdr = DisplayHdrProbe.probeDetailed(
-                        context, playbackDisplayId, forcePassthrough = forceHdrPassthrough,
-                    ).hdr
-                    val supportedHdr = TvPlaybackOutputPolicy.effectiveHdrCapabilities(
-                        codec = codecProbe.hdr,
-                        display = displayHdr,
-                    )
-                    // Preflight validates the plan the server actually
-                    // issued, not the source's native format. A plan that
-                    // promised a Profile 8 base-layer route is checked
-                    // against that base range; only a plan promising native
-                    // Dolby Vision (or no plan at all) requires the decoder
-                    // and the active output to carry the DV profile.
-                    val verdict = evaluateDolbyVisionRoute(
-                        profile = profile,
-                        route = route,
-                        nativeHdr = supportedHdr,
-                    )
-                    if (verdict != Playability.Supported) return verdict
+            //   P10 — `dav1.10.x` (AV1); see [preflightDolbyVisionProfile].
+            var profile = preflightDolbyVisionProfile(codec, route)
+            if (route is PlannedVideoRoute.DolbyVisionBaseLayer && route.profile == 10) {
+                if (!selectedVideo.matchesProfile10BaseLayer(profile, route.baseRange)) {
+                    return Playability.DvBaseLayerMetadataMismatch(profile, route.baseRange, route.profile)
                 }
+                // Validate the output even when the extractor exposes the base as plain AV1.
+                profile = route.profile
+            }
+            if (profile != null) {
+                val codecProbe = MediaCodecCapabilitiesProbe.probe()
+                val displayHdr = DisplayHdrProbe.probeDetailed(
+                    context, playbackDisplayId, forcePassthrough = forceHdrPassthrough,
+                ).hdr
+                val supportedHdr = TvPlaybackOutputPolicy.effectiveHdrCapabilities(
+                    codec = codecProbe.hdr,
+                    display = displayHdr,
+                )
+                // Preflight validates the plan the server actually
+                // issued, not the source's native format. A plan that
+                // promised a base-layer route is checked against that base
+                // range; only a plan promising native Dolby Vision (or no
+                // plan at all) requires the decoder and the active output to
+                // carry the DV profile.
+                val verdict = evaluateDolbyVisionRoute(
+                    profile = profile,
+                    route = route,
+                    nativeHdr = supportedHdr,
+                )
+                if (verdict != Playability.Supported) return verdict
             }
         }
 
@@ -594,6 +601,13 @@ class PlaybackCapabilityDetector(
                         // that preflight would immediately refuse.
                         if (canAdvertiseDv8BaseLayerFallback(caps, lastDisplayProbe)) {
                             add(CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM)
+                        }
+                        // The same route for AV1 Profile 10, through an
+                        // ordinary AV1 decoder. The device's own Dolby Vision
+                        // profiles don't matter here, so devices older than
+                        // Android 13, which can't report Profile 10, get it.
+                        if (canAdvertiseDv10BaseLayerFallback(caps, lastDisplayProbe)) {
+                            add(CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM)
                         }
                     },
                 ),
@@ -937,8 +951,16 @@ internal fun isDirectPlayableDolbyVisionProfile(
 internal fun canAdvertiseDv8BaseLayerFallback(
     caps: ClientCodecCapabilities,
     display: DisplayHdrProbeResult?,
-): Boolean {
-    if (!hasHardwareHevcMain10Decoder(caps)) return false
+): Boolean = hasHardwareHevcMain10Decoder(caps) && canPresentBaseLayer(caps, display)
+
+/** [canAdvertiseDv8BaseLayerFallback] for Profile 10, which needs a 10-bit hardware AV1 decoder. */
+internal fun canAdvertiseDv10BaseLayerFallback(
+    caps: ClientCodecCapabilities,
+    display: DisplayHdrProbeResult?,
+): Boolean = caps.videoDecode.any { it.codec == "av1" && 10 in it.bitDepths && it.hardware } &&
+    canPresentBaseLayer(caps, display)
+
+private fun canPresentBaseLayer(caps: ClientCodecCapabilities, display: DisplayHdrProbeResult?): Boolean {
     val hdr = caps.hdrDetails ?: HdrCapabilities()
     if (hdr.hdr10 || hdr.hlg) return true
     val panel = display as? DisplayHdrProbeResult.Exact ?: return false
@@ -1005,10 +1027,11 @@ sealed class PlannedVideoRoute {
     data object NativeDolbyVision : PlannedVideoRoute()
 
     /**
-     * The plan authorised the client Profile 8 base-layer fallback and
-     * promised [baseRange] (`hdr10`, `hlg`, or `sdr`) on the output.
+     * The plan authorised the client base-layer fallback for Dolby Vision
+     * [profile] (8 or 10) and promised [baseRange] (`hdr10`, `hlg`, or `sdr`)
+     * on the output.
      */
-    data class DolbyVisionProfile8BaseLayer(val baseRange: String) : PlannedVideoRoute()
+    data class DolbyVisionBaseLayer(val profile: Int, val baseRange: String) : PlannedVideoRoute()
 
     /**
      * The plan expects a non-DV presentation of the same file (for example a
@@ -1019,10 +1042,48 @@ sealed class PlannedVideoRoute {
 }
 
 /**
+ * The Dolby Vision profile in [codecs] that preflight must judge under
+ * [route], or null when there is nothing to judge.
+ *
+ * Profile 10 (`dav1.10`) is judged only on a base-layer route. Without one,
+ * Media3 already falls back to an ordinary AV1 decoder on a display without
+ * Dolby Vision, and refusing the track would stop files that play today.
+ */
+internal fun preflightDolbyVisionProfile(codecs: String, route: PlannedVideoRoute): Int? {
+    val match = DOLBY_VISION_CODECS.find(codecs) ?: return null
+    if (match.groupValues[1].equals("dav1", ignoreCase = true) && route !is PlannedVideoRoute.DolbyVisionBaseLayer) {
+        return null
+    }
+    return match.groupValues[2].toIntOrNull()
+}
+
+/** Missing colour information can use the scanned range. Explicit contradictions cannot. */
+@UnstableApi
+private fun Format.matchesProfile10BaseLayer(profile: Int?, baseRange: String): Boolean {
+    when (sampleMimeType) {
+        MimeTypes.VIDEO_DOLBY_VISION -> if (profile != 10) return false
+        MimeTypes.VIDEO_AV1 -> {
+            if (profile != null && profile != 10) return false
+            // The fourth field in an av01 codec string is the coded bit depth.
+            val depth = codecs?.takeIf { it.startsWith("av01.", ignoreCase = true) }
+                ?.split('.', limit = 5)?.getOrNull(3)?.toIntOrNull()
+            if (depth != null && depth != 10) return false
+        }
+        else -> return false
+    }
+    val color = colorInfo ?: return true
+    if (color.lumaBitdepth > 0 && color.lumaBitdepth != 10) return false
+    val actual = decodedVideoDynamicRange(MimeTypes.VIDEO_AV1, color.colorTransfer)
+    return actual == DecodedVideoDynamicRange.Unknown || actual == plannedVideoDynamicRange(baseRange)
+}
+
+private val DOLBY_VISION_CODECS = Regex("""(dvhe|dvh1|dvav|dva1|dav1)\.(\d{2})""", RegexOption.IGNORE_CASE)
+
+/**
  * Preflight verdict for a selected Dolby Vision track under [route].
  *
- * A base-layer plan is valid only for Profile 8 and only while the active
- * output still supports the promised base range; otherwise it reports a typed
+ * A base-layer plan is valid only for the profile it names and only while the
+ * active output still supports the promised base range; otherwise it reports a typed
  * failure that the replan ladder can act on. A native plan requires the
  * decoder ∩ display intersection to carry the profile.
  */
@@ -1031,8 +1092,9 @@ internal fun evaluateDolbyVisionRoute(
     route: PlannedVideoRoute,
     nativeHdr: HdrCapabilities,
 ): Playability = when (route) {
-    is PlannedVideoRoute.DolbyVisionProfile8BaseLayer -> when {
-        profile != 8 -> Playability.DvBaseLayerMetadataMismatch(profile, route.baseRange)
+    is PlannedVideoRoute.DolbyVisionBaseLayer -> when {
+        profile != route.profile ->
+            Playability.DvBaseLayerMetadataMismatch(profile, route.baseRange, promisedProfile = route.profile)
         !baseRangeSupported(route.baseRange, nativeHdr) ->
             Playability.DvBaseLayerOutputMismatch(profile, route.baseRange)
         else -> Playability.Supported
@@ -1047,10 +1109,9 @@ internal fun evaluateDolbyVisionRoute(
 }
 
 /**
- * Whether the active output carries the base range a Profile 8 base-layer
- * plan promised. The range must be named: the renderer forces the stream
- * through an ordinary HEVC decoder on this route and the colour repair keys
- * off the promised range, so a plan that omitted it cannot be verified and
+ * Whether the active output carries the base range a base-layer plan promised. The range must be named: the renderer forces the stream
+ * through an ordinary HEVC or AV1 decoder on this route and the colour repair
+ * keys off the promised range, so a plan that omitted it cannot be verified and
  * must not be read as SDR.
  */
 private fun baseRangeSupported(baseRange: String, nativeHdr: HdrCapabilities): Boolean =
@@ -1069,7 +1130,9 @@ fun plannedVideoRouteFor(
 ): PlannedVideoRoute = when {
     clientTransformations.isNotEmpty() -> PlannedVideoRoute.ClientTransformed
     decisionReason == org.siloserver.silo.model.playback.DECISION_REASON_CLIENT_DV8_BASE_LAYER ->
-        PlannedVideoRoute.DolbyVisionProfile8BaseLayer(effectiveDynamicRange.orEmpty().lowercase())
+        PlannedVideoRoute.DolbyVisionBaseLayer(profile = 8, baseRange = effectiveDynamicRange.orEmpty().lowercase())
+    decisionReason == org.siloserver.silo.model.playback.DECISION_REASON_CLIENT_DV10_BASE_LAYER ->
+        PlannedVideoRoute.DolbyVisionBaseLayer(profile = 10, baseRange = effectiveDynamicRange.orEmpty().lowercase())
     effectiveDynamicRange.equals("dolby_vision", ignoreCase = true) -> PlannedVideoRoute.NativeDolbyVision
     else -> PlannedVideoRoute.Unspecified
 }
