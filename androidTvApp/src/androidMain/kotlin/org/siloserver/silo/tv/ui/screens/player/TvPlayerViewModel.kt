@@ -390,6 +390,17 @@ private fun SubtitleIdentity.serverTrackIndexForTv(): Int = when (this) {
     -> -1
 }
 
+// An audio decoder can fail before Media3 selects the mounted text track.
+// In that window an empty selection must not turn a committed subtitle off.
+internal fun tvRecoverySubtitleIndex(
+    overrideIndex: Int?,
+    selectedIndex: Int?,
+    committed: SubtitleIdentity,
+): Int? = overrideIndex
+    ?: selectedIndex?.takeIf { it >= 0 }
+    ?: committed.serverTrackIndexForTv().takeIf { it >= 0 }
+    ?: selectedIndex
+
 private fun SubtitleMediaIdentity.toEpisodeSubtitleIntent(
     external: Boolean?,
 ): EpisodeSubtitleIntent = EpisodeSubtitleIntent(
@@ -4302,7 +4313,11 @@ class TvPlayerViewModel(
                 catalogAudioTracks = state.fileVersions.firstOrNull { it.fileId == fileId }?.audioTracks,
                 currentPlanTrackIndex = state.playbackPlan?.selectedTracks?.audioIndex,
             )
-            val selectedSubtitle = subtitleTrackIndexOverride ?: selectedSubtitleTrackIndex(state)
+            val selectedSubtitle = tvRecoverySubtitleIndex(
+                overrideIndex = subtitleTrackIndexOverride,
+                selectedIndex = selectedSubtitleTrackIndex(state),
+                committed = state.committedSubtitleIdentity,
+            )
             val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
             coroutineContext.ensureActive()
             if (recoveryContentGeneration != contentLoadGeneration) return@launch
