@@ -27,6 +27,7 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.screens.requests.RequestMediaCard
 import org.siloserver.silo.common.requests.rememberRequestRouter
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
+import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.withoutLibraryTitles
 import org.siloserver.silo.viewmodel.RequestSearchViewModel
 import androidx.compose.ui.res.stringResource
@@ -35,6 +36,7 @@ import org.siloserver.silo.common.R as CommonR
 @Composable
 fun RequestSearchSection(
     query: String,
+    selectedMediaType: MobileSearchMediaType,
     requestsEnabled: Boolean,
     onRequestMediaClick: (mediaType: String, tmdbId: Int) -> Unit,
     onRequestLibraryItemClick: (String) -> Unit,
@@ -44,17 +46,23 @@ fun RequestSearchSection(
     val state by viewModel.uiState.collectAsState()
     val router = rememberRequestRouter(koinInject(), onRequestLibraryItemClick, onRequestMediaClick)
     val trimmedQuery = query.trim()
-    val visibleResults = state.results.withoutLibraryTitles()
+    val requestMediaType = selectedMediaType.toRequestMediaType()
+    val canSearchRequests = requestsEnabled && requestMediaType != null && trimmedQuery.length >= 2
+    // Until a new filter's own search starts, the results are still the previous filter's.
+    val matchingResults = state.results.filter {
+        requestMediaType == RequestMediaType.All || it.mediaType == requestMediaType
+    }
+    val visibleResults = matchingResults.withoutLibraryTitles()
     // Every match is already in the library results, so there is nothing to say here.
-    val onlyLibraryMatches = state.results.isNotEmpty() && visibleResults.isEmpty()
+    val onlyLibraryMatches = matchingResults.isNotEmpty() && visibleResults.isEmpty()
 
-    // Whatever library filter is on: only movies and series can be requested.
-    LaunchedEffect(requestsEnabled, trimmedQuery) {
-        if (!requestsEnabled || trimmedQuery.length < 2) {
+    LaunchedEffect(requestsEnabled, trimmedQuery, requestMediaType) {
+        if (!canSearchRequests) {
             viewModel.onQueryChanged("")
             return@LaunchedEffect
         }
         delay(300)
+        viewModel.onMediaTypeChanged(requestMediaType)
         viewModel.onQueryChanged(trimmedQuery)
         viewModel.search()
     }
@@ -62,9 +70,9 @@ fun RequestSearchSection(
     val shouldShowSection = visibleResults.isNotEmpty() ||
         state.isLoading ||
         state.error != null ||
-        (state.hasSubmittedQuery && !onlyLibraryMatches)
+        (state.hasSubmittedQuery && state.mediaType == requestMediaType && !onlyLibraryMatches)
 
-    if (!requestsEnabled || trimmedQuery.length < 2 || !shouldShowSection) return
+    if (!canSearchRequests || !shouldShowSection) return
 
     Column(
         modifier = modifier
@@ -130,4 +138,12 @@ private fun RequestSearchFeedback(
             )
         }
     }
+}
+
+/** Null for a filter with nothing to request: only movies and series can be. */
+private fun MobileSearchMediaType.toRequestMediaType(): String? = when (this) {
+    MobileSearchMediaType.All -> RequestMediaType.All
+    MobileSearchMediaType.Movies -> RequestMediaType.Movie
+    MobileSearchMediaType.Series -> RequestMediaType.Series
+    MobileSearchMediaType.Audiobooks, MobileSearchMediaType.Reading -> null
 }
