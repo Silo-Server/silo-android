@@ -40,6 +40,7 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextMotion
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
@@ -170,6 +171,7 @@ private fun EpisodesLeftCount(count: Int, metrics: WatchStatusMetrics, modifier:
                 lineHeight = font,
                 lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both),
                 platformStyle = PlatformTextStyle(includeFontPadding = false),
+                textMotion = TextMotion.Animated,
             ),
             maxLines = 1,
             softWrap = false,
