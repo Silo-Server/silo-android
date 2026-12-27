@@ -19,6 +19,7 @@ import org.siloserver.silo.common.player.qualityPair
 import org.siloserver.silo.common.player.video.VideoPlaybackStartRequest
 import org.siloserver.silo.common.player.video.VideoPlaybackStartResult
 import org.siloserver.silo.common.player.video.VideoPlaybackStarter
+import org.siloserver.silo.common.player.video.forVideoSource
 import org.siloserver.silo.common.player.video.PlaybackDiagnosticsCode
 import org.siloserver.silo.common.player.video.resolvedPlaybackDelivery
 import org.siloserver.silo.common.player.video.SERVER_TERMINAL_FALLBACK_MESSAGE
@@ -385,13 +386,13 @@ internal class MobileVideoPlaybackStarter(
                     MobilePlayerStartErrors.NOT_AUTHENTICATED,
                     diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED,
                 )
-            val capabilities = precomputedCapabilities
             val playbackContext = capabilityDetector.detectPlaybackContext(
                 formFactor = "mobile",
                 appVersion = BuildConfig.VERSION_NAME,
                 dolbyVision = dolbyVision,
-                capabilities = capabilities,
+                capabilities = precomputedCapabilities,
             )
+            val capabilities = precomputedCapabilities.forVideoSource(version)
             // A renewal repeats the exact start, and another screen names the
             // server's own number; anything else names the pick by its position
             // in this version's list.
