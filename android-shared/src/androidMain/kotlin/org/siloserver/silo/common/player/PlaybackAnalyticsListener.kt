@@ -165,7 +165,10 @@ class PlaybackAnalyticsListener : AnalyticsListener {
     ) {
         val path = audioOutputPathOf(audioTrackConfig)
         _audioOutputPath.value = path
-        _audioOutput.value = AudioOutput(path, audioTrackConfig.tunneling, trackNumber = ++audioTracksInitialized)
+        _audioOutput.value = AudioOutput(
+            path, audioTrackConfig.tunneling, trackNumber = ++audioTracksInitialized,
+            trueHdPassthrough = path == AudioOutputPath.Passthrough && audioTrackConfig.encoding == C.ENCODING_DOLBY_TRUEHD,
+        )
     }
 
     // onAudioTrackReleased is deliberately ignored: DefaultAudioSink releases
@@ -300,7 +303,12 @@ enum class AudioOutputPath {
  * [trackNumber] counts the AudioTracks a listener has seen, so a replacement
  * never equals the track it replaces.
  */
-data class AudioOutput(val path: AudioOutputPath, val tunneled: Boolean, val trackNumber: Long = 0L)
+data class AudioOutput(
+    val path: AudioOutputPath,
+    val tunneled: Boolean,
+    val trackNumber: Long = 0L,
+    val trueHdPassthrough: Boolean = false,
+)
 
 @UnstableApi
 private fun audioOutputPathOf(config: AudioSink.AudioTrackConfig): AudioOutputPath = when {
