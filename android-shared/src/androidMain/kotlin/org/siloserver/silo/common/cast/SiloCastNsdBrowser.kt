@@ -3,6 +3,7 @@ package org.siloserver.silo.common.cast
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,6 +13,8 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.cast.SiloCastProtocol
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.nio.charset.Charset
 import java.text.Normalizer
 import java.util.ArrayDeque
@@ -63,6 +66,8 @@ data class SiloCastTarget(
      * control it. Discovery never sets this: it comes with a pick and stays with the connection.
      */
     val isPicked: Boolean = false,
+    /** Other addresses from this resolution only. Never persist them with a remembered TV. */
+    val alternateHosts: List<String> = emptyList(),
 ) {
     /** Keep the Bonjour room name out of saved targets and connection logs. */
     val pickerTitle: String
@@ -180,7 +185,8 @@ class SiloCastNsdBrowser(context: Context) {
         return withTimeoutOrNull(FIND_AGAIN_MS) {
             targets.mapNotNull { found ->
                 found.firstOrNull {
-                    it.deviceId == target.deviceId && it.transport == target.transport && (it.host != target.host || it.port != target.port)
+                    it.deviceId == target.deviceId && it.transport == target.transport &&
+                        (it.host != target.host || it.port != target.port || it.alternateHosts != target.alternateHosts)
                 }
             }.first()
         }
@@ -318,12 +324,22 @@ class SiloCastNsdBrowser(context: Context) {
     }
 
     private fun NsdServiceInfo.toSiloCastTarget(serviceType: String): SiloCastTarget? {
-        val host = this.host?.hostAddress ?: return null
+        val addresses = if (Build.VERSION.SDK_INT >= 34) hostAddresses else listOfNotNull(host)
+        val hosts = orderedHosts(addresses)
+        val host = hosts.firstOrNull() ?: return null
         val record = attributes.mapValues { (_, value) -> value?.toString(Charset.forName("UTF-8")).orEmpty() }
         return targetFromRecord(host = host, port = port, serviceName = serviceName, txt = record, serviceType = serviceType)
+            ?.copy(alternateHosts = hosts.drop(1))
     }
 
     companion object {
+        // A VPN may route the TV's IPv4 subnet elsewhere. A scoped link-local address
+        // identifies the discovery interface without changing the app's network.
+        internal fun orderedHosts(addresses: List<InetAddress>): List<String> =
+            addresses.sortedByDescending { it is Inet6Address && it.isLinkLocalAddress && it.scopeId != 0 }
+                .mapNotNull { it.hostAddress }
+                .distinct()
+
         private val SERVICE_TYPES = listOf(SiloCastProtocol.serviceType, SiloCastProtocol.rokuServiceType)
 
         fun isRokuType(serviceType: String): Boolean =

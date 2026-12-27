@@ -25,20 +25,37 @@ object SiloCastDialer {
 
     fun dial(target: SiloCastTarget, pairingKey: ByteArray?, connectTimeoutMs: Int): SiloCastConnection =
         when (target.transport) {
-            SiloCastTransport.TlsPsk -> SiloCastTls.connect(target.host, target.port, connectTimeoutMs).asConnection()
-            SiloCastTransport.Plain -> plain(target.host, target.port, connectTimeoutMs).second
+            SiloCastTransport.TlsPsk -> SiloCastTls.connect(connectSocket(target, connectTimeoutMs)).asConnection()
+            SiloCastTransport.Plain -> plain(target, connectTimeoutMs).second
             SiloCastTransport.Sealed -> sealed(
-                target.host,
-                target.port,
+                target,
                 connectTimeoutMs,
                 requireNotNull(pairingKey) { "A sealed TV needs its pairing key." },
             )
         }
 
-    private fun plain(host: String, port: Int, connectTimeoutMs: Int): Pair<Socket, SiloCastConnection> {
-        val socket = Socket()
+    // Only retry TCP establishment. A receiver that answered owns the handshake.
+    private fun connectSocket(target: SiloCastTarget, timeoutMs: Int): Socket {
+        val hosts = listOf(target.host) + target.alternateHosts
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        for ((index, host) in hosts.withIndex()) {
+            val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
+            val attemptMs = (remainingMs / (hosts.size - index)).coerceAtLeast(1).toInt()
+            val socket = Socket()
+            try {
+                socket.connect(InetSocketAddress(host, target.port), attemptMs)
+                return socket
+            } catch (e: Throwable) {
+                runCatching { socket.close() }
+                if (e !is IOException || index == hosts.lastIndex || System.nanoTime() >= deadline) throw e
+            }
+        }
+        error("A target always has a host")
+    }
+
+    private fun plain(target: SiloCastTarget, connectTimeoutMs: Int): Pair<Socket, SiloCastConnection> {
+        val socket = connectSocket(target, connectTimeoutMs)
         try {
-            socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
             socket.tcpNoDelay = true
             return socket to StreamSiloCastConnection(
                 input = socket.getInputStream(),
@@ -57,8 +74,8 @@ object SiloCastDialer {
      * 9.2): the phone's plain frame first, then the Roku's. A Roku that does
      * not know the key answers `close unauthorized` in plain text instead.
      */
-    private fun sealed(host: String, port: Int, connectTimeoutMs: Int, key: ByteArray): SiloCastConnection {
-        val (socket, plain) = plain(host, port, connectTimeoutMs)
+    private fun sealed(target: SiloCastTarget, connectTimeoutMs: Int, key: ByteArray): SiloCastConnection {
+        val (socket, plain) = plain(target, connectTimeoutMs)
         try {
             socket.soTimeout = HANDSHAKE_TIMEOUT_MS
             val keyId = SiloCastSealed.keyId(key)
