@@ -207,6 +207,8 @@ import org.siloserver.silo.common.player.video.PlaybackStartupStallDetector
 import org.siloserver.silo.common.player.video.PostResumeVideoStallDetector
 import org.siloserver.silo.common.player.video.VideoPlayerTrackEntry
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.playback.canonicalSubtitleCodecFamily
+import org.siloserver.silo.playback.subtitleMediaIdentityOrNull
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 import org.siloserver.silo.domain.player.BufferingQualityNotice
 import org.siloserver.silo.domain.player.BufferingQualityPill
@@ -216,6 +218,7 @@ import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.executableMedia3ClientTransformations
 import org.siloserver.silo.model.playback.activeOriginalHttpClaims
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
 import org.siloserver.silo.watchtogether.RoomTransportIntent
@@ -2624,6 +2627,10 @@ fun TvPlayerScreen(
         decodedAudioPresetsApplied = decodedAudioForSpeed && presetsDecodedAudioForSpeed,
     )
 
+    val normalizeHdrPgs = subtitleBrightnessRange != SubtitleDynamicRange.Sdr &&
+        !subtitlesMatchDevice &&
+        canonicalSubtitleCodecFamily(state.committedSubtitleIdentity.subtitleMediaIdentityOrNull()?.codecFamily) == "pgs"
+
     // Apply user subtitle styling whenever the PlayerView mounts or the
     // appearance flow emits a new value. Mirrors the phone PlayerScreen.
     // forced styling from the ACTIVE track's codec, so an ASS<->SRT switch
@@ -2633,6 +2640,7 @@ fun TvPlayerScreen(
         playerViewRef,
         subtitleAppearance,
         subtitleBrightness,
+        normalizeHdrPgs,
         sessionPlayer,
         state.videoFillMode,
         state.subtitleTracks.firstOrNull { it.isSelected }?.index,
@@ -2645,7 +2653,7 @@ fun TvPlayerScreen(
             bottomFraction = (state.playbackPlan?.source?.letterboxBottomFraction ?: 0.0).toFloat(),
         )
         subtitleManager.titleSafeFraction = 0.05f
-        subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
+        subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness, normalizeHdrPgs)
     }
 
     LaunchedEffect(viewModel, subtitleManager) {
