@@ -24,7 +24,7 @@ class SettingsWriteJournalTest {
 
     @Test
     fun `a preset for the whole profile takes its clear with it when the app is killed, not a later move`() {
-        val clear = JournaledSettingWrite(SettingKeys.PLAYER_SUBTITLE_PLACE, joins = preset.key, joinsProfile = true)
+        val clear = JournaledSettingWrite(SettingKeys.PLAYER_SUBTITLE_PLACE, joins = preset.key)
         journal.write("owner", listOf(preset, clear))
         assertEquals("", onDisk())
         assertEquals(listOf(preset, clear), journal.read("owner"))
@@ -46,17 +46,18 @@ class SettingsWriteJournalTest {
             assertFalse("profileLevel" in onDisk())
             assertTrue(clear.key in onDisk())
         }
-        // Without its preset it is only this device's own clear.
-        journal.write("owner", listOf(preset, clear))
+        // With this device's own style deleted it goes with the whole profile's preset again.
+        journal.write("owner", listOf(preset, clear, own.copy(value = null)))
+        assertFalse(clear.key in onDisk())
+        // Without either it is only this device's own clear.
+        journal.write("owner", listOf(clear))
         assertTrue(clear.key in onDisk())
     }
 
     @Test
-    fun `an entry that doesn't say whose preset it goes with is read as this device's`() {
+    fun `what a released version left unsent is read as it was, belonging to nothing`() {
         context.getSharedPreferences(SharedPreferencesSettingsWriteJournal.PREFS_NAME, 0).edit()
-            .putString("older", """[{"key":"${SettingKeys.PLAYER_SUBTITLE_PLACE}","value":"{}","joins":"${preset.key}"}]""").commit()
-        val move = JournaledSettingWrite(SettingKeys.PLAYER_SUBTITLE_PLACE, value = "{}", joins = preset.key)
-        assertEquals(listOf(move), journal.read("older"))
-        assertFalse(move.joinsProfile)
+            .putString("older", """[{"key":"${preset.key}","value":"{}","held":true}]""").commit()
+        assertEquals(listOf(JournaledSettingWrite(preset.key, value = "{}", held = true)), journal.read("older"))
     }
 }

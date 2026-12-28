@@ -183,20 +183,18 @@ private sealed class PendingOp {
     abstract val held: Boolean
 
     /**
-     * The slot of the write this device's clear, or the value that replaced
-     * it, goes out with while that is unsent; see `clearing` in
-     * [ServerSettingsFlusher.enqueue]. Always the latest such write's: the
-     * same key can also have one waiting for the other scope.
+     * The key whose write this device's clear, or the value that replaced it,
+     * goes out with while that is unsent; see `clearing` in [ServerSettingsFlusher.enqueue].
      */
-    abstract val joins: PendingKey?
+    abstract val joins: String?
 
     /** Still goes out with the write that [previous], which this replaces, belongs to. */
     fun joinedLike(previous: PendingOp?): PendingOp {
-        val write = previous?.joins ?: return this
+        val key = previous?.joins ?: return this
         if (joins != null || previous.serverUrl != serverUrl || previous.authority != authority) return this
         return when (this) {
-            is Set -> copy(joins = write)
-            is Delete -> copy(joins = write)
+            is Set -> copy(joins = key)
+            is Delete -> copy(joins = key)
         }
     }
 
@@ -229,7 +227,7 @@ private sealed class PendingOp {
         val released: Boolean = false,
         /** Completed once the server has answered for good; see [DefaultServerSettingsFlusher.save]. */
         val answer: CompletableDeferred<ProfileSettingsQueue.Save>? = null,
-        override val joins: PendingKey? = null,
+        override val joins: String? = null,
     ) : PendingOp()
 
     /**
@@ -253,7 +251,7 @@ private sealed class PendingOp {
          * until this clear lands. For showing only: it is never sent again.
          */
         val savedValue: String? = null,
-        override val joins: PendingKey? = null,
+        override val joins: String? = null,
     ) : PendingOp()
 
     /** Whether sending this op deletes the device row for its key. */
@@ -278,8 +276,7 @@ private fun PendingOp.toJournal(slot: PendingKey): JournaledSettingWrite = when 
         clearDevice = (scope as? SettingWriteScope.Profile)?.clearDevice == true,
         deviceWroteAfter = deviceWroteAfter,
         held = held,
-        joins = joins?.key,
-        joinsProfile = joins?.profileLevel == true,
+        joins = joins,
     )
     is PendingOp.Delete -> JournaledSettingWrite(
         key = slot.key,
@@ -287,14 +284,12 @@ private fun PendingOp.toJournal(slot: PendingKey): JournaledSettingWrite = when 
         profileGated = profileGated,
         replacedValue = replacedSet?.value,
         held = held,
-        joins = joins?.key,
-        joinsProfile = joins?.profileLevel == true,
+        joins = joins,
     )
 }
 
-private fun JournaledSettingWrite.toOp(slot: PendingKey, authority: AuthScopeSnapshot): PendingOp {
+private fun JournaledSettingWrite.toOp(authority: AuthScopeSnapshot): PendingOp {
     val serverUrl = authority.serverUrl
-    val joined = joins?.let { slot.copy(key = it, profileLevel = joinsProfile) }
     return if (value != null) {
         PendingOp.Set(
             value = value,
@@ -303,7 +298,7 @@ private fun JournaledSettingWrite.toOp(slot: PendingKey, authority: AuthScopeSna
             scope = if (profileLevel) SettingWriteScope.Profile(clearDevice) else SettingWriteScope.Device,
             deviceWroteAfter = deviceWroteAfter,
             held = held,
-            joins = joined,
+            joins = joins,
         )
     } else {
         PendingOp.Delete(
@@ -312,7 +307,7 @@ private fun JournaledSettingWrite.toOp(slot: PendingKey, authority: AuthScopeSna
             profileGated = profileGated,
             replacedSet = replacedValue?.let { PendingOp.Set(it, serverUrl, authority) },
             held = held,
-            joins = joined,
+            joins = joins,
         )
     }
 }
@@ -396,10 +391,8 @@ class DefaultServerSettingsFlusher(
         // Under one lock, so no drain takes the write without its clear.
         enqueueSet(profileId, key, PendingOp.Set(value, serverUrl, authority, scope))
         if (clearing != null) {
-            val write = PendingKey(settingsOwnerKey(profileId, serverUrl, authority), profileId, key, scope is SettingWriteScope.Profile)
-            scheduleDebounced(write.copy(key = clearing, profileLevel = false), authority) {
-                PendingOp.Delete(serverUrl, authority, joins = write)
-            }
+            val slot = PendingKey(settingsOwnerKey(profileId, serverUrl, authority), profileId, clearing, profileLevel = false)
+            scheduleDebounced(slot, authority) { PendingOp.Delete(serverUrl, authority, joins = key) }
         }
     }
 
@@ -533,7 +526,7 @@ class DefaultServerSettingsFlusher(
         pending.clear()
         for (write in saved) {
             val slot = PendingKey(owner, profileId, write.key, write.profileLevel)
-            if (slot !in newer && slot !in inFlight) pending[slot] = write.toOp(slot, authority)
+            if (slot !in newer && slot !in inFlight) pending[slot] = write.toOp(authority)
         }
         pending.putAll(newer)
         changedLocked(owner)
@@ -686,14 +679,14 @@ class DefaultServerSettingsFlusher(
                 val snapshot: Map<PendingKey, PendingOp> = synchronized(lock) {
                     parkHeldLocked(active)
                     restoreLocked(active)
-                    val sendable = pending.filter { (slot, op) -> !op.waitsForViewer && !waitsWithItsWriteLocked(op) }
+                    val sendable = pending.filter { (slot, op) -> !op.waitsForViewer && !waitsWithItsWriteLocked(slot, op) }
                         .mapValues { (slot, op) -> op.joinedLike(retryable[slot]) }
                     pending.keys.removeAll(sendable.keys)
                     inFlight.putAll(sendable)
                     sendable
                 }
                 if (snapshot.isEmpty()) break
-                val joined = snapshot.mapNotNull { (slot, op) -> op.writeJoinedIn(snapshot)?.let { it to slot } }.toMap()
+                val joined = snapshot.mapNotNull { (slot, op) -> slot.writeJoinedBy(op, snapshot)?.let { it to slot } }.toMap()
                 fun finish(composite: PendingKey, op: PendingOp, sent: Sent) {
                     settle(composite, op, sent)
                     // Moved to the end, so the retries go out in the
@@ -730,7 +723,7 @@ class DefaultServerSettingsFlusher(
                     if (joinedSlot == null || with == null) {
                         // Made while the write it belongs to was on its way,
                         // which failed: the two go out together next time.
-                        val waits = op.writeJoinedIn(retryable) != null
+                        val waits = composite.writeJoinedBy(op, retryable) != null
                         finish(composite, op, if (waits) Sent.Retry(op) else flushOne(composite, op))
                     } else {
                         val batched = canBatch(op.serverUrl, joinedSlot.key)
@@ -795,11 +788,20 @@ class DefaultServerSettingsFlusher(
         runCatching { contractRevision.storesKey(serverUrl, key) }.getOrNull() == true &&
         contractRevision.batchesWrites(serverUrl)
 
-    /** The slot in [among] of the write this belongs to. Null when that isn't there. */
-    private fun PendingOp.writeJoinedIn(among: Map<PendingKey, PendingOp>): PendingKey? = joins?.takeIf { among[it] is PendingOp.Set }
+    /**
+     * The slot in [among] of the write that [op], in this slot, belongs to: this device's own value, which is
+     * what it shows, else the whole profile's. Null when neither is there. A caller that queues a newer profile
+     * value must clear or delete an unsent device one ([SettingWriteScope.Profile.clearDevice], [enqueueDelete]),
+     * so that this device's is always the newer of the two.
+     */
+    private fun PendingKey.writeJoinedBy(op: PendingOp, among: Map<PendingKey, PendingOp>): PendingKey? {
+        val key = op.joins ?: return null
+        return listOf(copy(key = key), copy(key = key, profileLevel = true)).firstOrNull { among[it] is PendingOp.Set }
+    }
 
     /** Whether the write [op] belongs to waits for the viewer. Sent before it, it would change one half of a choice. */
-    private fun waitsWithItsWriteLocked(op: PendingOp): Boolean = op.joins?.let { pending[it]?.waitsForViewer } == true
+    private fun waitsWithItsWriteLocked(slot: PendingKey, op: PendingOp): Boolean =
+        slot.writeJoinedBy(op, pending) != null && slot.writeJoinedBy(op, pending.filterValues { !it.waitsForViewer }) == null
 
     /** Takes [op]'s result out of [inFlight], the journal and what shows as unsaved. */
     private fun settle(composite: PendingKey, op: PendingOp, sent: Sent) = synchronized(lock) {
