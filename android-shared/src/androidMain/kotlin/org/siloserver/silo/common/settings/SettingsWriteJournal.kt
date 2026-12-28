@@ -41,6 +41,8 @@ data class JournaledSettingWrite(
     /** The device value such a clear replaced before it was sent. */
     val replacedValue: String? = null,
     val held: Boolean = false,
+    /** Shared by the writes that are sent together. */
+    val group: String? = null,
 )
 
 /** `AccountLocalData` deletes a signed-out account's lists by the account id in their names, and calls [retainAccounts]. */

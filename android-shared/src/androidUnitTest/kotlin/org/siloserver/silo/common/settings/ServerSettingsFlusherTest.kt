@@ -1,8 +1,11 @@
 package org.siloserver.silo.common.settings
 
+import kotlinx.coroutines.cancelChildren
+import org.siloserver.silo.domain.settings.ProfileSettingsQueue
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SettingScopeIdentity
+import org.siloserver.silo.model.settings.SettingValueChange
 import org.siloserver.silo.model.settings.SettingsContractCapabilities
 import org.siloserver.silo.model.settings.StoredSettingValue
 import org.siloserver.silo.model.settings.SubtitleAppearance
@@ -663,6 +666,95 @@ class ServerSettingsFlusherTest {
         assertEquals(setOf(boolKey), shown)
         assertEquals(listOf<String?>("480p"), journal.lists.values.single().map { it.value })
     }
+
+    private val mode = SettingKeys.PLAYBACK_SUBTITLE_MODE
+    private val alwaysOnInEnglish = linkedMapOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to "en", mode to "always")
+
+    @Test
+    fun `settings saved together go out in one write, also after waiting`() = runTest {
+        val api = RecordingSettingsApi().apply {
+            batchesWrites()
+            batchAnswers += listOf(offline, ApiResult.Success(Unit))
+        }
+        val journal = MemoryJournal()
+        val owner = signedIn()
+        var active = owner
+        val flusher = flusher(api, journal, { active })
+
+        assertEquals(ProfileSettingsQueue.Save.WAITING, flusher.saveTogether(alwaysOnInEnglish, clearDevice = true, owner))
+        assertEquals(alwaysOnInEnglish.toMap(), flusher.unsavedValues(owner, alwaysOnInEnglish.keys))
+        // Another profile is used in between, so they come back from the journal.
+        active = signedIn(profileId = "p2", generation = 2)
+        flusher.flushNow()
+        assertEquals(1, api.batches.size)
+        active = signedIn(generation = 3)
+        flusher.flushNow()
+
+        assertEquals(2, api.batches.size)
+        assertEquals(
+            listOf(
+                SettingValueChange(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, SettingScope.PROFILE, JsonPrimitive("en")),
+                SettingValueChange(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, SettingScope.PROFILE_DEVICE, null),
+                SettingValueChange(mode, SettingScope.PROFILE, JsonPrimitive("always")),
+                SettingValueChange(mode, SettingScope.PROFILE_DEVICE, null),
+            ),
+            api.batches.last(),
+        )
+        assertTrue(api.calls.isEmpty())
+        assertTrue(journal.lists.isEmpty())
+        coroutineContext.cancelChildren()
+    }
+
+    @Test
+    fun `settings refused together both go`() = runTest {
+        val api = RecordingSettingsApi().apply {
+            batchesWrites()
+            batchAnswers += ApiResult.Error(400, "invalid_value", "no")
+        }
+        val owner = signedIn()
+        val flusher = flusher(api, MemoryJournal(), { owner })
+
+        assertEquals(ProfileSettingsQueue.Save.REFUSED, flusher.saveTogether(alwaysOnInEnglish, clearDevice = true, owner))
+        assertTrue(flusher.unsavedValues(owner, alwaysOnInEnglish.keys).isEmpty())
+        assertEquals(setOf(alwaysOnInEnglish.keys), flusher.unsaved.value.values.map { it.refused }.toSet())
+        assertTrue(api.calls.isEmpty())
+        coroutineContext.cancelChildren()
+    }
+
+    @Test
+    fun `a newer change replaces only its own part of settings saved together`() = runTest {
+        val api = RecordingSettingsApi().apply {
+            batchesWrites()
+            batchAnswers += offline
+        }
+        val owner = signedIn()
+        val flusher = flusher(api, MemoryJournal(), { owner })
+        flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
+
+        assertEquals(ProfileSettingsQueue.Save.SAVED, flusher.save(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, "fr", clearDevice = false, owner))
+
+        assertEquals(1, api.batches.size)
+        assertEquals(
+            mapOf(mode to JsonPrimitive("always"), SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr")),
+            api.calls.associate { it.key to it.value },
+        )
+        coroutineContext.cancelChildren()
+    }
+
+    @Test
+    fun `a server without batched writes gets the next setting only once the first is saved`() = runTest {
+        val api = RecordingSettingsApi().apply { failNextPuts(1, offline) }
+        val owner = signedIn()
+        val flusher = flusher(api, MemoryJournal(), { owner })
+
+        assertEquals(ProfileSettingsQueue.Save.WAITING, flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner))
+        assertEquals(listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE), api.calls.map { it.key })
+        flusher.flushNow()
+
+        assertEquals(listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, mode), api.calls.drop(1).map { it.key })
+        assertTrue(flusher.unsaved.value.isEmpty())
+        coroutineContext.cancelChildren()
+    }
 }
 
 /**
@@ -708,6 +800,26 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
         ApiResult.Success(
             SettingsContractCapabilities(apiVersion = 1, manifestRevision = revision, supportsBatchedEffective = true),
         )
+
+    val batches = mutableListOf<List<SettingValueChange>>()
+
+    /** What the next batched writes answer; saved once these run out. */
+    val batchAnswers = ArrayDeque<ApiResult<Unit>>()
+
+    fun batchesWrites() {
+        capabilities = ApiResult.Success(
+            SettingsContractCapabilities(apiVersion = 1, manifestRevision = SettingKeys.REVISION, supportsBatchedWrites = true),
+        )
+    }
+
+    override suspend fun putValues(
+        changes: List<SettingValueChange>,
+        profileId: String?,
+        authority: AuthScopeSnapshot?,
+    ): ApiResult<Unit> {
+        batches += changes
+        return batchAnswers.removeFirstOrNull() ?: ApiResult.Success(Unit)
+    }
 
     fun failNextPuts(count: Int, failure: ApiResult<StoredSettingValue>) {
         putFailuresRemaining = count

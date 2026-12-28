@@ -144,6 +144,8 @@ class TvSettingsViewModel(
         val maxBitrateKbps: Int? = null,
         val subtitleMode: SubtitleMode = SubtitleMode.Auto,
         val subtitleLanguage: String = "",
+        /** False until the server or this device has said which language the profile has, or that it has none. */
+        val subtitleLanguageKnown: Boolean = false,
         val subtitleLanguageSuggestions: List<String> = emptyList(),
         // Metadata AI: preferred description/metadata language ("" = server default).
         val metadataLanguage: String = "",
@@ -401,6 +403,7 @@ class TvSettingsViewModel(
                 settingsAvailability = result.availability,
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleLanguageKnown = state.subtitleLanguageKnown || result.knowsSubtitleLanguage,
                 metadataLanguage = snapshot.metadataLanguage,
                 showForcedSubtitles = snapshot.showForcedSubtitles,
                 audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
@@ -733,6 +736,28 @@ class TvSettingsViewModel(
                 }
             } else {
                 applyResolved(result.snapshot, edited = value.wireValue) { it.subtitleMode }
+            }
+        }
+    }
+
+    /** Always on and the preferred [language] it needs, saved together. */
+    fun onAlwaysOnWithLanguage(language: String) {
+        val mode = SubtitleMode.Always
+        val previous = _uiState.value
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = mode) }
+        viewModelScope.launch {
+            val result = profileSettings.setAlwaysOnWithLanguage(language)
+            if (result.waiting) return@launch
+            if (!result.succeeded) {
+                _uiState.update {
+                    it.copy(
+                        subtitleLanguage = if (it.subtitleLanguage == language) previous.subtitleLanguage else it.subtitleLanguage,
+                        subtitleMode = if (it.subtitleMode == mode) previous.subtitleMode else it.subtitleMode,
+                    )
+                }
+            } else {
+                applyResolved(result.snapshot, edited = language) { it.subtitleLanguage }
+                applyResolved(result.snapshot, edited = mode.wireValue) { it.subtitleMode }
             }
         }
     }

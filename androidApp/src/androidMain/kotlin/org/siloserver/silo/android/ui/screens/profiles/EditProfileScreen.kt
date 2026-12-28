@@ -272,12 +272,11 @@ fun EditProfileScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // -- Subtitle mode --
-                DropdownField(
-                    label = stringResource(CommonR.string.profiles_form_subtitles),
-                    selected = subtitleModeLabel(subtitleModeOption(state.subtitleMode)),
-                    options = SUBTITLE_MODES,
-                    optionLabel = { subtitleModeLabel(it) },
-                    onSelected = viewModel::onSubtitleModeSelected,
+                SubtitleModeField(
+                    mode = state.subtitleMode,
+                    language = state.subtitleLanguage,
+                    onModeSelected = viewModel::onSubtitleModeSelected,
+                    onAlwaysOnWithLanguage = viewModel::onAlwaysOnWithLanguageSelected,
                 )
 
                 Spacer(modifier = Modifier.height(32.dp))

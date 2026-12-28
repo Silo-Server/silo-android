@@ -33,7 +33,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
+import org.siloserver.silo.android.ui.screens.settings.SubtitleLanguageMenu
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -210,7 +214,9 @@ fun OnboardingTourScreen(
                 TourStepPage(
                     step = state.steps[page],
                     selected = state.pendingChoices[state.steps[page].id] ?: "",
+                    needsSubtitleLanguage = state::needsSubtitleLanguage,
                     onChosen = viewModel::onSettingChosen,
+                    onAlwaysOnWithLanguage = viewModel::onAlwaysOnWithLanguage,
                     modifier = Modifier.graphicsLayer {
                         // Neighbours sit slightly back and dimmed, so the stack
                         // reads as depth rather than a filmstrip.
@@ -256,7 +262,9 @@ fun OnboardingTourScreen(
 private fun TourStepPage(
     step: OnboardingStep,
     selected: String,
+    needsSubtitleLanguage: (OnboardingStep, String) -> Boolean,
     onChosen: (OnboardingStep, String) -> Unit,
+    onAlwaysOnWithLanguage: (OnboardingStep, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -311,7 +319,13 @@ private fun TourStepPage(
 
         if (step.kind == "setting_choice" && step.setting != null) {
             Spacer(Modifier.height(22.dp))
-            SettingChoiceCard(step = step, selected = selected, onChosen = onChosen)
+            SettingChoiceCard(
+                step = step,
+                selected = selected,
+                needsSubtitleLanguage = needsSubtitleLanguage,
+                onChosen = onChosen,
+                onAlwaysOnWithLanguage = onAlwaysOnWithLanguage,
+            )
         }
     }
 }
@@ -325,9 +339,12 @@ private fun TourStepPage(
 private fun SettingChoiceCard(
     step: OnboardingStep,
     selected: String,
+    needsSubtitleLanguage: (OnboardingStep, String) -> Boolean,
     onChosen: (OnboardingStep, String) -> Unit,
+    onAlwaysOnWithLanguage: (OnboardingStep, String) -> Unit,
 ) {
     val spec = step.setting ?: return
+    var choosingLanguage by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -349,7 +366,9 @@ private fun SettingChoiceCard(
                         color = if (isSelected) Color.White.copy(alpha = 0.12f) else Color.Transparent,
                         shape = RoundedCornerShape(12.dp),
                     )
-                    .clickable { onChosen(step, option.value) }
+                    .clickable {
+                        if (needsSubtitleLanguage(step, option.value)) choosingLanguage = true else onChosen(step, option.value)
+                    }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -375,5 +394,10 @@ private fun SettingChoiceCard(
                 )
             }
         }
+        SubtitleLanguageMenu(
+            expanded = choosingLanguage,
+            onDismiss = { choosingLanguage = false },
+            onChosen = { onAlwaysOnWithLanguage(step, it) },
+        )
     }
 }

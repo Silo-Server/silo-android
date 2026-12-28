@@ -339,6 +339,7 @@ fun TvSettingsScreen(
         connectionSpeed = viewModel.connectionSpeed,
         directDeviceLimitReached = viewModel.directDeviceLimitReached.collectAsState().value,
         onSubtitleModeChanged = viewModel::onSubtitleModeChanged,
+        onAlwaysOnWithLanguage = viewModel::onAlwaysOnWithLanguage,
         onSubtitleLanguageChanged = viewModel::onSubtitleLanguageChanged,
         onMetadataLanguageChanged = viewModel::onMetadataLanguageChanged,
         // Metadata language is gated on localization availability, NOT AI-only.
@@ -497,6 +498,7 @@ private fun SettingsSplitLayout(
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
     directDeviceLimitReached: Boolean = false,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
+    onAlwaysOnWithLanguage: (String) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
     onMetadataLanguageChanged: (String) -> Unit,
     metadataLanguageEnabled: Boolean,
@@ -588,6 +590,7 @@ private fun SettingsSplitLayout(
             connectionSpeed = connectionSpeed,
             directDeviceLimitReached = directDeviceLimitReached,
             onSubtitleModeChanged = onSubtitleModeChanged,
+            onAlwaysOnWithLanguage = onAlwaysOnWithLanguage,
             onSubtitleLanguageChanged = onSubtitleLanguageChanged,
             onMetadataLanguageChanged = onMetadataLanguageChanged,
             metadataLanguageEnabled = metadataLanguageEnabled,
@@ -868,6 +871,7 @@ private fun SettingsDetailPane(
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
     directDeviceLimitReached: Boolean = false,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
+    onAlwaysOnWithLanguage: (String) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
     onMetadataLanguageChanged: (String) -> Unit,
     metadataLanguageEnabled: Boolean,
@@ -960,6 +964,7 @@ private fun SettingsDetailPane(
                         state = state,
                         firstFocusRequester = detailFocusRequester,
                         onSubtitleModeChanged = onSubtitleModeChanged,
+                        onAlwaysOnWithLanguage = onAlwaysOnWithLanguage,
                         onSubtitleLanguageChanged = onSubtitleLanguageChanged,
                         onShowForcedSubtitlesChanged = onShowForcedSubtitlesChanged,
                         onSubtitleFontSizeChanged = onSubtitleFontSizeChanged,
@@ -2009,6 +2014,7 @@ private fun TvSubtitleSettingsPane(
     state: TvSettingsViewModel.UiState,
     firstFocusRequester: FocusRequester,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
+    onAlwaysOnWithLanguage: (String) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
     onShowForcedSubtitlesChanged: (Boolean) -> Unit,
     onSubtitleFontSizeChanged: (SubtitleFontSizePreset) -> Unit,
@@ -2027,6 +2033,10 @@ private fun TvSubtitleSettingsPane(
     onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
 ) {
     var activePicker by remember { mutableStateOf<SubtitlePicker?>(null) }
+    // Always on needs a preferred language, so without one it asks. Whoever
+    // closes that list can still go on to Off, which comes after Always.
+    val hasNoLanguage = state.subtitleLanguageKnown && state.subtitleLanguage.isEmpty()
+    var declinedAlwaysOn by remember { mutableStateOf(false) }
     var showResetConfirmation by remember { mutableStateOf(false) }
     var brightnessPreviewRange by rememberSaveable { mutableStateOf(SubtitleDynamicRange.Sdr) }
 
@@ -2100,9 +2110,20 @@ private fun TvSubtitleSettingsPane(
                         label = stringResource(CommonR.string.settings_control_behavior),
                         options = subtitleModeOptions,
                         selected = state.subtitleMode,
-                        onSelect = onSubtitleModeChanged,
+                        onSelect = {
+                            if (it == SubtitleMode.Always && hasNoLanguage) {
+                                activePicker = SubtitlePicker.AlwaysOnLanguage
+                            } else {
+                                declinedAlwaysOn = false
+                                onSubtitleModeChanged(it)
+                            }
+                        },
                         caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
+                        passOver = SubtitleMode.Always.takeIf { declinedAlwaysOn },
                     )
+                    if (state.subtitleMode == SubtitleMode.Always && hasNoLanguage) {
+                        SettingsFooterText(text = stringResource(CommonR.string.settings_subtitles_chooseLanguageNote))
+                    }
                     SettingsToggleRow(
                         label = stringResource(CommonR.string.settings_control_forced),
                         checked = state.showForcedSubtitles,
@@ -2251,6 +2272,20 @@ private fun TvSubtitleSettingsPane(
             selectedId = state.subtitleLanguage,
             onSelect = { onSubtitleLanguageChanged(it); activePicker = null },
             onDismiss = { activePicker = null },
+        )
+        SubtitlePicker.AlwaysOnLanguage -> TvSettingsPickerSheet(
+            title = stringResource(CommonR.string.settings_subtitles_chooseLanguageTitle),
+            options = subtitleLanguages.filter { it.first.isNotEmpty() }.map { PickerOption(it.first, it.second.text()) },
+            selectedId = "",
+            onSelect = {
+                declinedAlwaysOn = false
+                onAlwaysOnWithLanguage(it)
+                activePicker = null
+            },
+            onDismiss = {
+                declinedAlwaysOn = true
+                activePicker = null
+            },
         )
         SubtitlePicker.FontFamily -> TvSettingsPickerSheet(
             title = stringResource(CommonR.string.settings_subtitles_fontFamily),
@@ -2567,6 +2602,7 @@ private fun introSkipModeLabel(mode: IntroSkipMode): Int = when (mode) {
 
 private enum class SubtitlePicker {
     Language,
+    AlwaysOnLanguage,
     FontFamily,
     FontColor,
     TextOpacity,
@@ -3266,7 +3302,8 @@ internal fun SettingsToggleRow(
  * room for its [label]. A row that doesn't fit shows the current option
  * instead, and OK opens the list. [overridden] is null for a row that never
  * shows the Custom badge; any other row keeps room for it, so it doesn't change
- * kind when the badge appears.
+ * kind when the badge appears. OK passes over [passOver], which only the list
+ * still offers.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -3278,6 +3315,7 @@ private fun <T> TvSettingsSegmentedRow(
     focusRequester: FocusRequester? = null,
     overridden: Boolean? = null,
     caption: String? = null,
+    passOver: T? = null,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -3295,7 +3333,8 @@ private fun <T> TvSettingsSegmentedRow(
                 if (!showsPills) {
                     choosing = true
                 } else if (options.isNotEmpty()) {
-                    onSelect(options[(selectedIndex + 1) % options.size].first)
+                    val next = options[(selectedIndex + 1) % options.size].first
+                    onSelect(if (next == passOver) options[(selectedIndex + 2) % options.size].first else next)
                 }
             },
             interactionSource = interactionSource,
