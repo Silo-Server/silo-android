@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.pin
 
+import android.app.Application
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -8,9 +9,14 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.PinRequestSummary
 import org.siloserver.silo.network.api.PinRequestVerdict
+import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -29,6 +35,8 @@ private class FakeRequest(name: String = "Alice") : PhonePinRequest {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [28])
 class PhonePinControllerTest {
     private val offline = ApiResult.NetworkError(RuntimeException("offline"))
     private fun error(code: Int, retryAfter: Long? = null) = ApiResult.Error(code, "", "", retryAfterSeconds = retryAfter)
@@ -82,6 +90,21 @@ class PhonePinControllerTest {
         advanceTimeBy(60_000)
         assertEquals(PhonePinStep.Ended, controller.step)
         assertEquals(2, request.lookups)
+    }
+
+    /** The wait's own timer stands still while the phone sleeps. */
+    @Test
+    fun aLockoutEndsWhileThePhoneSleeps() = runTest(UnconfinedTestDispatcher()) {
+        val controller = PhonePinController(backgroundScope)
+        controller.open { FakeRequest().apply { verifyAnswer = { error(429, retryAfter = 300) } } }
+        controller.submit("0000")
+        assertEquals(PhonePinStep.Limited(5), controller.step)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(200))
+        advanceTimeBy(1_001)
+        assertEquals(PhonePinStep.Limited(2), controller.step)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(100))
+        advanceTimeBy(1_001)
+        assertEquals(PhonePinStep.Entry(), controller.step)
     }
 
     @Test

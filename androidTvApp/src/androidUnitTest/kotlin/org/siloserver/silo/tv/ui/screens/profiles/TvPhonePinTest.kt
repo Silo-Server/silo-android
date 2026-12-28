@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.profiles
 
+import android.app.Application
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -10,6 +11,10 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import org.siloserver.silo.common.pairing.PairingAdvertisement
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -20,6 +25,7 @@ import org.siloserver.silo.network.api.PinRequestStarted
 import org.siloserver.silo.network.api.PinRequestSummary
 import org.siloserver.silo.network.api.PinRequestVerdict
 import org.siloserver.silo.pairing.PairingReceiverState
+import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -49,6 +55,8 @@ internal class FakePinRequestApi : PinRequestApi {
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [28])
 class TvPhonePinTest {
     private val api = FakePinRequestApi()
     private val announced = mutableListOf<PairingAdvertisement>()
@@ -120,6 +128,19 @@ class TvPhonePinTest {
         assertNull(link)
         after(5_000)
         assertEquals("https://home.example/unlock#code2", link)
+    }
+
+    /** The wait's own timer stands still while the TV sleeps. */
+    @Test
+    fun `a code that ran out while the TV slept goes when it wakes`() = runTest {
+        api.pollAnswer = { ApiResult.NetworkError(RuntimeException("no network yet")) }
+        val sleeping = TvPhonePin(api, { scope }, { "S-HOME" }, { null }, {}, { "Living Room TV" }, backgroundScope)
+        ask(sleeping)
+        after(0)
+        assertEquals("https://home.example/unlock#code1", link)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(300))
+        after(2_000)
+        assertNull(link)
     }
 
     @Test

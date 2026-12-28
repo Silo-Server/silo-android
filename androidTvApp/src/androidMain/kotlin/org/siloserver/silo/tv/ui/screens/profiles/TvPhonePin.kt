@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.profiles
 
+import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,7 +13,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.pairing.PairingAdvertisement
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -40,7 +40,8 @@ class TvPhonePin(
     private val deviceName: () -> String,
     /** Outlives the prompt, so leaving it neither waits for nor drops the server's cancel. */
     private val cleanup: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Counts the time the TV sleeps, as the code's expiry does. */
+    private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
 ) {
     /** A session has one request, so an abandoned start must not land after the next one and replace it. */
     private val starting = Mutex()
@@ -108,18 +109,19 @@ class TvPhonePin(
     ): String? = coroutineScope {
         val announcing = launch { announceWhileIdle(scope, request.id, typing) }
         try {
-            withTimeoutOrNull(request.expiresInSeconds * 1_000) { poll(scope, request) }
+            poll(scope, request)
         } finally {
             announcing.cancel()
         }
     }
 
     private suspend fun poll(scope: AuthScopeSnapshot, request: PinRequestStarted): String? {
-        // Checked as well as the timeout: a TV that slept wakes with the code already dead.
         val deadline = nowMillis() + request.expiresInSeconds * 1_000
         var wait = request.pollAfterSeconds
-        while (nowMillis() < deadline) {
-            delay(wait.coerceIn(1, MAX_POLL_SECONDS) * 1_000)
+        while (true) {
+            delay(minOf(wait.coerceIn(1, MAX_POLL_SECONDS) * 1_000, deadline - nowMillis()))
+            // Also when the TV slept through the wait, which delay() doesn't notice.
+            if (nowMillis() >= deadline) return null
             when (val answer = api.poll(scope, request.id)) {
                 is ApiResult.Success -> {
                     wait = answer.data.pollAfterSeconds
@@ -134,7 +136,6 @@ class TvPhonePin(
                 is ApiResult.NetworkError -> wait = request.pollAfterSeconds
             }
         }
-        return null
     }
 
     /** Someone using the remote doesn't need a card on every phone in the house. */

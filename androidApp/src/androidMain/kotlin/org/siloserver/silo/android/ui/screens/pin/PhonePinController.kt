@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.pin
 
+import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -53,7 +54,8 @@ data class PhonePinUi(
  */
 class PhonePinController(
     private val scope: CoroutineScope,
-    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Counts the time the phone sleeps, as the server's lockout does. */
+    private val nowMillis: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private val _ui = MutableStateFlow<PhonePinUi?>(null)
 
@@ -133,8 +135,9 @@ class PhonePinController(
             if (left <= 0) break
             val minutes = ((left + 59_999) / 60_000).toInt().coerceAtLeast(1)
             show(PhonePinStep.Limited(minutes))
-            // Until the shown number changes, or the wait is over.
-            delay(left - (minutes - 1) * 60_000L)
+            // delay() stands still while the phone sleeps, so read the clock
+            // again soon after it wakes.
+            delay(minOf(left, 1_000))
         }
         // The request may have ended during the wait.
         lookUp(current)
