@@ -243,9 +243,9 @@ class SettingsApiValuesTest {
 
     @Test
     fun `putValues sends writes and clears in order and checks the receipt`() = runTest {
-        fun receipt(placeSet: Boolean) =
-            """{"items":[{"key":"playback.subtitle_appearance","scope":"profile","profile_id":"p1","is_set":true,"value":{}},""" +
-                """{"key":"player.subtitle_place","scope":"profile_device","profile_id":"p1","is_set":$placeSet}]}"""
+        fun receipt(placeSet: Boolean, profile: String = "p1", device: String = "device") =
+            """{"items":[{"key":"playback.subtitle_appearance","scope":"profile","profile_id":"$profile","is_set":true,"value":{}},""" +
+                """{"key":"player.subtitle_place","scope":"profile_device","profile_id":"p1","device_id":"$device","is_set":$placeSet}]}"""
         val entries = listOf(
             SettingBatchEntry("playback.subtitle_appearance", SettingScopeIdentity.profile(), JsonPrimitive("x")),
             SettingBatchEntry("player.subtitle_place", SettingScopeIdentity.profileDevice()),
@@ -261,7 +261,9 @@ class SettingsApiValuesTest {
             captured.body,
         )
 
-        assertFalse(api(responseBody = receipt(placeSet = true)).first.putValues(entries, "p1", scope) is ApiResult.Success)
+        for (wrong in listOf(receipt(true), receipt(false, profile = "p2"), receipt(false, device = "another"))) {
+            assertFalse(api(responseBody = wrong).first.putValues(entries, "p1", scope) is ApiResult.Success, wrong)
+        }
         assertEquals(501, assertIs<ApiResult.Error>(api(HttpStatusCode.NotImplemented).first.putValues(entries, "p1", scope)).code)
     }
 
