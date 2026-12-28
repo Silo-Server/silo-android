@@ -4,6 +4,7 @@ import android.app.Application
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.TestScope
@@ -37,7 +38,7 @@ internal class FakePinRequestApi : PinRequestApi {
     var startAnswer: suspend (Int) -> ApiResult<PinRequestStarted> = { n ->
         ApiResult.Success(PinRequestStarted("r$n", "https://home.example/unlock#code$n", 300, 2))
     }
-    var pollAnswer: (id: String) -> ApiResult<PinRequestPoll> = { ApiResult.Success(PinRequestPoll("pending")) }
+    var pollAnswer: suspend (id: String) -> ApiResult<PinRequestPoll> = { ApiResult.Success(PinRequestPoll("pending")) }
     var starts = 0
     val cancelled = mutableListOf<String>()
 
@@ -129,6 +130,21 @@ class TvPhonePinTest {
         assertNull(link)
         after(5_000)
         assertEquals("https://home.example/unlock#code2", link)
+    }
+
+    @Test
+    fun `a poll that hangs doesn't keep an expired code up`() = runTest {
+        api.pollAnswer = {
+            if (currentTime >= 298_000) awaitCancellation()
+            ApiResult.Success(PinRequestPoll("pending"))
+        }
+        ask()
+        after(299_000)
+        assertEquals("https://home.example/unlock#code1", link)
+        assertEquals(1, live)
+        after(1_000)
+        assertNull(link)
+        assertEquals(0, live)
     }
 
     /** The wait's own timer stands still while the TV sleeps. */

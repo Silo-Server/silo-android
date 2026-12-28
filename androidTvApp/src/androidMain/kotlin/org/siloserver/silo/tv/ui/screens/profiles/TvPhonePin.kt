@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.pairing.PairingAdvertisement
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -124,7 +125,8 @@ class TvPhonePin(
             delay(minOf(wait.coerceIn(1, MAX_POLL_SECONDS) * 1_000, deadline - nowMillis()))
             // Also when the TV slept through the wait, which delay() doesn't notice.
             if (nowMillis() >= deadline) return null
-            when (val answer = api.poll(scope, request.id)) {
+            // An answer that never comes must not keep an expired code on screen.
+            when (val answer = withTimeoutOrNull(deadline - nowMillis()) { api.poll(scope, request.id) } ?: return null) {
                 is ApiResult.Success -> {
                     wait = answer.data.pollAfterSeconds
                     if (answer.data.status == PinRequestStatus.APPROVED) return answer.data.profileToken?.takeIf { it.isNotBlank() }
