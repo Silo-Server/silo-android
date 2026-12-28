@@ -41,6 +41,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -178,14 +179,15 @@ internal suspend fun PointerInputScope.detectSubtitleDrag(onStart: () -> Unit, o
         }
         if (start?.id != down.id) return@awaitEachGesture
         onStart()
-        var vertical = false
+        fun hasLeftItsLevel(change: PointerInputChange) = abs(change.position.y - down.position.y) > viewConfiguration.touchSlop
+        var vertical = hasLeftItsLevel(start)
         while (true) {
             onDrag(if (vertical) moved else moved.copy(y = 0f))
             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
             if (!change.pressed) break
             moved += change.positionChange()
             change.consume()
-            if (abs(change.position.y - down.position.y) > viewConfiguration.touchSlop) vertical = true
+            if (hasLeftItsLevel(change)) vertical = true
         }
     }
 

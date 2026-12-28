@@ -63,6 +63,17 @@ class SubtitleDragTest {
     }
 
     @Test
+    fun `a quick drag that arrives as one movement moves the text both ways`() {
+        showPicture()
+        composeRule.onNodeWithTag("picture").performTouchInput {
+            down(Offset(100f, 200f))
+            moveTo(Offset(100f, 100f))
+            up()
+        }
+        assertTrue(drags.last().y in -100f..-70f, "$drags")
+    }
+
+    @Test
     fun `a second finger doesn't take the drag over`() {
         showPicture()
         composeRule.onNodeWithTag("picture").performTouchInput {
