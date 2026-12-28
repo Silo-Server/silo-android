@@ -72,7 +72,7 @@ class CompanionPairingViewModel(
 ) : ViewModel() {
     /** PIN requests the server says aren't this phone's, or are over. */
     private val refusedPins = mutableSetOf<String>()
-    private var shownPins = emptyList<CompanionOffer>()
+    private var shown = emptyList<CompanionOffer>()
     private val dismissed = MutableStateFlow<Set<String>>(emptySet())
 
     val offers: StateFlow<List<CompanionOffer>> = combine(nearby, dismissed) { targets, hidden ->
@@ -81,10 +81,14 @@ class CompanionPairingViewModel(
         val hasServers = targets.isNotEmpty() &&
             serverStore.snapshot().servers.any { it.approvableAccounts.isNotEmpty() }
         if (!hasServers) {
-            shownPins = emptyList()
-            emit(emptyList())
+            shown = emptyList()
+            emit(shown)
             return@transformLatest
         }
+        // A card goes with its TV at once: the lookups below can take long.
+        // The others stay up meanwhile, so none blinks when another TV changes.
+        shown = shown.filter { card -> targets.any { it.dismissalKey == card.target.dismissalKey } }
+        emit(shown)
         val (pinTvs, setupTvs) = targets.partition { it.isPinTv }
         val setups = setupTvs.mapNotNull { target ->
             if (target.isSignedOutTv) {
@@ -93,9 +97,9 @@ class CompanionPairingViewModel(
                 CompanionOffer(target)
             }
         }
-        // Other TVs changing must not make an open PIN card blink.
-        var pins = shownPins.filter { shown -> pinTvs.any { it.requestId == shown.target.requestId } }
-        if (pinTvs.isEmpty() || setups.isNotEmpty() || pins.isNotEmpty()) emit(pins + setups)
+        var pins = shown.filter { it.pin != null }
+        shown = pins + setups
+        emit(shown)
         while (true) {
             val waiting = pinTvs.filter { it.requestId !in refusedPins }
             pins = waiting.mapNotNull { target ->
@@ -105,8 +109,8 @@ class CompanionPairingViewModel(
                     PhonePinCheck.Unknown -> null
                 }
             }
-            shownPins = pins
-            if (pinTvs.isNotEmpty()) emit(pins + setups)
+            shown = pins + setups
+            emit(shown)
             if (waiting.isEmpty()) return@transformLatest
             // The TV may close its prompt, or another phone answer it first.
             delay(PIN_CHECK_INTERVAL_MS)

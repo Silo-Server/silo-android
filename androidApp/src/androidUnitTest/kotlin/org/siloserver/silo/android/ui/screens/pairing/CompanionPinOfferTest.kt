@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.pairing
 import android.app.Application
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -50,6 +51,8 @@ class CompanionPinOfferTest {
     private val api = FakePinSummaryApi().apply { answers["home/alex"] = pending }
     private val setupTv = CompanionPairingTarget("tv-2", "Den", "192.168.1.8", 2, state = "setup")
 
+    private var beforeIdentity: suspend () -> Unit = {}
+
     private fun pinTv(request: Int = 1, session: String = "s1") = CompanionPairingTarget(
         "tv-1", "A made-up name", "192.168.1.9", 1, state = "pin", sessionId = session, serverIdentity = "S-home",
         requestId = "0b0f6a52-6f0e-4d0c-9d53-2f6f3c1d7a1$request",
@@ -65,7 +68,10 @@ class CompanionPinOfferTest {
             override suspend fun snapshot() = CompanionPairingServerSnapshot("home", listOf(server))
         }
         val source = object : CompanionServerIdentitySource {
-            override suspend fun identity(server: CompanionPairingServer) = "S-home"
+            override suspend fun identity(server: CompanionPairingServer): String {
+                beforeIdentity()
+                return "S-home"
+            }
             override suspend fun endpoints(server: CompanionPairingServer): List<PairingEndpoint>? = null
         }
         val approver = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(CompanionDeviceLoginApprover::class.java)) { _, _, _ -> error("unused") }
@@ -110,6 +116,23 @@ class CompanionPinOfferTest {
         assertEquals(listOf("Living Room"), viewModel.cards)
         nearby.value = emptyList()
         assertEquals(emptyList(), viewModel.cards)
+    }
+
+    @Test
+    fun theCardGoesWithItsTvWhileAnotherTvsLookupHangs() = onVirtualTime { viewModel, _ ->
+        nearby.value = listOf(pinTv(), setupTv)
+        assertEquals(listOf("Living Room", "Den"), viewModel.cards)
+        api.beforeSummary = { awaitCancellation() }
+        nearby.value = listOf(pinTv(request = 2))
+        assertEquals(emptyList(), viewModel.cards)
+    }
+
+    @Test
+    fun theCardGoesWithItsTvWhileASignedOutTvsServerHangs() = onVirtualTime { viewModel, _ ->
+        nearby.value = listOf(pinTv(), setupTv)
+        beforeIdentity = { awaitCancellation() }
+        nearby.value = listOf(setupTv, setupTv.copy(deviceId = "tv-3", state = "login", serverIdentity = "S-home"))
+        assertEquals(listOf("Den"), viewModel.cards)
     }
 
     @Test
