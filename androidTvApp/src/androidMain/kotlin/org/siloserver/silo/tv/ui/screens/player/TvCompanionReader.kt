@@ -42,6 +42,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -82,7 +84,6 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import org.siloserver.silo.common.companion.CompanionNotice
 import org.siloserver.silo.common.companion.RECAP_PLACEHOLDERS
-import org.siloserver.silo.common.companion.RECAP_GROW_MS
 import org.siloserver.silo.common.companion.RECAP_WAIT_DELAY_MS
 import org.siloserver.silo.common.companion.RecapArrival
 import org.siloserver.silo.common.companion.RecapPlaceholder
@@ -117,6 +118,9 @@ internal val TvCompanionReaderWidth = 520.dp
 private val ReaderTop = 44.dp
 private val ReaderBottom = 158.dp
 private val ReaderPadding = 12.dp
+
+/** Text that has not changed its height for this long has settled. */
+internal const val TV_COMPANION_SETTLE_MS = 100L
 private val RowCorner = 8.dp
 private val RowGap = 3.dp
 private val PlaceWidth = 74.dp
@@ -213,6 +217,7 @@ internal fun TvCompanionReader(
     }
     // A move back in the film takes its text away, and the row that had focus with it.
     LaunchedEffect(keys) {
+        if (landing != null) return@LaunchedEffect
         // It can have said so already.
         val row = focusedRow ?: lastRow.takeUnless { tabsFocused } ?: return@LaunchedEffect
         if (row in keys) return@LaunchedEffect
@@ -225,9 +230,10 @@ internal fun TvCompanionReader(
             isFocused = { focusedRow != null || tabsFocused },
         )
     }
-    LaunchedEffect(state.previously.bullets.isEmpty()) {
-        // An arriving recap pushes the row in focus down, such as Last season's.
-        delay(RECAP_GROW_MS + 1L)
+    // An arriving recap pushes the row in focus down, such as Last season's.
+    var textHeight by remember { mutableIntStateOf(0) }
+    LaunchedEffect(textHeight) {
+        delay(TV_COMPANION_SETTLE_MS)
         focusedRow?.let { views[it]?.bringIntoView() }
     }
     val onRows = focusedRow != null
@@ -339,7 +345,8 @@ internal fun TvCompanionReader(
                     .fillMaxWidth()
                     .padding(top = 8.dp)
                     .hudFadingEdges(scroll)
-                    .verticalScroll(scroll),
+                    .verticalScroll(scroll)
+                    .onSizeChanged { textHeight = it.height },
                 verticalArrangement = Arrangement.spacedBy(RowGap),
             ) {
                 val earlier = state.earlier

@@ -54,7 +54,7 @@ import kotlinx.coroutines.delay
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 
 /** A read that answers within this never shows its wait. */
-const val RECAP_WAIT_DELAY_MS = 300
+const val RECAP_WAIT_DELAY_MS = 300L
 private const val WAIT_IN_MS = 240
 private const val WAIT_OUT_MS = 200
 private const val ROW_IN_MS = 420
@@ -62,9 +62,7 @@ private const val ROW_DELAY_MS = 160
 private const val ROW_STAGGER_MS = 50
 private const val LAST_STAGGERED = 4
 private const val PULSE_MS = 1_800
-
-/** How long what stands below an arriving recap glides. */
-const val RECAP_GROW_MS = 320
+private const val GROW_MS = 320
 
 /** How long the arrival stays in the live region: long enough for a screen reader to pick it up. */
 private const val SPOKEN_MS = 2_000L
@@ -73,7 +71,7 @@ private val Grow = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 /** What a [RecapArrival] shows. */
 internal sealed interface Shown {
-    /** Nothing yet: the wait fades in from here. */
+    /** The wait, too young to be seen. What answers it by now just shows. */
     data object Nothing : Shown
     data object Wait : Shown
     data class Text(val version: Any?) : Shown
@@ -128,24 +126,28 @@ fun RecapArrival(
     content: @Composable RecapArrivalScope.() -> Unit,
 ) {
     val waiting = notice?.waiting == true
-    val target = if (waiting) Shown.Wait else Shown.Text(notice?.text ?: version)
+    var waitIsDue by remember(waiting) { mutableStateOf(false) }
+    if (waiting) {
+        LaunchedEffect(Unit) {
+            delay(RECAP_WAIT_DELAY_MS)
+            waitIsDue = true
+        }
+    }
+    val target = if (!waiting) Shown.Text(notice?.text ?: version) else if (waitIsDue) Shown.Wait else Shown.Nothing
     val seen = remember { Seen() }
     if (waiting) seen.wait = notice
-    var state by remember { mutableStateOf(MutableTransitionState(if (waiting) Shown.Nothing else target)) }
+    var state by remember { mutableStateOf(MutableTransitionState(target)) }
     if (state.targetState != target) {
-        if (state.targetState == Shown.Wait && !seen.waitWasDrawn) state = MutableTransitionState(target) else state.targetState = target
-        seen.waitWasDrawn = false
+        if (state.targetState == Shown.Nothing && !waiting) state = MutableTransitionState(target) else state.targetState = target
     }
     key(state) {
         val transition = rememberTransition(state, label = "recap")
         val waitAlpha = transition.animateFloat(
-            transitionSpec = {
-                if (targetState == Shown.Wait) tween(WAIT_IN_MS, RECAP_WAIT_DELAY_MS, FastOutSlowInEasing) else tween(WAIT_OUT_MS)
-            },
+            transitionSpec = { tween(if (targetState == Shown.Wait) WAIT_IN_MS else WAIT_OUT_MS) },
             label = "wait",
         ) { if (it == Shown.Wait) 1f else 0f }
         val waitShows by remember(waitAlpha) { derivedStateOf { waitAlpha.value > 0f } }
-        val grown = transition.arrival(target, RECAP_GROW_MS, delayMs = 0, Grow)
+        val grown = transition.arrival(target, GROW_MS, delayMs = 0, Grow)
         val from = remember(target) { seen.height }
 
         Box(
@@ -167,10 +169,7 @@ fun RecapArrival(
                             val placeable = measurable.measure(constraints)
                             layout(placeable.width, if (waiting) placeable.height else 0) { placeable.place(0, 0) }
                         }
-                        .graphicsLayer {
-                            alpha = waitAlpha.value
-                            if (alpha > 0f) seen.waitWasDrawn = true
-                        }
+                        .graphicsLayer { alpha = waitAlpha.value }
                         .clearAndSetSemantics { },
                 ) { seen.wait?.let { wait(it) } }
             }
@@ -184,7 +183,6 @@ fun RecapArrival(
 /** What has been on screen, noted as it is drawn. */
 private class Seen {
     var wait: CompanionNotice? = null
-    var waitWasDrawn = false
     var height = 0
 }
 
@@ -198,7 +196,7 @@ private fun SpokenStatus(notice: CompanionNotice?, arrived: String?, modifier: M
     var spoken by remember { mutableStateOf("") }
     LaunchedEffect(notice, arrived) {
         if (notice != null) {
-            if (notice.waiting) delay(RECAP_WAIT_DELAY_MS.toLong())
+            if (notice.waiting) delay(RECAP_WAIT_DELAY_MS)
             spoken = listOfNotNull(notice.text, notice.help).joinToString(" ")
         } else if (spoken.isNotEmpty()) {
             spoken = arrived.orEmpty()
@@ -230,7 +228,7 @@ fun Modifier.waitSweep(active: Boolean = true): Modifier {
                 drawContent()
                 val along = if (layoutDirection == LayoutDirection.Rtl) 1f - progress.value else progress.value
                 val center = size.width * (along * 2f - 0.5f)
-                translate(left = center) { drawRect(band, topLeft = Offset(-center, 0f), blendMode = BlendMode.DstIn) }
+                translate(left = center) { drawRect(band, topLeft = Offset(-center, 0f), size = size, blendMode = BlendMode.DstIn) }
             }
         }
 }

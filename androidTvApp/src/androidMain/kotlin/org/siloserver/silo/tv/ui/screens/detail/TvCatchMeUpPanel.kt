@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -37,9 +38,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -54,15 +57,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -72,9 +80,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.siloserver.silo.common.companion.CatchMeUpSubject
 import org.siloserver.silo.common.companion.CompanionNotice
-import org.siloserver.silo.common.companion.RECAP_GROW_MS
 import org.siloserver.silo.common.companion.RECAP_WAIT_DELAY_MS
 import org.siloserver.silo.common.companion.RecapArrival
 import org.siloserver.silo.common.companion.catchMeUpPlayLabel
@@ -98,6 +106,9 @@ import org.siloserver.silo.model.companion.RecapBullet
 import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.screens.player.HudFadeBottom
+import org.siloserver.silo.tv.ui.screens.player.HudFadeTop
+import org.siloserver.silo.tv.ui.screens.player.TV_COMPANION_SETTLE_MS
 import org.siloserver.silo.tv.ui.screens.player.TvCompanionNotice
 import org.siloserver.silo.tv.ui.screens.player.TvCompanionWait
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
@@ -227,6 +238,7 @@ internal fun TvCatchMeUpPanel(
             (page == CatchMeUpPage.Current && (openLine != null || focusedRow?.id?.startsWith(LINE) == true))
         LaunchedEffect(onSoFar) { controller.setSoFarBusy(onSoFar) }
         LaunchedEffect(rows) {
+            if (landing != null) return@LaunchedEffect
             // The row that had focus went, as "Try again" does once it is pressed. It can have said so already.
             val row = focusedRow ?: lastRow.takeUnless { playFocused } ?: return@LaunchedEffect
             if (row in rows) return@LaunchedEffect
@@ -238,9 +250,10 @@ internal fun TvCatchMeUpPanel(
             val open = page as? CatchMeUpPage.Episode ?: return@LaunchedEffect
             if (state.stops.none { it.episode.id == open.id }) leavePage()
         }
-        LaunchedEffect(state.stops.isEmpty()) {
-            // The earlier episodes push the row in focus down as they arrive.
-            delay(RECAP_GROW_MS + 1L)
+        // The earlier episodes push the row in focus down as they arrive.
+        var textHeight by remember { mutableIntStateOf(0) }
+        LaunchedEffect(textHeight) {
+            delay(TV_COMPANION_SETTLE_MS)
             focusedRow?.let { views[it]?.bringIntoView() }
         }
         Box(
@@ -289,12 +302,15 @@ internal fun TvCatchMeUpPanel(
 
                 val scroll = rememberScrollState()
                 LaunchedEffect(page) { scroll.scrollTo(0) }
-                val follow = remember(scroll) { PanelBringIntoViewSpec(scroll) }
+                val density = LocalDensity.current
+                val follow = remember(scroll, density) { with(density) { PanelScroll(scroll, HudFadeTop.toPx(), HudFadeBottom.toPx()) } }
+                val scope = rememberCoroutineScope()
                 val rowModifier: @Composable (String) -> Modifier = { id ->
                     val row = CatchMeUpRow(page, id)
                     Modifier
                         .focusRequester(requester(row))
                         .bringIntoViewRequester(views.getOrPut(row) { BringIntoViewRequester() })
+                        .onPlaced { follow.rows[row] = it }
                         .onFocusChanged {
                             if (it.isFocused) {
                                 focusedRow = row
@@ -314,8 +330,20 @@ internal fun TvCatchMeUpPanel(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .onPreviewKeyEvent { event ->
+                                val rest = when {
+                                    event.type != KeyEventType.KeyDown -> 0f
+                                    event.key == Key.DirectionDown -> follow.unread(focusedRow, down = true)
+                                    event.key == Key.DirectionUp -> follow.unread(focusedRow, down = false)
+                                    else -> 0f
+                                }
+                                if (rest != 0f) scope.launch { scroll.animateScrollBy(rest) }
+                                rest != 0f
+                            }
+                            .onPlaced { follow.view = it }
                             .hudFadingEdges(scroll)
                             .verticalScroll(scroll)
+                            .onSizeChanged { textHeight = it.height }
                             .padding(vertical = 4.dp),
                     ) {
                         CatchMeUpPageContent(
@@ -335,18 +363,34 @@ internal fun TvCatchMeUpPanel(
     }
 }
 
-/** Scrolls the focused row clear of the fades, or to its top when it is taller than what is left between them. */
-private class PanelBringIntoViewSpec(private val scroll: ScrollState) : BringIntoViewSpec {
+/** Keeps the focused row clear of the fades at [top] and [bottom]. One that is taller than the room between them is read by scrolling. */
+private class PanelScroll(private val scroll: ScrollState, private val top: Float, private val bottom: Float) : BringIntoViewSpec {
+    var view: LayoutCoordinates? = null
+    val rows = mutableMapOf<CatchMeUpRow, LayoutCoordinates>()
+
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val edge = containerSize * 0.08f
-        val end = containerSize - edge
+        val end = containerSize - bottom
         val distance = when {
-            offset < edge || size > end - edge -> offset - edge
+            offset < top || size > end - top -> offset - top
             offset + size > end -> offset + size - end
             else -> 0f
         }
         // No further than there is to scroll, or it would be asked for again with every layout.
         return distance.coerceIn(-scroll.value.toFloat(), (scroll.maxValue - scroll.value).toFloat())
+    }
+
+    /** How far to scroll for what [row] still has [down] there or up there; 0 when the next press may leave it. */
+    fun unread(row: CatchMeUpRow?, down: Boolean): Float {
+        val view = view?.takeIf { it.isAttached } ?: return 0f
+        val box = rows[row]?.takeIf { it.isAttached }?.let { view.localBoundingBoxOf(it, clipBounds = false) } ?: return 0f
+        val end = view.size.height - bottom
+        val room = end - top
+        return when {
+            box.height <= room -> 0f
+            down && scroll.canScrollForward -> (box.bottom - end).coerceIn(0f, room)
+            !down && scroll.canScrollBackward -> (box.top - top).coerceIn(-room, 0f)
+            else -> 0f
+        }
     }
 }
 
@@ -561,15 +605,8 @@ private fun StatusLine(text: String?, waiting: Boolean) {
 }
 
 @Composable
-private fun StopText(text: String, color: Color, modifier: Modifier = Modifier) = Text(
-    text = text,
-    style = TextType,
-    color = color,
-    // The row fits the panel; Select shows all of it.
-    maxLines = 12,
-    overflow = TextOverflow.Ellipsis,
-    modifier = modifier.padding(top = 3.dp),
-)
+private fun StopText(text: String, color: Color, modifier: Modifier = Modifier) =
+    Text(text = text, style = TextType, color = color, modifier = modifier.padding(top = 3.dp))
 
 /** One stop of the timeline: a hollow dot for an episode seen, a filled one where the viewer stopped. */
 @Composable

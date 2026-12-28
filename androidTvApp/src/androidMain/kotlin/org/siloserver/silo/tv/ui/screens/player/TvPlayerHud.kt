@@ -2877,14 +2877,17 @@ private fun HudChevron(tint: Color) {
     )
 }
 
+internal val HudFadeTop = 16.dp
+internal val HudFadeBottom = 36.dp
+
 /**
  * Fades content at whichever edge it can scroll past, instead of cutting a
  * row in half at the panel's edge. Nothing fades when nothing scrolls.
  */
 internal fun Modifier.hudFadingEdges(
     state: ScrollableState,
-    top: Dp = 16.dp,
-    bottom: Dp = 36.dp,
+    top: Dp = HudFadeTop,
+    bottom: Dp = HudFadeBottom,
 ): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
