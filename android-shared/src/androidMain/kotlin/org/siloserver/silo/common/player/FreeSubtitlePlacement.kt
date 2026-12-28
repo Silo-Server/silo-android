@@ -8,16 +8,19 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import kotlin.math.ceil
-import org.siloserver.silo.model.settings.SubtitlePlacement
 import kotlin.math.abs
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** Kept free on either side of the lines, in percent of the player's width. */
+/** Kept free on either side of the lines, in percent of the frame's width. */
 private const val SIDE_MARGIN_PERCENT = 3f
 
 /** A dragged line this close to the middle, in percent of the width, goes to the middle. */
 private const val CENTRE_SNAP = 2
+
+private const val FRAME_ASPECT_RATIO = 16f / 9f
 
 /** The top of a block [stackHeight] tall at [height] (0 lowest, 100 highest) between [top] and [bottom]. */
 internal fun freeStackTop(height: Int, stackHeight: Float, top: Float, bottom: Float): Float {
@@ -25,69 +28,123 @@ internal fun freeStackTop(height: Int, stackHeight: Float, top: Float, bottom: F
     return top + (1f - height / 100f) * travel
 }
 
-/** The reverse of [freeStackTop]. A block with no room to move is at the lowest height. */
-internal fun freeStackHeight(stackTop: Float, stackHeight: Float, top: Float, bottom: Float): Int {
-    val travel = bottom - top - stackHeight
-    if (travel <= 0f) return SubtitlePlacement.Y_RANGE.first
-    return ((1f - (stackTop - top) / travel) * 100f).roundToInt().coerceIn(SubtitlePlacement.Y_RANGE)
-}
-
-/** The widest a line may be when shifted by [x], as a fraction of the pane's width. */
-internal fun freeLineWidth(x: Int, titleSafeFraction: Float): Float {
-    val margin = max(SIDE_MARGIN_PERCENT, titleSafeFraction * 100f)
-    return 2f * (50f - abs(x) - margin) / 100f
-}
+/** The widest a line may be when shifted by [x], as a fraction of the frame's width. */
+internal fun freeLineWidth(x: Int): Float = 2f * (50f - abs(x) - SIDE_MARGIN_PERCENT) / 100f
 
 /**
- * What the player leaves for moved text, in pixels of the player view.
+ * What moved text can use, in pixels of the player view.
+ *
+ * [left], [top], [right] and [bottom] are the frame its place is measured in:
+ * the largest centred 16:9 rectangle in the player, whatever the shape of the
+ * film, so one saved place looks alike on every screen. The part of it outside
+ * the safe area is left out. The `safe` edges are the whole safe area.
+ *
  * [controlsTop] and [controlsBottom] are the edges of controls on screen now:
  * text keeps clear of them while they show, wherever the viewer put it.
  */
-internal data class FreeSubtitlePane(
-    val left: Int,
-    val right: Int,
-    val top: Int,
-    val bottom: Int,
-    val controlsTop: Int = bottom,
-    val controlsBottom: Int = top,
+data class FreeSubtitlePane(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val safeLeft: Float = left,
+    val safeTop: Float = top,
+    val safeRight: Float = right,
+    val safeBottom: Float = bottom,
+    val controlsTop: Float = safeBottom,
+    val controlsBottom: Float = safeTop,
 ) {
-    /** The top of a block [stackHeight] tall at height [y]. */
-    fun topAt(y: Int, stackHeight: Float): Float = freeStackTop(y, stackHeight, top.toFloat(), bottom.toFloat())
+    val width: Float get() = right - left
 
-    /** The height of a block [stackHeight] tall whose top is at [stackTop]. */
+    /** The frame, grown up and down as far as a block [stackHeight] tall needs and the safe area allows. */
+    fun roomFor(stackHeight: Float): FreeSubtitlePane {
+        if (stackHeight <= bottom - top) return this
+        val roomTop = ((top + bottom - stackHeight) / 2f).coerceAtMost(safeBottom - stackHeight).coerceAtLeast(safeTop)
+        return copy(top = roomTop, bottom = (roomTop + stackHeight).coerceAtMost(safeBottom))
+    }
+
+    /** Whether a block [stackHeight] tall can go up or down at all. */
+    fun hasTravel(stackHeight: Float): Boolean = bottom - top - stackHeight > 0f
+
+    /** The top of a block [stackHeight] tall at height [y]. */
+    fun topAt(y: Int, stackHeight: Float): Float =
+        roomFor(stackHeight).let { freeStackTop(y, stackHeight, it.top, it.bottom) }
+
+    /**
+     * The height of a block [stackHeight] tall whose top is at [stackTop]. The
+     * reverse of [topAt], but below 0 or above 100 for one outside the frame.
+     */
     fun heightAt(stackTop: Float, stackHeight: Float): Int =
-        freeStackHeight(stackTop, stackHeight, top.toFloat(), bottom.toFloat())
+        if (hasTravel(stackHeight)) ((1f - (stackTop - top) / (bottom - top - stackHeight)) * 100f).roundToInt() else 0
 
     /** Where a block that belongs at [wantedTop] goes while controls are up. */
     fun clearOfControls(wantedTop: Float, stackHeight: Float): Float {
-        val lifted = if (wantedTop + stackHeight > controlsTop && controlsTop < bottom) controlsTop - stackHeight else wantedTop
-        val lowered = if (lifted < controlsBottom && controlsBottom + stackHeight <= controlsTop) controlsBottom.toFloat() else lifted
-        return lowered.coerceAtMost(bottom - stackHeight).coerceAtLeast(top.toFloat())
+        val lifted = if (wantedTop + stackHeight > controlsTop && controlsTop < safeBottom) controlsTop - stackHeight else wantedTop
+        val lowered = if (lifted < controlsBottom && controlsBottom + stackHeight <= controlsTop) controlsBottom else lifted
+        return lowered.coerceAtMost(safeBottom - stackHeight).coerceAtLeast(safeTop)
+    }
+
+    companion object {
+        /** For a player [width] by [height] whose safe area starts the given distances inside its edges. */
+        fun of(
+            width: Float,
+            height: Float,
+            insetLeft: Float = 0f,
+            insetTop: Float = 0f,
+            insetRight: Float = 0f,
+            insetBottom: Float = 0f,
+        ): FreeSubtitlePane {
+            val frameWidth = min(width, height * FRAME_ASPECT_RATIO)
+            val frameHeight = min(height, width / FRAME_ASPECT_RATIO)
+            val left = (width - frameWidth) / 2f
+            val top = (height - frameHeight) / 2f
+            return FreeSubtitlePane(
+                left = max(left, insetLeft),
+                top = max(top, insetTop),
+                right = min(left + frameWidth, width - insetRight),
+                bottom = min(top + frameHeight, height - insetBottom),
+                safeLeft = insetLeft,
+                safeTop = insetTop,
+                safeRight = width - insetRight,
+                safeBottom = height - insetBottom,
+            )
+        }
     }
 }
+
+/**
+ * How high the text is. [value] is below 0 or above 100 for a preset outside
+ * the frame. [canChange] is false for text that fills all there is.
+ */
+data class SubtitleHeight(val value: Int, val canChange: Boolean = true)
 
 /** Text on screen while it is being moved, in pixels of the player view. */
 data class SubtitleMoveLayout(
     val text: Rect,
     /** Where the same text sits when nothing is moved. */
     val usualPlace: Rect,
-    /** The height the text is at, also when it was never moved. */
+    /** The height the text is at, also when it was never moved; see [FreeSubtitlePane.heightAt]. */
     val height: Int,
-    /** What the text can move through. */
-    val pane: Rect,
+    val pane: FreeSubtitlePane,
 ) {
+    /** What the text can move through. */
+    val room: FreeSubtitlePane get() = pane.roomFor(text.height().toFloat())
+
+    /** False for text that fills all there is: it keeps the height it has. */
+    val canMoveUpAndDown: Boolean get() = pane.hasTravel(text.height().toFloat())
+
     /**
      * Where dragging the text by ([dx], [dy]) pixels puts it, when the drag
      * began at this layout and [from]. [textHeight] is how tall the text is
      * now: moved sideways, it wraps into more or fewer lines.
      */
     fun dragged(from: SubtitlePlacement, dx: Float, dy: Float, textHeight: Int = text.height()): SubtitlePlacement {
-        val across = (dx / pane.width().coerceAtLeast(1) * 100f).roundToInt()
+        val across = (dx / pane.width.coerceAtLeast(1f) * 100f).roundToInt()
         val wanted = (from.x ?: 0) + across
         // Only a sideways drag snaps, or one straight up would undo a small shift.
         val shifted = from.shiftedTo(if (across != 0 && abs(wanted) <= CENTRE_SNAP) 0 else wanted)
-        val height = freeStackHeight(text.top + dy, textHeight.toFloat(), pane.top.toFloat(), pane.bottom.toFloat())
-        return if (dy == 0f) shifted else shifted.atHeight(height)
+        if (dy == 0f || !pane.hasTravel(textHeight.toFloat())) return shifted
+        return shifted.atHeight(pane.heightAt(text.top + dy, textHeight.toFloat()))
     }
 }
 
@@ -116,7 +173,9 @@ internal class FreeSubtitleStack(
  * [primary] at the bottom in the order it already has, [secondary] above it
  * ([secondaryBelow]: under it, for a viewer whose captions used to sit at the
  * top). The first subtitle keeps the room of [SECONDARY_SLOT_FRACTION] so the
- * second one doesn't move with each of its lines.
+ * second one doesn't move with each of its lines, as on the caption canvas,
+ * so moving the two doesn't change the space between them. That canvas goes
+ * from [canvasLeft] to [canvasRight] and is [captionHeight] tall.
  */
 @UnstableApi
 internal class FreeSubtitleLayout(
@@ -125,7 +184,9 @@ internal class FreeSubtitleLayout(
     textSizePx: Float,
     typeface: Typeface?,
     private val pane: FreeSubtitlePane,
-    private val titleSafeFraction: Float,
+    private val canvasLeft: Float,
+    private val canvasRight: Float,
+    private val captionHeight: Int,
 ) {
     private val canvas = SubtitleCueCanvas(playerWidth, playerHeight, textSizePx, typeface)
 
@@ -134,15 +195,16 @@ internal class FreeSubtitleLayout(
     /** [primaryTop] is how far the first subtitle starts below the top of the block. */
     private class Block(val lines: List<Line>, val height: Float, val width: Float, val centre: Float, val primaryTop: Float)
 
+    /** [x] is null for text that isn't moved: its lines are as wide as the caption canvas makes them. */
     fun layOut(
         primary: List<Cue>,
         secondary: List<Cue>,
         secondaryBelow: Boolean,
-        x: Int,
+        x: Int?,
         topFor: (stackHeight: Float, primaryTop: Float) -> Float,
     ): FreeSubtitleStack {
         val block = block(primary, secondary, secondaryBelow, x)
-        val top = topFor(block.height, block.primaryTop).coerceAtLeast(pane.top.toFloat())
+        val top = topFor(block.height, block.primaryTop).coerceAtLeast(pane.safeTop)
         val canvasHeight = max(playerHeight, ceil(top + block.height).toInt())
         val cues = block.lines.map { line ->
             line.cue.buildUpon()
@@ -157,12 +219,11 @@ internal class FreeSubtitleLayout(
         primary: List<Cue>,
         secondary: List<Cue>,
         secondaryBelow: Boolean,
-        x: Int,
+        x: Int?,
     ): Block {
-        val paneWidth = (pane.right - pane.left).toFloat()
-        val lineWidth = freeLineWidth(x, titleSafeFraction) * paneWidth
-        val centre = pane.left + paneWidth * (50 + x) / 100f
-        val gap = SECONDARY_GAP_FRACTION * playerHeight
+        val lineWidth = if (x == null) canvasRight - canvasLeft else freeLineWidth(x) * pane.width
+        val centre = if (x == null) (canvasLeft + canvasRight) / 2f else pane.left + pane.width * (50 + x) / 100f
+        val gap = SECONDARY_GAP_FRACTION * captionHeight
         var widest = 0f
 
         fun column(cues: List<Cue>): Pair<List<Line>, Float> {
@@ -185,7 +246,7 @@ internal class FreeSubtitleLayout(
         val (firstLines, firstHeight) = column(primary)
         val (secondLines, secondHeight) = column(secondary)
         if (secondary.isEmpty()) return Block(firstLines, firstHeight, widest, centre, primaryTop = 0f)
-        val reserved = max(SECONDARY_SLOT_FRACTION * playerHeight, if (primary.isEmpty()) 0f else firstHeight + gap)
+        val reserved = max(SECONDARY_SLOT_FRACTION * captionHeight, if (primary.isEmpty()) 0f else firstHeight + gap)
         val height = reserved + secondHeight
         val (firstTop, secondTop) = if (secondaryBelow) 0f to reserved else height - firstHeight to 0f
         val lines = firstLines.map { Line(it.cue, it.top + firstTop) } + secondLines.map { Line(it.cue, it.top + secondTop) }
@@ -211,9 +272,18 @@ internal fun followsFreePosition(cue: Cue, formatLine: Float? = null): Boolean {
     return defaultLine && defaultLineAnchor && centred && (cue.size == Cue.DIMEN_UNSET || cue.size == 1f)
 }
 
-/** Whether the selected subtitle is one its author places: pictures (PGS, DVB, VobSub), styled ASS or TV captions. */
+/** Why the subtitle on screen can't be moved freely. */
+enum class FixedSubtitlePlace {
+    /** A picture (PGS, DVB, VobSub). Its preset still applies. */
+    Image,
+
+    /** Placed by its author (styled ASS, TV captions) or part of the video. */
+    Authored,
+}
+
+/** Why the selected subtitle can't be moved freely, or null when it can. */
 @UnstableApi
-internal fun Tracks.selectedSubtitleHasFixedPlace(): Boolean = selectedSubtitleMimeType() in FIXED_PLACE_MIME_TYPES
+internal fun Tracks.selectedSubtitleFixedPlace(): FixedSubtitlePlace? = FIXED_PLACE_MIME_TYPES[selectedSubtitleMimeType()]
 
 /** The line the selected subtitle's format gives text whose author chose none; null when it leaves the line out. */
 @UnstableApi
@@ -230,13 +300,13 @@ private fun Tracks.selectedSubtitleMimeType(): String? = groups
 /** Where Media3's `Tx3gParser` puts the top of MP4 text (`mov_text`) when the file names no place. */
 private const val TX3G_DEFAULT_LINE = 0.85f
 
-private val FIXED_PLACE_MIME_TYPES = setOf(
-    MimeTypes.TEXT_SSA,
-    MimeTypes.APPLICATION_PGS,
-    MimeTypes.APPLICATION_DVBSUBS,
-    MimeTypes.APPLICATION_VOBSUB,
+private val FIXED_PLACE_MIME_TYPES = mapOf(
+    MimeTypes.APPLICATION_PGS to FixedSubtitlePlace.Image,
+    MimeTypes.APPLICATION_DVBSUBS to FixedSubtitlePlace.Image,
+    MimeTypes.APPLICATION_VOBSUB to FixedSubtitlePlace.Image,
+    MimeTypes.TEXT_SSA to FixedSubtitlePlace.Authored,
     // The decoders give every row of these its own line.
-    MimeTypes.APPLICATION_CEA608,
-    MimeTypes.APPLICATION_CEA708,
-    MimeTypes.APPLICATION_MP4CEA608,
+    MimeTypes.APPLICATION_CEA608 to FixedSubtitlePlace.Authored,
+    MimeTypes.APPLICATION_CEA708 to FixedSubtitlePlace.Authored,
+    MimeTypes.APPLICATION_MP4CEA608 to FixedSubtitlePlace.Authored,
 )

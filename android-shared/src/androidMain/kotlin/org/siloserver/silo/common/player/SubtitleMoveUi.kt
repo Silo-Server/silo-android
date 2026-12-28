@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.player
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -7,7 +8,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -24,59 +24,117 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.settings.SubtitlePositionEditor
+import org.siloserver.silo.common.settings.SubtitlePositionFailure
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** What the subtitle menus in the player show about the position, and do with it. */
+/** What a menu shows about the subtitle position, and does with it. */
 class SubtitlePositionControls(
     val placement: SubtitlePlacement,
-    /** The height the text is at, also when none was chosen. */
-    val height: Int,
-    /** False on a server that can't store a free position: only Reset is left. */
-    val canMove: Boolean,
-    /** The subtitle on screen has a place of its own or is part of the video, so there is nothing to move. */
-    val fixed: Boolean,
-    val onMoveOnPicture: () -> Unit,
-    val onChange: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
+    private val height: SubtitleHeight,
+    /** False on a server that can't store a move: only the presets are offered. */
+    val offersMove: Boolean,
+    /** Why the subtitle on screen can't be moved, or null when it can. */
+    private val fixedPlace: FixedSubtitlePlace?,
+    /** There is a move to undo. */
+    val canReset: Boolean,
+    /** Uses a preset, which ends a move unless the subtitle on screen can't be moved. */
+    val onPreset: (SubtitlePositionPreset) -> Unit,
+    private val onMove: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
     val onReset: () -> Unit,
-)
+    /** Moves the text on the picture itself; null where there is none. */
+    val onMoveOnPicture: (() -> Unit)? = null,
+) {
+    /** The subtitle on screen can be moved. */
+    val canMove: Boolean get() = offersMove && fixedPlace == null
 
-/**
- * Null while there is nothing to offer. [menu] is what is open: the height is
- * measured again for each. A live track is drawn over a burned-in one.
- */
+    val canMoveUpAndDown: Boolean get() = canMove && height.canChange
+
+    /** The preset in use; null while the text is somewhere else. */
+    val preset: SubtitlePositionPreset? get() = shownPlacement.position.takeUnless { shownPlacement.isMoved }
+
+    /** The height the text is at, also when none was chosen. */
+    val shownHeight: Int get() = height.value.coerceIn(SubtitlePlacement.Y_RANGE)
+
+    val shownShift: Int get() = placement.x ?: 0
+
+    /** Where the subtitle on screen is: one that can't be moved stays at the preset. */
+    val shownPlacement: SubtitlePlacement get() = if (canMove) placement else placement.unmoved()
+
+    /** Says why the subtitle on screen can't be moved. */
+    @get:StringRes
+    val fixedReason: Int?
+        get() = when (fixedPlace) {
+            null -> null
+            FixedSubtitlePlace.Image -> R.string.player_subtitles_move_unavailableImage
+            FixedSubtitlePlace.Authored -> R.string.player_subtitles_move_unavailableTrack
+        }
+
+    fun step(right: Int = 0, up: Int = 0) = onMove { it.movedBy(right, up, height.value) }
+
+    fun moveToHeight(value: Int) = onMove { it.atHeight(value) }
+
+    fun shiftTo(value: Int) = onMove { it.shiftedTo(value) }
+}
+
+/** The controls of a player menu. [menu] is what is open: the height is measured again for each. */
 @Composable
 fun rememberSubtitlePositionControls(
     editor: SubtitlePositionEditor,
     menu: Any?,
-    fixedPlace: Boolean,
-    playing: SubtitleIdentity?,
-    hasLiveTrack: Boolean,
-    heightOf: (SubtitlePlacement) -> Int,
+    fixedPlace: FixedSubtitlePlace?,
+    heightOf: (SubtitlePlacement) -> SubtitleHeight,
     onMoveOnPicture: () -> Unit,
-): SubtitlePositionControls? {
+): SubtitlePositionControls {
     val placement by editor.placement.collectAsState()
-    val canMove by editor.supported.collectAsState()
-    val height = remember(placement, menu) { heightOf(placement) }
-    if (!rememberOffersSubtitlePosition(placement, canMove, menu)) return null
-    val fixed = fixedPlace || (playing is SubtitleIdentity.ServerBurnIn && !hasLiveTrack)
-    return SubtitlePositionControls(placement, height, canMove, fixed, onMoveOnPicture, editor::move, editor::reset)
+    return subtitlePositionControls(editor, placement, remember(placement, menu) { heightOf(placement) }, fixedPlace, onMoveOnPicture)
 }
 
-/**
- * Whether a menu has anything to offer about the position. A server that can't
- * store a free one still lets the viewer undo an older preset. Stays true for
- * as long as [menu] does, so Reset doesn't take the focused row away.
- */
+/** The controls of a settings page, where no subtitle is on screen. */
 @Composable
-fun rememberOffersSubtitlePosition(placement: SubtitlePlacement, canMove: Boolean, menu: Any? = Unit): Boolean {
-    val hadPreset = remember(menu) { mutableStateOf(false) }
-    if (placement.position != SubtitlePositionPreset.Bottom) hadPreset.value = true
-    return canMove || hadPreset.value
+fun rememberSubtitlePositionControls(editor: SubtitlePositionEditor): SubtitlePositionControls {
+    val placement by editor.placement.collectAsState()
+    return subtitlePositionControls(editor, placement, SubtitleHeight(placement.shownHeight))
 }
+
+@Composable
+private fun subtitlePositionControls(
+    editor: SubtitlePositionEditor,
+    placement: SubtitlePlacement,
+    height: SubtitleHeight,
+    fixedPlace: FixedSubtitlePlace? = null,
+    onMoveOnPicture: (() -> Unit)? = null,
+): SubtitlePositionControls {
+    val supported by editor.supported.collectAsState()
+    val canReset by editor.canReset.collectAsState()
+    return SubtitlePositionControls(
+        placement = placement,
+        height = height,
+        offersMove = supported,
+        fixedPlace = fixedPlace,
+        canReset = canReset,
+        onPreset = { editor.usePreset(it, keepMove = fixedPlace != null) },
+        onMove = editor::move,
+        onReset = editor::reset,
+        onMoveOnPicture = onMoveOnPicture,
+    )
+}
+
+/** Why the subtitle on screen can't be moved. A live track is drawn over a burned-in one. */
+fun fixedSubtitlePlace(drawn: FixedSubtitlePlace?, playing: SubtitleIdentity?, hasLiveTrack: Boolean): FixedSubtitlePlace? =
+    drawn ?: FixedSubtitlePlace.Authored.takeIf { playing is SubtitleIdentity.ServerBurnIn && !hasLiveTrack }
+
+/** Says what went wrong with the last change. */
+@get:StringRes
+val SubtitlePositionFailure.message: Int
+    get() = when (this) {
+        SubtitlePositionFailure.Save -> R.string.player_subtitles_move_saveFailed
+        SubtitlePositionFailure.Clear -> R.string.player_subtitles_move_clearFailed
+        SubtitlePositionFailure.Reset -> R.string.player_subtitles_move_resetFailed
+    }
 
 /**
  * What a player does with the position for as long as it is up: saves a move
@@ -89,16 +147,16 @@ fun SubtitlePositionEffects(
     subtitleManager: SubtitleManager,
     editor: SubtitlePositionEditor,
     inPictureInPicture: Boolean,
-    onSaveFailed: () -> Unit,
+    onFailed: (message: Int) -> Unit,
 ) {
     LaunchedEffect(subtitleManager, inPictureInPicture) { subtitleManager.freePositionEnabled = !inPictureInPicture }
     DisposableEffect(editor) { onDispose { editor.flush() } }
-    val saveFailed by rememberUpdatedState(onSaveFailed)
+    val report by rememberUpdatedState(onFailed)
     LaunchedEffect(editor) {
-        editor.saveFailed.collect { failed ->
-            if (!failed) return@collect
-            saveFailed()
-            editor.dismissSaveFailed()
+        editor.failure.collect { failure ->
+            if (failure == null) return@collect
+            report(failure.message)
+            editor.dismissFailure()
         }
     }
 }
@@ -106,10 +164,10 @@ fun SubtitlePositionEffects(
 /** What a player's move mode shows: [layout] is null while no text is laid out. */
 class SubtitleMoveView(val layout: SubtitleMoveLayout?, val placement: SubtitlePlacement) {
     /** The text is in the lower half of the picture, so the bar goes in the upper one. */
-    val textIsLow: Boolean = layout?.let { it.text.centerY() > it.pane.centerY() } ?: true
+    val textIsLow: Boolean = layout?.let { it.text.exactCenterY() > (it.pane.top + it.pane.bottom) / 2f } ?: true
 
     val label: String
-        @Composable get() = subtitlePlacementLabel(placement, placement.y ?: layout?.height ?: placement.shownHeight)
+        @Composable get() = subtitlePlacementLabel(placement)
 }
 
 /** Keeps a sample line on screen while the subtitles are being moved, and saves the move at the end. */
@@ -131,19 +189,30 @@ fun rememberSubtitleMoveView(subtitleManager: SubtitleManager, editor: SubtitleP
 
 /** One step the way [key] points, from the height the text is at now. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-fun SubtitlePositionEditor.step(key: SubtitleMoveKey, subtitleManager: SubtitleManager) = move { placement ->
-    placement.movedBy(key.right, key.up, subtitleManager.moveLayout.value?.height ?: placement.shownHeight)
+fun SubtitlePositionEditor.step(key: SubtitleMoveKey, subtitleManager: SubtitleManager) {
+    val layout = subtitleManager.moveLayout.value
+    val up = if (layout?.canMoveUpAndDown == false) 0 else key.up
+    move { it.movedBy(key.right, up, layout?.height ?: it.shownHeight) }
 }
 
-/** The position in words: "Normal place", "Height 40" or "Height 40, left 5". */
+/** The position in words: "Bottom", "Height 40", "Height 40, left 5" or "Left 5". */
 @Composable
-fun subtitlePlacementLabel(placement: SubtitlePlacement, height: Int = placement.shownHeight): String {
+fun subtitlePlacementLabel(placement: SubtitlePlacement): String {
     val x = placement.x ?: 0
+    val y = placement.y
     return when {
-        placement.isDefault -> stringResource(R.string.player_subtitles_move_defaultPlace)
-        x < 0 -> stringResource(R.string.player_subtitles_move_valueLeft, height, abs(x))
-        x > 0 -> stringResource(R.string.player_subtitles_move_valueRight, height, x)
-        else -> stringResource(R.string.player_subtitles_move_valueHeight, height)
+        !placement.isMoved -> stringResource(
+            when (placement.position) {
+                SubtitlePositionPreset.Bottom -> R.string.player_subtitles_position_bottom
+                SubtitlePositionPreset.LowerThird -> R.string.player_subtitles_position_lowerThird
+                SubtitlePositionPreset.Top -> R.string.player_subtitles_position_top
+            },
+        )
+        y == null && x < 0 -> stringResource(R.string.player_subtitles_move_valueOnlyLeft, abs(x))
+        y == null -> stringResource(R.string.player_subtitles_move_valueOnlyRight, x)
+        x < 0 -> stringResource(R.string.player_subtitles_move_valueLeft, y, abs(x))
+        x > 0 -> stringResource(R.string.player_subtitles_move_valueRight, y, x)
+        else -> stringResource(R.string.player_subtitles_move_valueHeight, y)
     }
 }
 
@@ -152,19 +221,26 @@ fun subtitlePlacementLabel(placement: SubtitlePlacement, height: Int = placement
  * keeps what is beside the label from moving while it changes.
  */
 @Composable
-fun longestSubtitlePlacementLabels(): List<String> = listOf(
-    SubtitlePlacement.DEFAULT,
-    SubtitlePlacement(x = SubtitlePlacement.X_RANGE.first, y = SubtitlePlacement.Y_RANGE.last),
-    SubtitlePlacement(x = SubtitlePlacement.X_RANGE.last, y = SubtitlePlacement.Y_RANGE.last),
-).map { subtitlePlacementLabel(it) }
+fun longestSubtitlePlacementLabels(): List<String> = (
+    SubtitlePositionPreset.entries.map { SubtitlePlacement(it) } +
+        SubtitlePlacement(x = SubtitlePlacement.X_RANGE.first, y = SubtitlePlacement.Y_RANGE.last) +
+        SubtitlePlacement(x = SubtitlePlacement.X_RANGE.last, y = SubtitlePlacement.Y_RANGE.last)
+    ).map { subtitlePlacementLabel(it) }
 
 /**
- * Outlines the text being moved and, faintly, its usual place. Goes over the
- * player view, at the same size.
+ * Outlines the text being moved, faintly its usual place, and the limits it
+ * can be moved in. Goes over the player view, at the same size.
  */
 @Composable
 fun SubtitleMoveOutlines(layout: SubtitleMoveLayout, modifier: Modifier = Modifier) {
     Canvas(modifier.fillMaxSize()) {
+        val room = layout.room
+        drawRect(
+            color = Color.White.copy(alpha = 0.25f),
+            topLeft = Offset(room.left, room.top),
+            size = Size(room.right - room.left, room.bottom - room.top),
+            style = Stroke(1.dp.toPx()),
+        )
         if (layout.usualPlace != layout.text) {
             outline(
                 layout.usualPlace,
@@ -198,7 +274,7 @@ fun SubtitlePlacementPreview(placement: SubtitlePlacement, modifier: Modifier = 
         val height = constraints.maxHeight
         val x = placement.x ?: 0
         val text = measurables.map {
-            it.measure(Constraints(maxWidth = (freeLineWidth(x, 0f) * width).roundToInt(), maxHeight = height))
+            it.measure(Constraints(maxWidth = (freeLineWidth(x) * width).roundToInt(), maxHeight = height))
         }
         layout(width, height) {
             text.forEach {
