@@ -97,6 +97,10 @@ interface CatalogCachePort {
         getCachedItemDetail(contentId)?.let { cacheItemDetail(contentId, change(it), lease) }
     }
 
+    /** Remember the book an audiobook or ebook belongs to; every page of either says so, a library's own too. */
+    suspend fun cacheBookOf(editionId: String, bookId: String, lease: CatalogCacheWriteLease) {}
+    suspend fun getCachedBookOf(editionId: String): String? = null
+
     /**
      * Cache a series' season list + a season's episode list (offline series
      * detail). Episodes are kept per [ArtworkSurface] they are drawn on.

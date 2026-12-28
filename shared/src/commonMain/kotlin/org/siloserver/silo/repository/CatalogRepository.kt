@@ -18,6 +18,12 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.catalog.WatchDetail
+import org.siloserver.silo.model.book.isBook
+import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.download.DownloadMediaType
+import org.siloserver.silo.model.download.DownloadSidecar
+import org.siloserver.silo.model.download.DownloadStatus
+import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
@@ -352,8 +358,11 @@ class CatalogRepository(
         joinWarmup: Boolean = true,
         fresh: Boolean = false,
     ): ApiResult<ItemDetail> {
-        if (libraryId != null) return catalogApi.getItemDetail(contentId, libraryId, artwork.request(ArtworkSurface.DETAIL))
         val requestIdentityGeneration = identityTransitions.generation.value
+        if (libraryId != null) {
+            return catalogApi.getItemDetail(contentId, libraryId, artwork.request(ArtworkSurface.DETAIL))
+                .also { if (it is ApiResult.Success) rememberBook(it.data, requestIdentityGeneration) }
+        }
         val requestLanguageRevision = currentLanguageRevision
         if (fresh) return fetchItemDetail(contentId, requestIdentityGeneration, requestLanguageRevision, serveCacheOnFailure = false)
         val warmRequest = if (!joinWarmup) null else detailRequestMutex.withLock {
@@ -388,6 +397,23 @@ class CatalogRepository(
     /** What kind of title [contentId] is, for a play link that names only its ID. Null when nothing can say. */
     suspend fun itemType(contentId: String): String? =
         (getCachedItemDetail(contentId) ?: (getItemDetail(contentId) as? ApiResult.Success)?.data)?.type
+
+    /**
+     * The finished download that a book opens as without the server: an
+     * audiobook before an ebook. A download knows only its own ID, so this goes
+     * by the pages read since; that also finds one from before there were books.
+     */
+    suspend fun downloadOfBook(bookId: String, downloads: List<DownloadSidecar>): DownloadSidecar? =
+        downloads.filter { it.record.statusEnum() == DownloadStatus.Completed && catalogCache.getCachedBookOf(it.record.contentId) == bookId }
+            .minByOrNull { it.mediaType != DownloadMediaType.Audiobook.wire }
+
+    private suspend fun rememberBook(page: ItemDetail, requestIdentityGeneration: Long) {
+        val bookId = page.stateId
+        val editionIds = if (page.isBook) page.book?.editions.orEmpty().map { it.contentId } else listOf(page.contentId)
+        writeIfIdentityUnchanged(requestIdentityGeneration) { lease ->
+            editionIds.filter { it != bookId }.forEach { catalogCache.cacheBookOf(it, bookId, lease) }
+        }
+    }
 
     /**
      * The server just saved a rating for [identityGeneration]. Every offline
@@ -630,6 +656,7 @@ class CatalogRepository(
                     catalogCache.cacheItemDetail(contentId, newest(), cacheWriteLease)
                 }
             }
+            rememberBook(result.data, requestIdentityGeneration)
             return ApiResult.Success(newest())
         }
         if (serveCacheOnFailure && result.canServeCache()) {

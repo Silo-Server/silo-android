@@ -152,6 +152,12 @@ class RoomCatalogCacheRepository(
     private fun decodeItemDetail(row: String): ItemDetail? =
         runCatching { json.decodeFromString<ItemDetail>(row) }.getOrNull()
 
+    override suspend fun cacheBookOf(editionId: String, bookId: String, lease: CatalogCacheWriteLease) {
+        put(bookOfKey(editionId), bookId, lease)
+    }
+
+    override suspend fun getCachedBookOf(editionId: String): String? = get(bookOfKey(editionId))
+
     override suspend fun cacheSeasons(seriesId: String, response: SeasonsResponse) =
         cacheSeasons(seriesId, response, currentWriteLease())
 
@@ -254,5 +260,6 @@ class RoomCatalogCacheRepository(
         const val KEY_LIBRARIES = "libraries"
         fun librarySectionsKey(libraryId: Int) = "library-sections:$libraryId"
         fun seasonsKey(seriesId: String) = "seasons:$seriesId"
+        fun bookOfKey(editionId: String) = "book-of:$editionId"
     }
 }

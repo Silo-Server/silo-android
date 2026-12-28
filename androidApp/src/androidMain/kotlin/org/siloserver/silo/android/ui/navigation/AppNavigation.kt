@@ -916,20 +916,23 @@ fun AppNavigation(
         }
     }
 
-    /** What a download saved here is; it plays without the server, which can't be asked then. */
-    suspend fun savedDownloadType(contentId: String): String? {
-        val owner = serverRegistry.activeEntry.value ?: return null
-        val profileId = owner.profileId ?: return null
+    /** The downloads saved here; they play without the server, which can't be asked then. */
+    suspend fun downloadsHere(): List<org.siloserver.silo.model.download.DownloadSidecar> {
+        val owner = serverRegistry.activeEntry.value ?: return emptyList()
+        val profileId = owner.profileId ?: return emptyList()
         return savedDownloads.listSidecars(owner.id, owner.accountId.orEmpty(), profileId)
-            .firstOrNull { (it.record.episodeId ?: it.record.contentId) == contentId }
-            ?.mediaType?.takeIf { it.isNotBlank() }
     }
 
     suspend fun openExternalVideo(route: String, askedBy: String) {
         // The link names only an ID, and only a video belongs in the video player.
         val contentId = android.net.Uri.decode(route.removePrefix("player/").substringBefore('?'))
-        val itemType = savedDownloadType(contentId) ?: catalogRepository.itemType(contentId)
-        otherPlayRoute(contentId, itemType)?.let {
+        val downloads = downloadsHere()
+        val itemType = downloads.firstOrNull { (it.record.episodeId ?: it.record.contentId) == contentId }
+            ?.mediaType?.takeIf { it.isNotBlank() }
+            ?: catalogRepository.itemType(contentId)
+        // Offline, a book whose page was never kept can still have an edition here.
+        val edition = if (itemType == null) catalogRepository.downloadOfBook(contentId, downloads) else null
+        otherPlayRoute(edition?.record?.contentId ?: contentId, edition?.mediaType ?: itemType)?.let {
             if (soloPlayer.viewer() == askedBy) navigateExternalRoute(it)
             return
         }
