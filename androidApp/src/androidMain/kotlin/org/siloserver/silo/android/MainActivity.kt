@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -45,6 +46,7 @@ import org.siloserver.silo.android.push.PushNotificationPresenter
 import org.siloserver.silo.android.ui.navigation.AppNavigation
 import org.siloserver.silo.android.ui.navigation.ExternalRouteRequest
 import org.siloserver.silo.android.ui.navigation.ExternalRouteRequestFactory
+import org.siloserver.silo.android.ui.navigation.PhonePinLink
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.navigation.SoloPlayer
 import org.siloserver.silo.android.ui.navigation.clearConsumedExternalRouteRequest
@@ -57,8 +59,12 @@ import org.siloserver.silo.android.ui.navigation.hasOtherSession
 import org.siloserver.silo.android.ui.navigation.hasSingleOpenTile
 import org.siloserver.silo.android.ui.navigation.onlyOpenTile
 import org.siloserver.silo.android.ui.navigation.inviteClaimRouteOrNull
+import org.siloserver.silo.android.ui.navigation.isPhonePinLink
 import org.siloserver.silo.android.ui.navigation.notificationNavigationRouteOrNull
+import org.siloserver.silo.android.ui.navigation.phonePinLinkOrNull
 import org.siloserver.silo.android.ui.navigation.shouldStartOnDownloads
+import org.siloserver.silo.android.ui.screens.pin.PhonePinController
+import org.siloserver.silo.android.ui.screens.pin.PhonePinRequests
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyHandoff
 import org.siloserver.silo.android.ui.screens.watchparty.watchPartyAppLinkOrNull
 import org.siloserver.silo.android.ui.screens.watchparty.watchPartyInviteRoute
@@ -144,6 +150,9 @@ class MainActivity : ComponentActivity() {
          * scope built from it matches nothing instead of everything.
          */
         private const val UNRESOLVED_IDENTITY = "silo:unresolved-identity"
+
+        /** [consumedExternalRoute] for a `silo://pin` link, whose code must not be saved. */
+        private const val PHONE_PIN_CONSUMED = "phone_pin"
 
         /** Saved-state key for [consumedExternalRoute]. */
         private const val STATE_CONSUMED_EXTERNAL_ROUTE =
@@ -465,6 +474,17 @@ class MainActivity : ComponentActivity() {
     private suspend fun queueExternalRouteFrom(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, false) == true) return
 
+        // A TV asking for a PIN (silo://pin). Its code is a secret, so it goes
+        // straight to the keypad, never into a route. The marker keeps a
+        // restored task from opening it again.
+        if (isPhonePinLink(intent?.dataString)) {
+            intent?.putExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, true)
+            if (consumedExternalRoute == PHONE_PIN_CONSUMED) return
+            consumedExternalRoute = PHONE_PIN_CONSUMED
+            openPhonePin(phonePinLinkOrNull(intent?.dataString))
+            return
+        }
+
         // A Roku's pairing link (silo://cast), usually its Connect a Phone QR
         // code scanned with the camera. It names no server or profile and
         // opens no screen: the Roku joins the TV picker, with its pairing key
@@ -533,6 +553,20 @@ class MainActivity : ComponentActivity() {
         }
         pendingExternalRouteRequests.value =
             externalRouteRequestFactory.create(route = route, scope = scope)
+    }
+
+    /** On a server this phone doesn't have, the browser takes the PIN: the app contacts only saved servers. */
+    private fun openPhonePin(link: PhonePinLink?) {
+        val controller = get<PhonePinController>(PhonePinController::class.java)
+        if (link == null) return controller.openUnreadable()
+        val requests = get<PhonePinRequests>(PhonePinRequests::class.java)
+        controller.open {
+            val request = requests.find(link)
+            if (request == null) {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.browserUrl))) }
+            }
+            request
+        }
     }
 
     /**

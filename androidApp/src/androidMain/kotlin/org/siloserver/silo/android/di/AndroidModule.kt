@@ -290,11 +290,40 @@ val androidModule = module {
             deviceLoginApprover = get(),
             transportFactory = get(),
             // serverIdentity + endpoints in pushServer, and st=login matching.
-            identitySource = org.siloserver.silo.common.pairing.RegistryCompanionServerIdentitySource(
-                registry = get(),
-                identities = get(),
-                identityApi = get(),
-                identityTransitions = get(),
+            identitySource = get(),
+        )
+    }
+    single<org.siloserver.silo.common.pairing.CompanionServerIdentitySource> {
+        org.siloserver.silo.common.pairing.RegistryCompanionServerIdentitySource(
+            registry = get(),
+            identities = get(),
+            identityApi = get(),
+            identityTransitions = get(),
+        )
+    }
+    single {
+        val registry = get<ServerRegistry>()
+        val identities = get<org.siloserver.silo.repository.ServerIdentityRepository>()
+        org.siloserver.silo.android.ui.screens.pin.PhonePinRequests(
+            api = get(),
+            serverStore = get(),
+            identitySource = get(),
+            identityTransitions = get(),
+            savedServerUrl = { link ->
+                org.siloserver.silo.android.ui.navigation.savedServerFor(
+                    link,
+                    activeEntry = registry.activeEntry.value,
+                    entries = registry.entries.value,
+                    identityOf = { identities.identityOf(it) },
+                    entriesWithIdentity = identities::entriesFor,
+                )?.url
+            },
+        )
+    }
+    single {
+        org.siloserver.silo.android.ui.screens.pin.PhonePinController(
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
             ),
         )
     }
@@ -709,7 +738,7 @@ val androidModule = module {
     viewModel { (seriesId: String) ->
         org.siloserver.silo.android.ui.screens.downloads.SeriesMonitorViewModel(seriesId, get(), get(), get(), get(), get())
     }
-    viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get()) }
+    viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get(), get(), get()) }
     viewModel {
         val tokens = get<org.siloserver.silo.network.TokenManager>()
         ServerSetupViewModel(

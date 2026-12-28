@@ -84,6 +84,8 @@
                 <data android:host="watch-party" />
                 <!-- A Roku's pairing link: silo://cast?v=2&host=…&port=…&id=… -->
                 <data android:host="cast" />
+                <!-- A TV asking for a profile's PIN: silo://pin?server=…&url=…&code=… -->
+                <data android:host="pin" />
             </intent-filter>
         </activity>
 

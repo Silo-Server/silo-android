@@ -6,15 +6,20 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.siloserver.silo.android.ui.screens.pin.PhonePinCheck
+import org.siloserver.silo.android.ui.screens.pin.PhonePinController
+import org.siloserver.silo.android.ui.screens.pin.PhonePinOffer
+import org.siloserver.silo.android.ui.screens.pin.PhonePinRequests
 import org.siloserver.silo.common.pairing.CompanionAccountChoice
 import org.siloserver.silo.common.pairing.CompanionPairingAccount
 import org.siloserver.silo.common.pairing.CompanionPairingApproval
@@ -34,6 +39,8 @@ import org.siloserver.silo.common.pairing.CompanionPairingTarget
 data class CompanionOffer(
     val target: CompanionPairingTarget,
     val signInServer: CompanionPairingServer? = null,
+    /** Set for a TV asking for a profile's PIN (`st=pin`), as the server describes it. */
+    val pin: PhonePinOffer? = null,
 ) {
     /** The accounts the sign-in card offers: a choice only when there are two or more. */
     val signInAccounts: List<CompanionPairingAccount>
@@ -48,7 +55,9 @@ data class CompanionOffer(
  * The app-wide nearby-TV offer. Only TVs this phone can actually serve are
  * offered: first-run (`st=setup`, or no `st` from older TVs) when the phone
  * has a signed-in server, and signed-out (`st=login`) TVs only when the phone
- * holds the server they advertise. Closing the card hides one TV advertising
+ * holds the server they advertise. A TV asking for a PIN (`st=pin`) is
+ * offered while the server says one of this phone's accounts may answer it.
+ * Closing the card hides one TV advertising
  * session; a new session is offered again.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -56,21 +65,48 @@ class CompanionPairingViewModel(
     private val browser: CompanionPairingNsdBrowser,
     private val coordinator: CompanionPairingCoordinator,
     private val serverStore: CompanionPairingServerStore,
+    private val pinRequests: PhonePinRequests,
+    private val phonePin: PhonePinController,
 ) : ViewModel() {
+    /** PIN requests the server says aren't this phone's, or are over. */
+    private val refusedPins = mutableSetOf<String>()
+    private var shownPins = emptyList<CompanionOffer>()
     private val dismissed = MutableStateFlow<Set<String>>(emptySet())
 
     val offers: StateFlow<List<CompanionOffer>> = combine(browser.targets, dismissed) { targets, hidden ->
-        targets.filter { it.isOfferable && it.dismissalKey !in hidden }
-    }.mapLatest { targets ->
-        if (targets.isEmpty()) return@mapLatest emptyList()
-        val hasServers = serverStore.snapshot().servers.any { it.approvableAccounts.isNotEmpty() }
-        if (!hasServers) return@mapLatest emptyList()
-        targets.mapNotNull { target ->
+        targets.filter { (it.isOfferable || it.isPinTv) && it.dismissalKey !in hidden }
+    }.transformLatest { targets ->
+        val hasServers = targets.isNotEmpty() &&
+            serverStore.snapshot().servers.any { it.approvableAccounts.isNotEmpty() }
+        if (!hasServers) {
+            emit(emptyList())
+            return@transformLatest
+        }
+        val (pinTvs, setupTvs) = targets.partition { it.isPinTv }
+        val setups = setupTvs.mapNotNull { target ->
             if (target.isSignedOutTv) {
                 coordinator.serverForSignedOutTv(target)?.let { CompanionOffer(target, it) }
             } else {
                 CompanionOffer(target)
             }
+        }
+        // Other TVs changing must not make an open PIN card blink.
+        var pins = shownPins.filter { shown -> pinTvs.any { it.requestId == shown.target.requestId } }
+        if (pinTvs.isEmpty() || setups.isNotEmpty() || pins.isNotEmpty()) emit(pins + setups)
+        while (true) {
+            val waiting = pinTvs.filter { it.requestId !in refusedPins }
+            pins = waiting.mapNotNull { target ->
+                when (val check = pinRequests.check(target)) {
+                    is PhonePinCheck.Offer -> CompanionOffer(target, pin = check.offer)
+                    PhonePinCheck.Refused -> null.also { target.requestId?.let(refusedPins::add) }
+                    PhonePinCheck.Unknown -> null
+                }
+            }
+            shownPins = pins
+            if (pinTvs.isNotEmpty()) emit(pins + setups)
+            if (waiting.isEmpty()) return@transformLatest
+            // The TV may close its prompt, or another phone answer it first.
+            delay(PIN_CHECK_INTERVAL_MS)
         }
     }.stateIn(
         scope = viewModelScope,
@@ -110,6 +146,10 @@ class CompanionPairingViewModel(
 
     /** [signInAccountId]: for a signed-out TV, the account chosen on its card (null: the one in use). */
     fun pair(offer: CompanionOffer, signInAccountId: String? = offer.defaultSignInAccountId) {
+        if (offer.pin != null) {
+            phonePin.open { offer.pin.request }
+            return
+        }
         if (pairingJob?.isActive == true) return
         val target = offer.target
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -212,6 +252,11 @@ class CompanionPairingViewModel(
     }
 }
 
-/** One TV advertising session: a TV that restarts advertising gets a new `sid`. */
+private const val PIN_CHECK_INTERVAL_MS = 5_000L
+
+/**
+ * One TV advertising session: a TV that restarts advertising gets a new `sid`.
+ * A PIN request is one offer however often the TV announces it.
+ */
 val CompanionPairingTarget.dismissalKey: String
-    get() = "$deviceId:${sessionId ?: serviceName}"
+    get() = if (isPinTv) "pin:$requestId" else "$deviceId:${sessionId ?: serviceName}"
