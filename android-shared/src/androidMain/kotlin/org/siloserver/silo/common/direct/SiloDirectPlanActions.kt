@@ -25,6 +25,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okio.Buffer
+import org.siloserver.direct.FailureReason
 import org.siloserver.direct.Reading
 import org.siloserver.silo.common.player.DirectReplanOutcome
 import org.siloserver.silo.common.player.DirectSessionControl
@@ -87,7 +88,13 @@ class SiloDirectPlanActions(
         val route = playing(action.planId, from) ?: return dismiss(from, action, why = "plan not playing")
         log("replan ${action.id} reason=${action.reason.wire} transport=${action.mediaTransport.wire} http11=${action.requireHttp11}")
         val outcome = untilClientGone(from) {
-            sessions.replanForDirect(route, action.mediaTransport.wire, action.requireHttp11 || route.requireHttp11)
+            sessions.replanForDirect(
+                route,
+                action.mediaTransport.wire,
+                action.requireHttp11 || route.requireHttp11,
+                // Only a slow path still serves the plan. Requests on a lost one hang.
+                whenBufferLow = action.reason == FailureReason.UDP_SLOW,
+            )
         } ?: return log("replan ${action.id} dropped: its client is gone")
         when (outcome) {
             // Opening the successor plan answered it.
