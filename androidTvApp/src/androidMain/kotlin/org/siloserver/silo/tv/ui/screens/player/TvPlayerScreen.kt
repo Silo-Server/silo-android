@@ -977,7 +977,6 @@ fun TvPlayerScreen(
         viewModel.setControlsVisible(true)
         openPlayerMenu(TvPlayerMenu.Subtitles)
     }
-    LaunchedEffect(subtitleManager, subtitlePlacement) { subtitleManager.placement = subtitlePlacement }
     val subtitleFixedPlace by subtitleManager.fixedPlace.collectAsState()
     LaunchedEffect(subtitleFixedPlace) {
         if (subtitleFixedPlace != null) movingSubtitles = false

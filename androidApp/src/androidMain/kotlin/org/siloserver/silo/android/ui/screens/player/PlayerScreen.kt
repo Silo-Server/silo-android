@@ -2343,7 +2343,6 @@ fun PlayerScreen(
                 val pv = playerViewRef ?: return@LaunchedEffect
                 subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
             }
-            LaunchedEffect(subtitleManager, subtitlePlacement) { subtitleManager.placement = subtitlePlacement }
 
             SubtitlePositionEffects(subtitleManager, viewModel.subtitlePosition, isInPictureInPictureMode) { message ->
                 Toast.makeText(context, strings.getString(message), Toast.LENGTH_SHORT).show()

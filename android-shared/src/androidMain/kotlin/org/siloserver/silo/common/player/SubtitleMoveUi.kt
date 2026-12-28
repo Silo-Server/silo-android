@@ -165,9 +165,10 @@ val SubtitlePositionFailure.message: Int
     }
 
 /**
- * What a player does with the position for as long as it is up: saves a move
- * still waiting when it closes, and tells the viewer once about one that
- * couldn't be saved. Picture-in-Picture has no room for a free position.
+ * What a player does with the position for as long as it is up: keeps
+ * moved text where [editor] has it, saves a move still waiting when it closes,
+ * and tells the viewer once about one that couldn't be saved.
+ * Picture-in-Picture has no room for a free position.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
@@ -178,6 +179,8 @@ fun SubtitlePositionEffects(
     onFailed: (message: Int) -> Unit,
 ) {
     LaunchedEffect(subtitleManager, inPictureInPicture) { subtitleManager.freePositionEnabled = !inPictureInPicture }
+    val placement by editor.placement.collectAsState()
+    LaunchedEffect(subtitleManager, placement) { subtitleManager.placement = placement }
     DisposableEffect(editor) { onDispose { editor.flush() } }
     val report by rememberUpdatedState(onFailed)
     LaunchedEffect(editor) {
