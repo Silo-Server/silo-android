@@ -22,28 +22,32 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
+/** Answers summaries per "server/account"; anyone else gets the server's 404. */
+internal class FakePinSummaryApi : PinRequestApi {
+    val asked: MutableList<String?> = Collections.synchronizedList(mutableListOf())
+    val answers = mutableMapOf<String, ApiResult<PinRequestSummary>>()
+
+    override suspend fun summary(scope: AuthScopeSnapshot, id: String): ApiResult<PinRequestSummary> {
+        asked += "${scope.serverId}/${scope.accountId}"
+        return answers["${scope.serverId}/${scope.accountId}"] ?: ApiResult.Error(404, "not_found", "")
+    }
+    override suspend fun verify(scope: AuthScopeSnapshot, id: String, pin: String): ApiResult<PinRequestVerdict> {
+        asked += "verify ${scope.serverId}/${scope.accountId} $id"
+        return ApiResult.Success(PinRequestVerdict(true, "approved"))
+    }
+    override suspend fun capability(serverUrl: String): ApiResult<PinRequestCapability> = error("unused")
+    override suspend fun start(scope: AuthScopeSnapshot, profileId: String, deviceName: String, devicePlatform: String): ApiResult<PinRequestStarted> = error("unused")
+    override suspend fun poll(scope: AuthScopeSnapshot, id: String): ApiResult<PinRequestPoll> = error("unused")
+    override suspend fun cancel(scope: AuthScopeSnapshot, id: String): ApiResult<Unit> = error("unused")
+    override suspend fun lookupCodeAt(serverUrl: String, code: String): ApiResult<PinRequestSummary> = error("unused")
+    override suspend fun verifyCodeAt(serverUrl: String, code: String, pin: String): ApiResult<PinRequestVerdict> = error("unused")
+}
+
 class PhonePinRequestsTest {
     private val request = "0b0f6a52-6f0e-4d0c-9d53-2f6f3c1d7a10"
-    private val asked = Collections.synchronizedList(mutableListOf<String?>())
-    private var answers = mutableMapOf<String, ApiResult<PinRequestSummary>>()
-
-    private val api = object : PinRequestApi {
-        override suspend fun summary(scope: AuthScopeSnapshot, id: String): ApiResult<PinRequestSummary> {
-            assertEquals(request, id)
-            asked += "${scope.serverId}/${scope.accountId}"
-            return answers["${scope.serverId}/${scope.accountId}"] ?: ApiResult.Error(404, "not_found", "")
-        }
-        override suspend fun verify(scope: AuthScopeSnapshot, id: String, pin: String): ApiResult<PinRequestVerdict> {
-            asked += "verify ${scope.serverId}/${scope.accountId}"
-            return ApiResult.Success(PinRequestVerdict(true, "approved"))
-        }
-        override suspend fun capability(serverUrl: String): ApiResult<PinRequestCapability> = error("unused")
-        override suspend fun start(scope: AuthScopeSnapshot, profileId: String, deviceName: String, devicePlatform: String): ApiResult<PinRequestStarted> = error("unused")
-        override suspend fun poll(scope: AuthScopeSnapshot, id: String): ApiResult<PinRequestPoll> = error("unused")
-        override suspend fun cancel(scope: AuthScopeSnapshot, id: String): ApiResult<Unit> = error("unused")
-        override suspend fun lookupCodeAt(serverUrl: String, code: String): ApiResult<PinRequestSummary> = error("unused")
-        override suspend fun verifyCodeAt(serverUrl: String, code: String, pin: String): ApiResult<PinRequestVerdict> = error("unused")
-    }
+    private val api = FakePinSummaryApi()
+    private val asked get() = api.asked
+    private val answers get() = api.answers
 
     private val servers = listOf(
         CompanionPairingServer(
@@ -80,7 +84,7 @@ class PhonePinRequestsTest {
         assertEquals("Living Room", offer.summary.deviceName)
         assertEquals(setOf<String?>("home/alex", "home/sam"), asked.toSet())
         offer.request.verify("1234")
-        assertEquals("verify home/sam", asked.last())
+        assertEquals("verify home/sam $request", asked.last())
     }
 
     @Test

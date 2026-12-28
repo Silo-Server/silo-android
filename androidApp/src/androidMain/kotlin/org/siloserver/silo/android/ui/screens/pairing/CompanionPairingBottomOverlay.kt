@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.screens.auth.tvSignInLine
 import org.siloserver.silo.common.pairing.CompanionAccountChoice
@@ -101,7 +102,8 @@ fun CompanionPairingHost(
     viewModel: CompanionPairingViewModel = org.koin.compose.viewmodel.koinViewModel(),
 ) {
     LaunchedEffect(enabled) { viewModel.setActive(enabled) }
-    val offers by viewModel.offers.collectAsState()
+    // An offer for a PIN asks the server again every few seconds: not in the background.
+    val offers by viewModel.offers.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsState()
     val approval by viewModel.pendingApproval.collectAsState()
     val accountChoice by viewModel.accountChoice.collectAsState()

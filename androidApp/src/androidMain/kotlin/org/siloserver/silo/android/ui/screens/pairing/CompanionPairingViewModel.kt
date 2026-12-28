@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -67,18 +68,20 @@ class CompanionPairingViewModel(
     private val serverStore: CompanionPairingServerStore,
     private val pinRequests: PhonePinRequests,
     private val phonePin: PhonePinController,
+    nearby: Flow<List<CompanionPairingTarget>> = browser.targets,
 ) : ViewModel() {
     /** PIN requests the server says aren't this phone's, or are over. */
     private val refusedPins = mutableSetOf<String>()
     private var shownPins = emptyList<CompanionOffer>()
     private val dismissed = MutableStateFlow<Set<String>>(emptySet())
 
-    val offers: StateFlow<List<CompanionOffer>> = combine(browser.targets, dismissed) { targets, hidden ->
+    val offers: StateFlow<List<CompanionOffer>> = combine(nearby, dismissed) { targets, hidden ->
         targets.filter { (it.isOfferable || it.isPinTv) && it.dismissalKey !in hidden }
     }.transformLatest { targets ->
         val hasServers = targets.isNotEmpty() &&
             serverStore.snapshot().servers.any { it.approvableAccounts.isNotEmpty() }
         if (!hasServers) {
+            shownPins = emptyList()
             emit(emptyList())
             return@transformLatest
         }
@@ -137,6 +140,8 @@ class CompanionPairingViewModel(
         if (enabled == active) return
         active = enabled
         if (enabled) {
+            // Another account may have signed in on this phone since.
+            refusedPins.clear()
             browser.start()
         } else {
             dismissPairing()
