@@ -840,6 +840,8 @@ internal fun PlayerStepperRow(
     separator: Boolean = false,
     detail: String? = null,
     enabled: Boolean = true,
+    decreaseDescription: String = stringResource(CommonR.string.player_menu_decrease, label),
+    increaseDescription: String = stringResource(CommonR.string.player_menu_increase, label),
 ) {
     PlayerGroupRow(modifier = Modifier.alpha(if (enabled) 1f else 0.4f), separator = separator) {
         Column(modifier = Modifier.weight(1f)) {
@@ -848,14 +850,14 @@ internal fun PlayerStepperRow(
                 Text(text = detail, style = PlayerType.RowDetail, modifier = Modifier.padding(top = 1.dp))
             }
         }
-        StepperButton(symbol = "−", description = stringResource(CommonR.string.player_menu_decrease, label), enabled = enabled, onClick = onDecrease)
+        StepperButton(symbol = "−", description = decreaseDescription, enabled = enabled, onClick = onDecrease)
         Text(
             text = value,
             style = PlayerType.Value.copy(color = PlayerChrome.Paper, fontWeight = FontWeight.SemiBold),
             textAlign = TextAlign.Center,
             modifier = Modifier.width(72.dp),
         )
-        StepperButton(symbol = "+", description = stringResource(CommonR.string.player_menu_increase, label), enabled = enabled, onClick = onIncrease)
+        StepperButton(symbol = "+", description = increaseDescription, enabled = enabled, onClick = onIncrease)
     }
 }
 

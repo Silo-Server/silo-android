@@ -237,12 +237,16 @@ fun SubtitleStyleSheet(
                                 stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
                             } else null,
                             enabled = !position.fixed,
+                            decreaseDescription = stringResource(CommonR.string.player_subtitles_move_down),
+                            increaseDescription = stringResource(CommonR.string.player_subtitles_move_up),
                             onDecrease = { position.onChange { it.movedBy(right = 0, up = -1, position.height) } },
                             onIncrease = { position.onChange { it.movedBy(right = 0, up = 1, position.height) } },
                         )
                         PlayerStepperRow(
                             label = stringResource(CommonR.string.player_subtitles_move_horizontal),
                             value = LocaleFormat.integer(position.placement.x ?: 0),
+                            decreaseDescription = stringResource(CommonR.string.player_subtitles_move_left),
+                            increaseDescription = stringResource(CommonR.string.player_subtitles_move_right),
                             onDecrease = { position.onChange { it.movedBy(right = -1, up = 0) } },
                             onIncrease = { position.onChange { it.movedBy(right = 1, up = 0) } },
                             enabled = !position.fixed,

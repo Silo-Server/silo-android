@@ -996,6 +996,8 @@ fun SettingsStepperRow(
     valueText: String,
     onValueChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    decreaseDescription: String = stringResource(CommonR.string.player_menu_decrease, label),
+    increaseDescription: String = stringResource(CommonR.string.player_menu_increase, label),
 ) {
     StepperRow(
         label = label,
@@ -1007,6 +1009,8 @@ fun SettingsStepperRow(
         onIncrease = { onValueChange((value + step).coerceIn(range)) },
         modifier = modifier,
         showDivider = false,
+        decreaseDescription = decreaseDescription,
+        increaseDescription = increaseDescription,
     )
 }
 
@@ -1021,6 +1025,8 @@ private fun StepperRow(
     onIncrease: () -> Unit,
     modifier: Modifier,
     showDivider: Boolean,
+    decreaseDescription: String = stringResource(CommonR.string.player_menu_decrease, label),
+    increaseDescription: String = stringResource(CommonR.string.player_menu_increase, label),
 ) {
     val contentAlpha = if (enabled) 1f else SettingsDimens.disabledAlpha
     Column(
@@ -1044,7 +1050,7 @@ private fun StepperRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StepperIconButton(
-                description = stringResource(CommonR.string.player_menu_decrease, label),
+                description = decreaseDescription,
                 icon = Icons.Filled.Remove,
                 enabled = enabled && canDecrease,
                 onClick = onDecrease,
@@ -1057,7 +1063,7 @@ private fun StepperRow(
                 modifier = Modifier.widthIn(min = 44.dp),
             )
             StepperIconButton(
-                description = stringResource(CommonR.string.player_menu_increase, label),
+                description = increaseDescription,
                 icon = Icons.Filled.Add,
                 enabled = enabled && canIncrease,
                 onClick = onIncrease,

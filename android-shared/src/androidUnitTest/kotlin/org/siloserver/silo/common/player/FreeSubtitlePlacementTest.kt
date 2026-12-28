@@ -121,6 +121,7 @@ class FreeSubtitlePlacementTest {
         assertEquals(0, start.dragged(from, 32f, -400f).x)
         assertEquals(3, start.dragged(from, 48f, -400f).x)
         assertNull(start.dragged(from, 160f, 0f).y, "sideways only: the height stays unset")
+        assertEquals(1, start.dragged(SubtitlePlacement(x = 1), 0f, -400f).x, "up only: a small shift stays")
         assertEquals(20 to 100, start.dragged(from, 5_000f, -5_000f).let { it.x to it.y })
     }
 

@@ -366,6 +366,8 @@ fun SubtitleAppearanceControlsSection(
                     range = SubtitlePlacement.Y_RANGE,
                     step = 1,
                     valueText = LocaleFormat.integer(placement.shownHeight),
+                    decreaseDescription = stringResource(CommonR.string.player_subtitles_move_down),
+                    increaseDescription = stringResource(CommonR.string.player_subtitles_move_up),
                     onValueChange = { next -> onMove { it.movedBy(right = 0, up = next - placement.shownHeight) } },
                 )
                 SettingsStepperRow(
@@ -374,6 +376,8 @@ fun SubtitleAppearanceControlsSection(
                     range = SubtitlePlacement.X_RANGE,
                     step = 1,
                     valueText = LocaleFormat.integer(placement.x ?: 0),
+                    decreaseDescription = stringResource(CommonR.string.player_subtitles_move_left),
+                    increaseDescription = stringResource(CommonR.string.player_subtitles_move_right),
                     onValueChange = { next -> onMove { it.movedBy(right = next - (placement.x ?: 0), up = 0) } },
                 )
             }

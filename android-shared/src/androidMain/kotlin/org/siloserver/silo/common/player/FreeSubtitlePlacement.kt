@@ -82,8 +82,10 @@ data class SubtitleMoveLayout(
      * now: moved sideways, it wraps into more or fewer lines.
      */
     fun dragged(from: SubtitlePlacement, dx: Float, dy: Float, textHeight: Int = text.height()): SubtitlePlacement {
-        val wanted = (from.x ?: 0) + (dx / pane.width().coerceAtLeast(1) * 100f).roundToInt()
-        val shifted = from.shiftedTo(if (abs(wanted) <= CENTRE_SNAP) 0 else wanted)
+        val across = (dx / pane.width().coerceAtLeast(1) * 100f).roundToInt()
+        val wanted = (from.x ?: 0) + across
+        // Only a sideways drag snaps, or one straight up would undo a small shift.
+        val shifted = from.shiftedTo(if (across != 0 && abs(wanted) <= CENTRE_SNAP) 0 else wanted)
         val height = freeStackHeight(text.top + dy, textHeight.toFloat(), pane.top.toFloat(), pane.bottom.toFloat())
         return if (dy == 0f) shifted else shifted.atHeight(height)
     }
