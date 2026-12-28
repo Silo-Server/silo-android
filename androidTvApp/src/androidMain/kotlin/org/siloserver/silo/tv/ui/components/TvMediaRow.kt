@@ -99,7 +99,6 @@ fun TvMediaRow(
     onItemClick: (contentId: String) -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    onSeeAllClick: (() -> Unit)? = null,
     showProgress: Boolean = false,
     /**
      * This profile's own unwatched state per content id, when [items] carry
@@ -283,7 +282,6 @@ fun TvMediaRow(
                 title = title,
                 icon = icon,
                 iconSize = if (showProgress) 22.dp else 18.dp,
-                onSeeAllClick = onSeeAllClick,
                 eyebrow = eyebrow,
                 modifier = Modifier.padding(start = startPadding, end = endPadding),
             )

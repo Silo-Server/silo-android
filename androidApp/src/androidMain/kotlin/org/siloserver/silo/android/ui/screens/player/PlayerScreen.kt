@@ -1924,8 +1924,8 @@ fun PlayerScreen(
         }
     }
 
-    // A plan that promised the Dolby Vision Profile 8 base-layer route is
-    // only valid while an ordinary HEVC decoder is reading the stream. The
+    // A plan that promised a Dolby Vision base-layer route is
+    // only valid while an ordinary HEVC or AV1 decoder is reading the stream. The
     // renderer reports the decoder it actually opened; anything else becomes
     // a typed replan rather than an unverified presentation.
     LaunchedEffect(videoBackend) {
@@ -1943,6 +1943,7 @@ fun PlayerScreen(
                 org.siloserver.silo.common.player.Playability.DvBaseLayerDecoderUnavailable(
                     decoderName = mismatch.decoderName,
                     baseRange = plan?.source?.hdrFormat.orEmpty(),
+                    promisedProfile = mismatch.profile,
                 ),
                 generation,
             )

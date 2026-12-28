@@ -81,7 +81,7 @@ import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Identifies a Dolby Vision Profile 8 base-layer decoder mismatch for one
+ * Identifies a Dolby Vision base-layer decoder mismatch for one
  * specific mounted [MediaItem]. Callers verify [mountInstanceId] (and
  * [mountToken] when set) against the currently mounted stream before
  * triggering a replan so a stale emission from a replaced mount or another
@@ -91,6 +91,8 @@ data class BaseLayerDecoderMismatch(
     val mountInstanceId: Long,
     val mountToken: Long?,
     val decoderName: String,
+    /** The Dolby Vision profile (8 or 10) whose base layer the plan promised. */
+    val profile: Int,
 )
 
 /**
@@ -214,7 +216,7 @@ class SiloPlayerFactory(
         WeakHashMap<Player, MutableStateFlow<BaseLayerDecoderMismatch?>>()
 
     /**
-     * Per-player mismatch stream emitted when a plan promised the Profile 8
+     * Per-player mismatch stream emitted when a plan promised a
      * base-layer route and that player's video renderer opened a decoder that
      * cannot produce it. Scoped to [player] and tagged with the active mount's
      * identity so concurrent players or prebuilt items never clobber one another.
@@ -383,7 +385,7 @@ class SiloPlayerFactory(
         // Seek-safe direct passthrough output (#1132), behind the app-packed
         // one: with app packing off (the default) every format reaches it
         // unchanged.
-        val audioOutputProvider = DirectPassthroughAudioOutputProvider(context)
+        val audioOutputProvider = DirectPassthroughAudioOutputProvider(context, primeTrueHd = isTv)
         val defaultAudioSink = DefaultAudioSink.Builder(context)
             .setAudioProcessorChain(
                 DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor),
@@ -575,7 +577,7 @@ class SiloPlayerFactory(
         // bounded by the device's memory budget in SiloLoadControl; the gap
         // between min and max is fixed so the connection is never idle long
         // enough for an upstream proxy to close it.
-        val loadControl = SiloLoadControl(bufferPolicy)
+        val loadControl = SiloLoadControl(bufferPolicy, audioOutputProvider::waitingForTrueHd)
 
         val builder = ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
@@ -840,7 +842,8 @@ class SiloPlayerFactory(
                     expectedDynamicRange = expectedDynamicRange,
                     expectedColorRange = expectedColorRange,
                     dolbyVisionBaseLayerRoute =
-                        org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM in activeClaims,
+                        org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM in activeClaims ||
+                            org.siloserver.silo.model.playback.CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM in activeClaims,
                     plannedBitrateBps = plannedBitrateBps?.takeIf { it > 0L },
                     isServerTranscode = playMethod == PlayMethod.TRANSCODE,
                     parallelRanges = videoRanges != null && delivery == PlaybackDelivery.ORIGINAL_HTTP &&

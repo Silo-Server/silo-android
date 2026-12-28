@@ -65,7 +65,7 @@ internal class DownloadsPageFixture(
     val repository: DownloadsRepository = DownloadsRepository(OfflineDownloadsApi),
     private val activeProfile: () -> String = { PROFILE },
     /** Runs when the page reads what was watched, between its first read of the saved downloads and sharing them. */
-    private val onReadWatched: () -> Unit = {},
+    private val onReadWatched: suspend () -> Unit = {},
 ) {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val db = Room.inMemoryDatabaseBuilder(context, SiloDatabase::class.java).allowMainThreadQueries().build()

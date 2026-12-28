@@ -112,8 +112,13 @@ class SiloDirectPlanActionsTest {
         /** Held until completed, as an order the manager keeps waiting; [cancelled] once its caller gave up. */
         var hold: CompletableDeferred<DirectReplanOutcome>? = null
         var cancelled = false
-        override suspend fun replanForDirect(route: PlaybackRoute, mediaTransport: String, requireHttp11: Boolean): DirectReplanOutcome {
-            calls += "replan $mediaTransport http11=$requireHttp11"
+        override suspend fun replanForDirect(
+            route: PlaybackRoute,
+            mediaTransport: String,
+            requireHttp11: Boolean,
+            whenBufferLow: Boolean,
+        ): DirectReplanOutcome {
+            calls += "replan $mediaTransport http11=$requireHttp11" + if (whenBufferLow) " when the buffer is low" else ""
             hold?.let {
                 try {
                     return it.await()
@@ -210,6 +215,17 @@ class SiloDirectPlanActionsTest {
             runCurrent()
             assertEquals(answers, client.answers(), "$outcome")
         }
+    }
+
+    /** Requests on a lost path hang, so only a slow one may be played on. */
+    @Test
+    fun `only a slow path is left once the buffer is low`() = runTest {
+        val client = playing()
+        for (reason in listOf(FailureReason.UDP_SLOW, FailureReason.DIRECT_UNAVAILABLE)) {
+            client.raise(replan.copy(id = reason.wire, reason = reason))
+            runCurrent()
+        }
+        assertEquals(listOf("replan regular http11=true when the buffer is low", "replan regular http11=true"), sessions.calls)
     }
 
     @Test

@@ -1,10 +1,6 @@
 package org.siloserver.silo.android.ui.screens.search
 
-import org.siloserver.silo.common.i18n.text
-import org.siloserver.silo.model.catalog.CatalogBoxSet
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,16 +11,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,23 +35,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.siloserver.silo.android.ui.components.SiloTopBar
-import org.siloserver.silo.android.ui.screens.browse.filterSheetChipColors
-import org.siloserver.silo.common.R as CommonR
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import org.koin.compose.koinInject
+import org.siloserver.silo.android.ui.components.TopBarGlassButton
 import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBar
 import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBarInset
-import org.siloserver.silo.model.feature.RequestsFeatureStore
-import org.siloserver.silo.network.ApiResult
-import org.siloserver.silo.repository.PersonalDataRepository
-import org.koin.compose.koinInject
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.OnViewerAccessChanged
 import org.siloserver.silo.common.ui.rememberViewerAccessKey
+import org.siloserver.silo.common.ui.settings.TheatreGlassColors
+import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
+import org.siloserver.silo.model.catalog.CatalogBoxSet
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.network.AccessChangeSignals
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.PersonalDataRepository
+import org.siloserver.silo.common.R as CommonR
 
 /**
  * The search screen with a search bar and results grid.
@@ -106,30 +114,34 @@ fun SearchScreen(
         viewModel.selectInitialMediaType(initialMediaType)
     }
 
+    val glass = rememberHazeState()
     Scaffold(
-        topBar = {
-            if (onBackClick != null) {
-                SiloTopBar(
-                    title = stringResource(CommonR.string.nav_search),
-                    onBackClick = onBackClick,
+        modifier = modifier,
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+    ) { padding ->
+        Box(Modifier.fillMaxSize().hazeSource(glass).theatreGlassCanvas())
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (onBackClick != null) {
+                    TopBarGlassButton(glass, onBackClick) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(CommonR.string.common_navigateBack))
+                    }
+                }
+                SearchBar(
+                    glass = glass,
+                    query = state.query,
+                    onQueryChanged = { viewModel.onQueryChanged(it) },
+                    onClear = { viewModel.clearSearch() },
+                    onVoiceQuery = { viewModel.onVoiceQuery(it) },
+                    voiceAvailable = voiceAvailable,
+                    onVoiceUnavailable = { voiceAvailableState.value = false },
                 )
             }
-        },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { padding ->
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            SearchBar(
-                query = state.query,
-                onQueryChanged = { viewModel.onQueryChanged(it) },
-                onClear = { viewModel.clearSearch() },
-                onVoiceQuery = { viewModel.onVoiceQuery(it) },
-                voiceAvailable = voiceAvailable,
-                onVoiceUnavailable = { voiceAvailableState.value = false },
-            )
 
             if (state.isSearching) {
                 LinearProgressIndicator(
@@ -154,21 +166,31 @@ fun SearchScreen(
                             selected = selected,
                             onClick = { viewModel.onMediaTypeChanged(type) },
                             label = { Text(stringResource(type.label)) },
-                            colors = filterSheetChipColors(selected),
-                            border = null,
+                            shape = CircleShape,
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = TheatreGlassColors.Glass,
+                                selectedContainerColor = TheatreGlassColors.PillSelected,
+                                selectedLabelColor = TheatreGlassColors.PrimaryText,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = TheatreGlassColors.GlassBorder,
+                                selectedBorderColor = TheatreGlassColors.SecondaryText,
+                            ),
                         )
                     }
                 }
             }
 
             @Composable
-            fun SearchEmptyState(text: String, subtitle: String) {
+            fun SearchEmptyState(text: String, subtitle: String, compact: Boolean = false) {
                 // Mirrors iOS EmptyStateView preceded by Spacer(minLength: 80).
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Spacer(modifier = Modifier.height(80.dp))
+                    Spacer(modifier = Modifier.height(if (compact) 24.dp else 80.dp))
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -202,7 +224,9 @@ fun SearchScreen(
             @Composable
             fun RequestSearchFooter() {
                 RequestSearchSection(
+                    glass = glass,
                     query = state.query,
+                    selectedMediaType = state.mediaType,
                     requestsEnabled = requestsEnabled,
                     onRequestMediaClick = onRequestMediaClick,
                     onRequestLibraryItemClick = onRequestLibraryItemClick,
@@ -277,13 +301,14 @@ fun SearchScreen(
                 }
                 state.hasSearched && state.results.isEmpty() && state.people.isEmpty() &&
                     state.boxSets.isEmpty() && !state.isSearching -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            SearchEmptyState(
-                                text = stringResource(CommonR.string.search_empty),
-                                subtitle = stringResource(CommonR.string.search_emptyBody),
-                            )
-                        }
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    ) {
+                        SearchEmptyState(
+                            text = stringResource(CommonR.string.search_empty),
+                            subtitle = stringResource(CommonR.string.search_emptyBody),
+                            compact = requestsEnabled && state.query.trim().length >= 2,
+                        )
                         RequestSearchFooter()
                     }
                 }

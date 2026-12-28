@@ -220,6 +220,13 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Outbox sync starter init failed", it)
         }
+        // Compile a sideloaded install with its Baseline Profile. Guarded:
+        // without it the system compiles during idle maintenance instead.
+        runCatching {
+            org.siloserver.silo.tv.startup.BaselineProfileCompiler(this@SiloTvApplication).register()
+        }.onFailure {
+            android.util.Log.w("SiloTvApplication", "Baseline profile compiler init failed: ${it::class.simpleName}")
+        }
         // Reclaim the disk and Room rows of servers the user has removed.
         // Derived from "rows with no registry entry", so it is idempotent, also
         // cleans installs that removed servers before this existed, and cannot

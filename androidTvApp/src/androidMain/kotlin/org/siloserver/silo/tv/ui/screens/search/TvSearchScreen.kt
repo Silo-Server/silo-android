@@ -5,7 +5,6 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
@@ -100,7 +100,10 @@ import org.siloserver.silo.tv.ui.components.tvOutlinedTextFieldColors
 import org.siloserver.silo.tv.ui.screens.requests.TvRequestCard
 import org.siloserver.silo.tv.ui.screens.requests.filterTvRequestResults
 import org.siloserver.silo.tv.ui.shell.TvTopMenuLayout
-import org.siloserver.silo.tv.ui.theme.ElevatedSurface
+import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
+import org.siloserver.silo.common.ui.settings.TheatreGlassColors
+import org.siloserver.silo.tv.ui.components.tvDialogSurface
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.inLayout
 import org.siloserver.silo.viewmodel.RequestSearchViewModel
@@ -253,7 +256,7 @@ fun TvSearchScreen(
     val visibleRequestResults = matchingRequestResults.withoutLibraryTitles()
     // Every match is already in the library results, so there is nothing to say here.
     val onlyLibraryRequestMatches = matchingRequestResults.isNotEmpty() && visibleRequestResults.isEmpty()
-    val canSearchRequests = requestsEnabled && state.query.trim().length >= 2
+    val canSearchRequests = requestsEnabled && requestMediaType != null && state.query.trim().length >= 2
     val shouldShowRequestSection = canSearchRequests &&
         (visibleRequestResults.isNotEmpty() ||
             requestState.isLoading ||
@@ -280,7 +283,7 @@ fun TvSearchScreen(
     val submitQuery: (String) -> Unit = { rawQuery ->
         pendingSearchFocus = true
         val query = rawQuery.trim()
-        if (requestsEnabled && query.length >= 2) {
+        if (requestsEnabled && requestMediaType != null && query.length >= 2) {
             requestSearchViewModel.onMediaTypeChanged(requestMediaType)
             requestSearchViewModel.onQueryChanged(query)
             requestSearchViewModel.search()
@@ -308,7 +311,7 @@ fun TvSearchScreen(
 
     LaunchedEffect(requestsEnabled, state.query, requestMediaType) {
         val query = state.query.trim()
-        if (!requestsEnabled || query.length < 2) {
+        if (!requestsEnabled || requestMediaType == null || query.length < 2) {
             requestSearchViewModel.onQueryChanged("")
             return@LaunchedEffect
         }
@@ -326,7 +329,10 @@ fun TvSearchScreen(
         // A spoken query is set and submitted in the same moment, so this
         // effect starts while that search is in flight; searching again here
         // would cancel it and start over.
-        val alreadyAnswered = requestState.submittedQuery == query &&
+        //
+        // A search that finished after a filter cleared its query does not count.
+        val alreadyAnswered = requestState.hasSubmittedQuery &&
+            requestState.submittedQuery == query &&
             requestState.mediaType == requestMediaType &&
             requestState.error == null
         // Nothing to do: the answer on screen is for this exact query. Staleness
@@ -635,7 +641,7 @@ fun TvSearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .theatreGlassCanvas(),
     ) {
         TvCatalogGrid(
             items = state.items,
@@ -848,7 +854,11 @@ fun TvSearchScreen(
                     onOpenLibraryItem = onOpenLibraryItem,
                 )
             },
-            emptyState = {
+            // Omit the grid slot too. Even an empty lambda reserves two row gaps
+            // and the empty message's padding above the request shelf.
+            emptyState = if (state.error == null && !state.isLoading &&
+                shouldShowRequestSection && visibleRequestResults.isNotEmpty()
+            ) null else ({
                 when {
                     state.query.isBlank() -> SearchFeedbackMessage(
                         title = stringResource(CommonR.string.search_library),
@@ -883,7 +893,7 @@ fun TvSearchScreen(
                         body = stringResource(CommonR.string.search_noMatchesBody),
                     )
                 }
-            },
+            }),
         )
     }
 }
@@ -917,28 +927,24 @@ private fun TvRequestSearchSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = Spacing.md, bottom = 12.dp),
+            .padding(top = Spacing.md, bottom = 12.dp)
+            .tvDialogSurface(RoundedCornerShape(20.dp), glass = true),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        TvSectionHeader(title = stringResource(CommonR.string.search_requests_title))
         when {
             results.isNotEmpty() -> {
+                TvSectionHeader(
+                    title = stringResource(CommonR.string.search_requests_title),
+                    icon = Icons.Outlined.AutoAwesome,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp),
+                )
                 LazyRow(
-                    // A LazyRow clips along its scroll axis, so a focused card
-                    // scaling up at index zero lost its left edge against the
-                    // row's bounds. Let the row bleed into the grid gutter and
-                    // pad the content back by the same amount, the way the
-                    // home rails span the full width — the first card then has
-                    // room to grow without being cut off.
-                    modifier = Modifier
-                        .bleedStart(Spacing.safeArea)
-                        .focusGroup(),
+                    modifier = Modifier.focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    // Keep the focus scale and glow inside the panel on both ends.
                     contentPadding = PaddingValues(
-                        start = Spacing.safeArea,
-                        end = Spacing.safeArea,
-                        top = 12.dp,
-                        bottom = 12.dp,
+                        horizontal = 20.dp,
+                        vertical = 12.dp,
                     ),
                 ) {
                     itemsIndexed(
@@ -1000,12 +1006,14 @@ private fun RequestSearchFeedbackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showProgress) {
             CircularProgressIndicator(modifier = Modifier.size(22.dp))
+        } else {
+            M3Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp))
         }
         Text(
             text = message,
@@ -1050,7 +1058,7 @@ private fun SearchStage(
     val layoutDirection = LocalLayoutDirection.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val mediaTypes = availableMediaTypes
-    val fieldShape = RoundedCornerShape(14.dp)
+    val fieldShape = RoundedCornerShape(50)
     val clearButtonFocusRequester = remember { FocusRequester() }
     val voiceButtonFocusRequester = remember { FocusRequester() }
     val canClear = query.isNotEmpty()
@@ -1191,10 +1199,10 @@ private fun SearchStage(
                     }
                     .focusProperties { down = firstFilterChipFocusRequester },
                 colors = tvOutlinedTextFieldColors(
-                    focusedContainerColor = ElevatedSurface,
-                    unfocusedContainerColor = Color.White.copy(alpha = 0.055f),
+                    focusedContainerColor = TheatreGlassColors.PillSelected,
+                    unfocusedContainerColor = TheatreGlassColors.GlassPressed,
                     focusedBorderColor = Color.White.copy(alpha = 0.94f),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.12f),
+                    unfocusedBorderColor = TvPlayerChrome.GlassStroke,
                 ),
             )
             // Hidden outright when nothing can service it: a mic that does
@@ -1436,18 +1444,20 @@ private fun searchStatusText(
  * TvRequestsScreen); a private duplicate here collided with it.
  */
 
-/** Only movies and series can be requested, so Audiobooks offers both, as All does. */
-private fun TvSearchMediaType.toRequestMediaType(): String = when (this) {
-    TvSearchMediaType.All, TvSearchMediaType.Audiobooks -> RequestMediaType.All
+/** Null for a filter with nothing to request: only movies and series can be. */
+private fun TvSearchMediaType.toRequestMediaType(): String? = when (this) {
+    TvSearchMediaType.All -> RequestMediaType.All
     TvSearchMediaType.Movies -> RequestMediaType.Movie
     TvSearchMediaType.Series -> RequestMediaType.Series
+    TvSearchMediaType.Audiobooks -> null
 }
 
 private fun TvSearchMediaType.allowsRequestResult(item: RequestMediaResult): Boolean =
     when (this) {
-        TvSearchMediaType.All, TvSearchMediaType.Audiobooks -> true
+        TvSearchMediaType.All -> true
         TvSearchMediaType.Movies -> item.mediaType == RequestMediaType.Movie
         TvSearchMediaType.Series -> item.mediaType == RequestMediaType.Series
+        TvSearchMediaType.Audiobooks -> false
     }
 
 /**

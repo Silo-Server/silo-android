@@ -16,8 +16,17 @@ interface DirectSessionControl {
      * media to HTTP/1.1. Has the screen start that recovery now, or as soon
      * as the work it is doing ends, and waits, with no timeout, for the
      * order's end. Cancelling the call (its client went away) drops it.
+     *
+     * With [whenBufferLow] the route still serves the plan, only too slowly.
+     * A replan throws the buffer away, so the recovery starts once the screen
+     * has played most of what it holds ([DirectRecoveryTarget.playsOnFromBuffer]).
      */
-    suspend fun replanForDirect(route: PlaybackRoute, mediaTransport: String, requireHttp11: Boolean): DirectReplanOutcome
+    suspend fun replanForDirect(
+        route: PlaybackRoute,
+        mediaTransport: String,
+        requireHttp11: Boolean,
+        whenBufferLow: Boolean = false,
+    ): DirectReplanOutcome
 
     /** Stops [route]'s session, closing the route, and leaves its screen on the `direct_unavailable` error. False when it is not playing. */
     suspend fun stopForDirect(route: PlaybackRoute): Boolean
@@ -61,6 +70,9 @@ interface DirectRecoveryTarget {
      * when the work in its way ends.
      */
     suspend fun recoverForDirect(sessionId: String): Boolean
+
+    /** Whether what [sessionId]'s player holds keeps it going without a faster path for now. */
+    suspend fun playsOnFromBuffer(sessionId: String): Boolean
 
     /** Stops [sessionId] and shows the `direct_unavailable` error the start path uses. */
     suspend fun stopForDirect(sessionId: String): Boolean
