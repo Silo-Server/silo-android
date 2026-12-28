@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -75,7 +76,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
 import org.siloserver.silo.common.companion.CompanionNotice
+import org.siloserver.silo.common.companion.RECAP_PLACEHOLDERS
+import org.siloserver.silo.common.companion.RecapArrival
+import org.siloserver.silo.common.companion.RecapPlaceholder
+import org.siloserver.silo.common.companion.RecapPlaceholderBar
 import org.siloserver.silo.common.companion.bulletPlace
 import org.siloserver.silo.common.companion.citedLineCaption
 import org.siloserver.silo.common.companion.companionClock
@@ -88,6 +94,7 @@ import org.siloserver.silo.common.companion.lastSeasonTitle
 import org.siloserver.silo.common.companion.recapNotice
 import org.siloserver.silo.common.companion.soFarNotice
 import org.siloserver.silo.common.companion.translationNote
+import org.siloserver.silo.common.companion.waitSweep
 import org.siloserver.silo.companion.CompanionSection
 import org.siloserver.silo.companion.PlayerCompanionController
 import org.siloserver.silo.companion.PlayerCompanionState
@@ -105,7 +112,11 @@ internal val TvCompanionReaderWidth = 520.dp
 private val ReaderTop = 44.dp
 private val ReaderBottom = 158.dp
 private val ReaderPadding = 12.dp
+
+/** How soon text must be there for focus to go to it on its own. */
+internal const val TV_COMPANION_LANDING_MS = 600L
 private val RowCorner = 8.dp
+private val RowGap = 3.dp
 private val PlaceWidth = 74.dp
 private val SeasonPlaceWidth = 100.dp
 
@@ -191,6 +202,10 @@ internal fun TvCompanionReader(
             requestFocus = target::requestFocus,
             isFocused = { if (entry != null) focusedRow == entry else tabsFocused },
         )
+        // A recap that comes later than that leaves focus on its tab. The lines of Just said are one press from playing.
+        if (state.section == CompanionSection.JustSaid) return@LaunchedEffect
+        delay(TV_COMPANION_LANDING_MS)
+        landing = false
     }
     // A move back in the film takes its text away, and the row that had focus with it.
     LaunchedEffect(keys) {
@@ -308,7 +323,7 @@ internal fun TvCompanionReader(
                     .padding(top = 8.dp)
                     .hudFadingEdges(scroll)
                     .verticalScroll(scroll),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(RowGap),
             ) {
                 val earlier = state.earlier
                 when {
@@ -458,33 +473,43 @@ private fun SoFarRows(
 ) {
     val view = state.soFar
     val notice = soFarNotice(state)
-    if (view.bullets.isEmpty()) {
-        notice?.let { ReaderNotice(it) }
-    } else {
-        state.soFarWritingUpTo?.let {
-            ReaderStatusLine(stringResource(CommonR.string.watchCompanion_soFar_writingUpTo, companionClock(it.toDouble())))
-        } ?: notice?.takeIf { !it.waiting }?.let { ReaderStatusLine(it.text) }
-        TranslationStatus(view)
+    val status = notice.takeIf { view.bullets.isEmpty() }
+    RecapArrival(
+        notice = status,
+        arrived = companionScope(state),
+        version = view.upToSeconds,
+        spacing = RowGap,
+        wait = { ReaderWait(it) },
+    ) {
+        if (status != null) {
+            if (!status.waiting) ReaderNotice(status, Modifier.arrives(), said = false)
+        } else {
+            state.soFarWritingUpTo?.let {
+                ReaderStatusLine(stringResource(CommonR.string.watchCompanion_soFar_writingUpTo, companionClock(it.toDouble())), waiting = true)
+            } ?: notice?.takeIf { !it.waiting }?.let { ReaderStatusLine(it.text) }
+            TranslationStatus(view)
+        }
+        if (view.canRetry && !state.soFarTooEarly) RetryRow(list, companion, RecapKind.SoFar, Modifier.arrives())
+        view.bullets.forEachIndexed { index, bullet ->
+            val key = ReaderRowKey.Bullet("soFar", index)
+            val line = bullet.line
+            list.ReaderRow(
+                key = key,
+                modifier = Modifier.arrives(index),
+                place = bulletPlace(bullet, showSeason = false),
+                text = bullet.text,
+                icon = quoteIcon(open = openRow == key).takeIf { canSeek && line != null },
+                quote = line?.takeIf { openRow == key }?.let { null to it.text },
+                onClick = { if (canSeek) onToggle(key, bullet) },
+                action = if (openRow == key && line != null) {
+                    { JumpButton(list, index, line.startSeconds, onPlayFrom) }
+                } else {
+                    null
+                },
+            )
+        }
+        TranslationRow(list, view, companion, Modifier.arrives(view.bullets.size))
     }
-    if (view.canRetry && !state.soFarTooEarly) RetryRow(list, companion, RecapKind.SoFar)
-    view.bullets.forEachIndexed { index, bullet ->
-        val key = ReaderRowKey.Bullet("soFar", index)
-        val line = bullet.line
-        list.ReaderRow(
-            key = key,
-            place = bulletPlace(bullet, showSeason = false),
-            text = bullet.text,
-            icon = quoteIcon(open = openRow == key).takeIf { canSeek && line != null },
-            quote = line?.takeIf { openRow == key }?.let { null to it.text },
-            onClick = { if (canSeek) onToggle(key, bullet) },
-            action = if (openRow == key && line != null) {
-                { JumpButton(list, index, line.startSeconds, onPlayFrom) }
-            } else {
-                null
-            },
-        )
-    }
-    TranslationRow(list, view, companion)
 }
 
 @Composable
@@ -498,14 +523,14 @@ private fun PreviouslyRows(
     onShowEarlier: () -> Unit,
 ) {
     val view = state.previously
-    if (view.bullets.isEmpty()) {
-        recapNotice(view, RecapKind.Previously)?.let { ReaderNotice(it, fills = !state.hasLastSeason) }
-    } else {
-        TranslationStatus(view)
+    val notice = recapNotice(view, RecapKind.Previously).takeIf { view.bullets.isEmpty() }
+    RecapArrival(notice, arrived = companionScope(state), spacing = RowGap, wait = { ReaderWait(it) }) {
+        notice?.takeIf { !it.waiting }?.let { ReaderNotice(it, Modifier.arrives(), fills = !state.hasLastSeason, said = false) }
+        if (notice == null) TranslationStatus(view)
+        if (view.canRetry) RetryRow(list, companion, RecapKind.Previously, Modifier.arrives())
+        BulletRows(list, "previously", view.bullets, showSeason = false, canSeek, openRow, onToggle) { Modifier.arrives(it) }
+        if (!state.lastSeasonOpen) TranslationRow(list, view, companion, Modifier.arrives(view.bullets.size))
     }
-    if (view.canRetry) RetryRow(list, companion, RecapKind.Previously)
-    BulletRows(list, "previously", view.bullets, showSeason = false, canSeek, openRow, onToggle)
-    if (!state.lastSeasonOpen) TranslationRow(list, view, companion)
     if (state.earlierAvailable) {
         list.ActionRow(ReaderRowKey.Earlier, stringResource(CommonR.string.watchCompanion_previously_earlierButton), onClick = onShowEarlier)
     }
@@ -518,10 +543,14 @@ private fun PreviouslyRows(
         icon = quoteIcon(state.lastSeasonOpen),
     ) { companion.setLastSeasonOpen(!state.lastSeasonOpen) }
     if (!state.lastSeasonOpen) return
-    if (group.bullets.isEmpty()) recapNotice(group, RecapKind.LastSeason)?.let { ReaderNotice(it, fills = false) } else TranslationStatus(group)
-    if (group.canRetry) RetryRow(list, companion, RecapKind.LastSeason)
-    BulletRows(list, "lastSeason", group.bullets, showSeason = true, canSeek, openRow, onToggle)
-    TranslationRow(list, group, companion)
+    val groupNotice = recapNotice(group, RecapKind.LastSeason).takeIf { group.bullets.isEmpty() }
+    RecapArrival(groupNotice, arrived = lastSeasonTitle(group.range), spacing = RowGap, wait = { ReaderWait(it, placeWidth = SeasonPlaceWidth) }) {
+        groupNotice?.takeIf { !it.waiting }?.let { ReaderNotice(it, Modifier.arrives(), fills = false, said = false) }
+        if (groupNotice == null) TranslationStatus(group)
+        if (group.canRetry) RetryRow(list, companion, RecapKind.LastSeason, Modifier.arrives())
+        BulletRows(list, "lastSeason", group.bullets, showSeason = true, canSeek, openRow, onToggle) { Modifier.arrives(it) }
+        TranslationRow(list, group, companion, Modifier.arrives(group.bullets.size))
+    }
 }
 
 @Composable
@@ -533,12 +562,14 @@ private fun BulletRows(
     canSeek: Boolean,
     openRow: ReaderRowKey.Bullet?,
     onToggle: (ReaderRowKey.Bullet, RecapBullet) -> Unit,
+    row: @Composable (Int) -> Modifier = { Modifier },
 ) {
     bullets.forEachIndexed { index, bullet ->
         val key = ReaderRowKey.Bullet(group, index)
         val line = bullet.line
         list.ReaderRow(
             key = key,
+            modifier = row(index),
             place = bulletPlace(bullet, showSeason),
             placeWidth = if (showSeason) SeasonPlaceWidth else PlaceWidth,
             text = bullet.text,
@@ -554,15 +585,15 @@ private fun quoteIcon(open: Boolean): ImageVector =
     if (open) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown
 
 @Composable
-private fun RetryRow(list: ReaderListScope, companion: PlayerCompanionController, kind: RecapKind) =
-    list.ActionRow(ReaderRowKey.Retry(kind), stringResource(CommonR.string.common_tryAgain)) { companion.retry(kind) }
+private fun RetryRow(list: ReaderListScope, companion: PlayerCompanionController, kind: RecapKind, modifier: Modifier) =
+    list.ActionRow(ReaderRowKey.Retry(kind), stringResource(CommonR.string.common_tryAgain), modifier) { companion.retry(kind) }
 
 /** The switch between a translation and the original, last in the list so it never moves the text. */
 @Composable
-private fun TranslationRow(list: ReaderListScope, view: RecapView, companion: PlayerCompanionController) {
+private fun TranslationRow(list: ReaderListScope, view: RecapView, companion: PlayerCompanionController, modifier: Modifier) {
     val note = translationNote(view.translation ?: return)
     val switch = note.switchRes ?: return
-    list.ActionRow(ReaderRowKey.Translation, stringResource(switch), detail = note.text) {
+    list.ActionRow(ReaderRowKey.Translation, stringResource(switch), modifier, detail = note.text) {
         companion.showOriginal(note.switchShowsOriginal)
     }
 }
@@ -570,36 +601,81 @@ private fun TranslationRow(list: ReaderListScope, view: RecapView, companion: Pl
 @Composable
 private fun TranslationStatus(view: RecapView) {
     val note = translationNote(view.translation ?: return)
-    if (note.switchRes == null) note.text?.let { ReaderStatusLine(it) }
+    if (note.switchRes == null) note.text?.let { ReaderStatusLine(it, note.waiting) }
 }
 
 /** One line over text that stays readable: what is on its way, or what went wrong. */
 @Composable
-private fun ReaderStatusLine(text: String) {
+private fun ReaderStatusLine(text: String, waiting: Boolean = false) {
     Text(
         text = text,
         style = SmallType,
         modifier = Modifier
             .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 4.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .waitSweep(waiting),
     )
 }
 
+/** The wait for a recap, with bars where its rows will be. */
 @Composable
-private fun ReaderNotice(notice: CompanionNotice, fills: Boolean = true) = TvCompanionNotice(
+private fun ReaderWait(notice: CompanionNotice, placeWidth: Dp = PlaceWidth) =
+    TvCompanionWait(notice, Modifier.padding(horizontal = 10.dp, vertical = 7.dp), placeWidth = placeWidth)
+
+/**
+ * The wait for a recap: what is on its way, over bars that hold the place of
+ * its rows. It takes no focus, so nothing moves when the rows replace it.
+ */
+@Composable
+internal fun TvCompanionWait(
+    notice: CompanionNotice,
+    modifier: Modifier = Modifier,
+    rows: Int = RECAP_PLACEHOLDERS,
+    /** The column beside each sentence that names its place; null where there is none. */
+    placeWidth: Dp? = null,
+    /** The heading over each sentence has a bar too. */
+    headed: Boolean = false,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(text = notice.text, style = BulletType, modifier = Modifier.waitSweep())
+        notice.help?.let { Text(text = it, style = SmallType, modifier = Modifier.padding(top = 2.dp)) }
+        repeat(rows) { row ->
+            Row(modifier = Modifier.padding(top = 14.dp)) {
+                placeWidth?.let { Box(Modifier.width(it)) { RecapPlaceholderBar(row, TvPlayerChrome.Paper, Modifier.width(40.dp), WaitBar) } }
+                Column {
+                    if (headed) RecapPlaceholderBar(row, TvPlayerChrome.Paper, Modifier.padding(bottom = 7.dp).width(120.dp), WaitBar)
+                    RecapPlaceholder(row, TvPlayerChrome.Paper, thickness = WaitBar)
+                }
+            }
+        }
+    }
+}
+
+private val WaitBar = 8.dp
+
+@Composable
+private fun ReaderNotice(notice: CompanionNotice, modifier: Modifier = Modifier, fills: Boolean = true, said: Boolean = true) = TvCompanionNotice(
     notice = notice,
-    modifier = Modifier
+    modifier = modifier
         .fillMaxWidth()
         .then(if (fills) Modifier.heightIn(min = 190.dp) else Modifier.padding(vertical = 10.dp)),
+    said = said,
 )
 
-/** A state in place of text, still and centred: no progress is known, so none is shown. */
+/** A state in place of text, centred: a short wait, or why there is nothing to read. */
 @Composable
-internal fun TvCompanionNotice(notice: CompanionNotice, modifier: Modifier = Modifier) {
+internal fun TvCompanionNotice(
+    notice: CompanionNotice,
+    modifier: Modifier = Modifier,
+    /** False inside a [RecapArrival], which says it. */
+    said: Boolean = true,
+) {
     Column(
         modifier = modifier
             .padding(horizontal = 40.dp)
-            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            .then(
+                if (said) Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite } else Modifier.clearAndSetSemantics { },
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -611,7 +687,7 @@ internal fun TvCompanionNotice(notice: CompanionNotice, modifier: Modifier = Mod
                 modifier = Modifier.padding(bottom = 8.dp).size(16.dp),
             )
         }
-        Text(text = notice.text, style = BulletType, textAlign = TextAlign.Center)
+        Text(text = notice.text, style = BulletType, textAlign = TextAlign.Center, modifier = Modifier.waitSweep(notice.waiting))
         notice.help?.let {
             Text(
                 text = it,
@@ -642,6 +718,7 @@ private fun ReaderListScope.ReaderRow(
     place: String?,
     text: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     note: String? = null,
     quote: Pair<String?, String>? = null,
@@ -663,7 +740,7 @@ private fun ReaderListScope.ReaderRow(
     )
     val ink = if (focused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
     val quiet = if (focused) TvPlayerChrome.InkMuted else TvPlayerChrome.Graphite
-    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(RowCorner)).background(fill)) {
+    Column(modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(RowCorner)).background(fill)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -691,6 +768,7 @@ private fun ReaderListScope.ReaderRow(
 private fun ReaderListScope.ActionRow(
     key: ReaderRowKey,
     text: String,
+    modifier: Modifier = Modifier,
     detail: String? = null,
     icon: ImageVector? = null,
     onClick: () -> Unit,
@@ -700,7 +778,7 @@ private fun ReaderListScope.ActionRow(
     val ink = if (focused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
     val quiet = if (focused) TvPlayerChrome.InkMuted else TvPlayerChrome.Graphite
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(RowCorner))
             .background(if (focused) TvPlayerChrome.Paper else TvPlayerChrome.Selected)

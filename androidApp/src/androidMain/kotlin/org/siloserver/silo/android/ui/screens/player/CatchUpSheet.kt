@@ -45,9 +45,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -56,6 +58,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.ui.screens.detail.RetryButton
 import org.siloserver.silo.common.companion.CompanionNotice
+import org.siloserver.silo.common.companion.RECAP_PLACEHOLDERS
+import org.siloserver.silo.common.companion.RecapArrival
+import org.siloserver.silo.common.companion.RecapPlaceholder
+import org.siloserver.silo.common.companion.RecapPlaceholderBar
 import org.siloserver.silo.common.companion.bulletPlace
 import org.siloserver.silo.common.companion.citedLineCaption
 import org.siloserver.silo.common.companion.companionClock
@@ -68,6 +74,7 @@ import org.siloserver.silo.common.companion.lastSeasonTitle
 import org.siloserver.silo.common.companion.recapNotice
 import org.siloserver.silo.common.companion.soFarNotice
 import org.siloserver.silo.common.companion.translationNote
+import org.siloserver.silo.common.companion.waitSweep
 import org.siloserver.silo.companion.CompanionSection
 import org.siloserver.silo.companion.PlayerCompanionController
 import org.siloserver.silo.companion.PlayerCompanionState
@@ -162,6 +169,7 @@ internal fun CatchUpSheet(
 private val SpokenType = PlayerType.RowTitle.copy(textDirection = TextDirection.Content)
 
 private val NoticeSpace = Modifier.fillMaxWidth().padding(vertical = 40.dp)
+private val WaitSpace = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
 
 /**
  * The tabs and Close in one bar. Where the names of a language need more than
@@ -270,31 +278,40 @@ private fun SoFar(
 ) {
     val view = state.soFar
     val notice = soFarNotice(state)
-    if (view.bullets.isEmpty()) {
-        notice?.let { CompanionNoticeBlock(it, NoticeSpace) }
-    } else {
-        val writing = state.soFarWritingUpTo?.let {
-            stringResource(CommonR.string.watchCompanion_soFar_writingUpTo, companionClock(it.toDouble()))
+    val status = notice.takeIf { view.bullets.isEmpty() }
+    RecapArrival(
+        notice = status,
+        arrived = companionScope(state),
+        version = view.upToSeconds,
+        wait = { CompanionWait(it, WaitSpace) },
+    ) {
+        if (status != null) {
+            if (!status.waiting) CompanionNoticeBlock(status, NoticeSpace.arrives(), said = false)
+        } else {
+            val writing = state.soFarWritingUpTo?.let {
+                stringResource(CommonR.string.watchCompanion_soFar_writingUpTo, companionClock(it.toDouble()))
+            }
+            (writing ?: notice?.takeIf { !it.waiting }?.text)?.let { StatusLine(it, waiting = writing != null) }
+            view.translation?.let { CompanionTranslationRow(it, companion::showOriginal, Modifier.arrives().padding(horizontal = 10.dp)) }
         }
-        (writing ?: notice?.takeIf { !it.waiting }?.text)?.let { StatusLine(it) }
-        view.translation?.let { CompanionTranslationRow(it, companion::showOriginal, Modifier.padding(horizontal = 10.dp)) }
-    }
-    if (view.canRetry && !state.soFarTooEarly) RetryButton({ companion.retry(RecapKind.SoFar) }, Modifier.padding(horizontal = 10.dp))
-    view.bullets.forEachIndexed { index, bullet ->
-        val id = "soFar/$index"
-        val line = bullet.line
-        val open = openRow == id && line != null
-        CompanionRow(
-            place = bulletPlace(bullet, showSeason = false),
-            text = bullet.text,
-            divided = index > 0,
-            open = open,
-            icon = if (canSeek && line != null) CompanionRowIcon.Quote else null,
-            onClick = if (canSeek && line != null) ({ onToggle(id) }) else null,
-        ) {
-            if (line != null) {
-                CompanionQuote(caption = null, text = line.text, modifier = Modifier.padding(top = 8.dp))
-                JumpButton(line.startSeconds, onPlayFrom)
+        if (view.canRetry && !state.soFarTooEarly) RetryButton({ companion.retry(RecapKind.SoFar) }, Modifier.arrives().padding(horizontal = 10.dp))
+        view.bullets.forEachIndexed { index, bullet ->
+            val id = "soFar/$index"
+            val line = bullet.line
+            val open = openRow == id && line != null
+            CompanionRow(
+                modifier = Modifier.arrives(index),
+                place = bulletPlace(bullet, showSeason = false),
+                text = bullet.text,
+                divided = index > 0,
+                open = open,
+                icon = if (canSeek && line != null) CompanionRowIcon.Quote else null,
+                onClick = if (canSeek && line != null) ({ onToggle(id) }) else null,
+            ) {
+                if (line != null) {
+                    CompanionQuote(caption = null, text = line.text, modifier = Modifier.padding(top = 8.dp))
+                    JumpButton(line.startSeconds, onPlayFrom)
+                }
             }
         }
     }
@@ -331,15 +348,16 @@ private fun Previously(
     onToggle: (String) -> Unit,
 ) {
     val view = state.previously
-    if (view.bullets.isEmpty()) {
-        recapNotice(view, RecapKind.Previously)?.let {
-            CompanionNoticeBlock(it, if (state.hasLastSeason) Modifier.fillMaxWidth().padding(vertical = 14.dp) else NoticeSpace)
+    val notice = recapNotice(view, RecapKind.Previously).takeIf { view.bullets.isEmpty() }
+    RecapArrival(notice, arrived = companionScope(state), wait = { CompanionWait(it, WaitSpace) }) {
+        notice?.takeIf { !it.waiting }?.let {
+            CompanionNoticeBlock(it, (if (state.hasLastSeason) Modifier.fillMaxWidth().padding(vertical = 14.dp) else NoticeSpace).arrives(), said = false)
         }
+        view.translation?.takeIf { !state.lastSeasonOpen }
+            ?.let { CompanionTranslationRow(it, companion::showOriginal, Modifier.arrives().padding(horizontal = 10.dp)) }
+        if (view.canRetry) RetryButton({ companion.retry(RecapKind.Previously) }, Modifier.arrives().padding(horizontal = 10.dp))
+        Bullets("previously", view.bullets, showSeason = false, canSeek, openRow, onToggle) { Modifier.arrives(it) }
     }
-    view.translation?.takeIf { !state.lastSeasonOpen }
-        ?.let { CompanionTranslationRow(it, companion::showOriginal, Modifier.padding(horizontal = 10.dp)) }
-    if (view.canRetry) RetryButton({ companion.retry(RecapKind.Previously) }, Modifier.padding(horizontal = 10.dp))
-    Bullets("previously", view.bullets, showSeason = false, canSeek, openRow, onToggle)
     if (state.earlierAvailable) {
         LinkRow(stringResource(CommonR.string.watchCompanion_previously_earlierButton), onClick = companion::showEarlier)
     }
@@ -351,12 +369,13 @@ private fun Previously(
         onClick = { companion.setLastSeasonOpen(!state.lastSeasonOpen) },
     )
     if (!state.lastSeasonOpen) return
-    if (group.bullets.isEmpty()) {
-        recapNotice(group, RecapKind.LastSeason)?.let { CompanionNoticeBlock(it, Modifier.fillMaxWidth().padding(vertical = 14.dp)) }
+    val groupNotice = recapNotice(group, RecapKind.LastSeason).takeIf { group.bullets.isEmpty() }
+    RecapArrival(groupNotice, arrived = lastSeasonTitle(group.range), wait = { CompanionWait(it, WaitSpace) }) {
+        groupNotice?.takeIf { !it.waiting }?.let { CompanionNoticeBlock(it, Modifier.arrives().fillMaxWidth().padding(vertical = 14.dp), said = false) }
+        group.translation?.let { CompanionTranslationRow(it, companion::showOriginal, Modifier.arrives().padding(horizontal = 10.dp)) }
+        if (group.canRetry) RetryButton({ companion.retry(RecapKind.LastSeason) }, Modifier.arrives().padding(horizontal = 10.dp))
+        Bullets("lastSeason", group.bullets, showSeason = true, canSeek, openRow, onToggle) { Modifier.arrives(it) }
     }
-    group.translation?.let { CompanionTranslationRow(it, companion::showOriginal, Modifier.padding(horizontal = 10.dp)) }
-    if (group.canRetry) RetryButton({ companion.retry(RecapKind.LastSeason) }, Modifier.padding(horizontal = 10.dp))
-    Bullets("lastSeason", group.bullets, showSeason = true, canSeek, openRow, onToggle)
 }
 
 @Composable
@@ -367,11 +386,13 @@ private fun Bullets(
     canSeek: Boolean,
     openRow: String?,
     onToggle: (String) -> Unit,
+    row: @Composable (Int) -> Modifier = { Modifier },
 ) {
     bullets.forEachIndexed { index, bullet ->
         val id = "$group/$index"
         val line = bullet.line
         CompanionRow(
+            modifier = row(index),
             place = bulletPlace(bullet, showSeason),
             text = bullet.text,
             note = stringResource(CommonR.string.watchCompanion_bullet_episodeDescription).takeIf { line == null },
@@ -393,15 +414,16 @@ private fun CompanionRow(
     text: String,
     divided: Boolean,
     onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
     note: String? = null,
     open: Boolean = false,
     icon: CompanionRowIcon? = null,
     spoken: String? = null,
     opened: @Composable () -> Unit = {},
 ) {
-    if (divided) PlayerSheetDivider(Modifier.padding(horizontal = 10.dp))
+    if (divided) PlayerSheetDivider(modifier.padding(horizontal = 10.dp))
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (open) PlayerChrome.Raised else Color.Transparent)
@@ -460,25 +482,52 @@ private fun LinkRow(text: String, detail: String? = null, onClick: () -> Unit) {
 
 /** One line over text that stays readable: what is on its way, or what went wrong. */
 @Composable
-private fun StatusLine(text: String) = Text(
+private fun StatusLine(text: String, waiting: Boolean) = Text(
     text = text,
     style = PlayerType.Footnote,
-    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }.waitSweep(waiting),
 )
 
-/** A state in place of text, still and centred: no progress is known, so none is shown. */
+/** The wait for a recap: what is on its way, over bars that hold the place of its rows. */
 @Composable
-internal fun CompanionNoticeBlock(notice: CompanionNotice, modifier: Modifier = Modifier) {
+internal fun CompanionWait(
+    notice: CompanionNotice,
+    modifier: Modifier = Modifier,
+    rows: Int = RECAP_PLACEHOLDERS,
+    /** How wide the time or the heading over each sentence is; null where there is none. */
+    heading: Dp? = 52.dp,
+    style: TextStyle = PlayerType.RowTitle,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(text = notice.text, style = style, modifier = Modifier.waitSweep())
+        notice.help?.let { Text(text = it, style = PlayerType.Footnote, modifier = Modifier.padding(top = 3.dp)) }
+        repeat(rows) { row ->
+            heading?.let { RecapPlaceholderBar(row, PlayerChrome.Paper, Modifier.padding(top = 18.dp).width(it), thickness = 8.dp) }
+            RecapPlaceholder(row, PlayerChrome.Paper, Modifier.padding(top = if (heading != null) 9.dp else 14.dp))
+        }
+    }
+}
+
+/** A state in place of text, centred: a short wait, or why there is nothing to read. */
+@Composable
+internal fun CompanionNoticeBlock(
+    notice: CompanionNotice,
+    modifier: Modifier = Modifier,
+    /** False inside a [RecapArrival], which says it. */
+    said: Boolean = true,
+) {
     Column(
         modifier = modifier
             .padding(horizontal = 16.dp)
-            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            .then(
+                if (said) Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite } else Modifier.clearAndSetSemantics { },
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (notice.waiting) {
             Icon(Icons.Rounded.HourglassEmpty, contentDescription = null, tint = PlayerChrome.Paper, modifier = Modifier.padding(bottom = 8.dp).size(20.dp))
         }
-        Text(text = notice.text, style = PlayerType.RowTitle, textAlign = TextAlign.Center)
+        Text(text = notice.text, style = PlayerType.RowTitle, textAlign = TextAlign.Center, modifier = Modifier.waitSweep(notice.waiting))
         notice.help?.let {
             Text(text = it, style = PlayerType.Footnote, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 5.dp).widthIn(max = 260.dp))
         }
@@ -502,7 +551,7 @@ internal fun CompanionQuote(caption: String?, text: String, modifier: Modifier =
 internal fun CompanionTranslationRow(view: RecapTranslationView, onShowOriginal: (Boolean) -> Unit, modifier: Modifier = Modifier) {
     val note = translationNote(view)
     Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(text = note.text.orEmpty(), style = PlayerType.Footnote, modifier = Modifier.weight(1f))
+        Text(text = note.text.orEmpty(), style = PlayerType.Footnote, modifier = Modifier.weight(1f).waitSweep(note.waiting))
         note.switchRes?.let {
             Box(
                 modifier = Modifier

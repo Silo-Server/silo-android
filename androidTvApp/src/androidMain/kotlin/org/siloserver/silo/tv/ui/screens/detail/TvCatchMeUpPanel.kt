@@ -53,6 +53,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
@@ -62,7 +63,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
 import org.siloserver.silo.common.companion.CatchMeUpSubject
+import org.siloserver.silo.common.companion.CompanionNotice
+import org.siloserver.silo.common.companion.RecapArrival
 import org.siloserver.silo.common.companion.catchMeUpPlayLabel
 import org.siloserver.silo.common.companion.catchMeUpSubtitle
 import org.siloserver.silo.common.companion.citedLineCaption
@@ -74,14 +78,18 @@ import org.siloserver.silo.common.companion.recapEpisodeHeading
 import org.siloserver.silo.common.companion.recapNotice
 import org.siloserver.silo.common.companion.soFarStatus
 import org.siloserver.silo.common.companion.translationNote
+import org.siloserver.silo.common.companion.waitSweep
 import org.siloserver.silo.companion.CatchMeUpController
 import org.siloserver.silo.companion.CatchMeUpState
+import org.siloserver.silo.companion.RecapStatus
 import org.siloserver.silo.companion.RecapTranslationView
 import org.siloserver.silo.model.companion.RecapBullet
 import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.screens.player.TV_COMPANION_LANDING_MS
 import org.siloserver.silo.tv.ui.screens.player.TvCompanionNotice
+import org.siloserver.silo.tv.ui.screens.player.TvCompanionWait
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerType
 import org.siloserver.silo.tv.ui.screens.player.TvQuotedLine
@@ -154,7 +162,7 @@ internal fun TvCatchMeUpPanel(
     var focusedRow by remember { mutableStateOf<CatchMeUpRow?>(null) }
     var lastRow by remember { mutableStateOf<CatchMeUpRow?>(null) }
     var playFocused by remember { mutableStateOf(false) }
-    // Where focus lands next; null leaves it with the viewer.
+    // Where focus lands next, when that is there at once; null leaves it with the viewer.
     var landing by remember { mutableStateOf<Landing?>(Landing(null)) }
 
     val rows = catchMeUpRows(subject, state, page)
@@ -198,6 +206,9 @@ internal fun TvCatchMeUpPanel(
                 requestFocus = { (target?.let(::requester) ?: playFocus).requestFocus() },
                 isFocused = { if (target != null) focusedRow == target else playFocused },
             )
+            // A recap that comes later than that leaves focus alone: Select on Resume must play.
+            delay(TV_COMPANION_LANDING_MS)
+            landing = null
         }
         // On Resume the viewer is off the text, so a movie's newer recap can take its place.
         val onSoFar = focusedRow?.id == CURRENT ||
@@ -357,33 +368,58 @@ private fun CatchMeUpPageContent(
 
     when (page) {
         CatchMeUpPage.Timeline -> {
-            wholeNote?.takeIf { it.switchRes == null }?.text?.let { StatusLine(it) }
-            state.otherTranslation?.let { translationNote(it).text }?.let { StatusLine(it) }
+            wholeNote?.takeIf { it.switchRes == null }?.let { StatusLine(it.text, it.waiting) }
+            state.otherTranslation?.let { translationNote(it) }?.let { StatusLine(it.text, it.waiting) }
             val hasOther = state.stops.isNotEmpty() || state.hasSoFar || state.hasLastSeason
-            earlierRecapNotice(subject, state)?.let {
-                TvCompanionNotice(it, Modifier.fillMaxWidth().then(if (hasOther) Modifier.padding(vertical = 12.dp) else Modifier.heightIn(min = noticeHeight(250.dp, canRetry))))
-            }
-            state.stops.forEach { stop ->
-                Stop(
-                    heading = recapEpisodeHeading(stop.episode),
-                    text = stop.summary,
-                    current = false,
-                    last = !state.hasSoFar && stop === state.stops.last(),
-                    modifier = if (stop.canOpen) rowModifier(stop.episode.id) else null,
-                    onClick = { onOpen(CatchMeUpPage.Episode(stop.episode.id)) },
-                )
+            val notice = earlierRecapNotice(subject, state)
+            RecapArrival(
+                notice = notice,
+                arrived = stringResource(CommonR.string.watchCompanion_tabs_previously),
+                wait = { TvCompanionWait(it, Modifier.padding(start = DotColumn + 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp), headed = true) },
+            ) {
+                notice?.takeIf { !it.waiting }?.let {
+                    val space = if (hasOther) Modifier.padding(vertical = 12.dp) else Modifier.heightIn(min = noticeHeight(250.dp, canRetry))
+                    TvCompanionNotice(it, Modifier.arrives().fillMaxWidth().then(space), said = false)
+                }
+                state.stops.forEachIndexed { index, stop ->
+                    Stop(
+                        heading = recapEpisodeHeading(stop.episode),
+                        current = false,
+                        last = !state.hasSoFar && stop === state.stops.last(),
+                        focus = if (stop.canOpen) rowModifier(stop.episode.id) else null,
+                        onClick = { onOpen(CatchMeUpPage.Episode(stop.episode.id)) },
+                        modifier = Modifier.arrives(index),
+                    ) { ink -> if (stop.summary.isNotBlank()) StopText(stop.summary, ink) }
+                }
             }
             if (state.hasSoFar) {
-                val notice = recapNotice(state.soFar, RecapKind.SoFar)
+                val heading = recapCurrentHeading(subject, state)
+                val text = state.soFar.bullets.joinToString(" ") { it.text }
+                // The earlier episodes say how long it takes, while both are written.
+                val soFarNotice = recapNotice(state.soFar, RecapKind.SoFar)?.takeIf { text.isEmpty() }
+                    ?.let { if (state.previously.status == RecapStatus.Preparing) it.copy(help = null) else it }
                 Stop(
-                    heading = recapCurrentHeading(subject, state),
-                    text = state.soFar.bullets.joinToString(" ") { it.text }.ifEmpty { notice?.text.orEmpty() },
+                    heading = heading,
                     status = soFarStatus(state),
+                    waiting = state.soFarWritingUpTo != null,
                     current = true,
                     last = true,
-                    modifier = if (state.soFar.bullets.isNotEmpty()) rowModifier(CURRENT) else null,
+                    focus = if (text.isNotEmpty()) rowModifier(CURRENT) else null,
                     onClick = { onOpen(CatchMeUpPage.Current) },
-                )
+                ) { ink ->
+                    RecapArrival(
+                        notice = soFarNotice,
+                        arrived = heading,
+                        version = state.soFar.upToSeconds,
+                        wait = { TvCompanionWait(it, Modifier.padding(top = 3.dp, bottom = 6.dp), rows = 2) },
+                    ) {
+                        if (soFarNotice == null) {
+                            StopText(text, ink, Modifier.arrives())
+                        } else if (!soFarNotice.waiting) {
+                            StopText(soFarNotice.text, ink, Modifier.arrives().clearAndSetSemantics { })
+                        }
+                    }
+                }
             }
             if (state.hasLastSeason && state.opensSeason) {
                 ActionRow(
@@ -398,29 +434,41 @@ private fun CatchMeUpPageContent(
         is CatchMeUpPage.Episode -> {
             val stop = state.stops.firstOrNull { it.episode.id == page.id } ?: return
             PageHeading(recapEpisodeHeading(stop.episode))
-            stop.translation?.let { translationNote(it).text }?.let { StatusLine(it) }
+            stop.translation?.let { translationNote(it) }?.let { StatusLine(it.text, it.waiting) }
             Sentences(stop.sentences, openLine, rowModifier, onToggleLine)
         }
         CatchMeUpPage.Current -> {
             if (state.hasSoFar) PageHeading(recapCurrentHeading(subject, state))
-            soFarStatus(state)?.let { StatusLine(it) }
-            wholeNote?.takeIf { it.switchRes == null }?.text?.let { StatusLine(it) }
-            state.otherTranslation?.let { translationNote(it).text }?.let { StatusLine(it) }
+            StatusLine(soFarStatus(state), waiting = state.soFarWritingUpTo != null)
+            wholeNote?.takeIf { it.switchRes == null }?.let { StatusLine(it.text, it.waiting) }
+            state.otherTranslation?.let { translationNote(it) }?.let { StatusLine(it.text, it.waiting) }
             val notice = if (state.hasSoFar) recapNotice(state.soFar, RecapKind.SoFar) else earlierRecapNotice(subject, state)
-            if (state.soFar.bullets.isEmpty()) notice?.let { TvCompanionNotice(it, Modifier.fillMaxWidth().heightIn(min = noticeHeight(220.dp, canRetry))) }
-            Sentences(state.soFar.bullets, openLine, rowModifier, onToggleLine)
+            PageText(
+                notice = notice.takeIf { state.soFar.bullets.isEmpty() },
+                arrived = recapCurrentHeading(subject, state),
+                canRetry = canRetry,
+                version = state.soFar.upToSeconds,
+                bullets = state.soFar.bullets,
+                openLine = openLine,
+                rowModifier = rowModifier,
+                onToggleLine = onToggleLine,
+            )
             if (subject.target.isMovie) Footer()
         }
         CatchMeUpPage.LastSeason -> {
             PageHeading(lastSeasonTitle(state.lastSeason.range))
             val note = state.lastSeason.translation?.let { translationNote(it) }
-            note?.takeIf { it.switchRes == null }?.text?.let { StatusLine(it) }
-            if (state.lastSeason.bullets.isEmpty()) {
-                recapNotice(state.lastSeason, RecapKind.LastSeason)?.let {
-                    TvCompanionNotice(it, Modifier.fillMaxWidth().heightIn(min = noticeHeight(220.dp, state.lastSeason.canRetry)))
-                }
-            }
-            Sentences(state.lastSeason.bullets, openLine, rowModifier, onToggleLine, showEpisode = true)
+            note?.takeIf { it.switchRes == null }?.let { StatusLine(it.text, it.waiting) }
+            PageText(
+                notice = recapNotice(state.lastSeason, RecapKind.LastSeason).takeIf { state.lastSeason.bullets.isEmpty() },
+                arrived = lastSeasonTitle(state.lastSeason.range),
+                canRetry = state.lastSeason.canRetry,
+                bullets = state.lastSeason.bullets,
+                openLine = openLine,
+                rowModifier = rowModifier,
+                onToggleLine = onToggleLine,
+                showEpisode = true,
+            )
             if (state.lastSeason.canRetry) {
                 ActionRow(stringResource(CommonR.string.common_tryAgain), rowModifier(RETRY)) { controller.retry(RecapKind.LastSeason) }
             }
@@ -433,6 +481,30 @@ private fun CatchMeUpPageContent(
     }
 }
 
+/** A page's sentences, or the wait for them, or why there are none. */
+@Composable
+private fun PageText(
+    notice: CompanionNotice?,
+    arrived: String,
+    canRetry: Boolean,
+    bullets: List<RecapBullet>,
+    openLine: String?,
+    rowModifier: @Composable (String) -> Modifier,
+    onToggleLine: (String) -> Unit,
+    version: Any? = null,
+    showEpisode: Boolean = false,
+) = RecapArrival(
+    notice = notice,
+    arrived = arrived,
+    version = version,
+    wait = { TvCompanionWait(it, Modifier.padding(horizontal = 12.dp, vertical = 7.dp), headed = showEpisode) },
+) {
+    notice?.takeIf { !it.waiting }?.let {
+        TvCompanionNotice(it, Modifier.arrives().fillMaxWidth().heightIn(min = noticeHeight(220.dp, canRetry)), said = false)
+    }
+    Sentences(bullets, openLine, rowModifier, onToggleLine, showEpisode) { Modifier.arrives(it) }
+}
+
 /** A notice fills the page, but leaves room for Try again under it, clear of the fade at the edge. */
 private fun noticeHeight(page: Dp, canRetry: Boolean): Dp = if (canRetry) page - 56.dp else page
 
@@ -441,27 +513,34 @@ private fun PageHeading(text: String) =
     Text(text = text, style = TvPlayerType.Row.copy(fontSize = 15.sp, lineHeight = 20.sp), modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp))
 
 @Composable
-private fun StatusLine(text: String) =
-    Text(text = text, style = QuietType, modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp))
+private fun StatusLine(text: String?, waiting: Boolean) {
+    Text(text = text ?: return, style = QuietType, modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp).waitSweep(waiting))
+}
+
+@Composable
+private fun StopText(text: String, color: Color, modifier: Modifier = Modifier) =
+    Text(text = text, style = TextType, color = color, modifier = modifier.padding(top = 3.dp))
 
 /** One stop of the timeline: a hollow dot for an episode seen, a filled one where the viewer stopped. */
 @Composable
 private fun Stop(
     heading: String,
-    text: String,
     current: Boolean,
     last: Boolean,
-    /** Null for a stop with nothing more to open, which takes no focus. */
-    modifier: Modifier?,
+    /** Its place in the focus order; null for a stop with nothing more to open, which takes none. */
+    focus: Modifier?,
     onClick: () -> Unit,
-    /** A line over [text]: what is on its way, or went wrong. */
+    modifier: Modifier = Modifier,
+    /** A line over [text]: what is on its way, while [waiting], or went wrong. */
     status: String? = null,
+    waiting: Boolean = false,
+    text: @Composable (ink: Color) -> Unit,
 ) {
     val interactions = remember { MutableInteractionSource() }
     val focused by interactions.collectIsFocusedAsState()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .drawBehind {
                 // The dot sits on the heading's line; the line runs on to the next stop.
@@ -485,8 +564,8 @@ private fun Stop(
                 .clip(RoundedCornerShape(5.dp))
                 .background(if (focused) TvPlayerChrome.Paper else Color.Transparent)
                 .then(
-                    if (modifier != null) {
-                        modifier.clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
+                    if (focus != null) {
+                        focus.clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
                     } else {
                         Modifier
                     },
@@ -495,12 +574,10 @@ private fun Stop(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(text = heading, style = HeadingType, color = if (focused) TvPlayerChrome.Ink else TvPlayerChrome.Graphite)
-                status?.let { Text(text = it, style = QuietType, color = if (focused) TvPlayerChrome.InkMuted else TvPlayerChrome.Graphite, modifier = Modifier.padding(top = 2.dp)) }
-                if (text.isNotBlank()) {
-                    Text(text = text, style = TextType, color = if (focused) TvPlayerChrome.Ink else TvPlayerChrome.Paper, modifier = Modifier.padding(top = 3.dp))
-                }
+                status?.let { Text(text = it, style = QuietType, color = if (focused) TvPlayerChrome.InkMuted else TvPlayerChrome.Graphite, modifier = Modifier.padding(top = 2.dp).waitSweep(waiting)) }
+                text(if (focused) TvPlayerChrome.Ink else TvPlayerChrome.Paper)
             }
-            if (modifier != null) {
+            if (focus != null) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = null,
@@ -524,6 +601,7 @@ private fun Sentences(
     onToggle: (String) -> Unit,
     /** Names each sentence's episode, where the page is not about one. */
     showEpisode: Boolean = false,
+    row: @Composable (Int) -> Modifier = { Modifier },
 ) {
     bullets.forEachIndexed { index, bullet ->
         val id = "$LINE$index"
@@ -533,7 +611,7 @@ private fun Sentences(
         val focused by interactions.collectIsFocusedAsState()
         val ink = if (focused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
         val quiet = if (focused) TvPlayerChrome.InkMuted else TvPlayerChrome.Graphite
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = row(index).fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

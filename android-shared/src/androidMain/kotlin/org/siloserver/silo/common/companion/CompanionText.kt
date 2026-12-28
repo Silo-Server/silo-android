@@ -212,11 +212,17 @@ fun lastSeasonMeta(range: RecapRange?, open: Boolean): String? = range?.let {
 }
 
 /** What the text on screen says about its language, with the switch beside it when there is one. */
-data class TranslationNote(val text: String?, @field:StringRes val switchRes: Int? = null, val switchShowsOriginal: Boolean = false)
+data class TranslationNote(
+    val text: String?,
+    @field:StringRes val switchRes: Int? = null,
+    val switchShowsOriginal: Boolean = false,
+    /** The translation is on its way. */
+    val waiting: Boolean = false,
+)
 
 @Composable
 fun translationNote(view: RecapTranslationView): TranslationNote = when (view) {
-    RecapTranslationView.Translating -> TranslationNote(stringResource(R.string.watchCompanion_translation_translating))
+    RecapTranslationView.Translating -> TranslationNote(stringResource(R.string.watchCompanion_translation_translating), waiting = true)
     RecapTranslationView.Failed -> TranslationNote(stringResource(R.string.watchCompanion_translation_failed))
     RecapTranslationView.Original ->
         TranslationNote(text = null, switchRes = R.string.watchCompanion_translation_showTranslation)

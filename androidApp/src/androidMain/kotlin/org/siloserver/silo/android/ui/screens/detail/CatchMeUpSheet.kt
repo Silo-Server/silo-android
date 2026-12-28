@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +61,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import org.siloserver.silo.android.ui.screens.player.CompanionNoticeBlock
 import org.siloserver.silo.android.ui.screens.player.CompanionQuote
 import org.siloserver.silo.android.ui.screens.player.CompanionTranslationRow
+import org.siloserver.silo.android.ui.screens.player.CompanionWait
 import org.siloserver.silo.android.ui.screens.player.PlayerChrome
 import org.siloserver.silo.android.ui.screens.player.PlayerDisc
 import org.siloserver.silo.android.ui.screens.player.PlayerSheetBackground
@@ -68,6 +70,7 @@ import org.siloserver.silo.android.ui.screens.player.PlayerSheetDividerColor
 import org.siloserver.silo.android.ui.screens.player.PlayerType
 import org.siloserver.silo.common.companion.CatchMeUpSubject
 import org.siloserver.silo.common.companion.CatchMeUpViewModel
+import org.siloserver.silo.common.companion.RecapArrival
 import org.siloserver.silo.common.companion.catchMeUpPlayLabel
 import org.siloserver.silo.common.companion.catchMeUpSubtitle
 import org.siloserver.silo.common.companion.citedLineCaption
@@ -79,6 +82,7 @@ import org.siloserver.silo.common.companion.recapEpisodeHeading
 import org.siloserver.silo.common.companion.recapNotice
 import org.siloserver.silo.common.companion.soFarStatus
 import org.siloserver.silo.common.companion.translationNote
+import org.siloserver.silo.common.companion.waitSweep
 import org.siloserver.silo.companion.CatchMeUpController
 import org.siloserver.silo.companion.CatchMeUpState
 import org.siloserver.silo.companion.RecapStatus
@@ -187,43 +191,38 @@ private fun CatchMeUpSheet(
                 state.otherTranslation?.let { CompanionTranslationRow(it, controller::showOriginal, Modifier.padding(bottom = 8.dp)) }
                 if (state.hasLastSeason && state.opensSeason) LastSeasonStop(state, controller, openLine, toggleLine)
                 val alone = state.stops.isEmpty() && !state.hasSoFar && !state.hasLastSeason
-                earlierRecapNotice(subject, state)?.let {
-                    CompanionNoticeBlock(it, Modifier.fillMaxWidth().padding(vertical = if (alone) 56.dp else 20.dp))
-                }
-                state.stops.forEach { stop ->
-                    val id = stop.episode.id
-                    EpisodeStop(
-                        stop = stop,
-                        open = openStop == id,
-                        last = !state.hasSoFar && stop === state.stops.last(),
-                        openLine = openLine,
-                        onToggleLine = toggleLine,
-                        onToggle = {
-                            openLine = null
-                            if (openStop == id) {
-                                openStop = null
-                                controller.closeEpisode()
-                            } else {
-                                openStop = id
-                                controller.openEpisode(id)
-                            }
-                        },
-                    )
-                }
-                if (state.hasSoFar) {
-                    TimelineStop(heading = recapCurrentHeading(subject, state), current = true, last = true) {
-                        if (state.soFar.bullets.isEmpty()) {
-                            recapNotice(state.soFar, RecapKind.SoFar)?.let {
-                                Text(text = it.text, style = SentenceType, color = PlayerChrome.Graphite, modifier = Modifier.padding(top = 3.dp))
-                                // Said once, by the earlier episodes, while both are written.
-                                it.help?.takeIf { state.previously.status != RecapStatus.Preparing }?.let { help -> Text(text = help, style = PlayerType.Footnote, modifier = Modifier.padding(top = 3.dp)) }
-                            }
-                        } else {
-                            soFarStatus(state)?.let { Text(text = it, style = PlayerType.Footnote, modifier = Modifier.padding(top = 3.dp)) }
-                            Sentences("current", state.soFar.bullets, openLine, toggleLine)
-                        }
+                val notice = earlierRecapNotice(subject, state)
+                RecapArrival(
+                    notice = notice,
+                    arrived = stringResource(CommonR.string.watchCompanion_tabs_previously),
+                    wait = { CompanionWait(it, Modifier.padding(start = StopIndent, top = 8.dp, bottom = 14.dp), heading = 150.dp, style = SentenceType) },
+                ) {
+                    notice?.takeIf { !it.waiting }?.let {
+                        CompanionNoticeBlock(it, Modifier.arrives().fillMaxWidth().padding(vertical = if (alone) 56.dp else 20.dp), said = false)
+                    }
+                    state.stops.forEachIndexed { index, stop ->
+                        val id = stop.episode.id
+                        EpisodeStop(
+                            stop = stop,
+                            open = openStop == id,
+                            last = !state.hasSoFar && stop === state.stops.last(),
+                            openLine = openLine,
+                            onToggleLine = toggleLine,
+                            onToggle = {
+                                openLine = null
+                                if (openStop == id) {
+                                    openStop = null
+                                    controller.closeEpisode()
+                                } else {
+                                    openStop = id
+                                    controller.openEpisode(id)
+                                }
+                            },
+                            modifier = Modifier.arrives(index),
+                        )
                     }
                 }
+                if (state.hasSoFar) SoFarStop(subject, state, openLine, toggleLine)
                 if (state.previously.canRetry || state.soFar.canRetry || state.lastSeason.canRetry) {
                     RetryButton(onClick = { controller.retry(RecapKind.Previously, RecapKind.SoFar, RecapKind.LastSeason) })
                 }
@@ -286,8 +285,10 @@ private fun EpisodeStop(
     openLine: String?,
     onToggleLine: (String) -> Unit,
     onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     TimelineStop(
+        modifier = modifier,
         heading = recapEpisodeHeading(stop.episode),
         current = false,
         last = last,
@@ -295,12 +296,36 @@ private fun EpisodeStop(
         onToggle = onToggle.takeIf { stop.canOpen },
     ) {
         if (open) {
-            stop.translation?.let { translationNote(it).text }?.let {
-                Text(text = it, style = PlayerType.Footnote, modifier = Modifier.padding(top = 3.dp))
+            stop.translation?.let { translationNote(it) }?.let { note ->
+                note.text?.let { Text(text = it, style = PlayerType.Footnote, modifier = Modifier.padding(top = 3.dp).waitSweep(note.waiting)) }
             }
             Sentences(stop.episode.id, stop.sentences, openLine, onToggleLine)
         } else if (stop.summary.isNotBlank()) {
             Text(text = stop.summary, style = SentenceType, modifier = Modifier.padding(top = 3.dp))
+        }
+    }
+}
+
+/** The title itself, up to where the viewer stopped. */
+@Composable
+private fun SoFarStop(subject: CatchMeUpSubject, state: CatchMeUpState, openLine: String?, onToggleLine: (String) -> Unit) {
+    val heading = recapCurrentHeading(subject, state)
+    TimelineStop(heading = heading, current = true, last = true) {
+        // The earlier episodes say how long it takes, while both are written.
+        val notice = recapNotice(state.soFar, RecapKind.SoFar)?.takeIf { state.soFar.bullets.isEmpty() }
+            ?.let { if (state.previously.status == RecapStatus.Preparing) it.copy(help = null) else it }
+        RecapArrival(
+            notice = notice,
+            arrived = heading,
+            version = state.soFar.upToSeconds,
+            wait = { CompanionWait(it, Modifier.padding(top = 3.dp, bottom = 4.dp), rows = 2, heading = null, style = SentenceType.copy(color = PlayerChrome.Graphite)) },
+        ) {
+            if (notice != null) {
+                if (!notice.waiting) Text(text = notice.text, style = SentenceType, color = PlayerChrome.Graphite, modifier = Modifier.arrives().padding(top = 3.dp).clearAndSetSemantics { })
+            } else {
+                soFarStatus(state)?.let { Text(text = it, style = PlayerType.Footnote, modifier = Modifier.padding(top = 3.dp).waitSweep(state.soFarWritingUpTo != null)) }
+                Sentences("current", state.soFar.bullets, openLine, onToggleLine) { Modifier.arrives(it) }
+            }
         }
     }
 }
@@ -325,13 +350,18 @@ private fun LastSeasonStop(
         if (!open) {
             lastSeasonMeta(group.range, open = false)?.let { Text(text = it, style = PlayerType.Value, modifier = Modifier.padding(top = 3.dp)) }
         } else {
-            if (group.bullets.isEmpty()) {
-                recapNotice(group, RecapKind.LastSeason)?.let { CompanionNoticeBlock(it, Modifier.fillMaxWidth().padding(vertical = 12.dp)) }
+            val notice = recapNotice(group, RecapKind.LastSeason).takeIf { group.bullets.isEmpty() }
+            RecapArrival(
+                notice = notice,
+                arrived = lastSeasonTitle(group.range),
+                wait = { CompanionWait(it, Modifier.padding(vertical = 6.dp), heading = 150.dp, style = SentenceType) },
+            ) {
+                notice?.takeIf { !it.waiting }?.let { CompanionNoticeBlock(it, Modifier.arrives().fillMaxWidth().padding(vertical = 12.dp), said = false) }
+                // The whole recap's switch covers this one once anything else carries it.
+                group.translation?.takeIf { state.translation == null || it is RecapTranslationView.Translating || it is RecapTranslationView.Failed }
+                    ?.let { CompanionTranslationRow(it, controller::showOriginal, Modifier.arrives().padding(top = 4.dp)) }
+                Sentences("last-season", group.bullets, openLine, onToggleLine, showEpisode = true) { Modifier.arrives(it) }
             }
-            // The whole recap's switch covers this one once anything else carries it.
-            group.translation?.takeIf { state.translation == null || it is RecapTranslationView.Translating || it is RecapTranslationView.Failed }
-                ?.let { CompanionTranslationRow(it, controller::showOriginal, Modifier.padding(top = 4.dp)) }
-            Sentences("last-season", group.bullets, openLine, onToggleLine, showEpisode = true)
         }
     }
 }
@@ -342,6 +372,7 @@ private fun TimelineStop(
     heading: String,
     current: Boolean,
     last: Boolean,
+    modifier: Modifier = Modifier,
     open: Boolean = false,
     /** Null for a stop that has nothing more to open. */
     onToggle: (() -> Unit)? = null,
@@ -349,7 +380,7 @@ private fun TimelineStop(
 ) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .drawBehind {
                 val radius = 4.5.dp.toPx()
@@ -362,7 +393,7 @@ private fun TimelineStop(
                     drawCircle(StopDot, radius - 1.dp.toPx(), Offset(x, y), style = Stroke(1.5.dp.toPx()))
                 }
             }
-            .padding(start = 16.dp, bottom = 6.dp),
+            .padding(start = StopIndent - StopPadding, bottom = 6.dp),
     ) {
         Column(
             modifier = Modifier
@@ -373,7 +404,7 @@ private fun TimelineStop(
                     // Open, the heading alone closes it, so a tap on a sentence is the sentence's.
                     if (onToggle != null && !open) Modifier.clickable(role = Role.Button, onClick = onToggle) else Modifier,
                 )
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = StopPadding, vertical = 8.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -397,6 +428,9 @@ private fun TimelineStop(
     }
 }
 
+/** Where the text of a stop starts, beside its dot. */
+private val StopIndent = 26.dp
+private val StopPadding = 10.dp
 private val StopLine = Color.White.copy(alpha = 0.22f)
 private val StopDot = Color.White.copy(alpha = 0.55f)
 
@@ -409,13 +443,14 @@ private fun Sentences(
     onToggle: (String) -> Unit,
     /** Names each sentence's episode, where the stop is not about one. */
     showEpisode: Boolean = false,
+    row: @Composable (Int) -> Modifier = { Modifier },
 ) {
     bullets.forEachIndexed { index, bullet ->
         val id = "$group/$index"
         val line = bullet.line
         val open = openLine == id && line != null
         Column(
-            modifier = Modifier
+            modifier = row(index)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .then(if (line != null) Modifier.clickable(role = Role.Button) { onToggle(id) } else Modifier)
