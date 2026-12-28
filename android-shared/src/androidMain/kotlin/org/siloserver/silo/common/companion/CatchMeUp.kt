@@ -204,6 +204,14 @@ fun recapCurrentHeading(subject: CatchMeUpSubject, state: CatchMeUpState): Strin
     }
 }
 
+/** What came where [earlierRecapNotice] said it was on its way. A movie has only its own recap. */
+@Composable
+fun earlierRecapArrival(subject: CatchMeUpSubject, state: CatchMeUpState): String? = when {
+    state.stops.isNotEmpty() -> stringResource(R.string.watchCompanion_tabs_previously)
+    state.soFar.bullets.isNotEmpty() -> recapCurrentHeading(subject, state)
+    else -> null
+}
+
 /** What is on its way, or went wrong, while older text about the title itself stays readable. */
 @Composable
 fun soFarStatus(state: CatchMeUpState): String? {

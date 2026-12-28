@@ -1,9 +1,13 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +22,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -27,6 +33,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
@@ -55,6 +62,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -66,10 +74,13 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import org.siloserver.silo.common.companion.CatchMeUpSubject
 import org.siloserver.silo.common.companion.CompanionNotice
+import org.siloserver.silo.common.companion.RECAP_GROW_MS
+import org.siloserver.silo.common.companion.RECAP_WAIT_DELAY_MS
 import org.siloserver.silo.common.companion.RecapArrival
 import org.siloserver.silo.common.companion.catchMeUpPlayLabel
 import org.siloserver.silo.common.companion.catchMeUpSubtitle
 import org.siloserver.silo.common.companion.citedLineCaption
+import org.siloserver.silo.common.companion.earlierRecapArrival
 import org.siloserver.silo.common.companion.earlierRecapNotice
 import org.siloserver.silo.common.companion.lastSeasonMeta
 import org.siloserver.silo.common.companion.lastSeasonTitle
@@ -87,7 +98,6 @@ import org.siloserver.silo.model.companion.RecapBullet
 import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
-import org.siloserver.silo.tv.ui.screens.player.TV_COMPANION_LANDING_MS
 import org.siloserver.silo.tv.ui.screens.player.TvCompanionNotice
 import org.siloserver.silo.tv.ui.screens.player.TvCompanionWait
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
@@ -159,6 +169,7 @@ internal fun TvCatchMeUpPanel(
     val playFocus = remember { FocusRequester() }
     val requesters = remember { mutableStateMapOf<CatchMeUpRow, FocusRequester>() }
     fun requester(row: CatchMeUpRow) = requesters.getOrPut(row) { FocusRequester() }
+    val views = remember { mutableMapOf<CatchMeUpRow, BringIntoViewRequester>() }
     var focusedRow by remember { mutableStateOf<CatchMeUpRow?>(null) }
     var lastRow by remember { mutableStateOf<CatchMeUpRow?>(null) }
     var playFocused by remember { mutableStateOf(false) }
@@ -166,19 +177,20 @@ internal fun TvCatchMeUpPanel(
     var landing by remember { mutableStateOf<Landing?>(Landing(null)) }
 
     val rows = catchMeUpRows(subject, state, page)
+    fun leavePage() {
+        val from = when (val p = page) {
+            is CatchMeUpPage.Episode -> p.id
+            CatchMeUpPage.LastSeason -> LAST_SEASON
+            else -> CURRENT
+        }
+        if (page == CatchMeUpPage.LastSeason) controller.setLastSeasonOpen(false)
+        controller.closeEpisode()
+        landing = Landing(CatchMeUpRow(home, from))
+        page = home
+    }
     val step: (() -> Unit)? = when {
         openLine != null -> ({ openLine = null })
-        page != home -> ({
-            val from = when (val p = page) {
-                is CatchMeUpPage.Episode -> p.id
-                CatchMeUpPage.LastSeason -> LAST_SEASON
-                else -> CURRENT
-            }
-            if (page == CatchMeUpPage.LastSeason) controller.setLastSeasonOpen(false)
-            controller.closeEpisode()
-            landing = Landing(CatchMeUpRow(home, from))
-            page = home
-        })
+        page != home -> ::leavePage
         else -> null
     }
     fun open(next: CatchMeUpPage) {
@@ -199,15 +211,15 @@ internal fun TvCatchMeUpPanel(
         // The first row with something to read, or Resume while there is none.
         val target = landing?.let { wanted -> wanted.row?.takeIf { it in rows } ?: rows.firstOrNull() }
         LaunchedEffect(landing, target) {
-            if (landing == null) return@LaunchedEffect
+            val wanted = landing ?: return@LaunchedEffect
             requestFocusUntilObserved(
                 maxAttempts = 20,
                 awaitAttempt = { withFrameNanos { } },
                 requestFocus = { (target?.let(::requester) ?: playFocus).requestFocus() },
                 isFocused = { if (target != null) focusedRow == target else playFocused },
             )
-            // A recap that comes later than that leaves focus alone: Select on Resume must play.
-            delay(TV_COMPANION_LANDING_MS)
+            // A recap that comes after its wait has shown leaves focus alone: Select on Resume must play.
+            delay(wanted.at + RECAP_WAIT_DELAY_MS - SystemClock.uptimeMillis())
             landing = null
         }
         // On Resume the viewer is off the text, so a movie's newer recap can take its place.
@@ -215,10 +227,21 @@ internal fun TvCatchMeUpPanel(
             (page == CatchMeUpPage.Current && (openLine != null || focusedRow?.id?.startsWith(LINE) == true))
         LaunchedEffect(onSoFar) { controller.setSoFarBusy(onSoFar) }
         LaunchedEffect(rows) {
-            // The row that had focus went, as "Try again" does once it is pressed.
-            if (focusedRow == null || focusedRow in rows) return@LaunchedEffect
+            // The row that had focus went, as "Try again" does once it is pressed. It can have said so already.
+            val row = focusedRow ?: lastRow.takeUnless { playFocused } ?: return@LaunchedEffect
+            if (row in rows) return@LaunchedEffect
             focusedRow = null
             landing = Landing(null)
+        }
+        LaunchedEffect(state.stops) {
+            // What the open page is about went too, once the server is turned off.
+            val open = page as? CatchMeUpPage.Episode ?: return@LaunchedEffect
+            if (state.stops.none { it.episode.id == open.id }) leavePage()
+        }
+        LaunchedEffect(state.stops.isEmpty()) {
+            // The earlier episodes push the row in focus down as they arrive.
+            delay(RECAP_GROW_MS + 1L)
+            focusedRow?.let { views[it]?.bringIntoView() }
         }
         Box(
             modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
@@ -266,10 +289,12 @@ internal fun TvCatchMeUpPanel(
 
                 val scroll = rememberScrollState()
                 LaunchedEffect(page) { scroll.scrollTo(0) }
+                val follow = remember(scroll) { PanelBringIntoViewSpec(scroll) }
                 val rowModifier: @Composable (String) -> Modifier = { id ->
                     val row = CatchMeUpRow(page, id)
                     Modifier
                         .focusRequester(requester(row))
+                        .bringIntoViewRequester(views.getOrPut(row) { BringIntoViewRequester() })
                         .onFocusChanged {
                             if (it.isFocused) {
                                 focusedRow = row
@@ -283,31 +308,49 @@ internal fun TvCatchMeUpPanel(
                             end = FocusRequester.Cancel
                         }
                 }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .hudFadingEdges(scroll)
-                        .verticalScroll(scroll)
-                        .padding(vertical = 4.dp),
-                ) {
-                    CatchMeUpPageContent(
-                        subject = subject,
-                        state = state,
-                        controller = controller,
-                        page = page,
-                        openLine = openLine,
-                        rowModifier = rowModifier,
-                        onOpen = ::open,
-                        onToggleLine = { id -> openLine = id.takeIf { openLine != id } },
-                    )
+                // The page behind holds still while its header has focus, which it keeps under this window.
+                CompositionLocalProvider(LocalBringIntoViewSpec provides follow) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .hudFadingEdges(scroll)
+                            .verticalScroll(scroll)
+                            .padding(vertical = 4.dp),
+                    ) {
+                        CatchMeUpPageContent(
+                            subject = subject,
+                            state = state,
+                            controller = controller,
+                            page = page,
+                            openLine = openLine,
+                            rowModifier = rowModifier,
+                            onOpen = ::open,
+                            onToggleLine = { id -> openLine = id.takeIf { openLine != id } },
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private data class Landing(val row: CatchMeUpRow?)
+/** Scrolls the focused row clear of the fades, or to its top when it is taller than what is left between them. */
+private class PanelBringIntoViewSpec(private val scroll: ScrollState) : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val edge = containerSize * 0.08f
+        val end = containerSize - edge
+        val distance = when {
+            offset < edge || size > end - edge -> offset - edge
+            offset + size > end -> offset + size - end
+            else -> 0f
+        }
+        // No further than there is to scroll, or it would be asked for again with every layout.
+        return distance.coerceIn(-scroll.value.toFloat(), (scroll.maxValue - scroll.value).toFloat())
+    }
+}
+
+private class Landing(val row: CatchMeUpRow?, val at: Long = SystemClock.uptimeMillis())
 
 /** Every focusable row of [page], top to bottom, as [CatchMeUpPageContent] draws them. */
 private fun catchMeUpRows(subject: CatchMeUpSubject, state: CatchMeUpState, page: CatchMeUpPage): List<CatchMeUpRow> = buildList {
@@ -374,7 +417,7 @@ private fun CatchMeUpPageContent(
             val notice = earlierRecapNotice(subject, state)
             RecapArrival(
                 notice = notice,
-                arrived = stringResource(CommonR.string.watchCompanion_tabs_previously),
+                arrived = earlierRecapArrival(subject, state),
                 wait = { TvCompanionWait(it, Modifier.padding(start = DotColumn + 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp), headed = true) },
             ) {
                 notice?.takeIf { !it.waiting }?.let {
@@ -518,8 +561,15 @@ private fun StatusLine(text: String?, waiting: Boolean) {
 }
 
 @Composable
-private fun StopText(text: String, color: Color, modifier: Modifier = Modifier) =
-    Text(text = text, style = TextType, color = color, modifier = modifier.padding(top = 3.dp))
+private fun StopText(text: String, color: Color, modifier: Modifier = Modifier) = Text(
+    text = text,
+    style = TextType,
+    color = color,
+    // The row fits the panel; Select shows all of it.
+    maxLines = 12,
+    overflow = TextOverflow.Ellipsis,
+    modifier = modifier.padding(top = 3.dp),
+)
 
 /** One stop of the timeline: a hollow dot for an episode seen, a filled one where the viewer stopped. */
 @Composable

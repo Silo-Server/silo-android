@@ -74,6 +74,7 @@ import org.siloserver.silo.common.companion.RecapArrival
 import org.siloserver.silo.common.companion.catchMeUpPlayLabel
 import org.siloserver.silo.common.companion.catchMeUpSubtitle
 import org.siloserver.silo.common.companion.citedLineCaption
+import org.siloserver.silo.common.companion.earlierRecapArrival
 import org.siloserver.silo.common.companion.earlierRecapNotice
 import org.siloserver.silo.common.companion.lastSeasonMeta
 import org.siloserver.silo.common.companion.lastSeasonTitle
@@ -194,7 +195,7 @@ private fun CatchMeUpSheet(
                 val notice = earlierRecapNotice(subject, state)
                 RecapArrival(
                     notice = notice,
-                    arrived = stringResource(CommonR.string.watchCompanion_tabs_previously),
+                    arrived = earlierRecapArrival(subject, state),
                     wait = { CompanionWait(it, Modifier.padding(start = StopIndent, top = 8.dp, bottom = 14.dp), heading = 150.dp, style = SentenceType) },
                 ) {
                     notice?.takeIf { !it.waiting }?.let {

@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import android.os.SystemClock
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -79,6 +82,8 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import org.siloserver.silo.common.companion.CompanionNotice
 import org.siloserver.silo.common.companion.RECAP_PLACEHOLDERS
+import org.siloserver.silo.common.companion.RECAP_GROW_MS
+import org.siloserver.silo.common.companion.RECAP_WAIT_DELAY_MS
 import org.siloserver.silo.common.companion.RecapArrival
 import org.siloserver.silo.common.companion.RecapPlaceholder
 import org.siloserver.silo.common.companion.RecapPlaceholderBar
@@ -112,9 +117,6 @@ internal val TvCompanionReaderWidth = 520.dp
 private val ReaderTop = 44.dp
 private val ReaderBottom = 158.dp
 private val ReaderPadding = 12.dp
-
-/** How soon text must be there for focus to go to it on its own. */
-internal const val TV_COMPANION_LANDING_MS = 600L
 private val RowCorner = 8.dp
 private val RowGap = 3.dp
 private val PlaceWidth = 74.dp
@@ -176,7 +178,9 @@ internal fun TvCompanionReader(
     val tabs = remember { CompanionSection.entries.associateWith { FocusRequester() } }
     val rows = remember { mutableStateMapOf<ReaderRowKey, FocusRequester>() }
     fun row(key: ReaderRowKey): FocusRequester = rows.getOrPut(key) { FocusRequester() }
+    val views = remember { mutableMapOf<ReaderRowKey, BringIntoViewRequester>() }
     var focusedRow by remember { mutableStateOf<ReaderRowKey?>(null) }
+    var lastRow by remember { mutableStateOf<ReaderRowKey?>(null) }
     var tabsFocused by remember { mutableStateOf(false) }
     // The row whose subtitle line is open. Other text in its place is another row.
     var openRow by remember(
@@ -185,8 +189,8 @@ internal fun TvCompanionReader(
     ) {
         mutableStateOf<ReaderRowKey.Bullet?>(null)
     }
-    // Where focus goes once it exists. A press of any key gives the choice back to the viewer.
-    var landing by remember { mutableStateOf(true) }
+    // Since when focus waits to go to the text. A press of any key gives the choice back to the viewer.
+    var landing by remember { mutableStateOf<Long?>(SystemClock.uptimeMillis()) }
 
     val keys = readerRowKeys(state, openRow.takeIf { state.section == CompanionSection.SoFar })
     val first = keys.firstOrNull()
@@ -194,7 +198,7 @@ internal fun TvCompanionReader(
     val entry = if (state.section == CompanionSection.JustSaid) keys.lastOrNull() else first
 
     LaunchedEffect(landing, entry, state.section) {
-        if (!landing) return@LaunchedEffect
+        val since = landing ?: return@LaunchedEffect
         val target = entry?.let(::row) ?: tabs.getValue(state.section)
         requestFocusUntilObserved(
             maxAttempts = 20,
@@ -202,14 +206,16 @@ internal fun TvCompanionReader(
             requestFocus = target::requestFocus,
             isFocused = { if (entry != null) focusedRow == entry else tabsFocused },
         )
-        // A recap that comes later than that leaves focus on its tab. The lines of Just said are one press from playing.
+        // A recap that comes after its wait has shown leaves focus on its tab. The lines of Just said are one press from playing.
         if (state.section == CompanionSection.JustSaid) return@LaunchedEffect
-        delay(TV_COMPANION_LANDING_MS)
-        landing = false
+        delay(since + RECAP_WAIT_DELAY_MS - SystemClock.uptimeMillis())
+        landing = null
     }
     // A move back in the film takes its text away, and the row that had focus with it.
     LaunchedEffect(keys) {
-        if (focusedRow == null || focusedRow in keys) return@LaunchedEffect
+        // It can have said so already.
+        val row = focusedRow ?: lastRow.takeUnless { tabsFocused } ?: return@LaunchedEffect
+        if (row in keys) return@LaunchedEffect
         focusedRow = null
         val target = first?.let(::row) ?: tabs.getValue(state.section)
         requestFocusUntilObserved(
@@ -218,6 +224,11 @@ internal fun TvCompanionReader(
             requestFocus = target::requestFocus,
             isFocused = { focusedRow != null || tabsFocused },
         )
+    }
+    LaunchedEffect(state.previously.bullets.isEmpty()) {
+        // An arriving recap pushes the row in focus down, such as Last season's.
+        delay(RECAP_GROW_MS + 1L)
+        focusedRow?.let { views[it]?.bringIntoView() }
     }
     val onRows = focusedRow != null
     LaunchedEffect(onRows) { companion.setReaderBusy(onRows) }
@@ -233,7 +244,7 @@ internal fun TvCompanionReader(
     }
     val leaveEarlier = remember(companion) {
         {
-            landing = true
+            landing = SystemClock.uptimeMillis()
             companion.hideEarlier()
         }
     }
@@ -266,7 +277,7 @@ internal fun TvCompanionReader(
                 .focusProperties { exit = { FocusRequester.Cancel } }
                 .focusGroup()
                 .onPreviewKeyEvent {
-                    if (it.type == KeyEventType.KeyDown) landing = false
+                    if (it.type == KeyEventType.KeyDown) landing = null
                     false
                 }
                 .hudPanel()
@@ -282,7 +293,7 @@ internal fun TvCompanionReader(
                         text = stringResource(section.labelRes),
                         selected = section == state.section,
                         onClick = {
-                            landing = true
+                            landing = SystemClock.uptimeMillis()
                             companion.select(section)
                         },
                         modifier = Modifier
@@ -311,9 +322,15 @@ internal fun TvCompanionReader(
             val list = remember(companion) { ReaderListScope() }.apply {
                 this.first = first
                 this.requester = ::row
+                this.view = { views.getOrPut(it) { BringIntoViewRequester() } }
                 this.selectedTab = tabs.getValue(state.section)
                 this.onFocused = { key, focused ->
-                    if (focused) focusedRow = key else if (focusedRow == key) focusedRow = null
+                    if (focused) {
+                        focusedRow = key
+                        lastRow = key
+                    } else if (focusedRow == key) {
+                        focusedRow = null
+                    }
                 }
             }
             Column(
@@ -334,12 +351,12 @@ internal fun TvCompanionReader(
                         BulletRows(list, "earlier", sentences, showSeason = false, canSeek, openRow, ::toggle)
                         if (earlier.hasMore || earlier.failed) {
                             list.ActionRow(ReaderRowKey.Earlier, stringResource(if (earlier.failed) CommonR.string.common_tryAgain else CommonR.string.watchCompanion_previously_earlierButton)) {
-                                landing = true
+                                landing = SystemClock.uptimeMillis()
                                 companion.showEarlier()
                             }
                         }
                         list.ActionRow(ReaderRowKey.BackToRecap, stringResource(CommonR.string.watchCompanion_previously_backToRecap)) {
-                            landing = true
+                            landing = SystemClock.uptimeMillis()
                             companion.hideEarlier()
                         }
                     }
@@ -347,7 +364,7 @@ internal fun TvCompanionReader(
                     else -> PreviouslyRows(
                         list, state, companion, canSeek, openRow, ::toggle,
                         onShowEarlier = {
-                            landing = true
+                            landing = SystemClock.uptimeMillis()
                             companion.showEarlier()
                         },
                     )
@@ -424,12 +441,14 @@ private fun readerFooter(state: PlayerCompanionState, canSeek: Boolean): String?
 private class ReaderListScope {
     var first: ReaderRowKey? = null
     lateinit var requester: (ReaderRowKey) -> FocusRequester
+    lateinit var view: (ReaderRowKey) -> BringIntoViewRequester
     lateinit var selectedTab: FocusRequester
     lateinit var onFocused: (ReaderRowKey, Boolean) -> Unit
 
     /** A row's place in the panel's focus order. */
     fun Modifier.readerRow(key: ReaderRowKey): Modifier = this
         .focusRequester(requester(key))
+        .bringIntoViewRequester(view(key))
         .onFocusChanged { onFocused(key, it.isFocused) }
         .focusProperties {
             left = FocusRequester.Cancel

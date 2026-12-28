@@ -774,6 +774,22 @@ class CatchMeUpControllerTest {
     }
 
     @Test
+    fun aPageReadFromBeforeTheSwitchBringsNothingBack() = runTest {
+        for (late in listOf(ok(read(target = playing)), refused(503))) {
+            var reads = 0
+            api.onRead = { if (reads++ == 0) { delay(5_000); late } else turnedOff() }
+            val page = controller()
+            page.preview(target)
+            advanceTimeBy(1_000)
+            page.open(target)
+            advanceTimeBy(60_000)
+            assertFalse(page.state.value.offers(target))
+            assertEquals(RecapStatus.Off, page.state.value.previously.status)
+            assertEquals(2, reads)
+        }
+    }
+
+    @Test
     fun aPageFindsTheSwitchAsItStandsWhenItOpens() = runTest {
         val repository = WatchCompanionRepository(api, { "en" }, { testScheduler.currentTime })
         fun opened() = CatchMeUpController(repository, backgroundScope).also {

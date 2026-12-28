@@ -33,12 +33,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -52,16 +53,18 @@ import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.delay
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 
-/** A read that answers at once never shows its wait. */
-private const val WAIT_DELAY_MS = 200
+/** A read that answers within this never shows its wait. */
+const val RECAP_WAIT_DELAY_MS = 300
 private const val WAIT_IN_MS = 240
 private const val WAIT_OUT_MS = 200
 private const val ROW_IN_MS = 420
 private const val ROW_DELAY_MS = 160
 private const val ROW_STAGGER_MS = 50
 private const val LAST_STAGGERED = 4
-private const val GROW_MS = 320
 private const val PULSE_MS = 1_800
+
+/** How long what stands below an arriving recap glides. */
+const val RECAP_GROW_MS = 320
 
 /** How long the arrival stays in the live region: long enough for a screen reader to pick it up. */
 private const val SPOKEN_MS = 2_000L
@@ -114,7 +117,7 @@ private fun Transition<Shown>.arrival(shown: Shown, durationMs: Int, delayMs: In
 fun RecapArrival(
     /** The wait, or why there is no recap; null once it is there. */
     notice: CompanionNotice?,
-    /** What a screen reader says once the recap is there. */
+    /** What a screen reader says once the recap is there; null when what came is not here. */
     arrived: String?,
     modifier: Modifier = Modifier,
     /** Names the text on screen. Another one, such as So far for a later point, arrives like the first. */
@@ -137,12 +140,12 @@ fun RecapArrival(
         val transition = rememberTransition(state, label = "recap")
         val waitAlpha = transition.animateFloat(
             transitionSpec = {
-                if (targetState == Shown.Wait) tween(WAIT_IN_MS, WAIT_DELAY_MS, FastOutSlowInEasing) else tween(WAIT_OUT_MS)
+                if (targetState == Shown.Wait) tween(WAIT_IN_MS, RECAP_WAIT_DELAY_MS, FastOutSlowInEasing) else tween(WAIT_OUT_MS)
             },
             label = "wait",
         ) { if (it == Shown.Wait) 1f else 0f }
         val waitShows by remember(waitAlpha) { derivedStateOf { waitAlpha.value > 0f } }
-        val grown = transition.arrival(target, GROW_MS, delayMs = 0, Grow)
+        val grown = transition.arrival(target, RECAP_GROW_MS, delayMs = 0, Grow)
         val from = remember(target) { seen.height }
 
         Box(
@@ -195,7 +198,7 @@ private fun SpokenStatus(notice: CompanionNotice?, arrived: String?, modifier: M
     var spoken by remember { mutableStateOf("") }
     LaunchedEffect(notice, arrived) {
         if (notice != null) {
-            if (notice.waiting) delay(WAIT_DELAY_MS.toLong())
+            if (notice.waiting) delay(RECAP_WAIT_DELAY_MS.toLong())
             spoken = listOfNotNull(notice.text, notice.help).joinToString(" ")
         } else if (spoken.isNotEmpty()) {
             spoken = arrived.orEmpty()
@@ -220,19 +223,15 @@ fun Modifier.waitSweep(active: Boolean = true): Modifier {
         .animateFloat(0f, 1f, infiniteRepeatable(tween(PULSE_MS, easing = LinearEasing)), label = "sweep")
     return this
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithContent {
-            drawContent()
-            val along = if (layoutDirection == LayoutDirection.Rtl) 1f - progress.value else progress.value
-            val center = size.width * (along * 2f - 0.5f)
+        .drawWithCache {
             val half = size.width * 0.42f
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = SweepColors,
-                    start = Offset(center - half, 0f),
-                    end = Offset(center + half, size.height),
-                ),
-                blendMode = BlendMode.DstIn,
-            )
+            val band = Brush.linearGradient(SweepColors, start = Offset(-half, 0f), end = Offset(half, size.height))
+            onDrawWithContent {
+                drawContent()
+                val along = if (layoutDirection == LayoutDirection.Rtl) 1f - progress.value else progress.value
+                val center = size.width * (along * 2f - 0.5f)
+                translate(left = center) { drawRect(band, topLeft = Offset(-center, 0f), blendMode = BlendMode.DstIn) }
+            }
         }
 }
 

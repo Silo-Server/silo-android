@@ -174,10 +174,7 @@ class CatchMeUpController(
                 panelReadsBefore = panelReads
                 repository.api.read(owner, query(target))
             }
-            if (answer.isTurnedOff) {
-                _state.value = _state.value.copy(previewed = null, previewHasRecap = false)
-                return@launch end(answer.asRecapFailure())
-            }
+            if (answer.isTurnedOff) return@launch end(answer.asRecapFailure())
             val read = answer.data
             val panel = _state.value.target?.takeIf { it.contentId == target.contentId }
             if (answer.isAccessLost && panel != null && (target.fileId == null || target.fileId == panel.fileId)) {
@@ -383,7 +380,7 @@ class CatchMeUpController(
         _state.value = _state.value.copy(
             offered = !read.isOff,
             resumeSeconds = resume,
-            hasSoFar = read.soFar != null && read.soFar.status != RecapState.Empty,
+            hasSoFar = read.soFar?.offersRecap == true,
         )
         return read.isOff || isOtherFile || shownIsPast || waitingIsPast
     }
@@ -407,9 +404,13 @@ class CatchMeUpController(
         // What is stored stays readable while nobody can write more, but not once an admin turned it off.
         if (failure.feature) {
             repository.forgetCapability()
+            // The page's own read can still be out, with an answer from before.
+            previewJob?.cancel()
             clearDetails()
             slots.forEach { it.clear() }
-            _state.value = _state.value.copy(offered = false)
+            _state.value = _state.value.copy(
+                previewed = null, previewHasRecap = false, offered = false, hasSoFar = false, hasLastSeason = false,
+            )
         }
         slots.forEach { it.turnOff(failure) }
         publish()
