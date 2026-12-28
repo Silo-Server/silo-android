@@ -387,6 +387,21 @@ class AutoSubtitleResolverTest {
                 AutoSubtitleContext(preferredLanguage = "en", mode = "always", showForced = false, audioLanguage = "ja"),
             ).selectedCandidate()?.selectionIndex,
         )
+        // 14. auto_no_preferred_match_ignores_unrelated_forced_track
+        assertNull(
+            resolveAutoSubtitle(
+                listOf(candidate(0, "en", forced = true)),
+                AutoSubtitleContext(preferredLanguage = "es", mode = "auto", showForced = true, audioLanguage = "ja"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 15. auto_no_preferred_match_keeps_audio_language_forced_track
+        assertEquals(
+            1,
+            resolveAutoSubtitle(
+                listOf(candidate(0, "fr", forced = true), candidate(1, "de", forced = true)),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "auto", showForced = true, audioLanguage = "de"),
+            ).selectedCandidate()?.selectionIndex,
+        )
     }
 
     /** Catalog ordinal of the resolved track — no externals, so ordinal == combined. */

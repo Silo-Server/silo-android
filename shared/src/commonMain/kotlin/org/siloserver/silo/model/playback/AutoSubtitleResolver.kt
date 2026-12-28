@@ -115,7 +115,7 @@ fun AutoSubtitleResolution.selectedCandidate(): AutoSubtitleCandidate? =
  * language → only mode `always` picks anything; audio already in the preferred
  * language under mode `auto` → off, or the language's forced track when forced
  * subs are enabled; otherwise the best track in the preferred language, falling
- * back to any forced track when forced subs are enabled.
+ * back to the forced track in the audio's language when forced subs are enabled.
  *
  * Within a pool, [autoSubtitlePreferenceOrder] ranks the tracks; a track that
  * needs a burn-in is DEPRIORITISED, never excluded, so it still wins when it is
@@ -186,7 +186,11 @@ fun resolveAutoSubtitle(
 
     val target = bestAutoSubtitleCandidate(playable, preferred, signature)
         ?: if (context.showForced) {
-            playable.filter { it.forced }.minWithOrNull(autoSubtitlePreferenceOrder(preferred))
+            // Forced lines translate what the audio leaves foreign, so they only
+            // help a viewer who hears that language; one in another language doesn't.
+            context.audioLanguage
+                ?.takeIf { audioLanguage != null }
+                ?.let { bestForcedAutoSubtitleCandidate(playable, it) }
         } else {
             null
         }
