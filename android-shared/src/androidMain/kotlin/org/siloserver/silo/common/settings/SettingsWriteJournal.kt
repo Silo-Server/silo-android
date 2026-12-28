@@ -43,11 +43,13 @@ data class JournaledSettingWrite(
     val held: Boolean = false,
     /** The key whose write this one, for this device, goes out with. */
     val joins: String? = null,
+    /** Whether that is the write for the whole profile. An entry that doesn't say belongs to this device's, the only one kept on disk. */
+    val joinsProfile: Boolean = false,
 ) {
     /** Whether this clear belongs to a value for the whole profile in [writes]. The two are kept, or lost, together. */
     internal fun joinsProfileValueIn(writes: List<JournaledSettingWrite>): Boolean {
-        if (value != null) return false
-        val joined = writes.filter { joins != null && it.key == joins && it.value != null }
+        if (value != null || !joinsProfile) return false
+        val joined = writes.filter { it.key == joins && it.value != null }
         return joined.isNotEmpty() && joined.all { it.profileLevel }
     }
 }

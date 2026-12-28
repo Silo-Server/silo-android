@@ -947,6 +947,122 @@ class ServerSettingsFlusherTest {
         assertEquals(tried + 1, api.batches.size)
         assertTrue(flusher.pendingFor("p1", owner).isEmpty())
     }
+
+    /** A preset for one scope, then one for the other, then a move, all before anything was sent. */
+    private fun ServerSettingsFlusher.pickTwoThenMove(
+        first: SettingWriteScope,
+        second: SettingWriteScope,
+        authority: AuthScopeSnapshot? = null,
+    ) {
+        pickPreset(first, authority)
+        pickPreset(second, authority)
+        move(70, authority)
+    }
+
+    private val wholeProfile = SettingWriteScope.Profile(clearDevice = false)
+    private val bothOrders = listOf(wholeProfile to SettingWriteScope.Device, SettingWriteScope.Device to wholeProfile)
+    private fun SettingWriteScope.identity() = if (this == SettingWriteScope.Device) device else profile
+    private val moved = "{\"positionY\":70}"
+
+    /** The one batch the latest preset and the move belong in. */
+    private fun latestWithMove(scope: SettingWriteScope) =
+        listOf(Triple(objectKey, scope.identity(), preset), Triple(placeKey, device, moved))
+
+    private fun List<SettingBatchEntry>.scoped() = map { Triple(it.key, it.scope, it.value?.toString()) }
+
+    @Test
+    fun `with a preset waiting for each scope a move goes with the latest, whichever is refused`() = runTest {
+        for ((first, second) in bothOrders) {
+            val put = RecordingSettingsApi.Call.Kind.PUT
+            val api = RecordingSettingsApi()
+            val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+            api.failNextPuts(1, ApiResult.Error(400, "invalid_value", "no"))
+            flusher.pickTwoThenMove(first, second)
+            advanceUntilIdle()
+            assertEquals(listOf(Triple(put, objectKey, first.identity())), api.sent())
+            assertEquals(listOf(latestWithMove(second)), api.batches.map { it.scoped() }, "the move must outlive the older preset")
+
+            api.calls.clear()
+            api.batches.clear()
+            api.batchFailures += ApiResult.Error(400, "invalid_value", "no")
+            flusher.pickTwoThenMove(first, second)
+            advanceUntilIdle()
+            assertEquals(listOf(Triple(put, objectKey, first.identity())), api.sent())
+            assertEquals(listOf(latestWithMove(second)), api.batches.map { it.scoped() })
+            assertEquals(setOf(objectKey, placeKey), flusher.unsaved.value.values.single().refused)
+            assertTrue(flusher.pendingFor("p1").isEmpty())
+        }
+    }
+
+    @Test
+    fun `with a preset waiting for each scope a move stays with the latest through a lost connection`() = runTest {
+        for ((first, second) in bothOrders) {
+            val api = RecordingSettingsApi()
+            val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+            api.failNextPuts(2, offline)
+            repeat(2) { api.batchFailures += offline }
+            flusher.pickTwoThenMove(first, second)
+            advanceUntilIdle()
+            assertEquals(List(3) { objectKey to first.identity() }, api.calls.map { it.key to it.scope })
+            assertEquals(List(3) { latestWithMove(second) }, api.batches.map { it.scoped() })
+            assertTrue(flusher.unsaved.value.isEmpty() && flusher.pendingFor("p1").isEmpty())
+        }
+    }
+
+    @Test
+    fun `with a preset waiting for each scope a server that can't batch gets the move after the latest`() = runTest {
+        for ((first, second) in bothOrders) {
+            val api = RecordingSettingsApi().apply { batchFailures += ApiResult.Error(501, "not_implemented", "") }
+            val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+            flusher.pickTwoThenMove(first, second)
+            advanceUntilIdle()
+            val inOrder = listOf(objectKey to first.identity(), objectKey to second.identity(), placeKey to device)
+            assertEquals(1, api.batches.size)
+            assertEquals(inOrder, api.calls.map { it.key to it.scope })
+
+            // Refused, the latest keeps the move from being sent; the older one doesn't.
+            for (refused in listOf(first, second)) {
+                api.calls.clear()
+                api.putAnswer = { call ->
+                    ApiResult.Error(400, "invalid_value", "no").takeIf { call.key == objectKey && call.scope == refused.identity() }
+                }
+                flusher.pickTwoThenMove(first, second)
+                advanceUntilIdle()
+                assertEquals(if (refused == first) inOrder else inOrder.dropLast(1), api.calls.map { it.key to it.scope })
+            }
+            assertEquals(1, api.batches.size)
+        }
+    }
+
+    @Test
+    fun `a move read back from the journal goes with the preset it was made after, in any order of entries`() = runTest {
+        for ((first, second) in bothOrders) {
+            for (reversed in listOf(false, true)) {
+                val journal = MemoryJournal()
+                val owner = signedIn()
+                val offlineApi = RecordingSettingsApi().apply {
+                    failNextPuts(Int.MAX_VALUE, offline)
+                    repeat(20) { batchFailures += offline }
+                }
+                flusher(offlineApi, journal, { owner }).run {
+                    pickTwoThenMove(first, second, owner)
+                    flushNow()
+                }
+                // As another profile's turn, or the app closing, leaves it: not held yet.
+                val ownerKey = settingsOwnerKey("p1", serverUrl, owner)
+                val left = journal.read(ownerKey)
+                assertEquals(3, left.size)
+                journal.write(ownerKey, if (reversed) left.reversed() else left)
+
+                val api = RecordingSettingsApi().apply { failNextPuts(1, ApiResult.Error(400, "invalid_value", "no")) }
+                val after = MemoryJournal().apply { lists += journal.lists }
+                flusher(api, after, { owner }).flushNow()
+                assertEquals(listOf(objectKey to first.identity()), api.calls.map { it.key to it.scope })
+                assertEquals(listOf(latestWithMove(second)), api.batches.map { it.scoped() })
+                assertTrue(after.lists.isEmpty())
+            }
+        }
+    }
 }
 
 /**
@@ -982,6 +1098,9 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
      */
     var onPut: ((Call) -> Unit)? = null
     var onDelete: ((Call) -> Unit)? = null
+
+    /** The answer to one write, for a test that refuses some and not others. Null: as usual. */
+    var putAnswer: ((Call) -> ApiResult.Error?)? = null
 
     private var putFailuresRemaining = 0
     private var putFailure: ApiResult<StoredSettingValue>? = null
@@ -1038,7 +1157,7 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
         val call = Call(Call.Kind.PUT, key, value, profileId, scope)
         calls.add(call)
         onPut?.invoke(call)
-        placeFailureFor(key)?.let { return it }
+        (putAnswer?.invoke(call) ?: placeFailureFor(key))?.let { return it }
         if (putFailuresRemaining > 0) {
             putFailuresRemaining--
             return putFailure ?: ApiResult.Error(500, "internal", "boom")
