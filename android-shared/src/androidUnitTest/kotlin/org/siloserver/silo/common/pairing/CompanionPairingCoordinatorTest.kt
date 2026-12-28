@@ -253,13 +253,14 @@ class CompanionPairingCoordinatorTest {
         onCoordinator: (CompanionPairingCoordinator) -> Unit = {},
         approver: CompanionDeviceLoginApprover = FakeCompanionApprover(),
         confirm: suspend (CompanionPairingApproval) -> Boolean = { true },
+        state: PairingReceiverState = PairingReceiverState.Setup,
         onPush: suspend (Channel<PairingMessage>, PairingMessage.PushServer) -> Unit,
     ): CompanionPairingResult {
         val transport = object : PairingTransport {
             private val inbound = Channel<PairingMessage>(Channel.UNLIMITED)
             override val incoming: Flow<PairingMessage> = inbound.consumeAsFlow()
             init {
-                inbound.trySend(PairingMessage.Hello("Den TV", "tv-1", PairingReceiverState.Setup, listOf(1)))
+                inbound.trySend(PairingMessage.Hello("Den TV", "tv-1", state, listOf(1)))
             }
             override suspend fun send(message: PairingMessage) {
                 if (message is PairingMessage.PushServer) onPush(inbound, message)
@@ -277,6 +278,18 @@ class CompanionPairingCoordinatorTest {
             chooseAccounts = everyAccount,
             confirmMatch = confirm,
         )
+    }
+
+    /** A TV asking for a PIN takes no connection, so whatever answers as one gets no server. */
+    @Test
+    fun aTvThatSaysItAsksForAPinIsRefused() = runTest {
+        var pushed = false
+        val result = pairWithTvThat(state = PairingReceiverState.Pin) { inbox, _ ->
+            pushed = true
+            inbox.close()
+        }
+        assertIs<CompanionPairingResult.Failed>(result)
+        assertTrue(!pushed)
     }
 
     /** A Roku keeps one server and refuses a second push (silo-roku `docs/companion-pairing.md` section 4). */

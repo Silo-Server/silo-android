@@ -925,7 +925,8 @@ class CompanionPairingCoordinator(
 
     private suspend fun awaitCompatibleHello(inbox: ReceiveChannel<PairingMessage>) {
         val hello = inbox.receiveFirst<PairingMessage.Hello>(timeoutMs = HELLO_TIMEOUT_MS)
-        if (PairingProtocol.VERSION !in hello.supportedVersions) {
+        // A TV asking for a PIN takes no connection, so one that says it does isn't to be trusted with a server.
+        if (PairingProtocol.VERSION !in hello.supportedVersions || hello.state == PairingReceiverState.Pin) {
             throw SessionEndedException(CompanionPairingText.Message(R.string.pairing_error_incompatible))
         }
     }
