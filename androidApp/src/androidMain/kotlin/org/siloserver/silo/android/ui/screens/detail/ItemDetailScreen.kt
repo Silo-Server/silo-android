@@ -94,6 +94,7 @@ import org.siloserver.silo.common.downloads.DownloadWaitReasons
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.model.catalog.RatingScore
 import org.siloserver.silo.model.catalog.takesRating
 import org.siloserver.silo.playback.detailPlaybackFileId
@@ -120,6 +121,7 @@ import org.siloserver.silo.common.ui.OnViewerAccessChanged
 import org.siloserver.silo.network.AccessChangeSignals
 import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.NotInterestedActions
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
 import org.siloserver.silo.metadata.descriptionTranslationOffer
 import org.siloserver.silo.model.feature.MetadataAiFeatureStore
@@ -612,6 +614,14 @@ fun ItemDetailScreen(
 
     val resources = localizedResources()
     val displayDetail = shownDetail?.withSeasonDisplayTitle(resources)
+    if (!state.isProvisional && displayDetail?.userState?.notInterested != null &&
+        NotInterested.canMark(displayDetail.type) && displayDetail.contentId.isNotBlank()
+    ) {
+        val actions = koinInject<NotInterestedActions>()
+        LaunchedEffect(actions, generation, displayDetail.contentId) {
+            actions.checkAvailability(generation)
+        }
+    }
     val detailScroll = remember { DetailScrollState() }
     val ratingEditor = remember(viewModel) { TitleRatingEditor(owner = viewModel::ratingOwner, save = viewModel::rate) }
     // Leaving the page, for the player too, saves an open rating as Done does.

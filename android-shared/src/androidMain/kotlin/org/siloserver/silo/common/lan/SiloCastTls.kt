@@ -3,7 +3,6 @@ package org.siloserver.silo.common.lan
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
 import java.util.Vector
@@ -87,21 +86,18 @@ object SiloCastTls {
      * streams carry application data; BouncyCastle stays internal to this
      * module.
      */
-    fun connect(host: String, port: Int, connectTimeoutMs: Int): SiloCastTlsClientSession {
-        val socket = Socket()
-        socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
-        val previousSoTimeout = socket.soTimeout
-        socket.soTimeout = HANDSHAKE_TIMEOUT_MS
-        val protocol = TlsClientProtocol(socket.getInputStream(), socket.getOutputStream())
+    fun connect(socket: Socket): SiloCastTlsClientSession {
         try {
+            val previousSoTimeout = socket.soTimeout
+            socket.soTimeout = HANDSHAKE_TIMEOUT_MS
+            val protocol = TlsClientProtocol(socket.getInputStream(), socket.getOutputStream())
             protocol.connect(CastPskTlsClient(BcTlsCrypto(SecureRandom())))
+            socket.soTimeout = previousSoTimeout
+            return SiloCastTlsClientSession(socket, protocol)
         } catch (t: Throwable) {
             runCatching { socket.close() }
             throw t
-        } finally {
-            runCatching { socket.soTimeout = previousSoTimeout }
         }
-        return SiloCastTlsClientSession(socket, protocol)
     }
 
     private fun flushOutput(protocol: TlsServerProtocol, rawOut: OutputStream) {

@@ -17,6 +17,9 @@ import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
+import org.siloserver.silo.network.getOrNull
+import org.siloserver.silo.repository.PinnableCollection
+import org.siloserver.silo.repository.ProfileHomeLayoutRepository
 import org.siloserver.silo.repository.SectionRepository
 
 /** Which row a section page shows. */
@@ -27,6 +30,8 @@ data class SectionBrowseArgs(
     val libraryId: Int? = null,
     /** A mixed library's Movies or Series view keeps the row's filter on its page. */
     val mediaScope: String? = null,
+    /** The row shows one collection's titles, so its page can shuffle them. */
+    val isCollection: Boolean = false,
 )
 
 data class SectionBrowseUiState(
@@ -42,6 +47,8 @@ data class SectionBrowseUiState(
     val loadMoreError: UiText? = null,
     /** The server answered 404: the row was removed, hidden, or is no longer visible to this profile. */
     val unavailable: Boolean = false,
+    /** The collection the page can shuffle, once known. */
+    val collection: PinnableCollection? = null,
 )
 
 /**
@@ -52,6 +59,7 @@ data class SectionBrowseUiState(
  */
 class SectionBrowseViewModel(
     private val repository: SectionRepository,
+    private val layout: ProfileHomeLayoutRepository,
     val args: SectionBrowseArgs,
     /** Platform filter on top of [SectionBrowseArgs.mediaScope] (TV hides reading items). */
     private val itemFilter: (BrowseItem) -> Boolean = { true },
@@ -63,6 +71,7 @@ class SectionBrowseViewModel(
     private var continuation: CatalogContinuationV2? = null
     private var generation = 0
     private var job: Job? = null
+    private var collectionJob: Job? = null
 
     init {
         load(reset = true)
@@ -86,10 +95,25 @@ class SectionBrowseViewModel(
     private fun keep(item: BrowseItem) =
         item.matchesLibraryMediaScope(args.mediaScope) && itemFilter(item)
 
+    /**
+     * The section read doesn't name the row's collection, so it comes from the
+     * profile's layout. A failed read only leaves Shuffle out. A Movies or
+     * Series view offers none: a shuffle has no media type.
+     */
+    private fun findCollection(scope: AuthScopeSnapshot) {
+        if (!args.isCollection || args.mediaScope != null) return
+        collectionJob = viewModelScope.launch {
+            // The row may show another collection by now, so a failed read drops the old one.
+            val found = layout.rowCollection(scope, args.libraryId, args.sectionId).getOrNull()
+            state.update { it.copy(collection = found) }
+        }
+    }
+
     private fun load(reset: Boolean, keepTitles: Boolean = false) {
         if (reset) {
             generation++
             job?.cancel()
+            collectionJob?.cancel()
             if (keepTitles) {
                 state.update { it.copy(isRefreshing = true, isLoadingMore = false) }
             } else {
@@ -109,6 +133,7 @@ class SectionBrowseViewModel(
                 return@launch
             }
             owner = scope
+            if (reset) findCollection(scope)
             var cursor = if (reset) null else continuation
             while (true) {
                 val result = repository.getSectionCatalogItems(args.libraryId, args.sectionId, scope, cursor)
@@ -142,9 +167,10 @@ class SectionBrowseViewModel(
                     is ApiResult.Error, is ApiResult.NetworkError -> {
                         val notFound = result is ApiResult.Error && result.code == 404
                         val message = result.errorText(SharedString.RowLoadFailed)
+                        if (notFound) collectionJob?.cancel()
                         state.update { current ->
                             when {
-                                notFound -> current.copy(isLoading = false, isLoadingMore = false, isRefreshing = false, hasMore = false, unavailable = true)
+                                notFound -> current.copy(isLoading = false, isLoadingMore = false, isRefreshing = false, hasMore = false, unavailable = true, collection = null)
                                 keepTitles -> current.copy(isRefreshing = false)
                                 reset -> current.copy(isLoading = false, error = message)
                                 else -> current.copy(isLoadingMore = false, loadMoreError = message)

@@ -326,4 +326,22 @@ class BufferingQualityPlayerAdapterTest {
         assertTrue(adapter.ownsStartupStall(stalled(), nowMs = 60_000, controllerEnabled = true))
         assertFalse(adapter.ownsStartupStall(stalled("decoder_no_output"), nowMs = 60_000, controllerEnabled = true))
     }
+
+    @Test
+    fun `a slow path is played on while plenty, or the rest of the title, is buffered`() {
+        var aheadMs = 60_000L
+        adapter.seed(playWhenReady = true, playbackState = Player.STATE_READY, isPlaying = true) { aheadMs }
+        assertTrue(adapter.playsOnFromBuffer(remainingMs = 3_600_000))
+        assertTrue(adapter.playsOnFromBuffer(remainingMs = null))
+
+        aheadMs = 10_000
+        assertFalse(adapter.playsOnFromBuffer(remainingMs = 3_600_000))
+        assertFalse(adapter.playsOnFromBuffer(remainingMs = null))
+        assertTrue(adapter.playsOnFromBuffer(remainingMs = 12_000))
+
+        // It waits for data near the end, so not all of the title is here.
+        aheadMs = 0
+        starve()
+        assertFalse(adapter.playsOnFromBuffer(remainingMs = 3_000))
+    }
 }

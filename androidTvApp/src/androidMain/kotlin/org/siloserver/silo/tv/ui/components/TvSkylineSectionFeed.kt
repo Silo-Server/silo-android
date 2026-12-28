@@ -165,7 +165,6 @@ fun TvSkylineSectionFeed(
     onFirstRowFocusChanged: (Boolean) -> Unit = {},
     onInitialContentFocus: () -> Unit = {},
     iconForSection: (ResolvedSection) -> ImageVector? = { null },
-    onSeeAllClickForSection: (ResolvedSection) -> (() -> Unit)? = { null },
     showProgressForSection: (ResolvedSection) -> Boolean = { it.isTvProgressRow() },
     styleForSection: (ResolvedSection) -> TvRowStyle = {
         if (it.isTvProgressRow()) TvRowStyle.Backdrop else TvRowStyle.Poster
@@ -550,6 +549,9 @@ fun TvSkylineSectionFeed(
     val density = LocalDensity.current
     val heroPreload = remember(density) {
         with(density) {
+            // Backdrops load at FILL, as the hero's Crop request does. A FIT
+            // decode comes back too small for its memory-cache lookup, and
+            // the backdrop is decoded again.
             HeroPreloadSizes(
                 backdropWidth = TvArtworkDimens.HeroArtWidth.roundToPx(),
                 backdropHeight = TvArtworkDimens.HeroArtHeight.roundToPx(),
@@ -584,6 +586,7 @@ fun TvSkylineSectionFeed(
                                     ImageRequest.Builder(context)
                                         .data(url)
                                         .size(heroPreload.backdropWidth, heroPreload.backdropHeight)
+                                        .scale(Scale.FILL)
                                         .build(),
                                 )
                             }
@@ -615,6 +618,7 @@ fun TvSkylineSectionFeed(
                                             ImageRequest.Builder(context)
                                                 .data(url)
                                                 .size(heroPreload.backdropWidth, heroPreload.backdropHeight)
+                                                .scale(Scale.FILL)
                                                 .build(),
                                         )
                                     }
@@ -1167,7 +1171,6 @@ fun TvSkylineSectionFeed(
                                     ?: onItemClick(contentId)
                             },
                             icon = iconForSection(section),
-                            onSeeAllClick = onSeeAllClickForSection(section),
                             showProgress = showProgress,
                             style = styleForSection(section),
                             startPadding = TvSkyline.safeAreaX,

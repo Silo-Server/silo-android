@@ -390,6 +390,17 @@ private fun SubtitleIdentity.serverTrackIndexForTv(): Int = when (this) {
     -> -1
 }
 
+// An audio decoder can fail before Media3 selects the mounted text track.
+// In that window an empty selection must not turn a committed subtitle off.
+internal fun tvRecoverySubtitleIndex(
+    overrideIndex: Int?,
+    selectedIndex: Int?,
+    committed: SubtitleIdentity,
+): Int? = overrideIndex
+    ?: selectedIndex?.takeIf { it >= 0 }
+    ?: committed.serverTrackIndexForTv().takeIf { it >= 0 }
+    ?: selectedIndex
+
 private fun SubtitleMediaIdentity.toEpisodeSubtitleIntent(
     external: Boolean?,
 ): EpisodeSubtitleIntent = EpisodeSubtitleIntent(
@@ -1720,6 +1731,13 @@ class TvPlayerViewModel(
                 state = state,
             )
             recoveryJob !== before && recoveryJob?.isActive == true
+        }
+
+        override suspend fun playsOnFromBuffer(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val state = _uiState.value
+            state.sessionId == sessionId && state.error == null && bufferingQualityAdapter.playsOnFromBuffer(
+                remainingMs = ((state.duration - state.position) * 1_000).toLong().takeIf { state.duration > 0 },
+            )
         }
 
         override suspend fun stopForDirect(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
@@ -4302,7 +4320,11 @@ class TvPlayerViewModel(
                 catalogAudioTracks = state.fileVersions.firstOrNull { it.fileId == fileId }?.audioTracks,
                 currentPlanTrackIndex = state.playbackPlan?.selectedTracks?.audioIndex,
             )
-            val selectedSubtitle = subtitleTrackIndexOverride ?: selectedSubtitleTrackIndex(state)
+            val selectedSubtitle = tvRecoverySubtitleIndex(
+                overrideIndex = subtitleTrackIndexOverride,
+                selectedIndex = selectedSubtitleTrackIndex(state),
+                committed = state.committedSubtitleIdentity,
+            )
             val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
             coroutineContext.ensureActive()
             if (recoveryContentGeneration != contentLoadGeneration) return@launch
@@ -5422,7 +5444,8 @@ class TvPlayerViewModel(
     /**
      * Sends the first skip to the player at once, and rapid presses after it as
      * one route-aware seek. For a remux or transcode the server would start
-     * again at every target, so those wait for the last press.
+     * again at every target. TrueHD passthrough would reopen HDMI for each
+     * target. Both wait for the last press, but preview each tap immediately.
      */
     fun onSkipBy(deltaSeconds: Double): Double {
         damageRecovery.cancelPending()
@@ -5448,7 +5471,7 @@ class TvPlayerViewModel(
         val targetSec = pending.targetPositionMs / 1_000.0
         armSeekPresentation(pending.committedPositionMs ?: quickSkipOriginMs, pending.targetPositionMs, nowMs)
         _uiState.update { it.copy(position = targetSec) }
-        if (startsBurst && canSeekAtOnce(targetSec)) {
+        if (startsBurst && audioOutput.value?.trueHdPassthrough != true && canSeekAtOnce(targetSec)) {
             quickSkipAccumulator.commitNow()?.let { commit -> executeSeekTarget(commit.targetPositionMs / 1_000.0) }
         }
         quickSkipCommitJob?.cancel()
@@ -6620,7 +6643,7 @@ class TvPlayerViewModel(
         }
         if (nextUpTransitionGate.isActive) return
         if (videoEnded) {
-            if (servicePlayer != null && !settleAtEnd(servicePlayer)) return
+            if (!settleAtEnd(servicePlayer)) return
             if (handleEarlyEnd()) return
         }
         // Watch Together is authoritative — never auto-advance a room member
@@ -6756,8 +6779,17 @@ class TvPlayerViewModel(
      * False when the end is not the playing video's: another one has replaced
      * it, or a load or skip on its way decides what plays next.
      */
-    private fun settleAtEnd(player: androidx.media3.common.Player): Boolean {
-        if (!player.hasEnded(_uiState.value.transportMountNonce)) return false
+    private fun settleAtEnd(player: androidx.media3.common.Player?): Boolean {
+        if (player != null && !player.hasEnded(_uiState.value.transportMountNonce)) return false
+        // The old position can reach EOF during the skip debounce. Give an
+        // uncommitted rewind priority over reporting completion or closing.
+        val skip = quickSkipAccumulator.pending
+        if (skip != null && skip.targetPositionMs < (skip.committedPositionMs ?: quickSkipOriginMs)) {
+            cancelPendingQuickSkip()
+            executeSeekTarget(skip.targetPositionMs / 1_000.0)
+            return false
+        }
+        if (player == null) return true
         if (transportMountGate.suppressPositionReports || pendingNativeSeekAfterMount != null) {
             endedWhileBlocked = player
             return false
