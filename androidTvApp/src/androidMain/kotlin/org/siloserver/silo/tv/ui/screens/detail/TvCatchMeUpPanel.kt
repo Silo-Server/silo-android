@@ -325,16 +325,13 @@ internal fun TvCatchMeUpPanel(
                             .weight(1f)
                             .fillMaxHeight()
                             .onPreviewKeyEvent { event ->
-                                val rest = when {
-                                    event.type != KeyEventType.KeyDown -> 0f
-                                    event.key == Key.DirectionDown -> follow.unread(focusedRow, down = true)
-                                    event.key == Key.DirectionUp -> follow.unread(focusedRow, down = false)
-                                    else -> 0f
-                                }
+                                val down = event.key == Key.DirectionDown
+                                if (event.type != KeyEventType.KeyDown || (!down && event.key != Key.DirectionUp)) return@onPreviewKeyEvent false
                                 // A held key waits for the step it started.
-                                val busy = paging?.isActive == true
-                                if (rest != 0f && !busy) paging = scope.launch { scroll.animateScrollBy(rest) }
-                                rest != 0f || busy
+                                if (paging?.isActive == true) return@onPreviewKeyEvent true
+                                val rest = follow.unread(focusedRow, down)
+                                if (rest != 0f) paging = scope.launch { scroll.animateScrollBy(rest) }
+                                rest != 0f
                             }
                             .then(hold.viewport())
                             .hudFadingEdges(scroll)
@@ -381,9 +378,8 @@ private class PanelScroll(
 
     /** How far to scroll for what [row] still has [down] there or up there; 0 when the next press may leave it. */
     fun unread(row: CatchMeUpRow?, down: Boolean): Float {
-        val view = hold.view?.takeIf { it.isAttached } ?: return 0f
-        val box = hold.rows[row]?.takeIf { it.isAttached }?.let { view.localBoundingBoxOf(it, clipBounds = false) } ?: return 0f
-        val end = view.size.height - bottom
+        val box = hold.boundsOf(row) ?: return 0f
+        val end = hold.viewHeight - bottom
         val room = end - top
         return when {
             box.height <= room -> 0f

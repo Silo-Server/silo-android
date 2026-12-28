@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -58,6 +60,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -391,16 +394,18 @@ internal fun TvCompanionReader(
  * it had scrolled already.
  */
 internal class TvRowHold<K : Any>(private val scroll: ScrollState) {
-    val rows = mutableMapOf<K, LayoutCoordinates>()
+    private val rows = mutableMapOf<K, LayoutCoordinates>()
 
     /** What the text scrolls in. */
-    var view: LayoutCoordinates? = null
-        private set
+    private var view: LayoutCoordinates? = null
 
     /** All of the text. */
     private var text: LayoutCoordinates? = null
     private var held: K? = null
     private var top: Float? = null
+
+    /** The scroll that [top] was laid out with. */
+    private var scrolledTo = 0
 
     /** How much of the scroll is not laid out yet. */
     private var ahead = 0f
@@ -419,15 +424,31 @@ internal class TvRowHold<K : Any>(private val scroll: ScrollState) {
     fun hold(key: K?) {
         held = key
         top = rows[key]?.let(::topOf)
+        scrolledTo = scroll.value
         drawAhead(0f)
+    }
+
+    val viewHeight: Int get() = view?.size?.height ?: 0
+
+    /** Where [key] is drawn in the view. */
+    fun boundsOf(key: K?): Rect? {
+        val view = view?.takeIf { it.isAttached } ?: return null
+        val row = rows[key]?.takeIf { it.isAttached } ?: return null
+        return view.localBoundingBoxOf(row, clipBounds = false).translate(0f, -ahead)
     }
 
     fun placed(key: K, coordinates: LayoutCoordinates) {
         rows[key] = coordinates
         if (key != held) return
         val now = topOf(coordinates) ?: return
-        top?.let { if (now != it) scroll.dispatchRawDelta(now - it) }
+        top?.let {
+            // Text that got shorter has cut the scroll back to its new end by itself.
+            val cut = if (now < it && scroll.value == scroll.maxValue) (scrolledTo - scroll.value).coerceAtLeast(0) else 0
+            val rest = now - it + cut
+            if (rest != 0f) scroll.dispatchRawDelta(rest)
+        }
         top = now
+        scrolledTo = scroll.value
         val scrolled = view?.takeIf { it.isAttached }?.localPositionOf(text ?: return)?.y ?: return
         drawAhead(scroll.value + scrolled)
     }
@@ -823,10 +844,19 @@ private fun ReaderListScope.ReaderRow(
     )
     val ink = if (focused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
     val quiet = if (focused) TvPlayerChrome.InkMuted else TvPlayerChrome.Graphite
+    val view = remember { BringIntoViewRequester() }
+    if (quote != null) {
+        // The row grows down, maybe past the edge.
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            view.bringIntoView()
+        }
+    }
     Column(modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(RowCorner)).background(fill)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .bringIntoViewRequester(view)
                 .readerRow(key)
                 .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
                 .then(if (spoken != null) Modifier.semantics { contentDescription = spoken } else Modifier)
