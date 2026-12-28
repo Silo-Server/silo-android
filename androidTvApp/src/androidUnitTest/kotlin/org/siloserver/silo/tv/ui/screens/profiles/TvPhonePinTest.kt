@@ -28,6 +28,7 @@ import org.siloserver.silo.pairing.PairingReceiverState
 import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -156,6 +157,21 @@ class TvPhonePinTest {
         assertNull(ask().await())
         assertEquals(1, api.starts)
         assertNull(link)
+    }
+
+    @Test
+    fun `a request that can't start shows nothing and is tried again later`() = runTest {
+        for (failure in listOf(ApiResult.Error(503, "unavailable", ""), ApiResult.NetworkError(RuntimeException("offline")))) {
+            var shown = false
+            api.starts = 0
+            api.startAnswer = { failure }
+            val asking = backgroundScope.async { phonePin().awaitAnswer("p1", keys.map { false }) { shown = shown || it != null } }
+            after(20_000)
+            assertEquals(2, api.starts)
+            assertFalse(shown)
+            assertEquals(0, live)
+            asking.cancel()
+        }
     }
 
     @Test
