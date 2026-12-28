@@ -102,7 +102,8 @@ class CompanionPairingViewModel(
         while (true) {
             val waiting = pinTvs.filter { it.requestId !in refusedPins }
             val checked = waiting.mapNotNull { target ->
-                when (val check = pinRequests.check(target, servers)) {
+                val card = shown.firstOrNull { it.target.dismissalKey == target.dismissalKey }?.pin
+                when (val check = if (card != null) pinRequests.checkAgain(card) else pinRequests.check(target, servers)) {
                     is PhonePinCheck.Offer -> CompanionOffer(target, pin = check.offer)
                     PhonePinCheck.Refused -> null.also { target.requestId?.let(refusedPins::add) }
                     PhonePinCheck.Unknown -> null

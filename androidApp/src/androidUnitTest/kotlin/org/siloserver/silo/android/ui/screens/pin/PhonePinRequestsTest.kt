@@ -90,6 +90,17 @@ class PhonePinRequestsTest {
     }
 
     @Test
+    fun anotherAccountAnswersWhenTheOneInUseMustSignInAgain() = runTest {
+        answers["home/sam"] = ApiResult.Success(PinRequestSummary("pending", "Alice", "Living Room"))
+        answers["home/alex"] = ApiResult.Error(401, "unauthorized", "")
+        assertIs<PhonePinCheck.Offer>(requests.check(tv(), servers))
+        asked.clear()
+        val expired = servers.map { server -> server.copy(accounts = server.accounts.map { it.copy(needsSignIn = it.needsSignIn || it.isCurrent) }) }
+        assertIs<PhonePinCheck.Offer>(requests.check(tv(), expired))
+        assertEquals(listOf<String?>("home/sam"), asked.toList())
+    }
+
+    @Test
     fun othersSeeNothingAndOtherServersAreNotAsked() = runTest {
         assertIs<PhonePinCheck.Refused>(requests.check(tv(), servers))
         asked.clear()

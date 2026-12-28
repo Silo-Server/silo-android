@@ -10,6 +10,7 @@ import org.siloserver.silo.common.pairing.CompanionServerIdentitySource
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.network.SiloAuthUnavailableException
 import org.siloserver.silo.network.api.PinRequestApi
 import org.siloserver.silo.network.api.PinRequestStatus
 import org.siloserver.silo.network.api.PinRequestSummary
@@ -51,21 +52,42 @@ class PhonePinRequests(
         for (some in accounts.chunked(ACCOUNTS_AT_ONCE)) {
             val answers = coroutineScope { some.map { account -> async { account to account.lookup() } }.awaitAll() }
             for ((account, answer) in answers) {
-                when (answer) {
-                    is ApiResult.Success ->
-                        return if (answer.data.status == PinRequestStatus.PENDING) {
-                            PhonePinCheck.Offer(PhonePinOffer(answer.data, account))
-                        } else {
-                            PhonePinCheck.Refused
-                        }
-                    // 401: the account's session couldn't be renewed just now, so the server never looked.
-                    is ApiResult.Error -> if (answer.code == 401 || answer.code == 429 || answer.code >= 500) unanswered = true
-                    is ApiResult.NetworkError -> unanswered = true
-                }
+                if (answer is ApiResult.Success) return judge(answer.data, account)
+                if (answer.isSignedOut || answer.isUnanswered) unanswered = true
             }
         }
         return if (unanswered) PhonePinCheck.Unknown else PhonePinCheck.Refused
     }
+
+    /**
+     * Whether [offer], which is on screen, still stands. Only the account it
+     * was made with can say. Network trouble leaves it up; an account that is
+     * signed out here can't answer it any more.
+     */
+    suspend fun checkAgain(offer: PhonePinOffer): PhonePinCheck {
+        val answer = offer.request.lookup()
+        return when {
+            answer is ApiResult.Success -> judge(answer.data, offer.request)
+            answer.isSignedOut -> PhonePinCheck.Unknown
+            answer.isUnanswered -> PhonePinCheck.Offer(offer)
+            else -> PhonePinCheck.Refused
+        }
+    }
+
+    private fun judge(summary: PinRequestSummary, request: PhonePinRequest): PhonePinCheck =
+        if (summary.status == PinRequestStatus.PENDING) PhonePinCheck.Offer(PhonePinOffer(summary, request)) else PhonePinCheck.Refused
+
+    /** The account's session is over here, or couldn't be renewed just now: the server never looked. */
+    private val ApiResult<*>.isSignedOut: Boolean
+        get() = when (this) {
+            is ApiResult.Success -> false
+            is ApiResult.Error -> code == 401
+            is ApiResult.NetworkError ->
+                exception is SiloAuthUnavailableException && !SiloAuthUnavailableException.isProviderUnavailable(exception)
+        }
+
+    private val ApiResult<*>.isUnanswered: Boolean
+        get() = this is ApiResult.NetworkError || this is ApiResult.Error && (code == 429 || code >= 500)
 
     /** [link]'s request on the saved server it names, or null when this phone doesn't have that server. */
     suspend fun find(link: PhonePinLink): PhonePinRequest? {

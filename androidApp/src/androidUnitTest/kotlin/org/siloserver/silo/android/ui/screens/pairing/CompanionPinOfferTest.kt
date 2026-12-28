@@ -32,6 +32,7 @@ import org.siloserver.silo.common.pairing.CompanionPairingTransports
 import org.siloserver.silo.common.pairing.CompanionServerIdentitySource
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
+import org.siloserver.silo.network.SiloAuthUnavailableException
 import org.siloserver.silo.network.api.PinRequestSummary
 import org.siloserver.silo.pairing.PairingEndpoint
 import java.lang.reflect.Proxy
@@ -108,6 +109,42 @@ class CompanionPinOfferTest {
         val asked = api.asked.size
         testScheduler.advanceTimeBy(60_000)
         assertEquals(asked, api.asked.size)
+    }
+
+    @Test
+    fun networkTroubleKeepsTheCard() = onVirtualTime { viewModel, _ ->
+        nearby.value = listOf(pinTv())
+        val troubles = listOf(
+            ApiResult.NetworkError(RuntimeException("offline")),
+            ApiResult.Error(503, "", ""),
+            ApiResult.NetworkError(SiloAuthUnavailableException(SiloAuthUnavailableException.PROVIDER_UNAVAILABLE)),
+        )
+        for (trouble in troubles) {
+            api.answers["home/alex"] = trouble
+            testScheduler.advanceTimeBy(5_001)
+            assertEquals(listOf("Living Room"), viewModel.cards, "$trouble")
+        }
+        api.answers["home/alex"] = ApiResult.Success(PinRequestSummary("approved", "Alice", "Living Room"))
+        testScheduler.advanceTimeBy(5_001)
+        assertEquals(emptyList(), viewModel.cards)
+    }
+
+    @Test
+    fun theCardGoesWhenItsAccountIsSignedOut() = onVirtualTime { viewModel, _ ->
+        val signedOut = listOf(
+            ApiResult.Error(401, "unauthorized", ""),
+            ApiResult.NetworkError(SiloAuthUnavailableException(SiloAuthUnavailableException.REQUIRED_AUTH_UNAVAILABLE)),
+            ApiResult.NetworkError(SiloAuthUnavailableException(SiloAuthUnavailableException.CREDENTIALS_REPUDIATED)),
+            ApiResult.Error(403, "forbidden", ""),
+        )
+        for ((request, answer) in signedOut.withIndex()) {
+            api.answers["home/alex"] = pending
+            nearby.value = listOf(pinTv(request))
+            assertEquals(listOf("Living Room"), viewModel.cards)
+            api.answers["home/alex"] = answer
+            testScheduler.advanceTimeBy(5_001)
+            assertEquals(emptyList(), viewModel.cards, "$answer")
+        }
     }
 
     @Test
