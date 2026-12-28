@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -471,15 +472,18 @@ class MainActivity : ComponentActivity() {
      *    signed in when the link arrives. Arriving signed-out pins nothing,
      *    which is what lets a link opened before login still work after it.
      */
-    private suspend fun queueExternalRouteFrom(intent: Intent?) {
+    @VisibleForTesting
+    internal suspend fun queueExternalRouteFrom(intent: Intent?) {
         if (intent?.getBooleanExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, false) == true) return
 
         // A TV asking for a PIN (silo://pin). Its code is a secret, so it goes
         // straight to the keypad, never into a route. The marker keeps a
-        // restored task from opening it again.
+        // restored task from opening it again, and the flag one that Back
+        // closed, which Recents starts anew with the same link.
         if (isPhonePinLink(intent?.dataString)) {
             intent?.putExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, true)
             if (consumedExternalRoute == PHONE_PIN_CONSUMED) return
+            if ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
             consumedExternalRoute = PHONE_PIN_CONSUMED
             openPhonePin(phonePinLinkOrNull(intent?.dataString))
             return
