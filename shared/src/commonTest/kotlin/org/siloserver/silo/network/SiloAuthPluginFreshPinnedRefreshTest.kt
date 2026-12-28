@@ -12,9 +12,13 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.network.api.DefaultPinRequestApi
+import org.siloserver.silo.network.api.PinRequestApi
+import org.siloserver.silo.network.apiv2.ApiV2Gate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -117,6 +121,46 @@ class SiloAuthPluginFreshPinnedRefreshTest {
             singleAttempt()
         }
         assertEquals(listOf("/api/v2/account/identities/link-complete"), calls.map { it.path })
+    }
+
+    @Test
+    fun aPinRequestOnAnExpiredTokenIsRenewedFirstAndSentOnce() = runTest {
+        assertEquals(
+            listOf("/api/v2/auth/refresh", "/api/v2/pin-requests"),
+            pathsOnAnExpiredToken { it.start(scope, "p1", "Living Room", "android-tv") },
+        )
+    }
+
+    /** It counts towards the lockout, so nothing may answer a 401 by sending it again. */
+    @Test
+    fun aPinCheckOnAnExpiredTokenIsRenewedFirstAndSentOnce() = runTest {
+        assertEquals(
+            listOf("/api/v2/auth/refresh", "/api/v2/pin-requests/r1/verify"),
+            pathsOnAnExpiredToken { it.verify(scope, "r1", "1234") },
+        )
+    }
+
+    /** What [send] puts on the wire when the token has run out and the server refuses it. */
+    private suspend fun pathsOnAnExpiredToken(send: suspend (PinRequestApi) -> ApiResult<*>): List<String> {
+        val calls = mutableListOf<Recorded>()
+        val client = HttpClient(
+            MockEngine { request ->
+                calls += Recorded(request.url.encodedPath, request.headers[HttpHeaders.Authorization])
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when {
+                    request.url.encodedPath.endsWith("/auth/refresh") ->
+                        respond("""{"access_token":"fresh","refresh_token":"refresh-2","expires_in":3600}""", HttpStatusCode.OK, json)
+                    request.headers[HttpHeaders.Authorization] != "Bearer fresh" -> respond("{}", HttpStatusCode.Unauthorized, json)
+                    request.url.encodedPath.endsWith("/verify") -> respond("""{"valid":true,"status":"approved"}""", HttpStatusCode.OK, json)
+                    else -> respond("""{"id":"r1","verification_uri":"https://cabin.example/unlock","expires_in":300}""", HttpStatusCode.Created, json)
+                }
+            },
+        ) {
+            install(ContentNegotiation) { json(SiloJson) }
+            install(SiloAuthPlugin) { tokenManager = ScopeTokens(expiring = true) }
+        }
+        assertIs<ApiResult.Success<*>>(send(DefaultPinRequestApi(client, ApiV2Gate.Unrestricted)))
+        return calls.map { it.path }
     }
 
     /**

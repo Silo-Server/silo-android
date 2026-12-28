@@ -16,6 +16,7 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.safeApiV2Call
 import org.siloserver.silo.network.authScope
+import org.siloserver.silo.network.freshSiloAuth
 import org.siloserver.silo.network.requireSiloAuth
 import org.siloserver.silo.network.singleAttempt
 import org.siloserver.silo.network.skipSiloAuth
@@ -134,6 +135,8 @@ class DefaultPinRequestApi(private val client: HttpClient, private val gate: Api
     ): ApiResult<PinRequestStarted> = safeApiV2Call(gate.forServer(scope.serverId)) {
         client.post(PATH) {
             asAccount(scope)
+            // Sent once, so an expired token is renewed first rather than after its 401.
+            freshSiloAuth()
             singleAttempt()
             json(StartBody(profileId, deviceName.take(MAX_DEVICE_NAME), devicePlatform.take(MAX_DEVICE_PLATFORM)))
         }.requireAuthStatus(201)
@@ -158,7 +161,9 @@ class DefaultPinRequestApi(private val client: HttpClient, private val gate: Api
         safeApiV2Call(gate.forServer(scope.serverId)) {
             client.post("${request(id)}/verify") {
                 asAccount(scope)
-                // A PIN check counts towards the lockout, so it is never sent twice.
+                // A PIN check counts towards the lockout, so it is never sent
+                // twice: an expired token is renewed first, not after its 401.
+                freshSiloAuth()
                 singleAttempt()
                 json(PinBody(pin))
             }.requireAuthStatus(200)
