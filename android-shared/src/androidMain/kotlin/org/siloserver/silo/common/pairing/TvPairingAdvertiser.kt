@@ -60,9 +60,10 @@ class TvPairingAdvertiser(
     private val running = AtomicBoolean(false)
 
     /**
-     * Which [start] call owns the advertiser. Two screens use it (server setup
-     * and sign-in) and navigation composes both during a transition, so the
-     * leaving screen's [stop] must not tear down what the arriving one started.
+     * Which [start] or [announce] call owns the advertiser. Setup, sign-in and
+     * the PIN prompt use it, and navigation can compose two screens during a
+     * transition, so a leaving screen's [stop] must not tear down what the
+     * arriving one started.
      */
     private var owner = 0L
 

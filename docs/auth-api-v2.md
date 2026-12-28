@@ -123,6 +123,17 @@ newer push replaces one in flight. `serverResult.error` is a failure code
 `update_required`). People compare the TV's user code; `match_code` stays on
 the wire for the phone's consistency check.
 
+A TV asking for a locked profile's PIN advertises TXT `st=pin` with
+`srv=<server_id>` and `req=<request id>`, and accepts no connection: the
+record only names the request. The phone reads and answers it on the server,
+through `/api/v2/pin-requests/{id}`, with the account that made the request.
+Only that account can, so a phone tries each one it holds there and offers the
+TV when one may answer. The names on the card come from the server, never from
+the record. The TV also shows a QR code of the server's `/unlock` page, which
+hands the request to the app as `silo://pin?server=&url=&code=`. The code is a
+secret: whoever holds it may try the PIN without an account. It is never
+advertised, logged or put into a navigation route.
+
 Before an asynchronous session exchange, callers capture the intended server URL
 and an account identity generation under the identity transition barrier. Account
 replacement compares that generation while holding the same barrier, before
