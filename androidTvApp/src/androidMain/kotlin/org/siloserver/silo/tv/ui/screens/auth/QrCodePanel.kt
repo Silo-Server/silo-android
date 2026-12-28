@@ -20,6 +20,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import kotlin.math.floor
 
 /**
  * Renders [content] as a QR code into a square Compose Canvas of [size]×[size].
@@ -44,8 +45,9 @@ fun QrCodePanel(
             EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
             EncodeHintType.MARGIN to 4,
         )
-        // 256 is the requested matrix dimension; ZXing rounds to module count.
-        writer.encode(content, BarcodeFormat.QR_CODE, 256, 256, hints)
+        // One cell per module. A larger matrix would draw each module as many
+        // tiny squares, whose blended edges turn the black to grey.
+        writer.encode(content, BarcodeFormat.QR_CODE, 0, 0, hints)
     }
 
     Box(
@@ -69,8 +71,12 @@ fun QrCodePanel(
                     if (matrix.get(x, y)) {
                         drawRectModule(
                             color = foreground,
-                            topLeft = Offset(x * modulePx, y * modulePx),
-                            size = Size(modulePx, modulePx),
+                            // Whole pixels: neighbouring modules meet without a seam.
+                            topLeft = Offset(floor(x * modulePx), floor(y * modulePx)),
+                            size = Size(
+                                floor((x + 1) * modulePx) - floor(x * modulePx),
+                                floor((y + 1) * modulePx) - floor(y * modulePx),
+                            ),
                         )
                     }
                 }

@@ -64,8 +64,10 @@ data class CompanionPairingTarget(
     val sessionId: String? = null,
     /** DNS-SD instance name used by onServiceLost; it can differ from the TXT display name. */
     val serviceName: String = name,
-    /** TXT `srv`: the deployment identity a signed-out (`st=login`) TV wants. */
+    /** TXT `srv`: the deployment identity a signed-out (`st=login`) TV wants, or a TV asking for a PIN (`st=pin`) uses. */
     val serverIdentity: String? = null,
+    /** TXT `req`: the PIN request a `st=pin` TV waits on. */
+    val requestId: String? = null,
     /** Found as `_silopair-roku._tcp`: dialed over plain TCP, never TLS-PSK, and signed in to one server. */
     val isRoku: Boolean = false,
     /**
@@ -99,11 +101,23 @@ data class CompanionPairingTarget(
      */
     val isSignedOutTv: Boolean get() = state == PairingReceiverState.Login.wire
 
-    /** Only `setup` and `login` TVs are offered; an unknown state is a newer TV this build can't serve. */
+    /**
+     * A TV asking for a profile's PIN. It accepts no connection; the phone
+     * answers [requestId] on the server. Anything on the network can send
+     * this, so an id that isn't one is ignored.
+     */
+    val isPinTv: Boolean
+        get() = state == PairingReceiverState.Pin.wire && !serverIdentity.isNullOrBlank() &&
+            requestId != null && PIN_REQUEST_ID.matches(requestId)
+
+    /** Only `setup` and `login` TVs are offered for setup; an unknown state is a newer TV this build can't serve. */
     val isOfferable: Boolean
         get() = state == null || state == PairingReceiverState.Setup.wire ||
             (isSignedOutTv && !serverIdentity.isNullOrBlank())
 }
+
+/** The server's ids are canonical UUIDs. */
+private val PIN_REQUEST_ID = Regex("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 
 /**
  * One saved account on a [CompanionPairingServer]. [id] is its local account

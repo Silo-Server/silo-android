@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
@@ -145,6 +146,11 @@ fun TvProfileSelectionScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LifecycleStartEffect(viewModel) {
+        viewModel.onScreenStarted()
+        onStopOrDispose { viewModel.onScreenStopped() }
     }
 
     // One requester per profile ID; see the anchoring effect below.
@@ -424,6 +430,7 @@ fun TvProfileSelectionScreen(
     // primary profile's PIN before manage mode.
     val pinProfile = state.pinProfile
     if (pinProfile != null) {
+        val phonePinLink by viewModel.phonePinLink.collectAsState()
         TvPinEntryDialog(
             profile = pinProfile,
             errorMessage = state.pinError?.text(),
@@ -431,6 +438,8 @@ fun TvProfileSelectionScreen(
             prompt = stringResource(if (state.pinForManagement) CommonR.string.pin_prompt_manage else CommonR.string.pin_prompt),
             onPinEntered = viewModel::onPinEntered,
             onDismiss = { viewModel.onPinDialogDismissed() },
+            phoneLink = phonePinLink,
+            onKeyPressed = viewModel::onPinKeyPressed,
         )
     }
 

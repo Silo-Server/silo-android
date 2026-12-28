@@ -92,6 +92,35 @@ class CompanionPairingNsdBrowserTest {
 
     private fun found(name: String, roku: Boolean) = PairingResolve(NsdServiceInfo(), roku, serviceName = name)
 
+    /** Everyone on the network can read the record, so it names the request and nothing else about it. */
+    @Test
+    fun aTvAskingForAPinNamesOnlyItsServerAndRequest() {
+        val request = "0b0f6a52-6f0e-4d0c-9d53-2f6f3c1d7a10"
+        val identity = PairingDeviceIdentity(name = "Living Room", deviceId = "tv-1")
+        val txt = pairingTxtRecord(PairingAdvertisement.pin("S-HOME", request), identity, "sid-1")
+        assertEquals(
+            mapOf("v" to "1", "name" to "Living Room", "id" to "tv-1", "sid" to "sid-1", "st" to "pin", "srv" to "S-HOME", "req" to request),
+            txt,
+        )
+
+        val tv = assertNotNull(pairingTargetFromRecord("192.168.1.21", 4711, "SiloPair-1", txt, isRoku = false))
+        assertTrue(tv.isPinTv)
+        assertFalse(tv.isOfferable, "it can't be set up or signed in")
+        listOf(txt - "srv", txt - "req", txt + ("req" to "../../profiles"), txt + ("st" to "login")).forEach {
+            assertFalse(assertNotNull(pairingTargetFromRecord("192.168.1.21", 4711, "SiloPair-1", it, isRoku = false)).isPinTv)
+        }
+    }
+
+    /** The setup and sign-in records are unchanged. */
+    @Test
+    fun setupAndSignInTvsAnnounceWhatTheyAlwaysDid() {
+        val identity = PairingDeviceIdentity(name = "Den", deviceId = "tv-1")
+        val common = mapOf("v" to "1", "name" to "Den", "id" to "tv-1", "sid" to "s")
+        assertEquals(common + mapOf("st" to "setup", "acct" to "1"), pairingTxtRecord(PairingAdvertisement.Setup, identity, "s"))
+        val login = PairingAdvertisement(PairingReceiverState.Login, serverIdentity = "S-HOME", serverUrl = "https://home.example")
+        assertEquals(common + mapOf("st" to "login", "srv" to "S-HOME"), pairingTxtRecord(login, identity, "s"))
+    }
+
     /** Legacy NsdManager resolves one service at a time, across both pairing types. */
     @Test
     fun aTvAndARokuFoundTogetherResolveOneAtATime() {

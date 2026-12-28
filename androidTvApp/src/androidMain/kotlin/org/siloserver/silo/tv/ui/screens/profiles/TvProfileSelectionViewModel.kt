@@ -6,6 +6,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
@@ -114,10 +118,22 @@ class TvProfileSelectionViewModel(
     private val serverRegistry: ServerRegistry? = null,
     /** Records the open account's list, the copy shown when its server can't be reached. */
     private val profilesRefresher: AccountProfilesRefresher? = null,
+    /** Lets a phone answer the PIN prompt; null leaves the keypad alone. */
+    private val phonePin: TvPhonePin? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(TvProfileSelectionUiState())
     val uiState: StateFlow<TvProfileSelectionUiState> = _uiState.asStateFlow()
+
+    /**
+     * The link in the QR code beside the keypad, or null without one. It holds
+     * the code, a secret, so it stays out of the printable [uiState].
+     */
+    private val _phonePinLink = MutableStateFlow<String?>(null)
+    val phonePinLink: StateFlow<String?> = _phonePinLink.asStateFlow()
+
+    private val screenVisible = MutableStateFlow(false)
+    private val pinKeyPresses = MutableStateFlow(0)
 
     /** Monotonic generation for PIN verification; see [onPinEntered]. */
     private var pinAttempt: Int = 0
@@ -140,6 +156,50 @@ class TvProfileSelectionViewModel(
         reloadWhenUpdateRequiredLifts()
         reloadWhenStaleProfileCleared()
         leaveManageModeWhenSessionEnds()
+        offerPhonePin()
+    }
+
+    /** Nobody can scan a code or see a card for a TV in the background. */
+    fun onScreenStarted() {
+        screenVisible.value = true
+    }
+
+    fun onScreenStopped() {
+        screenVisible.value = false
+    }
+
+    fun onPinKeyPressed() {
+        pinKeyPresses.update { it + 1 }
+    }
+
+    /**
+     * While a prompt that opens a profile is on screen, a phone may answer it.
+     * The prompt for the primary profile's PIN before manage mode opens no
+     * profile, which is what the phone would say it does, so it gets no code.
+     */
+    private fun offerPhonePin() {
+        val phone = phonePin ?: return
+        viewModelScope.launch {
+            combine(_uiState, screenVisible) { state, visible ->
+                state.pinProfile?.takeIf { visible && !state.pinForManagement }?.id
+            }.distinctUntilChanged().collectLatest { profileId ->
+                if (profileId == null) return@collectLatest
+                val typing = combine(pinKeyPresses, _uiState) { presses, state -> presses to state.isVerifyingPin }
+                    .distinctUntilChanged()
+                val answer = phone.awaitAnswer(profileId, typing.map { (_, checking) -> checking }) { _phonePinLink.value = it }
+                if (answer != null) onPhoneAnswered(profileId, answer)
+            }
+        }
+    }
+
+    /** Finishes as a typed PIN does. The first correct PIN wins. */
+    private fun onPhoneAnswered(profileId: String, answer: TvPhonePinAnswer) {
+        val state = _uiState.value
+        val profile = state.pinProfile?.takeIf { it.id == profileId && !state.pinForManagement } ?: return
+        // Drops the answer to a PIN typed at the same time.
+        pinAttempt++
+        commitSelection(profile, answer.profileToken, answer.scope)
+        _uiState.update { it.copy(pinProfile = null, pinError = null, isVerifyingPin = false) }
     }
 
     /** The active server, which "Add an account" opens Change Account on. */
