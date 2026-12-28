@@ -81,7 +81,8 @@ interface ServerSettingsFlusher {
      * away with this write: in one request, so both land or neither does,
      * where the server takes that; otherwise right after the write. An older
      * unsent value for [clearing] is dropped. One set after this write, but
-     * before it was sent, goes out with it instead of the clear.
+     * before it was sent, goes out with it instead of the clear, and waits as
+     * long as it does when it is held ([releaseHeld]).
      */
     fun enqueue(
         profileId: String,

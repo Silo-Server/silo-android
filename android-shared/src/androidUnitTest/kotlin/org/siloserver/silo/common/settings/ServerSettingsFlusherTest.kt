@@ -1063,6 +1063,35 @@ class ServerSettingsFlusherTest {
             }
         }
     }
+
+    @Test
+    fun `a move after a preset that waits for the viewer waits with it, until that is sent or dropped`() = runTest {
+        for (released in listOf(true, false)) {
+            val api = RecordingSettingsApi().apply { repeat(20) { batchFailures += offline } }
+            val owner = signedIn()
+            val ownerKey = settingsOwnerKey("p1", serverUrl, owner)
+            val flusher = flusher(api, MemoryJournal(), { owner })
+            flusher.pickPreset(authority = owner)
+            advanceUntilIdle()
+            api.batches.clear()
+            api.batchFailures.clear()
+
+            flusher.move(70, owner)
+            advanceUntilIdle()
+            assertTrue(api.batches.isEmpty() && api.calls.isEmpty(), "sent without its preset: ${api.calls}")
+            assertEquals(setOf(objectKey, placeKey), flusher.pendingFor("p1", owner))
+
+            if (released) {
+                flusher.releaseHeld(ownerKey, setOf(objectKey), owner)
+            } else {
+                assertTrue(flusher.discardHeld(ownerKey, setOf(objectKey, placeKey), { true }, { assertEquals(setOf(objectKey), it) }))
+            }
+            flusher.flushNow()
+            assertEquals(if (released) listOf(latestWithMove(wholeProfile)) else emptyList(), api.batches.map { it.scoped() })
+            assertEquals(if (released) emptyList() else listOf(placeKey to moved), api.calls.map { it.key to it.value.toString() })
+            assertTrue(flusher.pendingFor("p1", owner).isEmpty())
+        }
+    }
 }
 
 /**
