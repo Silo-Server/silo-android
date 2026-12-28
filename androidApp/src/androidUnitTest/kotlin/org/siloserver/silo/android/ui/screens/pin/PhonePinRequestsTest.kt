@@ -3,8 +3,6 @@ package org.siloserver.silo.android.ui.screens.pin
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.common.pairing.CompanionPairingAccount
 import org.siloserver.silo.common.pairing.CompanionPairingServer
-import org.siloserver.silo.common.pairing.CompanionPairingServerSnapshot
-import org.siloserver.silo.common.pairing.CompanionPairingServerStore
 import org.siloserver.silo.common.pairing.CompanionPairingTarget
 import org.siloserver.silo.common.pairing.CompanionServerIdentitySource
 import org.siloserver.silo.network.ApiResult
@@ -70,9 +68,6 @@ class PhonePinRequestsTest {
 
     private val requests = PhonePinRequests(
         api = api,
-        serverStore = object : CompanionPairingServerStore {
-            override suspend fun snapshot() = CompanionPairingServerSnapshot("home", servers)
-        },
         identitySource = object : CompanionServerIdentitySource {
             override suspend fun identity(server: CompanionPairingServer) = "S-${server.id}".takeIf { server.id !in silent }
             override suspend fun endpoints(server: CompanionPairingServer): List<PairingEndpoint>? = null
@@ -87,7 +82,7 @@ class PhonePinRequestsTest {
     @Test
     fun theAccountThatAskedAnswersEvenWhenAnotherIsInUse() = runTest {
         answers["home/sam"] = ApiResult.Success(PinRequestSummary("pending", "Alice", "Living Room"))
-        val offer = assertIs<PhonePinCheck.Offer>(requests.check(tv())).offer
+        val offer = assertIs<PhonePinCheck.Offer>(requests.check(tv(), servers)).offer
         assertEquals("Living Room", offer.summary.deviceName)
         assertEquals(setOf<String?>("home/alex", "home/sam"), asked.toSet())
         offer.request.verify("1234")
@@ -96,33 +91,33 @@ class PhonePinRequestsTest {
 
     @Test
     fun othersSeeNothingAndOtherServersAreNotAsked() = runTest {
-        assertIs<PhonePinCheck.Refused>(requests.check(tv()))
+        assertIs<PhonePinCheck.Refused>(requests.check(tv(), servers))
         asked.clear()
-        assertIs<PhonePinCheck.Refused>(requests.check(tv("S-unsaved")))
-        assertIs<PhonePinCheck.Refused>(requests.check(tv().copy(state = "login")))
+        assertIs<PhonePinCheck.Refused>(requests.check(tv("S-unsaved"), servers))
+        assertIs<PhonePinCheck.Refused>(requests.check(tv().copy(state = "login"), servers))
         assertEquals(emptyList<String?>(), asked.toList())
     }
 
     @Test
     fun aRequestThatIsOverIsRefusedAndASilentServerIsAskedAgain() = runTest {
         answers["home/alex"] = ApiResult.Success(PinRequestSummary("approved", "Alice", "TV"))
-        assertIs<PhonePinCheck.Refused>(requests.check(tv()))
+        assertIs<PhonePinCheck.Refused>(requests.check(tv(), servers))
         answers["home/alex"] = ApiResult.NetworkError(RuntimeException("offline"))
-        assertIs<PhonePinCheck.Unknown>(requests.check(tv()))
+        assertIs<PhonePinCheck.Unknown>(requests.check(tv(), servers))
     }
 
     @Test
     fun aServerThatCouldNotBeIdentifiedIsAskedAgain() = runTest {
         silent += "home"
-        assertIs<PhonePinCheck.Unknown>(requests.check(tv()))
+        assertIs<PhonePinCheck.Unknown>(requests.check(tv(), servers))
         assertEquals(emptyList<String?>(), asked.toList())
     }
 
     @Test
     fun aSessionThatCouldNotBeRenewedIsAskedAgain() = runTest {
         answers["home/sam"] = ApiResult.Error(401, "unauthorized", "")
-        assertIs<PhonePinCheck.Unknown>(requests.check(tv()))
+        assertIs<PhonePinCheck.Unknown>(requests.check(tv(), servers))
         answers["home/sam"] = ApiResult.Success(PinRequestSummary("pending", "Alice", "Living Room"))
-        assertIs<PhonePinCheck.Offer>(requests.check(tv()))
+        assertIs<PhonePinCheck.Offer>(requests.check(tv(), servers))
     }
 }

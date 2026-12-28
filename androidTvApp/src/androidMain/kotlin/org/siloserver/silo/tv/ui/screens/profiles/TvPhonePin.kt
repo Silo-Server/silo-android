@@ -51,11 +51,13 @@ class TvPhonePin(
      * ends. Null when this server takes no PINs from phones. Cancelling it
      * withdraws the code and the announcement.
      *
-     * [typing] emits on every key press and starts with a value.
+     * [keypadUse] starts with a value and emits on every key press, which puts
+     * off telling the phones nearby. It is true while the server checks a typed
+     * PIN, and they aren't told then.
      */
     suspend fun awaitAnswer(
         profileId: String,
-        typing: Flow<Boolean>,
+        keypadUse: Flow<Boolean>,
         showCode: (verificationUri: String?) -> Unit,
     ): TvPhonePinAnswer? {
         while (true) {
@@ -68,7 +70,7 @@ class TvPhonePin(
                         val request = started.data
                         try {
                             showCode(request.verificationUri)
-                            awaitToken(scope, request, typing)?.let { return TvPhonePinAnswer(it, scope) }
+                            awaitToken(scope, request, keypadUse)?.let { return TvPhonePinAnswer(it, scope) }
                         } finally {
                             showCode(null)
                             cleanup.launch { api.cancel(scope, request.id) }
@@ -105,9 +107,9 @@ class TvPhonePin(
     private suspend fun awaitToken(
         scope: AuthScopeSnapshot,
         request: PinRequestStarted,
-        typing: Flow<Boolean>,
+        keypadUse: Flow<Boolean>,
     ): String? = coroutineScope {
-        val announcing = launch { announceWhileIdle(scope, request.id, typing) }
+        val announcing = launch { announceWhileIdle(scope, request.id, keypadUse) }
         try {
             poll(scope, request)
         } finally {
@@ -139,9 +141,9 @@ class TvPhonePin(
     }
 
     /** Someone using the remote doesn't need a card on every phone in the house. */
-    private suspend fun announceWhileIdle(scope: AuthScopeSnapshot, requestId: String, typing: Flow<Boolean>) {
+    private suspend fun announceWhileIdle(scope: AuthScopeSnapshot, requestId: String, keypadUse: Flow<Boolean>) {
         var identity: String? = null
-        typing.collectLatest { checkingTypedPin ->
+        keypadUse.collectLatest { checkingTypedPin ->
             if (checkingTypedPin) return@collectLatest
             delay(ANNOUNCE_AFTER_MS)
             val server = identity ?: identityOf(scope.serverId)?.also { identity = it } ?: return@collectLatest

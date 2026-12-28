@@ -4,7 +4,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import org.siloserver.silo.android.ui.navigation.PhonePinLink
-import org.siloserver.silo.common.pairing.CompanionPairingServerStore
+import org.siloserver.silo.common.pairing.CompanionPairingServer
 import org.siloserver.silo.common.pairing.CompanionPairingTarget
 import org.siloserver.silo.common.pairing.CompanionServerIdentitySource
 import org.siloserver.silo.network.ApiResult
@@ -31,23 +31,21 @@ sealed interface PhonePinCheck {
 /** Finds the request behind a nearby TV or a link, and the server to answer it on. */
 class PhonePinRequests(
     private val api: PinRequestApi,
-    private val serverStore: CompanionPairingServerStore,
     private val identitySource: CompanionServerIdentitySource,
     private val identityTransitions: IdentityTransitionBarrier,
     /** The address of the saved server a link is for, or null when this phone doesn't have it. */
     private val savedServerUrl: suspend (PhonePinLink) -> String?,
 ) {
     /**
-     * Whether an account on this phone may answer [target]. Only the account
-     * that asked can read the request, so each one saved for that server is
-     * tried. The record itself is never trusted for a name.
+     * Whether an account on one of [servers] may answer [target]. Only the
+     * account that asked can read the request, so each one saved for that
+     * server is tried. The record itself is never trusted for a name.
      */
-    suspend fun check(target: CompanionPairingTarget): PhonePinCheck {
+    suspend fun check(target: CompanionPairingTarget, servers: List<CompanionPairingServer>): PhonePinCheck {
         val serverId = target.serverIdentity?.takeIf { target.isPinTv } ?: return PhonePinCheck.Refused
         val requestId = target.requestId ?: return PhonePinCheck.Refused
-        val candidates = serverStore.snapshot().servers.filter { it.approvableAccounts.isNotEmpty() }
-        val servers = identitySource.serversWithIdentity(candidates, serverId) ?: return PhonePinCheck.Unknown
-        val accounts = servers
+        val matching = identitySource.serversWithIdentity(servers, serverId) ?: return PhonePinCheck.Unknown
+        val accounts = matching
             .flatMap { server -> server.approvableAccounts.map { AccountRequest(server.id, server.url, it.id, requestId) } }
         var unanswered = false
         for (some in accounts.chunked(ACCOUNTS_AT_ONCE)) {

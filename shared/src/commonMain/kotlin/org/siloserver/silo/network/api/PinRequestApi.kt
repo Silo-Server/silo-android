@@ -116,9 +116,8 @@ private class CodeBody(val code: String)
 @Serializable
 private class CodePinBody(val code: String, val pin: String)
 
-/** The server's limits on the names a TV gives itself. */
+/** The server's limit on the name a TV gives itself. */
 private const val MAX_DEVICE_NAME = 128
-private const val MAX_DEVICE_PLATFORM = 64
 
 class DefaultPinRequestApi(private val client: HttpClient, private val gate: ApiV2Gate) : PinRequestApi {
 
@@ -138,7 +137,7 @@ class DefaultPinRequestApi(private val client: HttpClient, private val gate: Api
             // Sent once, so an expired token is renewed first rather than after its 401.
             freshSiloAuth()
             singleAttempt()
-            json(StartBody(profileId, deviceName.take(MAX_DEVICE_NAME), devicePlatform.take(MAX_DEVICE_PLATFORM)))
+            json(StartBody(profileId, deviceName.take(MAX_DEVICE_NAME), devicePlatform))
         }.requireAuthStatus(201)
     }
 

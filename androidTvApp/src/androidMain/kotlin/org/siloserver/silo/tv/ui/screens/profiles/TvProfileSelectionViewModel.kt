@@ -184,9 +184,9 @@ class TvProfileSelectionViewModel(
                 state.pinProfile?.takeIf { visible && !state.pinForManagement }?.id
             }.distinctUntilChanged().collectLatest { profileId ->
                 if (profileId == null) return@collectLatest
-                val typing = combine(pinKeyPresses, _uiState) { presses, state -> presses to state.isVerifyingPin }
+                val keypadUse = combine(pinKeyPresses, _uiState) { presses, state -> presses to state.isVerifyingPin }
                     .distinctUntilChanged()
-                val answer = phone.awaitAnswer(profileId, typing.map { (_, checking) -> checking }) { _phonePinLink.value = it }
+                val answer = phone.awaitAnswer(profileId, keypadUse.map { (_, checking) -> checking }) { _phonePinLink.value = it }
                 if (answer != null) onPhoneAnswered(profileId, answer)
             }
         }

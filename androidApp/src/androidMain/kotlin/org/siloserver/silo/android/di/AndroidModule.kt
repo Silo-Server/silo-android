@@ -306,7 +306,6 @@ val androidModule = module {
         val identities = get<org.siloserver.silo.repository.ServerIdentityRepository>()
         org.siloserver.silo.android.ui.screens.pin.PhonePinRequests(
             api = get(),
-            serverStore = get(),
             identitySource = get(),
             identityTransitions = get(),
             savedServerUrl = { link ->

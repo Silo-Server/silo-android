@@ -111,9 +111,8 @@ class CompanionPairingNsdBrowserTest {
         }
     }
 
-    /** The setup and sign-in records are unchanged. */
     @Test
-    fun setupAndSignInTvsAnnounceWhatTheyAlwaysDid() {
+    fun setupAndSignInTxtRecords() {
         val identity = PairingDeviceIdentity(name = "Den", deviceId = "tv-1")
         val common = mapOf("v" to "1", "name" to "Den", "id" to "tv-1", "sid" to "s")
         assertEquals(common + mapOf("st" to "setup", "acct" to "1"), pairingTxtRecord(PairingAdvertisement.Setup, identity, "s"))

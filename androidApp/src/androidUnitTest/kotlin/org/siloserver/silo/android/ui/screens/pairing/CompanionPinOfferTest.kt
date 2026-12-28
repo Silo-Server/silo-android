@@ -80,7 +80,7 @@ class CompanionPinOfferTest {
             browser = CompanionPairingNsdBrowser(RuntimeEnvironment.getApplication()),
             coordinator = CompanionPairingCoordinator(store, approver, CompanionPairingTransports, source),
             serverStore = store,
-            pinRequests = PhonePinRequests(api, store, source, DefaultIdentityTransitionBarrier()) { null },
+            pinRequests = PhonePinRequests(api, source, DefaultIdentityTransitionBarrier()) { null },
             phonePin = controller,
             nearby = nearby,
         )

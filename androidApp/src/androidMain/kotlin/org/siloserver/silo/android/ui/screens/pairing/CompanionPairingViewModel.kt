@@ -58,8 +58,8 @@ data class CompanionOffer(
  * has a signed-in server, and signed-out (`st=login`) TVs only when the phone
  * holds the server they advertise. A TV asking for a PIN (`st=pin`) is
  * offered while the server says one of this phone's accounts may answer it.
- * Closing the card hides one TV advertising
- * session; a new session is offered again.
+ * Closing the card hides one TV advertising session; a new session is offered
+ * again.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class CompanionPairingViewModel(
@@ -78,9 +78,8 @@ class CompanionPairingViewModel(
     val offers: StateFlow<List<CompanionOffer>> = combine(nearby, dismissed) { targets, hidden ->
         targets.filter { (it.isOfferable || it.isPinTv) && it.dismissalKey !in hidden }
     }.transformLatest { targets ->
-        val hasServers = targets.isNotEmpty() &&
-            serverStore.snapshot().servers.any { it.approvableAccounts.isNotEmpty() }
-        if (!hasServers) {
+        var servers = if (targets.isEmpty()) emptyList() else signedInServers()
+        if (servers.isEmpty()) {
             shown = emptyList()
             emit(shown)
             return@transformLatest
@@ -97,29 +96,32 @@ class CompanionPairingViewModel(
                 CompanionOffer(target)
             }
         }
-        var pins = shown.filter { it.pin != null }
-        shown = pins + setups
+        val kept = shown.filter { it.pin != null }
+        shown = kept + setups
         emit(shown)
         while (true) {
             val waiting = pinTvs.filter { it.requestId !in refusedPins }
-            pins = waiting.mapNotNull { target ->
-                when (val check = pinRequests.check(target)) {
+            val checked = waiting.mapNotNull { target ->
+                when (val check = pinRequests.check(target, servers)) {
                     is PhonePinCheck.Offer -> CompanionOffer(target, pin = check.offer)
                     PhonePinCheck.Refused -> null.also { target.requestId?.let(refusedPins::add) }
                     PhonePinCheck.Unknown -> null
                 }
             }
-            shown = pins + setups
+            shown = checked + setups
             emit(shown)
             if (waiting.isEmpty()) return@transformLatest
             // The TV may close its prompt, or another phone answer it first.
             delay(PIN_CHECK_INTERVAL_MS)
+            servers = signedInServers()
         }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = emptyList(),
     )
+
+    private suspend fun signedInServers() = serverStore.snapshot().servers.filter { it.approvableAccounts.isNotEmpty() }
 
     val status: StateFlow<CompanionPairingStatus> = coordinator.status
 
