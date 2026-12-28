@@ -148,7 +148,9 @@ fun PINEntryOverlay(
                         color = MarqueeColors.Ink,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        modifier = Modifier.padding(horizontal = 24.dp),
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
