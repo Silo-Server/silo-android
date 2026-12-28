@@ -79,6 +79,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.companion.CatchMeUpSubject
@@ -305,6 +306,7 @@ internal fun TvCatchMeUpPanel(
                 val density = LocalDensity.current
                 val follow = remember(scroll, density) { with(density) { PanelScroll(scroll, HudFadeTop.toPx(), HudFadeBottom.toPx()) } }
                 val scope = rememberCoroutineScope()
+                var paging by remember { mutableStateOf<Job?>(null) }
                 val rowModifier: @Composable (String) -> Modifier = { id ->
                     val row = CatchMeUpRow(page, id)
                     Modifier
@@ -337,8 +339,10 @@ internal fun TvCatchMeUpPanel(
                                     event.key == Key.DirectionUp -> follow.unread(focusedRow, down = false)
                                     else -> 0f
                                 }
-                                if (rest != 0f) scope.launch { scroll.animateScrollBy(rest) }
-                                rest != 0f
+                                // A held key waits for the step it started.
+                                val busy = paging?.isActive == true
+                                if (rest != 0f && !busy) paging = scope.launch { scroll.animateScrollBy(rest) }
+                                rest != 0f || busy
                             }
                             .onPlaced { follow.view = it }
                             .hudFadingEdges(scroll)
@@ -371,7 +375,9 @@ private class PanelScroll(private val scroll: ScrollState, private val top: Floa
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val end = containerSize - bottom
         val distance = when {
-            offset < top || size > end - top -> offset - top
+            // Taller than the room: to the edge it came in at, and where the viewer has read to once it fills the room.
+            size > end - top -> if (offset > top) offset - top else (offset + size - end).coerceAtMost(0f)
+            offset < top -> offset - top
             offset + size > end -> offset + size - end
             else -> 0f
         }
@@ -723,12 +729,17 @@ private fun Sentences(
                 }
             }
             if (open && line != null) {
+                val quote = remember { BringIntoViewRequester() }
+                LaunchedEffect(quote) {
+                    withFrameNanos { }
+                    quote.bringIntoView()
+                }
                 TvQuotedLine(
                     caption = bullet.episode?.let { citedLineCaption(it, line.startSeconds) },
                     text = line.text,
                     color = TvPlayerChrome.Paper,
                     quiet = TvPlayerChrome.Graphite,
-                    modifier = Modifier.padding(start = 18.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
+                    modifier = Modifier.bringIntoViewRequester(quote).padding(start = 18.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
                 )
             }
         }

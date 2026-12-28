@@ -169,7 +169,7 @@ fun RecapArrival(
                             val placeable = measurable.measure(constraints)
                             layout(placeable.width, if (waiting) placeable.height else 0) { placeable.place(0, 0) }
                         }
-                        .graphicsLayer { alpha = waitAlpha.value }
+                        .graphicsLayer { alpha = if (target == Shown.Nothing) 0f else waitAlpha.value }
                         .clearAndSetSemantics { },
                 ) { seen.wait?.let { wait(it) } }
             }
