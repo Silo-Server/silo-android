@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.profiles
 
+import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -12,6 +13,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -42,6 +44,7 @@ import kotlin.test.assertNull
 class TvProfileSelectionPhonePinTest {
     private val main = UnconfinedTestDispatcher()
     private val api = FakePinRequestApi()
+    private var opened: TvProfileSelectionViewModel? = null
     private val typedAnswer = CompletableDeferred<String>()
     private val locked = Profile(id = "p1", name = "Alice", isPrimary = true, hasPin = true)
     private val other = Profile(id = "p2", name = "Kid", hasPin = true)
@@ -56,12 +59,17 @@ class TvProfileSelectionPhonePinTest {
         val list = listOf(locked, other).joinToString(",") {
             """{"id":"${it.id}","name":"${it.name}","is_primary":${it.isPrimary},"has_pin":true,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}"""
         }
-        val client = HttpClient(
-            MockEngine { request ->
-                val content = if (request.url.encodedPath.endsWith("/verify-pin")) typedAnswer.await() else """{"items":[$list]}"""
-                respond(content, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-            },
-        ) { install(ContentNegotiation) { json(SiloJson) } }
+        val client = HttpClient(MockEngine) {
+            engine {
+                // Its own threads would run the picker's coroutines beside the test's.
+                dispatcher = main
+                addHandler { request ->
+                    val content = if (request.url.encodedPath.endsWith("/verify-pin")) typedAnswer.await() else """{"items":[$list]}"""
+                    respond(content, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+            install(ContentNegotiation) { json(SiloJson) }
+        }
         val phone = TvPhonePin(
             api = api,
             // Identity-free, so the repository's scope guard stays out of the way as in the other picker tests.
@@ -78,13 +86,21 @@ class TvProfileSelectionPhonePinTest {
             tokenManager = TokenManagerImpl(DefaultIdentityTransitionBarrier()),
         )
         return TvProfileSelectionViewModel(repository, consumeSkipsSingleProfile = { false }, phonePin = phone).also { picker ->
+            opened = picker
             picker.uiState.first { !it.isLoading }
             picker.onScreenStarted()
         }
     }
 
     /** The body is not on the main dispatcher, so each call into the picker runs through before the next line. */
-    private fun onVirtualTime(body: suspend TestScope.() -> Unit) = runTest(StandardTestDispatcher(main.scheduler)) { body() }
+    private fun onVirtualTime(body: suspend TestScope.() -> Unit) = runTest(StandardTestDispatcher(main.scheduler)) {
+        try {
+            body()
+        } finally {
+            // An open prompt polls for ever, and a failed test would wait for it.
+            opened?.viewModelScope?.cancel()
+        }
+    }
 
     private fun approve() {
         api.pollAnswer = { ApiResult.Success(PinRequestPoll("approved", 2, "proof")) }
