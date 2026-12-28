@@ -38,7 +38,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,9 +61,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -109,12 +106,12 @@ import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.screens.player.HudFadeBottom
 import org.siloserver.silo.tv.ui.screens.player.HudFadeTop
-import org.siloserver.silo.tv.ui.screens.player.TV_COMPANION_SETTLE_MS
 import org.siloserver.silo.tv.ui.screens.player.TvCompanionNotice
 import org.siloserver.silo.tv.ui.screens.player.TvCompanionWait
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerType
 import org.siloserver.silo.tv.ui.screens.player.TvQuotedLine
+import org.siloserver.silo.tv.ui.screens.player.TvRowHold
 import org.siloserver.silo.tv.ui.screens.player.hasSwitch
 import org.siloserver.silo.tv.ui.screens.player.hudFadingEdges
 import org.siloserver.silo.common.R as CommonR
@@ -181,7 +178,8 @@ internal fun TvCatchMeUpPanel(
     val playFocus = remember { FocusRequester() }
     val requesters = remember { mutableStateMapOf<CatchMeUpRow, FocusRequester>() }
     fun requester(row: CatchMeUpRow) = requesters.getOrPut(row) { FocusRequester() }
-    val views = remember { mutableMapOf<CatchMeUpRow, BringIntoViewRequester>() }
+    val scroll = rememberScrollState()
+    val hold = remember(scroll) { TvRowHold<CatchMeUpRow>(scroll) }
     var focusedRow by remember { mutableStateOf<CatchMeUpRow?>(null) }
     var lastRow by remember { mutableStateOf<CatchMeUpRow?>(null) }
     var playFocused by remember { mutableStateOf(false) }
@@ -251,12 +249,6 @@ internal fun TvCatchMeUpPanel(
             val open = page as? CatchMeUpPage.Episode ?: return@LaunchedEffect
             if (state.stops.none { it.episode.id == open.id }) leavePage()
         }
-        // The earlier episodes push the row in focus down as they arrive.
-        var textHeight by remember { mutableIntStateOf(0) }
-        LaunchedEffect(textHeight) {
-            delay(TV_COMPANION_SETTLE_MS)
-            focusedRow?.let { views[it]?.bringIntoView() }
-        }
         Box(
             modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)),
             contentAlignment = Alignment.Center,
@@ -301,24 +293,24 @@ internal fun TvCatchMeUpPanel(
                     Text(text = stringResource(CommonR.string.watchCompanion_footer_plain), style = QuietType)
                 }
 
-                val scroll = rememberScrollState()
                 LaunchedEffect(page) { scroll.scrollTo(0) }
                 val density = LocalDensity.current
-                val follow = remember(scroll, density) { with(density) { PanelScroll(scroll, HudFadeTop.toPx(), HudFadeBottom.toPx()) } }
+                val follow = remember(scroll, hold, density) { with(density) { PanelScroll(scroll, hold, HudFadeTop.toPx(), HudFadeBottom.toPx()) } }
                 val scope = rememberCoroutineScope()
                 var paging by remember { mutableStateOf<Job?>(null) }
                 val rowModifier: @Composable (String) -> Modifier = { id ->
                     val row = CatchMeUpRow(page, id)
                     Modifier
                         .focusRequester(requester(row))
-                        .bringIntoViewRequester(views.getOrPut(row) { BringIntoViewRequester() })
-                        .onPlaced { follow.rows[row] = it }
+                        .onGloballyPositioned { hold.placed(row, it) }
                         .onFocusChanged {
                             if (it.isFocused) {
                                 focusedRow = row
+                                hold.hold(row)
                                 lastRow = row
                             } else if (focusedRow == row) {
                                 focusedRow = null
+                                hold.hold(null)
                             }
                         }
                         .focusProperties {
@@ -344,10 +336,10 @@ internal fun TvCatchMeUpPanel(
                                 if (rest != 0f && !busy) paging = scope.launch { scroll.animateScrollBy(rest) }
                                 rest != 0f || busy
                             }
-                            .onPlaced { follow.view = it }
+                            .then(hold.viewport())
                             .hudFadingEdges(scroll)
                             .verticalScroll(scroll)
-                            .onSizeChanged { textHeight = it.height }
+                            .then(hold.text())
                             .padding(vertical = 4.dp),
                     ) {
                         CatchMeUpPageContent(
@@ -368,10 +360,12 @@ internal fun TvCatchMeUpPanel(
 }
 
 /** Keeps the focused row clear of the fades at [top] and [bottom]. One that is taller than the room between them is read by scrolling. */
-private class PanelScroll(private val scroll: ScrollState, private val top: Float, private val bottom: Float) : BringIntoViewSpec {
-    var view: LayoutCoordinates? = null
-    val rows = mutableMapOf<CatchMeUpRow, LayoutCoordinates>()
-
+private class PanelScroll(
+    private val scroll: ScrollState,
+    private val hold: TvRowHold<CatchMeUpRow>,
+    private val top: Float,
+    private val bottom: Float,
+) : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val end = containerSize - bottom
         val distance = when {
@@ -387,8 +381,8 @@ private class PanelScroll(private val scroll: ScrollState, private val top: Floa
 
     /** How far to scroll for what [row] still has [down] there or up there; 0 when the next press may leave it. */
     fun unread(row: CatchMeUpRow?, down: Boolean): Float {
-        val view = view?.takeIf { it.isAttached } ?: return 0f
-        val box = rows[row]?.takeIf { it.isAttached }?.let { view.localBoundingBoxOf(it, clipBounds = false) } ?: return 0f
+        val view = hold.view?.takeIf { it.isAttached } ?: return 0f
+        val box = hold.rows[row]?.takeIf { it.isAttached }?.let { view.localBoundingBoxOf(it, clipBounds = false) } ?: return 0f
         val end = view.size.height - bottom
         val room = end - top
         return when {

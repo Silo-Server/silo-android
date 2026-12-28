@@ -3,6 +3,7 @@ package org.siloserver.silo.tv.ui.screens.player
 import android.os.SystemClock
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
@@ -24,8 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -54,16 +53,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -118,9 +121,6 @@ internal val TvCompanionReaderWidth = 520.dp
 private val ReaderTop = 44.dp
 private val ReaderBottom = 158.dp
 private val ReaderPadding = 12.dp
-
-/** Text that has not changed its height for this long has settled. */
-internal const val TV_COMPANION_SETTLE_MS = 100L
 private val RowCorner = 8.dp
 private val RowGap = 3.dp
 private val PlaceWidth = 74.dp
@@ -182,7 +182,8 @@ internal fun TvCompanionReader(
     val tabs = remember { CompanionSection.entries.associateWith { FocusRequester() } }
     val rows = remember { mutableStateMapOf<ReaderRowKey, FocusRequester>() }
     fun row(key: ReaderRowKey): FocusRequester = rows.getOrPut(key) { FocusRequester() }
-    val views = remember { mutableMapOf<ReaderRowKey, BringIntoViewRequester>() }
+    val scroll = rememberScrollState()
+    val hold = remember(scroll) { TvRowHold<ReaderRowKey>(scroll) }
     var focusedRow by remember { mutableStateOf<ReaderRowKey?>(null) }
     var lastRow by remember { mutableStateOf<ReaderRowKey?>(null) }
     var tabsFocused by remember { mutableStateOf(false) }
@@ -229,12 +230,6 @@ internal fun TvCompanionReader(
             requestFocus = target::requestFocus,
             isFocused = { focusedRow != null || tabsFocused },
         )
-    }
-    // An arriving recap pushes the row in focus down, such as Last season's.
-    var textHeight by remember { mutableIntStateOf(0) }
-    LaunchedEffect(textHeight) {
-        delay(TV_COMPANION_SETTLE_MS)
-        focusedRow?.let { views[it]?.bringIntoView() }
     }
     val onRows = focusedRow != null
     LaunchedEffect(onRows) { companion.setReaderBusy(onRows) }
@@ -323,19 +318,20 @@ internal fun TvCompanionReader(
                 }
             }
 
-            val scroll = rememberScrollState()
             LaunchedEffect(state.section, state.earlier) { scroll.scrollTo(0) }
             val list = remember(companion) { ReaderListScope() }.apply {
                 this.first = first
                 this.requester = ::row
-                this.view = { views.getOrPut(it) { BringIntoViewRequester() } }
+                this.onPlaced = hold::placed
                 this.selectedTab = tabs.getValue(state.section)
                 this.onFocused = { key, focused ->
                     if (focused) {
                         focusedRow = key
                         lastRow = key
+                        hold.hold(key)
                     } else if (focusedRow == key) {
                         focusedRow = null
+                        hold.hold(null)
                     }
                 }
             }
@@ -344,9 +340,10 @@ internal fun TvCompanionReader(
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(top = 8.dp)
+                    .then(hold.viewport())
                     .hudFadingEdges(scroll)
                     .verticalScroll(scroll)
-                    .onSizeChanged { textHeight = it.height },
+                    .then(hold.text()),
                 verticalArrangement = Arrangement.spacedBy(RowGap),
             ) {
                 val earlier = state.earlier
@@ -383,6 +380,66 @@ internal fun TvCompanionReader(
             }
         }
     }
+}
+
+/**
+ * Holds the row in focus where it is on screen while text above it comes, goes
+ * or changes its height. The viewer can be in the middle of reading it.
+ *
+ * Where the row went is known only once it is laid out, and the scroll that
+ * makes up for it is laid out a frame later. The frame between is drawn as if
+ * it had scrolled already.
+ */
+internal class TvRowHold<K : Any>(private val scroll: ScrollState) {
+    val rows = mutableMapOf<K, LayoutCoordinates>()
+
+    /** What the text scrolls in. */
+    var view: LayoutCoordinates? = null
+        private set
+
+    /** All of the text. */
+    private var text: LayoutCoordinates? = null
+    private var held: K? = null
+    private var top: Float? = null
+
+    /** How much of the scroll is not laid out yet. */
+    private var ahead = 0f
+    private var redraws by mutableIntStateOf(0)
+
+    fun viewport(): Modifier = Modifier.onPlaced { view = it }
+
+    fun text(): Modifier = Modifier
+        .onPlaced { text = it }
+        .drawWithContent {
+            redraws
+            translate(top = -ahead) { this@drawWithContent.drawContent() }
+        }
+
+    /** [key] has focus now, or no row has. */
+    fun hold(key: K?) {
+        held = key
+        top = rows[key]?.let(::topOf)
+        drawAhead(0f)
+    }
+
+    fun placed(key: K, coordinates: LayoutCoordinates) {
+        rows[key] = coordinates
+        if (key != held) return
+        val now = topOf(coordinates) ?: return
+        top?.let { if (now != it) scroll.dispatchRawDelta(now - it) }
+        top = now
+        val scrolled = view?.takeIf { it.isAttached }?.localPositionOf(text ?: return)?.y ?: return
+        drawAhead(scroll.value + scrolled)
+    }
+
+    private fun drawAhead(pending: Float) {
+        if (pending == ahead) return
+        ahead = pending
+        redraws++
+    }
+
+    private fun topOf(row: LayoutCoordinates): Float? =
+        text?.takeIf { it.isAttached && row.isAttached }?.localPositionOf(row)?.y
 }
 
 /** Every focusable row, top to bottom, as the sections below draw them. */
@@ -448,14 +505,14 @@ private fun readerFooter(state: PlayerCompanionState, canSeek: Boolean): String?
 private class ReaderListScope {
     var first: ReaderRowKey? = null
     lateinit var requester: (ReaderRowKey) -> FocusRequester
-    lateinit var view: (ReaderRowKey) -> BringIntoViewRequester
+    lateinit var onPlaced: (ReaderRowKey, LayoutCoordinates) -> Unit
     lateinit var selectedTab: FocusRequester
     lateinit var onFocused: (ReaderRowKey, Boolean) -> Unit
 
     /** A row's place in the panel's focus order. */
     fun Modifier.readerRow(key: ReaderRowKey): Modifier = this
         .focusRequester(requester(key))
-        .bringIntoViewRequester(view(key))
+        .onGloballyPositioned { onPlaced(key, it) }
         .onFocusChanged { onFocused(key, it.isFocused) }
         .focusProperties {
             left = FocusRequester.Cancel
