@@ -153,7 +153,11 @@ class DefaultPinRequestApi(private val client: HttpClient, private val gate: Api
 
     override suspend fun summary(scope: AuthScopeSnapshot, id: String): ApiResult<PinRequestSummary> =
         safeApiV2Call(gate.forServer(scope.serverId)) {
-            client.get("${request(id)}/summary") { asAccount(scope) }.requireAuthStatus(200)
+            client.get("${request(id)}/summary") {
+                asAccount(scope)
+                // Renewed first, so a failed renewal isn't taken for a sign-out.
+                freshSiloAuth()
+            }.requireAuthStatus(200)
         }
 
     override suspend fun verify(scope: AuthScopeSnapshot, id: String, pin: String): ApiResult<PinRequestVerdict> =

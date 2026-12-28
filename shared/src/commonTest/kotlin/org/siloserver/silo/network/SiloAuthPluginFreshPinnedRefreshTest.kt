@@ -173,24 +173,7 @@ class SiloAuthPluginFreshPinnedRefreshTest {
     fun aProviderOutageOnTheApproversRefreshFailsWithItsReason() = runTest {
         val tokens = ScopeTokens(expiring = true)
         val calls = mutableListOf<Recorded>()
-        val client = HttpClient(
-            MockEngine { request ->
-                calls += Recorded(request.url.encodedPath, request.headers[HttpHeaders.Authorization])
-                if (request.url.encodedPath.endsWith("/auth/refresh")) {
-                    respond(
-                        """{"type":"https://siloserver.org/docs/api/v2/problems/provider_unavailable","title":"Provider unavailable",""" +
-                            """"status":503,"detail":"Try again later; the session stays valid."}""",
-                        HttpStatusCode.ServiceUnavailable,
-                        headersOf(HttpHeaders.ContentType, "application/problem+json"),
-                    )
-                } else {
-                    respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-                }
-            },
-        ) {
-            install(ContentNegotiation) { json(SiloJson) }
-            install(SiloAuthPlugin) { tokenManager = tokens }
-        }
+        val client = clientInAProviderOutage(tokens, calls)
         val thrown = assertFailsWith<SiloAuthUnavailableException> {
             client.post("/api/v2/auth/device/approve") {
                 authScope(scope)
@@ -201,6 +184,35 @@ class SiloAuthPluginFreshPinnedRefreshTest {
         assertEquals(listOf("/api/v2/auth/refresh"), calls.map { it.path }, "the approval never went out")
         assertEquals("stale", tokens.access, "the session is kept")
         assertEquals("refresh-1", tokens.refresh)
+    }
+
+    /** The phone's card stays up on this and goes on a 401, so the two must not look alike. */
+    @Test
+    fun aProviderOutageWhileReadingAPinRequestIsNotASignOut() = runTest {
+        val calls = mutableListOf<Recorded>()
+        val api = DefaultPinRequestApi(clientInAProviderOutage(ScopeTokens(expiring = true), calls), ApiV2Gate.Unrestricted)
+        val result = assertIs<ApiResult.NetworkError>(api.summary(scope, "r1"))
+        assertTrue(SiloAuthUnavailableException.isProviderUnavailable(result.exception))
+        assertEquals(listOf("/api/v2/auth/refresh"), calls.map { it.path })
+    }
+
+    private fun clientInAProviderOutage(tokens: ScopeTokens, calls: MutableList<Recorded>) = HttpClient(
+        MockEngine { request ->
+            calls += Recorded(request.url.encodedPath, request.headers[HttpHeaders.Authorization])
+            if (request.url.encodedPath.endsWith("/auth/refresh")) {
+                respond(
+                    """{"type":"https://siloserver.org/docs/api/v2/problems/provider_unavailable","title":"Provider unavailable",""" +
+                        """"status":503,"detail":"Try again later; the session stays valid."}""",
+                    HttpStatusCode.ServiceUnavailable,
+                    headersOf(HttpHeaders.ContentType, "application/problem+json"),
+                )
+            } else {
+                respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        },
+    ) {
+        install(ContentNegotiation) { json(SiloJson) }
+        install(SiloAuthPlugin) { tokenManager = tokens }
     }
 
     /**
