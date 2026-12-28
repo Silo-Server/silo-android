@@ -41,11 +41,12 @@ data class JournaledSettingWrite(
     /** The device value such a clear replaced before it was sent. */
     val replacedValue: String? = null,
     val held: Boolean = false,
-    /** The key whose write this clear goes out with. */
+    /** The key whose write this one, for this device, goes out with. */
     val joins: String? = null,
 ) {
     /** Whether this clear belongs to a value for the whole profile in [writes]. The two are kept, or lost, together. */
     internal fun joinsProfileValueIn(writes: List<JournaledSettingWrite>): Boolean {
+        if (value != null) return false
         val joined = writes.filter { joins != null && it.key == joins && it.value != null }
         return joined.isNotEmpty() && joined.all { it.profileLevel }
     }

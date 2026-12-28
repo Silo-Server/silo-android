@@ -698,23 +698,108 @@ class ServerSettingsFlusherTest {
         assertTrue(flusher.pendingFor("p1").isEmpty())
     }
 
+    /** What one request carried: each key and its value, null for a clear. */
+    private fun List<SettingBatchEntry>.contents() = map { it.key to it.value?.toString() }
+
+    private fun presetWith(place: String?) = listOf(objectKey to preset, placeKey to place)
+
     @Test
-    fun `a move made after a preset is sent after it and kept`() = runTest {
+    fun `a move made before its preset was sent goes out in one request with it`() = runTest {
         val api = RecordingSettingsApi()
         val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
         flusher.pickPreset()
         flusher.move(70)
+        flusher.move(75)
         advanceUntilIdle()
-        assertTrue(api.batches.isEmpty(), "the newer move replaced the clear")
-        assertEquals(listOf(objectKey, placeKey), api.calls.map { it.key })
+        assertEquals(listOf(presetWith("{\"positionY\":75}")), api.batches.map { it.contents() })
+        assertTrue(api.calls.isEmpty(), "neither may land alone: ${api.calls}")
 
-        // And one made while the preset is on its way.
-        api.calls.clear()
-        api.onBatch = { flusher.move(80) }
+        // Undone before it was sent, it is the preset's clear again.
+        flusher.pickPreset()
+        flusher.move(80)
+        flusher.enqueueDelete("p1", placeKey, serverUrl)
+        advanceUntilIdle()
+        assertEquals(presetWith(null), api.batches.last().contents())
+        assertTrue(api.calls.isEmpty())
+
+        // Refused together: the old preset and the old place are both still there.
+        api.batchFailures += ApiResult.Error(400, "invalid_value", "no")
+        flusher.pickPreset()
+        flusher.move(85)
+        advanceUntilIdle()
+        assertTrue(api.calls.isEmpty())
+        assertEquals(setOf(objectKey, placeKey), flusher.unsaved.value.values.single().refused)
+    }
+
+    @Test
+    fun `a move made while its preset is on its way follows it, or goes with the next try`() = runTest {
+        val api = RecordingSettingsApi()
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+        fun moveDuringNextBatch(height: Int) {
+            api.onBatch = { api.onBatch = null; flusher.move(height) }
+        }
+        moveDuringNextBatch(80)
         flusher.pickPreset()
         advanceUntilIdle()
         assertEquals(1, api.batches.size)
         assertEquals("{\"positionY\":80}", api.calls.single().value.toString())
+
+        api.calls.clear()
+        api.batches.clear()
+        api.batchFailures += offline
+        moveDuringNextBatch(90)
+        flusher.pickPreset()
+        advanceUntilIdle()
+        assertEquals(listOf(presetWith(null), presetWith("{\"positionY\":90}")), api.batches.map { it.contents() })
+        assertTrue(api.calls.isEmpty(), "the move must not go ahead of its preset: ${api.calls}")
+        assertTrue(flusher.pendingFor("p1").isEmpty())
+    }
+
+    @Test
+    fun `a second preset refused after a first one landed keeps its clear with it`() = runTest {
+        val api = RecordingSettingsApi()
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+        flusher.pickPreset()
+        advanceUntilIdle()
+        api.batchFailures += ApiResult.Error(400, "invalid_value", "no")
+        flusher.pickPreset()
+        advanceUntilIdle()
+        assertEquals(listOf(presetWith(null), presetWith(null)), api.batches.map { it.contents() })
+        assertTrue(api.calls.isEmpty(), "the place must outlive the refused preset")
+        assertEquals(setOf(objectKey, placeKey), flusher.unsaved.value.values.single().refused)
+    }
+
+    @Test
+    fun `a server that turns out not to batch gets the preset, then the move or the clear`() = runTest {
+        for (moves in listOf(true, false)) {
+            val put = RecordingSettingsApi.Call.Kind.PUT
+            val place = Triple(if (moves) put else RecordingSettingsApi.Call.Kind.DELETE, placeKey, device)
+            val api = RecordingSettingsApi().apply { batchFailures += ApiResult.Error(501, "not_implemented", "") }
+            val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+            fun pick() {
+                flusher.pickPreset()
+                if (moves) flusher.move(70)
+            }
+            pick()
+            advanceUntilIdle()
+            assertEquals(1, api.batches.size, "asked once")
+            assertEquals(listOf(Triple(put, objectKey, profile), place), api.sent())
+
+            // The preset lands and the rest doesn't: that alone is tried again.
+            api.calls.clear()
+            api.onPut = { if (it.key == objectKey) api.placeFailure = ApiResult.Error(503, "unavailable", "busy") }
+            pick()
+            advanceUntilIdle()
+            assertEquals(listOf(Triple(put, objectKey, profile), place, place), api.sent())
+            assertTrue(flusher.unsaved.value.isEmpty())
+
+            // Refused for good, it says so, without calling the preset refused.
+            api.onPut = { if (it.key == objectKey) api.placeFailure = ApiResult.Error(400, "invalid_value", "no") }
+            pick()
+            advanceUntilIdle()
+            assertEquals(setOf(placeKey), flusher.unsaved.value.values.single().refused)
+            assertEquals(1, api.batches.size)
+        }
     }
 
     @Test
@@ -938,6 +1023,11 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
         deleteFailure = failure
     }
 
+    /** The answer to the next change of the subtitle place, a value or a clear. */
+    var placeFailure: ApiResult.Error? = null
+
+    private fun placeFailureFor(key: String) = placeFailure?.takeIf { key == SettingKeys.PLAYER_SUBTITLE_PLACE }?.also { placeFailure = null }
+
     override suspend fun putValue(
         key: String,
         scope: SettingScopeIdentity,
@@ -948,6 +1038,7 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
         val call = Call(Call.Kind.PUT, key, value, profileId, scope)
         calls.add(call)
         onPut?.invoke(call)
+        placeFailureFor(key)?.let { return it }
         if (putFailuresRemaining > 0) {
             putFailuresRemaining--
             return putFailure ?: ApiResult.Error(500, "internal", "boom")
@@ -966,6 +1057,7 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
         val call = Call(Call.Kind.DELETE, key, null, profileId, scope)
         calls.add(call)
         onDelete?.invoke(call)
+        placeFailureFor(key)?.let { return it }
         if (deleteFailuresRemaining > 0) {
             deleteFailuresRemaining--
             return deleteFailure ?: ApiResult.Error(500, "internal", "boom")
