@@ -1739,6 +1739,13 @@ class TvPlayerViewModel(
             recoveryJob !== before && recoveryJob?.isActive == true
         }
 
+        override suspend fun playsOnFromBuffer(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val state = _uiState.value
+            state.sessionId == sessionId && state.error == null && bufferingQualityAdapter.playsOnFromBuffer(
+                remainingMs = ((state.duration - state.position) * 1_000).toLong().takeIf { state.duration > 0 },
+            )
+        }
+
         override suspend fun stopForDirect(sessionId: String): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
             stopDirectUnavailable(sessionId)
         }

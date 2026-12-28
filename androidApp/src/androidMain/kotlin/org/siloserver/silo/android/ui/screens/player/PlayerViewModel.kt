@@ -1199,6 +1199,13 @@ class PlayerViewModel(
             ) != null
         }
 
+        override suspend fun playsOnFromBuffer(sessionId: String): Boolean = withContext(Dispatchers.Main.immediate) {
+            val state = _uiState.value
+            state.sessionId == sessionId && state.error == null && bufferingQualityAdapter.playsOnFromBuffer(
+                remainingMs = ((state.duration - state.position) * 1_000).toLong().takeIf { state.duration > 0 },
+            )
+        }
+
         override suspend fun stopForDirect(sessionId: String): Boolean = withContext(Dispatchers.Main.immediate) {
             stopDirectUnavailable(sessionId)
         }

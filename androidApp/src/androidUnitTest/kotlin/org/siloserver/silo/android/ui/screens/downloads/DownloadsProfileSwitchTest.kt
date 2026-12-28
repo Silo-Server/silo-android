@@ -5,7 +5,6 @@ import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -84,8 +83,12 @@ class DownloadsProfileSwitchTest {
         val shown = record(page)
         assertShowsOnly(page, shown, NEXT_TITLE, bytes = 5, sharedRecord = "record-2")
 
-        switchProfile()
-        shown.clear()
+        // The main thread has to keep running: the page can hold the lock the switch waits for, and needs that thread to let go of it.
+        val switched = page.viewModelScope.launch {
+            switchProfile()
+            shown.clear()
+        }
+        settle { switched.isCompleted }
         assertShowsOnly(page, shown, FIRST_TITLE, bytes = 8, sharedRecord = "record-1")
     }
 
@@ -107,10 +110,8 @@ class DownloadsProfileSwitchTest {
     }
 
     /** From the first profile to the next, and back. */
-    private fun switchProfile() = runBlocking {
-        transitions.changing(IdentityTransitionKind.PROFILE_SWITCH) {
-            profile = if (profile == NEXT_PROFILE) DownloadsPageFixture.PROFILE else NEXT_PROFILE
-        }
+    private suspend fun switchProfile() = transitions.changing(IdentityTransitionKind.PROFILE_SWITCH) {
+        profile = if (profile == NEXT_PROFILE) DownloadsPageFixture.PROFILE else NEXT_PROFILE
     }
 
     /** Every state the page shows from here on, not only the last. */
