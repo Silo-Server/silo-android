@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +51,7 @@ import org.siloserver.silo.android.ui.screens.settings.diagnostics.diagnosticsSe
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.android.ui.util.formatBytes
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.player.rememberSubtitlePositionControls
+import org.siloserver.silo.common.player.rememberSubtitlePositionSettings
 import org.siloserver.silo.common.diagnostics.DiagnosticsConsentMode
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.currentFormatLocale
@@ -656,15 +655,7 @@ private fun SettingsSubtitlesHost(
 ) {
     val state by viewModel.uiState.collectAsState()
     var previewRange by rememberSaveable { mutableStateOf(SubtitleDynamicRange.Sdr) }
-    val position = rememberSubtitlePositionControls(viewModel.subtitlePosition)
-    val positionFailure by viewModel.subtitlePosition.failure.collectAsState()
-    DisposableEffect(viewModel) {
-        onDispose {
-            viewModel.subtitlePosition.flush()
-            // Said on this page; the player shouldn't say it again later.
-            viewModel.subtitlePosition.dismissFailure()
-        }
-    }
+    val position = rememberSubtitlePositionSettings(viewModel.subtitlePosition)
     val previewBrightness = effectiveSubtitleBrightness(
         brightness = state.subtitleBrightness,
         matchesDevice = state.subtitleMatchesDevice,
@@ -677,7 +668,7 @@ private fun SettingsSubtitlesHost(
     val stickyPreview: @Composable () -> Unit = {
         PinnedSubtitlePreview(
             appearance = state.effectiveSubtitleAppearance,
-            placement = position.placement,
+            placement = position.controls.placement,
             brightness = previewBrightness,
             previewRange = previewRange,
             onPreviewRangeChanged = { previewRange = it },
@@ -710,8 +701,8 @@ private fun SettingsSubtitlesHost(
                 onSubtitleMatchesDeviceChanged = viewModel::setSubtitleMatchesDevice,
                 onSubtitleDeviceOverrideChanged = viewModel::setSubtitleDeviceOverrideEnabled,
                 onEditAppearance = viewModel::editSubtitleAppearance,
-                position = position,
-                positionFailure = positionFailure,
+                position = position.controls,
+                positionFailure = position.failure,
                 onBrightnessChanged = viewModel::setSubtitleBrightness,
                 onPreviewRangeChanged = { previewRange = it },
                 onResetStyle = viewModel::resetSubtitleStyle,

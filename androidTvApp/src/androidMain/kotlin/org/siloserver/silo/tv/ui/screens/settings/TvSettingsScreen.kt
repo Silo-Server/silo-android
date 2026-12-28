@@ -46,7 +46,6 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -116,9 +115,9 @@ import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.network.clientVersionLabel
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
-import org.siloserver.silo.common.player.SubtitlePositionControls
+import org.siloserver.silo.common.player.SubtitlePositionSettings
 import org.siloserver.silo.common.player.message
-import org.siloserver.silo.common.player.rememberSubtitlePositionControls
+import org.siloserver.silo.common.player.rememberSubtitlePositionSettings
 import org.siloserver.silo.common.player.SubtitlePlacementPreview
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.settings.SettingsPage
@@ -126,8 +125,6 @@ import org.siloserver.silo.common.settings.CardPresentationSupport
 import org.siloserver.silo.common.settings.ConnectionSpeedSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalSettingsUiState
-import org.siloserver.silo.common.settings.SubtitlePositionEditor
-import org.siloserver.silo.common.settings.SubtitlePositionFailure
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.UnsavedSettings
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
@@ -364,7 +361,7 @@ fun TvSettingsScreen(
         onSubtitleBackgroundStyleChanged = viewModel::setSubtitleBackgroundStyle,
         onSubtitleBackgroundOpacityChanged = viewModel::setSubtitleBackgroundOpacity,
         onSubtitleBackgroundColorChanged = viewModel::setSubtitleBackgroundColor,
-        subtitlePosition = rememberSubtitlePositionSettings(viewModel.subtitlePosition),
+        subtitlePosition = rememberSubtitlePositionSettings(viewModel.subtitlePosition, TV_TITLE_SAFE_FRACTION),
         onResetSubtitleStyle = viewModel::resetSubtitleStyle,
         onSubtitleDeviceOverrideEnabledChanged = viewModel::setSubtitleDeviceOverrideEnabled,
         onSubtitleMatchesDeviceChanged = viewModel::onSubtitleMatchesDeviceChanged,
@@ -521,7 +518,7 @@ private fun SettingsSplitLayout(
     onSubtitleBackgroundStyleChanged: (SubtitleBackgroundStylePreset) -> Unit,
     onSubtitleBackgroundOpacityChanged: (Int) -> Unit,
     onSubtitleBackgroundColorChanged: (String) -> Unit,
-    subtitlePosition: TvSubtitlePositionSettings,
+    subtitlePosition: SubtitlePositionSettings,
     onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
@@ -892,7 +889,7 @@ private fun SettingsDetailPane(
     onSubtitleBackgroundStyleChanged: (SubtitleBackgroundStylePreset) -> Unit,
     onSubtitleBackgroundOpacityChanged: (Int) -> Unit,
     onSubtitleBackgroundColorChanged: (String) -> Unit,
-    subtitlePosition: TvSubtitlePositionSettings,
+    subtitlePosition: SubtitlePositionSettings,
     onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
@@ -2030,7 +2027,7 @@ private fun TvSubtitleSettingsPane(
     onSubtitleBackgroundStyleChanged: (SubtitleBackgroundStylePreset) -> Unit,
     onSubtitleBackgroundOpacityChanged: (Int) -> Unit,
     onSubtitleBackgroundColorChanged: (String) -> Unit,
-    subtitlePosition: TvSubtitlePositionSettings,
+    subtitlePosition: SubtitlePositionSettings,
     onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
@@ -2609,22 +2606,6 @@ private fun introSkipModeLabel(mode: IntroSkipMode): Int = when (mode) {
     IntroSkipMode.NEVER -> CommonR.string.settings_introSkip_never
     IntroSkipMode.ASK -> CommonR.string.settings_introSkip_ask
     IntroSkipMode.ALWAYS -> CommonR.string.settings_introSkip_always
-}
-
-/** The subtitle position's controls, and what went wrong with the last change. */
-internal class TvSubtitlePositionSettings(val controls: SubtitlePositionControls, val failure: SubtitlePositionFailure?)
-
-@Composable
-private fun rememberSubtitlePositionSettings(editor: SubtitlePositionEditor): TvSubtitlePositionSettings {
-    DisposableEffect(editor) {
-        onDispose {
-            editor.flush()
-            // Said on this page; the player shouldn't say it again later.
-            editor.dismissFailure()
-        }
-    }
-    val failure by editor.failure.collectAsState()
-    return TvSubtitlePositionSettings(rememberSubtitlePositionControls(editor, TV_TITLE_SAFE_FRACTION), failure)
 }
 
 @Composable

@@ -103,11 +103,27 @@ fun rememberSubtitlePositionControls(
     return subtitlePositionControls(editor, placement, height, fixedPlace, onMoveOnPicture, heightOf)
 }
 
-/** The controls of a settings page, where no subtitle is on screen. [titleSafe] as in [SubtitlePlacement.shownHeight]. */
+/** What a settings page shows about the subtitle position. [failure] is what went wrong with the last change. */
+class SubtitlePositionSettings(val controls: SubtitlePositionControls, val failure: SubtitlePositionFailure?)
+
+/**
+ * The position on a settings page, where no subtitle is on screen. Saves a move
+ * still waiting when the page closes. [titleSafe] as in [SubtitlePlacement.shownHeight].
+ */
 @Composable
-fun rememberSubtitlePositionControls(editor: SubtitlePositionEditor, titleSafe: Float = 0f): SubtitlePositionControls {
+fun rememberSubtitlePositionSettings(editor: SubtitlePositionEditor, titleSafe: Float = 0f): SubtitlePositionSettings {
+    DisposableEffect(editor) {
+        onDispose {
+            editor.flush()
+            // Said on this page; the player shouldn't say it again later.
+            editor.dismissFailure()
+        }
+    }
     val placement by editor.placement.collectAsState()
-    return subtitlePositionControls(editor, placement, SubtitleHeight(placement.shownHeight(titleSafe)))
+    val failure by editor.failure.collectAsState()
+    return SubtitlePositionSettings(
+        subtitlePositionControls(editor, placement, SubtitleHeight(placement.shownHeight(titleSafe))), failure,
+    )
 }
 
 @Composable
