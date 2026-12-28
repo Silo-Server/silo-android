@@ -210,6 +210,7 @@ private fun PhoneCode(link: String, modifier: Modifier = Modifier) {
         Text(
             stringResource(CommonR.string.phonePin_tv_body),
             fontSize = 14.sp,
+            lineHeight = 20.sp,
             color = MarqueeColors.InkSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 6.dp),
