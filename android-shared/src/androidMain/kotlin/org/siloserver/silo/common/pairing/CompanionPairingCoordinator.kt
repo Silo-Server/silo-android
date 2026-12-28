@@ -177,11 +177,19 @@ interface CompanionServerIdentitySource {
     /** Addresses [server] offers other devices, or null when unavailable. */
     suspend fun endpoints(server: CompanionPairingServer): List<PairingEndpoint>?
 
-    /** The servers among [servers] whose verified identity is [serverId], in the order given. */
+    /**
+     * The servers among [servers] whose verified identity is [serverId], in
+     * the order given. Null when none is but one couldn't be verified, so it
+     * may still be the one.
+     */
     suspend fun serversWithIdentity(
         servers: List<CompanionPairingServer>,
         serverId: String,
-    ): List<CompanionPairingServer> = servers.filter { identity(it) == serverId }
+    ): List<CompanionPairingServer>? {
+        val identities = servers.map { it to identity(it) }
+        return identities.filter { (_, id) -> id == serverId }.map { (server, _) -> server }
+            .takeIf { it.isNotEmpty() || identities.none { (_, id) -> id == null } }
+    }
 }
 
 /** Production identity source over the saved-server registry. */
@@ -200,9 +208,11 @@ class RegistryCompanionServerIdentitySource(
     override suspend fun serversWithIdentity(
         servers: List<CompanionPairingServer>,
         serverId: String,
-    ): List<CompanionPairingServer> {
-        val candidates = registry.entries.value.filter { entry -> servers.any { it.id == entry.id } }
-        val matched = identities.entriesFor(serverId, candidates).map { it.id }.toSet()
+    ): List<CompanionPairingServer>? {
+        fun candidates() = registry.entries.value.filter { entry -> servers.any { it.id == entry.id } }
+        val matched = identities.entriesFor(serverId, candidates()).map { it.id }.toSet()
+        // A probe that got an answer has recorded it by now.
+        if (matched.isEmpty() && candidates().any { it.verifiedServerId.isNullOrBlank() }) return null
         return servers.filter { it.id in matched }
     }
 
@@ -495,7 +505,7 @@ class CompanionPairingCoordinator(
         val wanted = target.serverIdentity?.takeIf { target.isSignedOutTv && it.isNotBlank() } ?: return null
         val source = identitySource ?: return null
         val candidates = serverStore.snapshot().orderedServers().filter { it.approvableAccounts.isNotEmpty() }
-        return source.serversWithIdentity(candidates, wanted).firstOrNull()
+        return source.serversWithIdentity(candidates, wanted)?.firstOrNull()
     }
 
     /**

@@ -24,7 +24,7 @@ sealed interface PhonePinCheck {
     /** Not this phone's to answer, or over. Asking again changes nothing. */
     data object Refused : PhonePinCheck
 
-    /** A server didn't answer; it may later. */
+    /** A server couldn't be identified, or didn't answer this account; it may later. */
     data object Unknown : PhonePinCheck
 }
 
@@ -46,7 +46,8 @@ class PhonePinRequests(
         val serverId = target.serverIdentity?.takeIf { target.isPinTv } ?: return PhonePinCheck.Refused
         val requestId = target.requestId ?: return PhonePinCheck.Refused
         val candidates = serverStore.snapshot().servers.filter { it.approvableAccounts.isNotEmpty() }
-        val accounts = identitySource.serversWithIdentity(candidates, serverId)
+        val servers = identitySource.serversWithIdentity(candidates, serverId) ?: return PhonePinCheck.Unknown
+        val accounts = servers
             .flatMap { server -> server.approvableAccounts.map { AccountRequest(server.id, server.url, it.id, requestId) } }
         var unanswered = false
         for (some in accounts.chunked(ACCOUNTS_AT_ONCE)) {
@@ -59,7 +60,8 @@ class PhonePinRequests(
                         } else {
                             PhonePinCheck.Refused
                         }
-                    is ApiResult.Error -> if (answer.code == 429 || answer.code >= 500) unanswered = true
+                    // 401: the account's session couldn't be renewed just now, so the server never looked.
+                    is ApiResult.Error -> if (answer.code == 401 || answer.code == 429 || answer.code >= 500) unanswered = true
                     is ApiResult.NetworkError -> unanswered = true
                 }
             }

@@ -27,8 +27,12 @@ internal class FakePinSummaryApi : PinRequestApi {
     val asked: MutableList<String?> = Collections.synchronizedList(mutableListOf())
     val answers = mutableMapOf<String, ApiResult<PinRequestSummary>>()
 
+    /** Runs before each answer, so a test can hold one back. */
+    var beforeSummary: suspend (id: String) -> Unit = {}
+
     override suspend fun summary(scope: AuthScopeSnapshot, id: String): ApiResult<PinRequestSummary> {
         asked += "${scope.serverId}/${scope.accountId}"
+        beforeSummary(id)
         return answers["${scope.serverId}/${scope.accountId}"] ?: ApiResult.Error(404, "not_found", "")
     }
     override suspend fun verify(scope: AuthScopeSnapshot, id: String, pin: String): ApiResult<PinRequestVerdict> {
@@ -61,13 +65,16 @@ class PhonePinRequestsTest {
         CompanionPairingServer("other", "https://other.example", "Other", accounts = listOf(CompanionPairingAccount("kim", "kim"))),
     )
 
+    /** Servers that can't be asked who they are right now. */
+    private val silent = mutableSetOf<String>()
+
     private val requests = PhonePinRequests(
         api = api,
         serverStore = object : CompanionPairingServerStore {
             override suspend fun snapshot() = CompanionPairingServerSnapshot("home", servers)
         },
         identitySource = object : CompanionServerIdentitySource {
-            override suspend fun identity(server: CompanionPairingServer) = "S-${server.id}"
+            override suspend fun identity(server: CompanionPairingServer) = "S-${server.id}".takeIf { server.id !in silent }
             override suspend fun endpoints(server: CompanionPairingServer): List<PairingEndpoint>? = null
         },
         identityTransitions = DefaultIdentityTransitionBarrier(),
@@ -102,5 +109,20 @@ class PhonePinRequestsTest {
         assertIs<PhonePinCheck.Refused>(requests.check(tv()))
         answers["home/alex"] = ApiResult.NetworkError(RuntimeException("offline"))
         assertIs<PhonePinCheck.Unknown>(requests.check(tv()))
+    }
+
+    @Test
+    fun aServerThatCouldNotBeIdentifiedIsAskedAgain() = runTest {
+        silent += "home"
+        assertIs<PhonePinCheck.Unknown>(requests.check(tv()))
+        assertEquals(emptyList<String?>(), asked.toList())
+    }
+
+    @Test
+    fun aSessionThatCouldNotBeRenewedIsAskedAgain() = runTest {
+        answers["home/sam"] = ApiResult.Error(401, "unauthorized", "")
+        assertIs<PhonePinCheck.Unknown>(requests.check(tv()))
+        answers["home/sam"] = ApiResult.Success(PinRequestSummary("pending", "Alice", "Living Room"))
+        assertIs<PhonePinCheck.Offer>(requests.check(tv()))
     }
 }
