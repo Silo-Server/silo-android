@@ -425,6 +425,19 @@ class FreeSubtitlePlacementTest {
     }
 
     @Test
+    fun `the height a preset is said to have without a player is the one it has in it, also with a TV's edges`() {
+        for (titleSafe in listOf(0f, 0.05f)) {
+            manager.titleSafeFraction = titleSafe
+            for (preset in SubtitlePositionPreset.entries) {
+                show(SubtitlePlacement(preset), text("Hello"))
+                val inPlayer = manager.heightOf(SubtitlePlacement(preset), view).value
+                val estimate = manager.heightOf(SubtitlePlacement(preset), null).value
+                assertTrue(kotlin.math.abs(estimate - inPlayer) <= 1, "$preset at $titleSafe: $estimate, in the player $inPlayer")
+            }
+        }
+    }
+
+    @Test
     fun `a menu starts from where shifted text and a second subtitle put the block`() {
         val long = text(List(3) { "A line of dialogue that wraps when it is moved to one side of the picture" }.joinToString(" "))
         fun checkHeight(what: String) {

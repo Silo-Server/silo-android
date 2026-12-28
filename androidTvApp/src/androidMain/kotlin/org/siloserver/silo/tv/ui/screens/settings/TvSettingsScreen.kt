@@ -180,6 +180,7 @@ import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.screens.player.TV_TITLE_SAFE_FRACTION
 import org.siloserver.silo.tv.ui.screens.player.TvSubtitleAppearanceOptions
 import org.siloserver.silo.tv.ui.screens.player.tvLabelResources
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsSettingsPane
@@ -2497,6 +2498,7 @@ private fun TvSettingsSubtitlePreview(
 
     SubtitlePlacementPreview(
         placement = placement,
+        titleSafe = TV_TITLE_SAFE_FRACTION,
         modifier = Modifier
             .fillMaxWidth()
             .height(132.dp)
@@ -2622,7 +2624,7 @@ private fun rememberSubtitlePositionSettings(editor: SubtitlePositionEditor): Tv
         }
     }
     val failure by editor.failure.collectAsState()
-    return TvSubtitlePositionSettings(rememberSubtitlePositionControls(editor), failure)
+    return TvSubtitlePositionSettings(rememberSubtitlePositionControls(editor, TV_TITLE_SAFE_FRACTION), failure)
 }
 
 @Composable

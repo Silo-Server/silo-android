@@ -47,6 +47,8 @@ class SubtitlePositionControls(
     val onReset: () -> Unit,
     /** Moves the text on the picture itself; null where there is none. */
     val onMoveOnPicture: (() -> Unit)? = null,
+    /** Measures [height] again: another line can have come up since the menu opened. */
+    private val heightNow: (SubtitlePlacement) -> SubtitleHeight = { height },
 ) {
     /** The subtitle on screen can be moved. */
     val canMove: Boolean get() = offersMove && fixedPlace == null
@@ -59,7 +61,7 @@ class SubtitlePositionControls(
     /** The height the text is at, also when none was chosen. */
     val shownHeight: Int get() = height.value.coerceIn(SubtitlePlacement.Y_RANGE)
 
-    val shownShift: Int get() = placement.x ?: 0
+    val shownShift: Int get() = shownPlacement.x ?: 0
 
     /** Where the subtitle on screen is: one that can't be moved stays at the preset. */
     val shownPlacement: SubtitlePlacement get() = if (canMove) placement else placement.unmoved()
@@ -73,9 +75,15 @@ class SubtitlePositionControls(
             FixedSubtitlePlace.Authored -> R.string.player_subtitles_move_unavailableTrack
         }
 
-    fun step(right: Int = 0, up: Int = 0) = onMove { it.movedBy(right, up, height.value) }
+    fun step(right: Int = 0, up: Int = 0) = onMove {
+        val now = heightNow(it)
+        it.movedBy(right, if (now.canChange) up else 0, now.value)
+    }
 
-    fun moveToHeight(value: Int) = onMove { it.atHeight(value) }
+    /** Choosing the height the preset has the text at already isn't a move, nor is one for text that can't go up or down. */
+    fun moveToHeight(value: Int) = onMove {
+        if ((it.y == null && value == shownHeight) || !heightNow(it).canChange) it else it.atHeight(value)
+    }
 
     fun shiftTo(value: Int) = onMove { it.shiftedTo(value) }
 }
@@ -90,14 +98,16 @@ fun rememberSubtitlePositionControls(
     onMoveOnPicture: () -> Unit,
 ): SubtitlePositionControls {
     val placement by editor.placement.collectAsState()
-    return subtitlePositionControls(editor, placement, remember(placement, menu) { heightOf(placement) }, fixedPlace, onMoveOnPicture)
+    val shown = if (fixedPlace == null) placement else placement.unmoved()
+    val height = remember(shown, menu) { heightOf(shown) }
+    return subtitlePositionControls(editor, placement, height, fixedPlace, onMoveOnPicture, heightOf)
 }
 
-/** The controls of a settings page, where no subtitle is on screen. */
+/** The controls of a settings page, where no subtitle is on screen. [titleSafe] as in [SubtitlePlacement.shownHeight]. */
 @Composable
-fun rememberSubtitlePositionControls(editor: SubtitlePositionEditor): SubtitlePositionControls {
+fun rememberSubtitlePositionControls(editor: SubtitlePositionEditor, titleSafe: Float = 0f): SubtitlePositionControls {
     val placement by editor.placement.collectAsState()
-    return subtitlePositionControls(editor, placement, SubtitleHeight(placement.shownHeight))
+    return subtitlePositionControls(editor, placement, SubtitleHeight(placement.shownHeight(titleSafe)))
 }
 
 @Composable
@@ -107,6 +117,7 @@ private fun subtitlePositionControls(
     height: SubtitleHeight,
     fixedPlace: FixedSubtitlePlace? = null,
     onMoveOnPicture: (() -> Unit)? = null,
+    heightNow: (SubtitlePlacement) -> SubtitleHeight = { height },
 ): SubtitlePositionControls {
     val supported by editor.supported.collectAsState()
     val canReset by editor.canReset.collectAsState()
@@ -120,6 +131,7 @@ private fun subtitlePositionControls(
         onMove = editor::move,
         onReset = editor::reset,
         onMoveOnPicture = onMoveOnPicture,
+        heightNow = heightNow,
     )
 }
 
@@ -192,7 +204,7 @@ fun rememberSubtitleMoveView(subtitleManager: SubtitleManager, editor: SubtitleP
 fun SubtitlePositionEditor.step(key: SubtitleMoveKey, subtitleManager: SubtitleManager) {
     val layout = subtitleManager.moveLayout.value
     val up = if (layout?.canMoveUpAndDown == false) 0 else key.up
-    move { it.movedBy(key.right, up, layout?.height ?: it.shownHeight) }
+    move { it.movedBy(key.right, up, layout?.height ?: it.shownHeight(subtitleManager.titleSafeFraction)) }
 }
 
 /** The position in words: "Bottom", "Height 40", "Height 40, left 5" or "Left 5". */
@@ -265,10 +277,16 @@ private fun DrawScope.outline(rect: android.graphics.Rect, color: Color, stroke:
 
 /**
  * Puts [content], a preview of the subtitle text, where [placement] puts
- * subtitles in the player. Needs a bounded size.
+ * subtitles in the player. Needs a bounded size, which stands for the picture
+ * without its [titleSafe] edges.
  */
 @Composable
-fun SubtitlePlacementPreview(placement: SubtitlePlacement, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun SubtitlePlacementPreview(
+    placement: SubtitlePlacement,
+    modifier: Modifier = Modifier,
+    titleSafe: Float = 0f,
+    content: @Composable () -> Unit,
+) {
     Layout(content, modifier) { measurables, constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
@@ -280,7 +298,7 @@ fun SubtitlePlacementPreview(placement: SubtitlePlacement, modifier: Modifier = 
             text.forEach {
                 it.place(
                     x = (width * (50 + x) / 100f - it.width / 2f).roundToInt(),
-                    y = freeStackTop(placement.shownHeight, it.height.toFloat(), 0f, height.toFloat()).roundToInt(),
+                    y = freeStackTop(placement.shownHeight(titleSafe), it.height.toFloat(), 0f, height.toFloat()).roundToInt(),
                 )
             }
         }

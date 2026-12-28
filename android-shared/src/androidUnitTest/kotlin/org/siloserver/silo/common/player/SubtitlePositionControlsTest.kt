@@ -69,6 +69,24 @@ class SubtitlePositionControlsTest {
     }
 
     @Test
+    fun `text that fills the height there is keeps its height`() {
+        controls(SubtitleHeight(0, canChange = false)).run { step(right = 1, up = 1); moveToHeight(60) }
+        assertEquals(moved.copy(x = 5), placement)
+    }
+
+    @Test
+    fun `choosing the height the preset has already isn't a move`() {
+        placement = SubtitlePlacement()
+        controls(SubtitleHeight(1)).moveToHeight(1)
+        assertEquals(SubtitlePlacement(), placement)
+        controls(SubtitleHeight(1)).moveToHeight(2)
+        assertEquals(2, placement.y)
+        // Once moved, every height is the viewer's.
+        controls(SubtitleHeight(2)).moveToHeight(1)
+        assertEquals(1, placement.y)
+    }
+
+    @Test
     fun `a burned-in subtitle can't be moved, unless a live one is drawn over it`() {
         val burnedIn = SubtitleIdentity.ServerBurnIn(serverIndex = 0)
         assertEquals(FixedSubtitlePlace.Authored, fixedSubtitlePlace(null, burnedIn, hasLiveTrack = false))

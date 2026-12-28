@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import kotlin.math.roundToInt
 
 /**
  * Where subtitles are drawn: at [position], the preset in the subtitle
@@ -22,13 +23,19 @@ data class SubtitlePlacement(
     val isMoved: Boolean
         get() = y != null || (x ?: 0) != 0
 
-    /** [y], or about where [position] puts text while nothing is measured. */
-    val shownHeight: Int
-        get() = y ?: when (position) {
-            SubtitlePositionPreset.Bottom -> 7
-            SubtitlePositionPreset.LowerThird -> 20
+    /**
+     * [y], or about where [position] puts one line while nothing is measured.
+     * [titleSafe] is the part of the picture a TV keeps free at each edge. The
+     * lower presets keep their distance to the edge of the picture itself.
+     */
+    fun shownHeight(titleSafe: Float = 0f): Int {
+        fun above(edge: Float) = ((edge - titleSafe) / (1f - 2f * titleSafe - LINE_HEIGHT) * 100f).roundToInt()
+        return y ?: when (position) {
+            SubtitlePositionPreset.Bottom -> above(0.06f)
+            SubtitlePositionPreset.LowerThird -> above(0.18f)
             SubtitlePositionPreset.Top -> 99
         }
+    }
 
     fun unmoved(): SubtitlePlacement = SubtitlePlacement(position)
 
@@ -43,7 +50,7 @@ data class SubtitlePlacement(
      * nearest end, and one away from it does nothing. A sideways step leaves
      * the height alone.
      */
-    fun movedBy(right: Int, up: Int, measuredHeight: Int = shownHeight): SubtitlePlacement {
+    fun movedBy(right: Int, up: Int, measuredHeight: Int = shownHeight()): SubtitlePlacement {
         val shifted = if (right == 0) this else shiftedTo((x ?: 0) + right)
         if (up == 0) return shifted
         val from = y ?: measuredHeight
@@ -75,6 +82,9 @@ data class SubtitlePlacement(
     companion object {
         val X_RANGE = -20..20
         val Y_RANGE = 0..100
+
+        /** About what one line takes of the picture's height. */
+        private const val LINE_HEIGHT = 0.1f
 
         private const val X_FIELD = "positionX"
         private const val Y_FIELD = "positionY"

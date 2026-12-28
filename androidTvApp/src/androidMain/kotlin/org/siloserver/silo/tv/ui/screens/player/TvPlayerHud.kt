@@ -2606,6 +2606,7 @@ private fun HudSubtitlePreview(
 
     SubtitlePlacementPreview(
         placement = placement,
+        titleSafe = TV_TITLE_SAFE_FRACTION,
         modifier = modifier
             .padding(bottom = HudSectionGap)
             .fillMaxWidth()

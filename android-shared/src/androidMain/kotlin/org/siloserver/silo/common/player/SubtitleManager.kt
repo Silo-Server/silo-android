@@ -194,7 +194,7 @@ class SubtitleManager(
 
     /** How high [placement] has the text in [playerView], controls aside. */
     fun heightOf(placement: SubtitlePlacement, playerView: PlayerView?): SubtitleHeight =
-        playerView?.let(videoRectSyncs::get)?.heightOf(placement) ?: SubtitleHeight(placement.shownHeight)
+        playerView?.let(videoRectSyncs::get)?.heightOf(placement) ?: SubtitleHeight(placement.shownHeight(titleSafeFraction))
 
     /** Shows or hides every cue in [playerView]'s subtitle layers. */
     fun setCuesVisible(playerView: PlayerView, visible: Boolean) {
