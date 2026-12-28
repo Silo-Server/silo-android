@@ -54,6 +54,7 @@ import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestProgress
 import org.siloserver.silo.model.request.RequestStatusTint
 import org.siloserver.silo.model.request.requestPosterUrl
+import org.siloserver.silo.tv.ui.components.tvHeldSelect
 import org.siloserver.silo.tv.ui.theme.RowDimens
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
 import org.siloserver.silo.tv.ui.theme.siloCardDefaults
@@ -152,6 +153,7 @@ private fun TvRequestPosterCard(
             glow = focus.glow,
             modifier = cardModifier
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .tvHeldSelect(enabled = onLongClick != null)
                 .size(width, width * 1.5f)
                 .semantics { contentDescription = label },
         ) {

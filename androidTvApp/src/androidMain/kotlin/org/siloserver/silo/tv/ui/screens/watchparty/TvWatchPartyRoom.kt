@@ -80,6 +80,7 @@ import org.siloserver.silo.model.watchtogether.Suggestion
 import org.siloserver.silo.repository.WatchTogetherConnectionState
 import org.siloserver.silo.tv.ui.components.TvPoster
 import org.siloserver.silo.tv.ui.components.rememberTvDialogInitialFocus
+import org.siloserver.silo.tv.ui.components.tvHeldSelect
 import org.siloserver.silo.tv.ui.focus.TvControlState
 import org.siloserver.silo.tv.ui.focus.tvControlSemantics
 import org.siloserver.silo.tv.ui.focus.tvModalFocusBoundary
@@ -774,6 +775,7 @@ private fun TvPartySuggestionCard(
                         event.key == Key.Menu && focusable
                     }
                 }
+                .tvHeldSelect(enabled = focusable)
                 .tvControlSemantics(controlState),
         ) {
             Box(modifier = Modifier.size(width = posterWidth, height = posterWidth * 1.5f)) {
