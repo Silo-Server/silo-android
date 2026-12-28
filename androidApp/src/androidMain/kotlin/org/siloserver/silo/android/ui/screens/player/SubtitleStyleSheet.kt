@@ -237,12 +237,12 @@ fun SubtitleStyleSheet(
                 onSelect = { index -> position.onPreset(POSITIONS[index].first) },
             )
             if (position.offersMove) {
+                position.fixedReason?.let { PlayerFootnote(stringResource(it)) }
                 Spacer(Modifier.height(14.dp))
                 PlayerGroup {
                     PlayerStepperRow(
                         label = stringResource(CommonR.string.player_subtitles_move_height),
                         value = LocaleFormat.integer(position.shownHeight),
-                        detail = position.fixedReason?.let { stringResource(it) },
                         enabled = position.canMoveUpAndDown,
                         decreaseDescription = stringResource(CommonR.string.player_subtitles_move_down),
                         increaseDescription = stringResource(CommonR.string.player_subtitles_move_up),

@@ -58,6 +58,7 @@ class SubtitleStyleSheetPositionTest {
     fun `an image subtitle still offers the presets`() {
         show(offersMove = true, fixedPlace = FixedSubtitlePlace.Image)
         pickTop()
+        composeRule.onNodeWithText("Image subtitles can’t be moved freely. Choose a position instead.").assertExists()
         composeRule.onNodeWithContentDescription("Move up").assertIsNotEnabled()
     }
 
