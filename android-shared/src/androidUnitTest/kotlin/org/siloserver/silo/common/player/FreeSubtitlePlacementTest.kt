@@ -4,9 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.Rect
 import android.os.Looper
 import android.view.View
+import android.view.WindowInsets
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.MediaMetadata
@@ -277,7 +279,11 @@ class FreeSubtitlePlacementTest {
         }
     } as Player
 
-    private val view = PlayerView(ApplicationProvider.getApplicationContext<Context>()).also {
+    private var windowInsets: WindowInsets? = null
+
+    private val view = object : PlayerView(ApplicationProvider.getApplicationContext<Context>()) {
+        override fun getRootWindowInsets(): WindowInsets? = windowInsets
+    }.also {
         it.useController = false
         size(it, 1600, 900)
     }
@@ -506,6 +512,16 @@ class FreeSubtitlePlacementTest {
         size(view, 1600, 900)
         show(SubtitlePlacement(y = 0), text("Hello"))
         assertEquals(900, manager.moveLayout.value!!.text.bottom)
+    }
+
+    @Test
+    fun `a camera at the side of a sideways phone doesn't cover shifted text`() {
+        windowInsets = WindowInsets.Builder().setInsets(WindowInsets.Type.displayCutout(), Insets.of(140, 0, 0, 0)).build()
+        manager.moveSample = "Sample"
+        val long = text("A long line that fills the whole width of the picture ".repeat(4))
+        show(SubtitlePlacement(x = -20, y = 50), long)
+        val layout = manager.moveLayout.value!!
+        assertTrue(layout.text.left >= 140, "${layout.text}")
     }
 
     @Test
