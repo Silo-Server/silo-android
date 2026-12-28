@@ -42,7 +42,9 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
 import org.siloserver.silo.common.player.SubtitlePlacementPreview
-import org.siloserver.silo.common.player.subtitlePlacementLabel
+import org.siloserver.silo.common.player.SubtitlePositionControls
+import org.siloserver.silo.common.player.message
+import org.siloserver.silo.common.settings.SubtitlePositionFailure
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
 import org.siloserver.silo.common.ui.withSubtitleBrightness
 import org.siloserver.silo.model.settings.LanguageOptions
@@ -53,6 +55,7 @@ import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.model.settings.SubtitlePlacement
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.settings.pointSize
 
 /**
@@ -63,6 +66,7 @@ import org.siloserver.silo.model.settings.pointSize
 @Composable
 fun PinnedSubtitlePreview(
     appearance: SubtitleAppearance,
+    placement: SubtitlePlacement,
     brightness: Int,
     previewRange: SubtitleDynamicRange,
     onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
@@ -127,7 +131,7 @@ fun PinnedSubtitlePreview(
         ) {
             // Room to show the height; more of it for larger text.
             SubtitlePlacementPreview(
-                placement = safe.placement,
+                placement = placement,
                 modifier = Modifier.fillMaxWidth().height((96 * LocalDensity.current.fontScale).dp),
             ) {
                 Box(
@@ -246,13 +250,8 @@ fun SubtitleAppearanceControlsSection(
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
     onSubtitleDeviceOverrideChanged: (Boolean) -> Unit,
     onEditAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
-    // Where the subtitles are; null hides the controls: there is nothing to offer.
-    placement: SubtitlePlacement?,
-    // False on a server that can't store a free position: only Reset is left.
-    canMove: Boolean,
-    moveFailed: Boolean,
-    onMove: ((SubtitlePlacement) -> SubtitlePlacement) -> Unit,
-    onResetPosition: () -> Unit,
+    position: SubtitlePositionControls,
+    positionFailure: SubtitlePositionFailure?,
     onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit,
     onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
     onResetStyle: () -> Unit,
@@ -359,35 +358,41 @@ fun SubtitleAppearanceControlsSection(
                 )
             }
 
-            if (placement != null && canMove) {
+            // Position inline pills (`Bottom | Lower Third | Top`); none is lit while the text is moved.
+            SettingsSegmentedRow(
+                label = stringResource(CommonR.string.settings_subtitles_position),
+                options = SubtitleOptionLabels.POSITIONS.map { stringResource(it.second) },
+                selectedIndex = SubtitleOptionLabels.POSITIONS.indexOfFirst { it.first == position.preset },
+                onIndexSelected = { index -> position.onPreset(SubtitleOptionLabels.POSITIONS[index].first) },
+            )
+
+            if (position.offersMove) {
                 SettingsStepperRow(
                     label = stringResource(CommonR.string.player_subtitles_move_height),
-                    value = placement.shownHeight,
+                    value = position.shownHeight,
                     range = SubtitlePlacement.Y_RANGE,
                     step = 1,
-                    valueText = LocaleFormat.integer(placement.shownHeight),
+                    valueText = LocaleFormat.integer(position.shownHeight),
                     decreaseDescription = stringResource(CommonR.string.player_subtitles_move_down),
                     increaseDescription = stringResource(CommonR.string.player_subtitles_move_up),
-                    onValueChange = { next -> onMove { it.movedBy(right = 0, up = next - placement.shownHeight) } },
+                    onValueChange = position::moveToHeight,
                 )
                 SettingsStepperRow(
                     label = stringResource(CommonR.string.player_subtitles_move_horizontal),
-                    value = placement.x ?: 0,
+                    value = position.shownShift,
                     range = SubtitlePlacement.X_RANGE,
                     step = 1,
-                    valueText = LocaleFormat.integer(placement.x ?: 0),
+                    valueText = LocaleFormat.integer(position.shownShift),
                     decreaseDescription = stringResource(CommonR.string.player_subtitles_move_left),
                     increaseDescription = stringResource(CommonR.string.player_subtitles_move_right),
-                    onValueChange = { next -> onMove { it.movedBy(right = next - (placement.x ?: 0), up = 0) } },
+                    onValueChange = position::shiftTo,
                 )
-            }
-            if (placement != null) {
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.player_subtitles_move_reset),
-                    description = if (moveFailed) stringResource(CommonR.string.player_subtitles_move_saveFailed) else null,
-                    value = if (placement.isDefault) subtitlePlacementLabel(placement) else null,
-                    enabled = !placement.isDefault,
-                    onClick = onResetPosition,
+                    description = stringResource(positionFailure?.message ?: CommonR.string.player_subtitles_move_deviceNote),
+                    value = if (position.placement.isMoved) stringResource(CommonR.string.player_subtitles_move_moved) else null,
+                    enabled = position.canReset,
+                    onClick = position.onReset,
                 )
             }
 
@@ -502,6 +507,12 @@ internal object SubtitleOptionLabels {
         SubtitleBackgroundStylePreset.Shadow to CommonR.string.settings_subtitles_style_dropShadow,
         SubtitleBackgroundStylePreset.Outline to CommonR.string.settings_subtitles_style_outline,
         SubtitleBackgroundStylePreset.None to CommonR.string.settings_subtitles_style_none,
+    )
+
+    val POSITIONS = listOf(
+        SubtitlePositionPreset.Bottom to CommonR.string.settings_subtitles_position_bottom,
+        SubtitlePositionPreset.LowerThird to CommonR.string.settings_subtitles_position_lowerThird,
+        SubtitlePositionPreset.Top to CommonR.string.settings_subtitles_position_top,
     )
 
     fun percentSteps(from: Int, current: Int): List<Int> = ((from..100 step 5) + current).toSortedSet().toList()

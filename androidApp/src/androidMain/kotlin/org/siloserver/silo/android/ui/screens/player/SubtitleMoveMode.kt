@@ -30,6 +30,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +85,7 @@ internal fun SubtitleMoveMode(
 ) {
     val view = rememberSubtitleMoveView(subtitleManager, editor)
     val title = stringResource(CommonR.string.player_subtitles_move_title)
+    val canReset by editor.canReset.collectAsState()
 
     val step = { key: SubtitleMoveKey -> editor.step(key, subtitleManager) }
 
@@ -130,7 +133,8 @@ internal fun SubtitleMoveMode(
         )
         SubtitleMoveBar(
             value = view.label,
-            canReset = !view.placement.isDefault,
+            canReset = canReset,
+            canMoveUpAndDown = view.layout?.canMoveUpAndDown != false,
             onStep = step,
             onReset = editor::reset,
             onDone = onDone,
@@ -189,6 +193,8 @@ internal suspend fun PointerInputScope.detectSubtitleDrag(onStart: () -> Unit, o
 internal fun SubtitleMoveBar(
     value: String,
     canReset: Boolean,
+    /** False for text that fills the height there is. */
+    canMoveUpAndDown: Boolean,
     onStep: (SubtitleMoveKey) -> Unit,
     onReset: () -> Unit,
     onDone: () -> Unit,
@@ -209,7 +215,7 @@ internal fun SubtitleMoveBar(
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     MOVE_BUTTONS.forEach { (key, icon, label) ->
-                        PlayerIconDisc(icon = icon, contentDescription = stringResource(label), onClick = { onStep(key) })
+                        PlayerIconDisc(icon = icon, contentDescription = stringResource(label), enabled = key.up == 0 || canMoveUpAndDown, onClick = { onStep(key) })
                     }
                 }
             }

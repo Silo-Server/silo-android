@@ -855,8 +855,6 @@ class TvSettingsViewModel(
 
     /** Resets both subtitle appearance and per-range subtitle brightness back to defaults. */
     fun resetSubtitleStyle() {
-        // A move still waiting to be saved would come back after the reset.
-        subtitlePosition.reset()
         viewModelScope.launch {
             playerSettingsStore.setSubtitleAppearance(SubtitleAppearance.DEFAULT)
             resetSubtitleBrightness()
@@ -885,7 +883,7 @@ class TvSettingsViewModel(
 
     /** "Only on This Device": keep this TV's own subtitle appearance and timing. */
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
-        subtitlePosition.setDeviceOnly(enabled)
+        viewModelScope.launch { playerSettingsStore.setSubtitleDeviceOverrideEnabled(enabled) }
     }
 
     fun onAutoPlayNextChanged(value: Boolean) {

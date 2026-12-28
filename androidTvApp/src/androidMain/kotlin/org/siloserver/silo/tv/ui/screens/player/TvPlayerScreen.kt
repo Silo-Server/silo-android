@@ -4,6 +4,7 @@ package org.siloserver.silo.tv.ui.screens.player
 
 import org.siloserver.silo.common.player.SubtitleMoveKeys
 import org.siloserver.silo.common.player.SubtitlePositionEffects
+import org.siloserver.silo.common.player.fixedSubtitlePlace
 import org.siloserver.silo.common.player.rememberSubtitlePositionControls
 import org.siloserver.silo.common.player.step
 import org.siloserver.silo.common.remote.RemoteDevices
@@ -465,7 +466,7 @@ fun TvPlayerScreen(
     var bufferingPillFocusedAction by remember { mutableStateOf<TvBufferingPillAction?>(null) }
     val savedAppearance by viewModel.subtitleAppearance.collectAsState()
     val subtitlePlacement by viewModel.subtitlePosition.placement.collectAsState()
-    val subtitleAppearance = savedAppearance.withPlacement(subtitlePlacement)
+    val subtitleAppearance = savedAppearance.copy(position = subtitlePlacement.position)
     val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
     val subtitleTextOpacitySupported by viewModel.subtitleTextOpacitySupported.collectAsState()
     val brightnessState = viewModel.subtitleBrightnessState
@@ -962,7 +963,7 @@ fun TvPlayerScreen(
         state.contentId, state.streamUrl, state.isLoading, state.error, state.showNextUp,
         isInPictureInPictureMode, roomSnapshot?.upNext != null, showPartyPanel,
     )
-    // The Subtitles menu opens on its Position row when a move just ended.
+    // The Subtitles menu opens on its Move row when a move just ended.
     var subtitleMenuAtPosition by remember { mutableStateOf(false) }
     fun startMovingSubtitles() {
         viewModel.closeHUD()
@@ -976,15 +977,16 @@ fun TvPlayerScreen(
         viewModel.setControlsVisible(true)
         openPlayerMenu(TvPlayerMenu.Subtitles)
     }
-    val subtitlesHaveFixedPlace by subtitleManager.fixedPlace.collectAsState()
-    LaunchedEffect(subtitlesHaveFixedPlace) {
-        if (subtitlesHaveFixedPlace) movingSubtitles = false
+    LaunchedEffect(subtitleManager, subtitlePlacement) { subtitleManager.placement = subtitlePlacement }
+    val subtitleFixedPlace by subtitleManager.fixedPlace.collectAsState()
+    LaunchedEffect(subtitleFixedPlace) {
+        if (subtitleFixedPlace != null) movingSubtitles = false
     }
     LaunchedEffect(state.hudOpen) {
         if (!state.hudOpen) subtitleMenuAtPosition = false
     }
-    SubtitlePositionEffects(subtitleManager, viewModel.subtitlePosition, isInPictureInPictureMode) {
-        Toast.makeText(context, CommonR.string.player_subtitles_move_saveFailed, Toast.LENGTH_LONG).show()
+    SubtitlePositionEffects(subtitleManager, viewModel.subtitlePosition, isInPictureInPictureMode) { message ->
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
     }
 
     // A track refresh or provider probe can take away the open menu's
@@ -3148,9 +3150,9 @@ fun TvPlayerScreen(
                             subtitlePosition = rememberSubtitlePositionControls(
                                 editor = viewModel.subtitlePosition,
                                 menu = state.hudOpen,
-                                fixedPlace = subtitlesHaveFixedPlace,
-                                playing = subtitlePresentation.committedIdentity,
-                                hasLiveTrack = liveSubtitles.track != null,
+                                fixedPlace = fixedSubtitlePlace(
+                                    subtitleFixedPlace, subtitlePresentation.committedIdentity, liveSubtitles.track != null,
+                                ),
                                 heightOf = { subtitleManager.heightOf(it, playerViewRef) },
                                 onMoveOnPicture = ::startMovingSubtitles,
                             ),
@@ -3165,7 +3167,7 @@ fun TvPlayerScreen(
                                     deviceOverride = subtitleBrightnessDeviceOverride,
                                     enabled = !subtitlesMatchDevice,
                                     onChange = brightnessState::setBrightness,
-                                    onDeviceOverrideChanged = viewModel.subtitlePosition::setDeviceOnly,
+                                    onDeviceOverrideChanged = brightnessState::setDeviceOverride,
                                 )
                             } else {
                                 null

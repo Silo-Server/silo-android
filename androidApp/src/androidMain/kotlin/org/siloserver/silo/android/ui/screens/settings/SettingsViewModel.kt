@@ -818,7 +818,7 @@ class SettingsViewModel(
     }
 
     fun setSubtitleDeviceOverrideEnabled(enabled: Boolean) {
-        subtitlePosition.setDeviceOnly(enabled)
+        viewModelScope.launch { playerSettingsStore.setSubtitleDeviceOverrideEnabled(enabled) }
     }
 
     fun setSubtitleBrightness(range: org.siloserver.silo.model.settings.SubtitleDynamicRange, percent: Int) {
@@ -827,8 +827,6 @@ class SettingsViewModel(
 
     /** Restores subtitle font, color, background, position, and brightness to defaults. */
     fun resetSubtitleStyle() {
-        // A move still waiting to be saved would come back after the reset.
-        subtitlePosition.reset()
         viewModelScope.launch {
             playerSettingsStore.setSubtitleAppearance(org.siloserver.silo.model.settings.SubtitleAppearance.DEFAULT)
             playerSettingsStore.flushProjectedSubtitleAppearance()

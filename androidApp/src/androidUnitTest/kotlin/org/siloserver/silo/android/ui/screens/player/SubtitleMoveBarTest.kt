@@ -48,6 +48,7 @@ class SubtitleMoveBarTest {
                     SubtitleMoveBar(
                         value = "Höhe 100, rechts 20",
                         canReset = true,
+                        canMoveUpAndDown = true,
                         onStep = {},
                         onReset = {},
                         onDone = {},
@@ -72,7 +73,7 @@ class SubtitleMoveBarTest {
     fun `the arrows stay under the finger in a language with longer words`() = checkArrowsStay()
 
     private fun checkArrowsStay() {
-        var placement by mutableStateOf(SubtitlePlacement.DEFAULT)
+        var placement by mutableStateOf(SubtitlePlacement())
         var fontScale by mutableStateOf(1f)
         var width by mutableStateOf(387)
         lateinit var left: String
@@ -81,7 +82,7 @@ class SubtitleMoveBarTest {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
                 Box(Modifier.requiredWidth(width.dp), contentAlignment = Alignment.TopCenter) {
-                    SubtitleMoveBar(subtitlePlacementLabel(placement), canReset = true, onStep = {}, onReset = {}, onDone = {})
+                    SubtitleMoveBar(subtitlePlacementLabel(placement), canReset = true, canMoveUpAndDown = true, onStep = {}, onReset = {}, onDone = {})
                 }
             }
         }
@@ -89,7 +90,7 @@ class SubtitleMoveBarTest {
             fontScale = scale
             width = room
             val seen = listOf(
-                SubtitlePlacement.DEFAULT, SubtitlePlacement(y = 7), SubtitlePlacement(x = -1, y = 7),
+                SubtitlePlacement(), SubtitlePlacement(y = 7), SubtitlePlacement(x = -1, y = 7),
                 SubtitlePlacement(x = -20, y = 88), SubtitlePlacement(x = 20, y = 100),
             ).map {
                 placement = it

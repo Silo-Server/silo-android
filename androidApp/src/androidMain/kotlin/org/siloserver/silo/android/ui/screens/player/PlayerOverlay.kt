@@ -77,6 +77,9 @@ import org.siloserver.silo.domain.player.IntroAutoSkipState
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
 import org.siloserver.silo.model.playback.playbackQualityMenu
 import org.siloserver.silo.model.playback.playbackQualityValueLabel
+import org.siloserver.silo.common.player.FixedSubtitlePlace
+import org.siloserver.silo.common.player.SubtitleHeight
+import org.siloserver.silo.common.player.fixedSubtitlePlace
 import org.siloserver.silo.common.player.rememberSubtitlePositionControls
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.watchtogether.MemberRole
@@ -128,10 +131,10 @@ fun PlayerOverlay(
     onRotate: () -> Unit,
     touchesLocked: Boolean,
     onLockTouches: () -> Unit,
-    /** The subtitle on screen is one its author places, so moving subtitles does nothing to it. */
-    subtitlesHaveFixedPlace: Boolean,
+    /** Why the subtitle on screen can't be moved, or null when it can. */
+    subtitleFixedPlace: FixedSubtitlePlace?,
     onMoveSubtitles: () -> Unit,
-    subtitleHeightOf: (SubtitlePlacement) -> Int,
+    subtitleHeightOf: (SubtitlePlacement) -> SubtitleHeight,
     /** How far the controls reach into the picture from the top and the bottom of the window, in pixels. */
     onControlsReachChanged: (top: Int, bottom: Int) -> Unit,
     alwaysShowControls: Boolean = false,
@@ -922,9 +925,7 @@ fun PlayerOverlay(
         val subtitlePosition = rememberSubtitlePositionControls(
             editor = viewModel.subtitlePosition,
             menu = settingsSheetVisible to subtitleStyleVisible,
-            fixedPlace = subtitlesHaveFixedPlace,
-            playing = state.committedSubtitleIdentity,
-            hasLiveTrack = liveSubtitles.track != null,
+            fixedPlace = fixedSubtitlePlace(subtitleFixedPlace, state.committedSubtitleIdentity, liveSubtitles.track != null),
             heightOf = subtitleHeightOf,
             onMoveOnPicture = onMoveSubtitles,
         )
@@ -1050,7 +1051,7 @@ fun PlayerOverlay(
                     deviceOverride = brightness.deviceOverride.collectAsState().value,
                     enabled = !subtitlesFollowSystemCaptions,
                     onChange = brightness::setBrightness,
-                    onDeviceOverrideChanged = viewModel.subtitlePosition::setDeviceOnly,
+                    onDeviceOverrideChanged = brightness::setDeviceOverride,
                 )
             },
             followsSystemCaptions = subtitlesFollowSystemCaptions,

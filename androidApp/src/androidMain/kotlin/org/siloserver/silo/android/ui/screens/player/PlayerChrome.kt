@@ -276,12 +276,14 @@ internal fun PlayerIconDisc(
     size: Dp = PlayerChrome.DiscSize,
     iconSize: Dp = 22.dp,
     active: Boolean = false,
+    enabled: Boolean = true,
 ) {
     PlayerDisc(
         contentDescription = contentDescription,
         onClick = onClick,
         modifier = modifier,
         size = size,
+        enabled = enabled,
         active = active,
     ) {
         Icon(

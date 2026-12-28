@@ -1118,6 +1118,10 @@ class SiloCastController(
         }
     }
 
+    fun setSubtitlePosition(value: String) {
+        sendControl(SiloCastControlCommand.setSubtitlePosition(value))
+    }
+
     fun displayTime(): Double = clock.displayTime(nowMs())
 
     fun isPlaying(): Boolean = clock.isPlaying(nowMs())

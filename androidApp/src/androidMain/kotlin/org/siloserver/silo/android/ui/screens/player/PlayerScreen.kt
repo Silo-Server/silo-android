@@ -2332,7 +2332,7 @@ fun PlayerScreen(
             }
             val savedAppearance by viewModel.subtitleAppearance.collectAsState()
             val subtitlePlacement by viewModel.subtitlePosition.placement.collectAsState()
-            val subtitleAppearance = savedAppearance.withPlacement(subtitlePlacement)
+            val subtitleAppearance = savedAppearance.copy(position = subtitlePlacement.position)
             val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
 
             // Re-apply user subtitle styling whenever the PlayerView mounts or the
@@ -2343,10 +2343,10 @@ fun PlayerScreen(
                 val pv = playerViewRef ?: return@LaunchedEffect
                 subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
             }
+            LaunchedEffect(subtitleManager, subtitlePlacement) { subtitleManager.placement = subtitlePlacement }
 
-            SubtitlePositionEffects(subtitleManager, viewModel.subtitlePosition, isInPictureInPictureMode) {
-                val message = strings.getString(CommonR.string.player_subtitles_move_saveFailed)
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            SubtitlePositionEffects(subtitleManager, viewModel.subtitlePosition, isInPictureInPictureMode) { message ->
+                Toast.makeText(context, strings.getString(message), Toast.LENGTH_SHORT).show()
             }
 
             LaunchedEffect(viewModel, subtitleManager) {
@@ -2490,9 +2490,9 @@ fun PlayerScreen(
                 )
             }
 
-            val subtitlesHaveFixedPlace by subtitleManager.fixedPlace.collectAsState()
-            LaunchedEffect(subtitlesHaveFixedPlace) {
-                if (subtitlesHaveFixedPlace) movingSubtitles = false
+            val subtitleFixedPlace by subtitleManager.fixedPlace.collectAsState()
+            LaunchedEffect(subtitleFixedPlace) {
+                if (subtitleFixedPlace != null) movingSubtitles = false
             }
             if (movingSubtitles) {
                 SubtitleMoveMode(
@@ -2546,7 +2546,7 @@ fun PlayerScreen(
                         },
                         touchesLocked = touchesLocked,
                         onLockTouches = { touchesLocked = true },
-                        subtitlesHaveFixedPlace = subtitlesHaveFixedPlace,
+                        subtitleFixedPlace = subtitleFixedPlace,
                         onMoveSubtitles = { movingSubtitles = true },
                         subtitleHeightOf = { subtitleManager.heightOf(it, playerViewRef) },
                         onControlsReachChanged = { top, bottom ->

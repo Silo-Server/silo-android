@@ -89,7 +89,7 @@ internal fun PlayerSettingsSheet(
     onLockTouches: () -> Unit,
     subtitleStyleLabel: String = "",
     onOpenSubtitleStyle: () -> Unit = {},
-    // Null hides the rows: subtitles are off, or there is nothing to offer.
+    // Null while subtitles are off.
     subtitlePosition: SubtitlePositionControls? = null,
     onOpenSleepTimer: () -> Unit = {},
     stats: PlayerStatsSnapshot = PlayerStatsSnapshot(),
@@ -207,23 +207,22 @@ internal fun PlayerSettingsSheet(
                             onClick = { routeOrdinal = SettingsRoute.Sync.ordinal },
                             separator = true,
                         )
-                        if (subtitlePosition?.canMove == true) {
+                        val moveOnPicture = subtitlePosition?.onMoveOnPicture
+                        if (subtitlePosition?.offersMove == true && moveOnPicture != null) {
                             PlayerValueRow(
-                                label = stringResource(CommonR.string.player_subtitles_move_row),
-                                value = subtitlePlacementLabel(subtitlePosition.placement, subtitlePosition.height),
-                                detail = if (subtitlePosition.fixed) {
-                                    stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
-                                } else null,
-                                enabled = !subtitlePosition.fixed,
-                                onClick = { handOff(subtitlePosition.onMoveOnPicture) },
+                                label = stringResource(CommonR.string.player_subtitles_move_title),
+                                value = subtitlePlacementLabel(subtitlePosition.shownPlacement),
+                                detail = stringResource(
+                                    subtitlePosition.fixedReason ?: CommonR.string.player_subtitles_move_deviceNote,
+                                ),
+                                enabled = subtitlePosition.canMove,
+                                onClick = { handOff(moveOnPicture) },
                                 separator = true,
                             )
-                        }
-                        if (subtitlePosition != null) {
                             PlayerActionRow(
                                 icon = Icons.Rounded.RestartAlt,
                                 label = stringResource(CommonR.string.player_subtitles_move_reset),
-                                enabled = !subtitlePosition.placement.isDefault,
+                                enabled = subtitlePosition.canReset,
                                 onClick = subtitlePosition.onReset,
                                 separator = true,
                             )

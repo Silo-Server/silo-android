@@ -44,6 +44,7 @@ import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
 
 /**
  * What the sheet's Brightness group shows and edits. [activeRange] is the
@@ -79,8 +80,7 @@ fun SubtitleStyleSheet(
     appearance: SubtitleAppearance,
     onUpdate: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
     onDismiss: () -> Unit,
-    // Null hides the position controls: there is nothing to offer.
-    position: SubtitlePositionControls?,
+    position: SubtitlePositionControls,
     // False when the server is known to discard text opacity; the row is
     // hidden rather than offering a value that will not be kept.
     showTextOpacity: Boolean = true,
@@ -226,41 +226,52 @@ fun SubtitleStyleSheet(
                 )
             }
 
-            if (position != null) {
+            val positionIndex = POSITIONS.indexOfFirst { it.first == position.preset }
+            PlayerFieldLabel(
+                stringResource(CommonR.string.player_subtitles_style_position),
+                stringResource(POSITIONS.getOrNull(positionIndex)?.second ?: CommonR.string.player_subtitles_move_moved),
+            )
+            PlayerChoiceSegments(
+                options = POSITIONS.map { stringResource(it.second) },
+                selectedIndex = positionIndex,
+                onSelect = { index -> position.onPreset(POSITIONS[index].first) },
+            )
+            if (position.offersMove) {
                 Spacer(Modifier.height(14.dp))
                 PlayerGroup {
-                    if (position.canMove) {
-                        PlayerStepperRow(
-                            label = stringResource(CommonR.string.player_subtitles_move_height),
-                            value = LocaleFormat.integer(position.height),
-                            detail = if (position.fixed) {
-                                stringResource(CommonR.string.player_subtitles_move_unavailableTrack)
-                            } else null,
-                            enabled = !position.fixed,
-                            decreaseDescription = stringResource(CommonR.string.player_subtitles_move_down),
-                            increaseDescription = stringResource(CommonR.string.player_subtitles_move_up),
-                            onDecrease = { position.onChange { it.movedBy(right = 0, up = -1, position.height) } },
-                            onIncrease = { position.onChange { it.movedBy(right = 0, up = 1, position.height) } },
-                        )
-                        PlayerStepperRow(
-                            label = stringResource(CommonR.string.player_subtitles_move_horizontal),
-                            value = LocaleFormat.integer(position.placement.x ?: 0),
-                            decreaseDescription = stringResource(CommonR.string.player_subtitles_move_left),
-                            increaseDescription = stringResource(CommonR.string.player_subtitles_move_right),
-                            onDecrease = { position.onChange { it.movedBy(right = -1, up = 0) } },
-                            onIncrease = { position.onChange { it.movedBy(right = 1, up = 0) } },
-                            enabled = !position.fixed,
-                            separator = true,
-                        )
-                    }
+                    PlayerStepperRow(
+                        label = stringResource(CommonR.string.player_subtitles_move_height),
+                        value = LocaleFormat.integer(position.shownHeight),
+                        detail = position.fixedReason?.let { stringResource(it) },
+                        enabled = position.canMoveUpAndDown,
+                        decreaseDescription = stringResource(CommonR.string.player_subtitles_move_down),
+                        increaseDescription = stringResource(CommonR.string.player_subtitles_move_up),
+                        onDecrease = { position.step(up = -1) },
+                        onIncrease = { position.step(up = 1) },
+                    )
+                    PlayerStepperRow(
+                        label = stringResource(CommonR.string.player_subtitles_move_horizontal),
+                        value = LocaleFormat.integer(position.shownShift),
+                        enabled = position.canMove,
+                        decreaseDescription = stringResource(CommonR.string.player_subtitles_move_left),
+                        increaseDescription = stringResource(CommonR.string.player_subtitles_move_right),
+                        onDecrease = { position.step(right = -1) },
+                        onIncrease = { position.step(right = 1) },
+                        separator = true,
+                    )
                     PlayerActionRow(
                         icon = Icons.Rounded.RestartAlt,
                         label = stringResource(CommonR.string.player_subtitles_move_reset),
-                        enabled = !position.placement.isDefault,
+                        enabled = position.canReset,
                         onClick = position.onReset,
-                        separator = position.canMove,
+                        separator = true,
                     )
                 }
+                Text(
+                    text = stringResource(CommonR.string.player_subtitles_move_deviceNote),
+                    style = PlayerType.Footnote,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
             }
             Spacer(Modifier.height(16.dp))
         }
@@ -418,6 +429,12 @@ private val BACKGROUND_STYLES = listOf(
     SubtitleBackgroundStylePreset.Shadow to CommonR.string.player_subtitles_background_shadow,
     SubtitleBackgroundStylePreset.Box to CommonR.string.player_subtitles_background_box,
     SubtitleBackgroundStylePreset.Outline to CommonR.string.player_subtitles_background_outline,
+)
+
+private val POSITIONS = listOf(
+    SubtitlePositionPreset.Bottom to CommonR.string.player_subtitles_position_bottom,
+    SubtitlePositionPreset.LowerThird to CommonR.string.player_subtitles_position_lowerThird,
+    SubtitlePositionPreset.Top to CommonR.string.player_subtitles_position_top,
 )
 
 private val TEXT_COLORS = listOf(

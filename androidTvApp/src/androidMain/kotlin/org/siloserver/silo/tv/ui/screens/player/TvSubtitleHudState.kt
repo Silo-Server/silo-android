@@ -142,10 +142,9 @@ internal data class TvSubtitleHudPresentation(
  *
  * Image (PGS/DVB) captions are pre-rendered pixels: Media3's `SubtitlePainter`
  * draws the cue's own bitmap and reads none of the caption style, so Font,
- * Background, Opacity, Outline and the colour swatches are inert. Size still
- * works, because Silo rewrites the cue's geometry before handing it to the
- * `SubtitleView` (see `remapBitmapCue` in android-shared). So does a position
- * preset from an older app, but these captions can't be moved freely.
+ * Background, Opacity, Outline and the colour swatches are inert. Position and
+ * Size still work, because Silo rewrites the cue's geometry before handing it to
+ * the `SubtitleView` (see `remapBitmapCue` in android-shared).
  *
  * A server burn-in track has already been composited into the video frames, so
  * nothing the client does can change it.
@@ -154,7 +153,7 @@ internal data class TvSubtitleHudPresentation(
  * image cues by redrawing their bitmap, and ASS through the libass overlay.
  */
 internal data class TvSubtitleAppearanceApplicability(
-    /** Size, and a position preset from an older app: what changes the cue's geometry. */
+    /** Position and Size — the cue-geometry presets. */
     val geometryApplies: Boolean,
     /** Font, Background, Opacity, Outline and the colour swatches. */
     val stylingApplies: Boolean,
@@ -178,7 +177,7 @@ internal fun tvSubtitleAppearanceApplicability(
             geometryApplies = true,
             stylingApplies = false,
             brightnessApplies = true,
-            note = CommonR.string.player_subtitles_imageSizeNote,
+            note = CommonR.string.player_subtitles_imageStylingNote,
         )
     else -> TvSubtitleAppearanceApplicability(
         geometryApplies = true,
