@@ -1,7 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.player
 
 import android.content.res.Resources
-import androidx.compose.ui.Alignment
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
@@ -178,12 +177,6 @@ object TvSubtitleAppearanceOptions {
      * drift apart on rounding or clamping.
      */
     fun previewOpacityAlpha(percent: Int, floor: Int): Float = percent.coerceIn(floor, 100) / 100f
-
-    fun previewAlignment(value: SubtitlePositionPreset): Alignment = when (value) {
-        SubtitlePositionPreset.Top -> Alignment.TopCenter
-        SubtitlePositionPreset.LowerThird -> Alignment.Center
-        SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
-    }
 
     fun previewDecoration(appearance: SubtitleAppearance): PreviewDecoration = PreviewDecoration(
         outline = appearance.backgroundStyle != SubtitleBackgroundStylePreset.Shadow &&
