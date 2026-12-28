@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -121,20 +120,22 @@ fun PINEntryOverlay(
             contentAlignment = Alignment.TopCenter,
         ) {
             // A short screen can't fit the full layout (about 690dp); the
-            // compact one keeps the keypad whole, and scrolling is the last resort.
+            // compact one keeps the keypad whole. Where even that doesn't fit
+            // (a long title or message, larger text), the column scrolls.
             val compact = maxHeight < 690.dp
-            val scrolls = maxHeight < 560.dp
             Column(
                 Modifier
                     .widthIn(max = 440.dp)
-                    .fillMaxSize()
-                    .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    // The weighted spacers share what is left of this height.
+                    .heightIn(min = this@BoxWithConstraints.maxHeight),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 6.dp)) {
                     MarqueeIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(CommonR.string.common_back), onDismiss)
                 }
-                Spacer(if (scrolls) Modifier.height(8.dp) else Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
 
                 val enterPinFor = stringResourceWithNames(CommonR.string.pin_audio, profile.name)
                 Column(
@@ -182,7 +183,7 @@ fun PINEntryOverlay(
                     onBackspace = { if (pin.isNotEmpty() && !isVerifying) pin = pin.dropLast(1) },
                 )
 
-                Spacer(if (scrolls) Modifier.height(8.dp) else Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
                 if (!compact && hint != null) {
                     Text(
                         hint,

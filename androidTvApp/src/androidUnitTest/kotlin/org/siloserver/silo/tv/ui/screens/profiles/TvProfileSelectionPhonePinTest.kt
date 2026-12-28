@@ -26,6 +26,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.SiloJson
+import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.PinRequestPoll
 import org.siloserver.silo.network.api.ProfileApi
@@ -44,7 +45,21 @@ import kotlin.test.assertNull
 class TvProfileSelectionPhonePinTest {
     private val main = UnconfinedTestDispatcher()
     private val api = FakePinRequestApi()
-    private var opened: TvProfileSelectionViewModel? = null
+    private val barrier = DefaultIdentityTransitionBarrier()
+
+    /** What the picker committed, and a live scope for the repository to check the answer's against. */
+    private val opened = mutableListOf<Pair<String?, String?>>()
+    private val tokens = object : TokenManager by TokenManagerImpl(barrier) {
+        override suspend fun snapshotCurrentScope() =
+            AuthScopeSnapshot("server", null, "https://home.example", null, identityGeneration = barrier.generation.value)
+
+        override suspend fun getCurrentServerId() = "server"
+
+        override suspend fun setProfileIdentity(profileId: String?, profileToken: String?) {
+            opened += profileId to profileToken
+        }
+    }
+    private var shown: TvProfileSelectionViewModel? = null
     private val typedAnswer = CompletableDeferred<String>()
     private val locked = Profile(id = "p1", name = "Alice", isPrimary = true, hasPin = true)
     private val other = Profile(id = "p2", name = "Kid", hasPin = true)
@@ -72,8 +87,7 @@ class TvProfileSelectionPhonePinTest {
         }
         val phone = TvPhonePin(
             api = api,
-            // Identity-free, so the repository's scope guard stays out of the way as in the other picker tests.
-            captureScope = { AuthScopeSnapshot("", null, "https://home.example", null) },
+            captureScope = { tokens.snapshotCurrentScope() },
             identityOf = { null },
             announce = { null },
             stopAnnouncing = {},
@@ -83,10 +97,11 @@ class TvProfileSelectionPhonePinTest {
         )
         val repository = ProfileRepository(
             profileApi = ProfileApi(client, ApiV2Gate.Unrestricted),
-            tokenManager = TokenManagerImpl(DefaultIdentityTransitionBarrier()),
+            tokenManager = tokens,
+            identityTransitions = barrier,
         )
         return TvProfileSelectionViewModel(repository, consumeSkipsSingleProfile = { false }, phonePin = phone).also { picker ->
-            opened = picker
+            shown = picker
             picker.uiState.first { !it.isLoading }
             picker.onScreenStarted()
         }
@@ -98,7 +113,7 @@ class TvProfileSelectionPhonePinTest {
             body()
         } finally {
             // An open prompt polls for ever, and a failed test would wait for it.
-            opened?.viewModelScope?.cancel()
+            shown?.viewModelScope?.cancel()
         }
     }
 
@@ -107,7 +122,7 @@ class TvProfileSelectionPhonePinTest {
     }
 
     @Test
-    fun `a phone's answer closes the prompt, and a typed answer still in flight changes nothing`() = onVirtualTime {
+    fun `a phone's answer opens the profile, and a typed answer still in flight changes nothing`() = onVirtualTime {
         val picker = picker()
         picker.onProfileSelected(locked)
         assertNotNull(picker.phonePinLink.value)
@@ -117,11 +132,15 @@ class TvProfileSelectionPhonePinTest {
         assertNull(picker.uiState.value.pinProfile)
         assertNull(picker.phonePinLink.value)
         assertEquals(listOf("r1"), api.cancelled)
+        assertEquals(locked.id, picker.uiState.value.selectedProfileId)
+        assertEquals(listOf<Pair<String?, String?>>(locked.id to "proof"), opened)
 
         typedAnswer.complete("""{"valid":false}""")
         testScheduler.advanceTimeBy(1_000)
         assertNull(picker.uiState.value.pinError)
         assertFalse(picker.uiState.value.isVerifyingPin)
+        assertEquals(locked.id, picker.uiState.value.selectedProfileId)
+        assertEquals(1, opened.size)
     }
 
     @Test
