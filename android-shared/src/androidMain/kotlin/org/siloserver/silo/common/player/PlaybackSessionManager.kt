@@ -1167,6 +1167,8 @@ open class PlaybackSessionManager(
     private fun replanTransport(active: ActiveVideoAttempt, userIntent: Boolean, actionTransport: String? = null): ReplanTransportContext {
         val slowPath = directReplanOrders[active.sessionId]
             ?.takeIf { !userIntent && it.whenBufferLow && !it.outcome.isCompleted && !isDirectOnly }
+            // An order can be placed just after its route was replaced, before it is found to have ended.
+            ?.takeIf { sessionRoutes[active.sessionId]?.route === it.route }
         if (slowPath?.requireHttp11 == true) pinHttp11(active.sessionId)
         return ReplanTransportContext(
             userIntent,
