@@ -95,7 +95,11 @@ internal class RecapSlot(private val events: Boolean = false) {
 
     /** Recaps are off. Stored text stays, though no newer one is on its way. */
     fun turnOff(failure: RecapFailure.Off) {
-        if (!hasText) fail(failure) else if (latest?.status != RecapState.Ready) fail(RecapFailure.Failed(retryAfterSeconds = null))
+        when {
+            !hasText -> fail(failure)
+            latest?.status != RecapState.Ready -> fail(RecapFailure.Failed(retryAfterSeconds = null))
+            latest?.translation.need() != RecapNeed.Nothing -> failTranslation()
+        }
     }
 
     /** The viewer opened the recap: it is asked for from here on. */

@@ -1353,4 +1353,33 @@ class PaidRequestCasesTest {
         advanceTimeBy(1_000)
         assertEquals(listOf("previously", "previously"), api.asked.map { it.second.kind })
     }
+
+    @Test
+    fun case5_aFirstAnswerThatComesLateIsAskedForWhereTheFilmIsNow() = runTest {
+        api.onRead = { query ->
+            // The film plays on for 40 s while the first read is out.
+            if (query.at == 766.0) player.positionSeconds = 806.0
+            ok(read(soFar = query.at?.let { MISSING }))
+        }
+        val reader = reader()
+        reader.open()
+        advanceTimeBy(1_000)
+        assertEquals(listOf(766.0, 806.0), api.reads.mapNotNull { it.at }.take(2))
+        assertEquals(806.0, api.asked.single().second.atSeconds)
+    }
+
+    @Test
+    fun case12_aTranslationNobodyCanWriteIsNotOnItsWay() = runTest {
+        api.onRead = { ok(resumed(soFar = untranslated())) }
+        api.onAsk = { refused(409) }
+        val page = page()
+        page.open(target)
+        val reader = reader()
+        reader.open()
+        advanceTimeBy(1_000)
+        for (view in listOf(page.state.value.soFar, reader.state.value.soFar)) {
+            assertEquals("Bis 750.", view.bullets.single().text)
+            assertEquals(RecapTranslationView.Failed, view.translation)
+        }
+    }
 }

@@ -1097,13 +1097,15 @@ fun ItemDetailScreen(
                         )
                         // Kept between redraws of the page, so they do not redraw every card.
                         val episodeCatchMeUp: (EpisodeListItem) -> (() -> Unit)? =
-                            remember(catchMeUp, detail.episodeLabels, catchMeUpState.offered, libraryId, preferredQuality) {
+                            remember(catchMeUp, catchMeUpSubject, detail.episodeLabels, catchMeUpState.offered, libraryId, preferredQuality) {
                                 { episode ->
-                                    catchMeUpSubject(episode, detail.episodeLabels)
+                                    // The chosen episode's card stands for the page: the version picked on it, and its own Play.
+                                    val chosen = catchMeUpSubject?.takeIf { it.target.contentId == episode.contentId }
+                                    (chosen ?: catchMeUpSubject(episode, detail.episodeLabels))
                                         ?.takeIf { catchMeUpState.offered && !it.target.isUnstartedOpener }
                                         ?.let { subject ->
                                             {
-                                                catchMeUp.open(subject, episode) {
+                                                catchMeUp.open(subject, episode.takeIf { chosen == null }) {
                                                     catchMeUp.startingVersion(episode.contentId, libraryId, preferredQuality)
                                                 }
                                             }

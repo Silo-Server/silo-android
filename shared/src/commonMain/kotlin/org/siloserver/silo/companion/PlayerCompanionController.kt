@@ -362,11 +362,11 @@ class PlayerCompanionController(
                     )
                 },
                 ask = { ask(owner, playback, it) },
-                // Reading pictures takes minutes, and the film can have played on meanwhile. The server takes no
-                // request that far back, so the one for the new language is for where the viewer is now.
+                // A slow answer or minutes of reading pictures, and the film has played on meanwhile. The server takes
+                // no request that far back, so the one that is still to go out is for where the viewer is now.
                 isOutdated = { read ->
                     val outdated = RecapKind.SoFar in kinds && isFarFromSoFar() &&
-                        grants.turnsTo(SO_FAR, read.soFar.need(), read.soFar?.language)
+                        grants.owes(SO_FAR, read.soFar.need(), read.soFar?.language)
                     if (outdated) soFarSettled = false
                     outdated
                 },

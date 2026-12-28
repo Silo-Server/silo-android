@@ -149,13 +149,13 @@ internal fun CatchUpSheet(
                 }
                 earlier != null -> {
                     earlierNotice(earlier)?.let { CompanionNoticeBlock(it, NoticeSpace) }
-                    Bullets("earlier", earlier.items.flatMap { it.sentences }, showSeason = false, canSeek, openRow, toggle)
+                    Bullets("earlier", earlier.items.flatMap { it.sentences }, showSeason = false, canSeek, openRow.takeIf { canSeek }, toggle)
                     if (earlier.failed) RetryButton(companion::showEarlier, Modifier.padding(horizontal = 10.dp))
                     if (earlier.hasMore) LinkRow(stringResource(CommonR.string.watchCompanion_previously_earlierButton), onClick = companion::showEarlier)
                     LinkRow(stringResource(CommonR.string.watchCompanion_previously_backToRecap), onClick = companion::hideEarlier)
                 }
-                state.section == CompanionSection.SoFar -> SoFar(state, companion, canSeek, openRow, toggle, playFrom)
-                else -> Previously(state, companion, canSeek, openRow, toggle)
+                state.section == CompanionSection.SoFar -> SoFar(state, companion, canSeek, openRow.takeIf { canSeek }, toggle, playFrom)
+                else -> Previously(state, companion, canSeek, openRow.takeIf { canSeek }, toggle)
             }
         }
         catchUpFooter(state, canSeek)?.let {

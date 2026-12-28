@@ -128,9 +128,11 @@ internal class RecapGrants {
         }
     }
 
-    /** Whether a recap the viewer asked for is missing in a [language] that is still to be asked for. */
-    fun turnsTo(key: RecapKey, need: RecapNeed, language: String?): Boolean =
-        need == RecapNeed.Recap && held[key]?.turnsTo(language) == true
+    /** Whether the recap the viewer asked for is still to be asked for: nothing was sent yet, or not in this [language]. */
+    fun owes(key: RecapKey, need: RecapNeed, language: String?): Boolean {
+        val now = held[key]?.takeIf { need == RecapNeed.Recap } ?: return false
+        return now.grant == Grant.Opened || (now.grant == Grant.Recap && now.used.isEmpty()) || now.turnsTo(language)
+    }
 
     /** A read sent since the viewer's action found that [key] needs [need], in [language]. Whether that may be asked for. */
     fun onRead(key: RecapKey, need: RecapNeed, language: String? = null): Boolean {

@@ -88,6 +88,8 @@ class WatchCompanionV2Api(
     private val client: HttpClient,
     private val tokens: TokenManager,
     private val gate: ApiV2Gate,
+    /** Sends the paid request: one the engine never sends again after a lost connection. */
+    private val nonReplayingClient: HttpClient = client,
 ) : WatchCompanionApi {
 
     override suspend fun captureOwner(): AuthScopeSnapshot? = tokens.captureProfileScope()
@@ -147,7 +149,7 @@ class WatchCompanionV2Api(
         contentId: String,
         request: RecapRequest,
     ): CompanionAnswer<RecapSection> = call(owner) {
-        client.post("${watch(contentId)}/companion/recaps") {
+        nonReplayingClient.post("${watch(contentId)}/companion/recaps") {
             owned(owner)
             singleAttempt()
             contentType(ContentType.Application.Json)

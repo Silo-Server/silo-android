@@ -192,7 +192,8 @@ internal fun TvCompanionReader(
     var tabsFocused by remember { mutableStateOf(false) }
     // The row whose subtitle line is open. Other text in its place is another row.
     var openRow by remember(
-        state.section, state.lastSeasonOpen, state.earlier,
+        // A viewer who may no longer seek has nothing open: the line has the button that jumps to it.
+        canSeek, state.section, state.lastSeasonOpen, state.earlier,
         state.previously.bullets, state.lastSeason.bullets, state.soFar.bullets,
     ) {
         mutableStateOf<ReaderRowKey.Bullet?>(null)

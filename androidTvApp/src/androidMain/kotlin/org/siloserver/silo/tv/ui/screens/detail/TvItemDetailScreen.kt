@@ -2426,7 +2426,7 @@ private fun HeroActionRow(
         null
     } else {
         val version = selectorVersions.firstOrNull { it.fileId == playFileId } ?: selectedVersion
-        if (nextUp != null && detail.type == "series") {
+        if (nextUp != null) {
             catchMeUpSubject(nextUp, detail.episodeLabels, version)
         } else {
             catchMeUpSubject(detail, version)
