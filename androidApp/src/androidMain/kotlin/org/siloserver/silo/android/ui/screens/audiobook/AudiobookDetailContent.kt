@@ -187,6 +187,8 @@ fun AudiobookDetailContent(
         }.sortedBy { it.startSeconds }
     }
     val parts = timeline?.tracks.orEmpty().takeIf { timeline?.isSingle == false }.orEmpty()
+    // Without a book it is an older server's, whose rows hold audiobooks and not books.
+    val squareCovers = detail.workId == null
     val authors = meta?.authors.orEmpty()
     val narrators = meta?.narrators.orEmpty()
     val credits = remember(detail, resources) { creditMembers(resources, authors, narrators) }
@@ -381,6 +383,7 @@ fun AudiobookDetailContent(
                     title = series.name.takeIf { it.isNotBlank() }
                         ?: stringResource(CommonR.string.detail_audiobook_series),
                     items = series.entries,
+                    square = squareCovers,
                     onSelect = onItemClick,
                 )
             }
@@ -388,7 +391,7 @@ fun AudiobookDetailContent(
 
         meta?.related?.alsoByAuthor?.takeIf { it.isNotEmpty() }?.let { alsoByAuthor ->
             item(contentType = "audiobook-more-by-author") {
-                CoverRail(title = moreByAuthorTitle(authors), items = alsoByAuthor, onSelect = onItemClick)
+                CoverRail(title = moreByAuthorTitle(authors), items = alsoByAuthor, square = squareCovers, onSelect = onItemClick)
             }
         }
 
@@ -406,6 +409,7 @@ fun AudiobookDetailContent(
                 CoverRail(
                     title = stringResource(CommonR.string.detail_moreLikeThis),
                     items = similar,
+                    square = squareCovers,
                     onSelect = onItemClick,
                 )
             }
@@ -607,9 +611,12 @@ private fun RowDivider() {
     )
 }
 
-/** Apple `PhonePosterRail` with a book's upright covers: title, then "Book N" or the year. */
+/**
+ * Apple `PhonePosterRail`: title, then "Book N" or the year. The covers are
+ * upright, as books' are, or [square], as the audiobooks of an older server are.
+ */
 @Composable
-internal fun CoverRail(title: String, items: List<MediaRelatedItem>, onSelect: (String) -> Unit) {
+internal fun CoverRail(title: String, items: List<MediaRelatedItem>, square: Boolean = false, onSelect: (String) -> Unit) {
     val rowState = rememberLazyListState()
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         SectionHeader(title = title)
@@ -621,7 +628,7 @@ internal fun CoverRail(title: String, items: List<MediaRelatedItem>, onSelect: (
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 items(items, key = { it.contentId }, contentType = { "audiobook-cover" }) { item ->
-                    CoverCard(item = item, onClick = { onSelect(item.contentId) })
+                    CoverCard(item = item, square = square, onClick = { onSelect(item.contentId) })
                 }
             }
         }
@@ -631,7 +638,7 @@ internal fun CoverRail(title: String, items: List<MediaRelatedItem>, onSelect: (
 private val CoverCardWidth = 132.dp
 
 @Composable
-private fun CoverCard(item: MediaRelatedItem, onClick: () -> Unit) {
+private fun CoverCard(item: MediaRelatedItem, square: Boolean, onClick: () -> Unit) {
     val subtitle = item.seriesIndex
         ?.let { index ->
             val number = if (index % 1.0 == 0.0) {
@@ -651,15 +658,25 @@ private fun CoverCard(item: MediaRelatedItem, onClick: () -> Unit) {
         Box(
             modifier = Modifier
                 .width(CoverCardWidth)
-                .aspectRatio(PosterArtworkAspectRatio)
+                .aspectRatio(if (square) 1f else PosterArtworkAspectRatio)
                 .clip(RoundedCornerShape(10.dp)),
         ) {
-            BookCoverImage(
-                url = item.posterUrl,
-                thumbhash = item.posterThumbhash,
-                contentDescription = item.title,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (square) {
+                ThumbhashImage(
+                    url = item.posterUrl,
+                    thumbhash = item.posterThumbhash,
+                    contentDescription = item.title,
+                    defaultArtwork = DefaultArtworkKind.Audiobook,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                BookCoverImage(
+                    url = item.posterUrl,
+                    thumbhash = item.posterThumbhash,
+                    contentDescription = item.title,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             item.progressRatio?.toFloat()?.takeIf { it > 0f }?.let { WatchProgressBar(it) }
         }
         Spacer(modifier = Modifier.height(4.dp))
