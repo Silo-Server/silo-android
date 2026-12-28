@@ -112,7 +112,7 @@ fun AutoSubtitleResolution.selectedCandidate(): AutoSubtitleCandidate? =
  * Cascade (unchanged from the detail page):
  * mode `off` → off, or the forced track in the audio's language when forced
  * subs are enabled (web parity); an explicitly empty preferred language → off; no preferred
- * language → only mode `always` picks anything; audio already in the preferred
+ * language → nothing, and off under mode `always`; audio already in the preferred
  * language under mode `auto` → off, or the language's forced track when forced
  * subs are enabled; otherwise the best track in the preferred language, falling
  * back to the forced track in the audio's language when forced subs are enabled.
@@ -165,10 +165,9 @@ fun resolveAutoSubtitle(
 
     val targetLanguage = autoSubtitleLanguageKey(preferred)
     if (targetLanguage == null) {
-        if (mode != "always") return AutoSubtitleResolution.NoChange
-        return bestAutoSubtitleCandidate(playable, null, signature)
-            ?.let(AutoSubtitleResolution::Select)
-            ?: AutoSubtitleResolution.NoChange
+        // "Always" has no language to choose by, so it means off, also for a
+        // track the server's plan or the file's default flag already turned on.
+        return if (mode == "always") AutoSubtitleResolution.Disable else AutoSubtitleResolution.NoChange
     }
 
     val audioLanguage = autoSubtitleLanguageKey(context.audioLanguage)
