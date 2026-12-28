@@ -1329,4 +1329,28 @@ class PaidRequestCasesTest {
         advanceTimeBy(30_000)
         assertEquals(listOf("so_far"), asked)
     }
+
+    @Test
+    fun case1_aStoredRecapThatAServerUpdateMakesStaleWaitsForTheViewer() = runTest {
+        api.onRead = { ok(resumed(previously = ready("Old."), soFar = NONE)) }
+        val page = page()
+        page.open(target)
+        val reader = reader()
+        reader.open(60.0, false)
+        runCurrent()
+        assertEquals("Old.", page.state.value.stops.single().summary)
+        assertEquals("Old.", reader.state.value.previously.bullets.single().text)
+        api.onRead = { ok(resumed(previously = MISSING, soFar = NONE)) }
+        listOf(page::setBackground, reader::setBackground).forEach { it(true); it(false) }
+        advanceTimeBy(60_000)
+        assertTrue(api.asked.isEmpty())
+        assertTrue(page.state.value.previously.canRetry && reader.state.value.previously.canRetry)
+
+        page.retry(RecapKind.Previously)
+        advanceTimeBy(1_000)
+        reader.close()
+        reader.open(60.0, false)
+        advanceTimeBy(1_000)
+        assertEquals(listOf("previously", "previously"), api.asked.map { it.second.kind })
+    }
 }

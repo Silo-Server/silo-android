@@ -56,6 +56,9 @@ internal class FakeCompanionApi : WatchCompanionApi {
 internal fun <T> ok(value: T) = CompanionAnswer(ApiResult.Success(value))
 internal fun refused(code: Int, retryAfter: Int? = null) = CompanionAnswer(ApiResult.Error(code, "refused", ""), retryAfter)
 
+/** What every call answers once an admin has turned the Watch Companion off. */
+internal fun turnedOff() = CompanionAnswer(ApiResult.Error(409, "capability_disabled", ""))
+
 internal val NONE = RecapSection(state = "empty", reason = "nothing_earlier")
 internal val OFF = RecapSection(state = "off")
 internal val MISSING = RecapSection(state = "not_started")

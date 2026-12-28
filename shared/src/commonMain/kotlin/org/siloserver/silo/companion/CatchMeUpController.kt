@@ -174,6 +174,10 @@ class CatchMeUpController(
                 panelReadsBefore = panelReads
                 repository.api.read(owner, query(target))
             }
+            if (answer.isTurnedOff) {
+                _state.value = _state.value.copy(previewed = null, previewHasRecap = false)
+                return@launch end(answer.asRecapFailure())
+            }
             val read = answer.data
             val panel = _state.value.target?.takeIf { it.contentId == target.contentId }
             if (answer.isAccessLost && panel != null && (target.fileId == null || target.fileId == panel.fileId)) {
@@ -400,8 +404,9 @@ class CatchMeUpController(
         stopWork()
         grants.clear()
         val slots = listOf(previously, soFar, lastSeason)
-        // What is stored stays readable while nobody can write more, but not with the library off.
-        if (failure.library) {
+        // What is stored stays readable while nobody can write more, but not once an admin turned it off.
+        if (failure.feature) {
+            repository.forgetCapability()
             clearDetails()
             slots.forEach { it.clear() }
             _state.value = _state.value.copy(offered = false)
@@ -409,6 +414,10 @@ class CatchMeUpController(
         slots.forEach { it.turnOff(failure) }
         publish()
     }
+
+    /** True when [answer] says that there is nothing here for the viewer any more, which ends the panel's work. */
+    private fun endedBy(answer: CompanionAnswer<*>): Boolean =
+        (answer.isAccessLost || answer.isTurnedOff).also { if (it) end(answer.asRecapFailure()) }
 
     private fun fail(slot: RecapSlot, failure: RecapFailure) {
         if (failure !is RecapFailure.Failed) return end(failure)
@@ -470,7 +479,7 @@ class CatchMeUpController(
                 turn = episodeTurn
                 answer = earlier(owner, target, file, original = false)
             }
-            if (answer.isAccessLost) return@launch withdraw()
+            if (endedBy(answer)) return@launch
             val episodes = answer.episodes
             if (episodes == null) {
                 // The next read of the recap, or the viewer opening an episode, tries again.
@@ -624,7 +633,7 @@ class CatchMeUpController(
         while (true) {
             // Read first here too: another viewer can have had it translated since.
             val read = earlier(owner, target, file, original = false)
-            if (read.isAccessLost) return withdraw()
+            if (endedBy(read)) return
             val page = read.episodes
             if (page == null) {
                 if (++failures > RecapFollower.MAX_RETRIES) return refuse(episodeId)
@@ -715,7 +724,7 @@ class CatchMeUpController(
             val group = _state.value.lastSeasonOpen
             val answer = read(owner, target, openLastSeason = group, original = true)
             val read = (answer.result as? ApiResult.Success)?.data
-            if (answer.isAccessLost) return@launch withdraw()
+            if (endedBy(answer)) return@launch
             if (read == null) {
                 wanted.forEach { it.failOriginal() }
                 wantsOriginal = false
@@ -743,7 +752,7 @@ class CatchMeUpController(
             fun hasEpisodes() = !target.isMovie && previously.section?.status == RecapState.Ready
             if (file != null && hasEpisodes()) {
                 val earlier = earlier(owner, target, file, original = true)
-                if (earlier.isAccessLost) return@launch withdraw()
+                if (endedBy(earlier)) return@launch
                 originalDetails = earlier.episodes.takeIf { hasEpisodes() }
             }
             publish()

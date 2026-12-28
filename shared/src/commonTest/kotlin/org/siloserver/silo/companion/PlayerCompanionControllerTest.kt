@@ -454,4 +454,55 @@ class PlayerCompanionControllerTest {
         advanceTimeBy(35_000)
         assertEquals(CompanionOffer.CatchUp, companion.state.value.offer)
     }
+
+    @Test
+    fun turningItOffEndsWhateverTheViewerHasOpen() = runTest {
+        val translated = ready("Eins.").copy(translation = RecapTranslation("ready", "en"))
+        val surfaces = mapOf<String, (PlayerCompanionController) -> Unit>(
+            "a recap being written" to { it.open(60.0, false) },
+            "a request" to { it.open(60.0, false) },
+            "the original" to { it.open(60.0, false); runCurrent(); it.showOriginal(true) },
+            "earlier episodes" to { it.open(60.0, false); runCurrent(); it.showEarlier() },
+            "Just said" to { it.open(766.0, false) },
+        )
+        for ((name, open) in surfaces) {
+            api.capability = ApiResult.Success(WatchCompanionCapability("available", justSaid = true, recaps = true))
+            api.onRead = { ok(read(previously = if (name == "a recap being written") WRITING else if (name == "a request") MISSING else translated)) }
+            api.onLines = { ok(DialogueLines("preparing")) }
+            val companion = started()
+            assertEquals(CompanionOffer.CatchUp, companion.state.value.offer, name)
+            api.onAsk = { turnedOff() }
+            api.onEarlier = { turnedOff() }
+            api.onLines = { turnedOff() }
+            if (name == "a recap being written") companion.open(60.0, false).also { runCurrent() }
+            if (name != "a request") api.onRead = { if (it.original || name != "the original") turnedOff() else ok(read(previously = translated)) }
+            if (name == "earlier episodes") api.onRead = { ok(read(previously = translated)) }
+            api.capability = ApiResult.Success(WatchCompanionCapability("disabled"))
+            open(companion)
+            advanceTimeBy(10_000)
+            assertEquals(PlayerCompanionState(), companion.state.value, name)
+            api.log.clear()
+            advanceTimeBy(600_000)
+            assertTrue(api.log.isEmpty(), "$name goes on with ${api.log}")
+        }
+    }
+
+    @Test
+    fun thePlayerFindsTheSwitchAsItStandsWhenItStarts() = runTest {
+        val on = ApiResult.Success(WatchCompanionCapability("available", justSaid = true, recaps = true))
+        val off = ApiResult.Success(WatchCompanionCapability("disabled"))
+        val companion = started()
+        assertEquals(CompanionOffer.CatchUp, companion.state.value.offer)
+        // The answer that it was on is not a minute old.
+        api.capability = off
+        api.onRead = { turnedOff() }
+        companion.onPlayback(playback.copy(sessionId = "s2"))
+        runCurrent()
+        assertEquals(CompanionOffer.None, companion.state.value.offer)
+        api.capability = on
+        api.onRead = { ok(read()) }
+        companion.onPlayback(playback.copy(sessionId = "s3"))
+        runCurrent()
+        assertEquals(CompanionOffer.CatchUp, companion.state.value.offer)
+    }
 }

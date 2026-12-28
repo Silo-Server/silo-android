@@ -13,6 +13,7 @@ import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.model.companion.RecapSection
 import org.siloserver.silo.model.companion.RecapTranslation
 import org.siloserver.silo.model.companion.RecappedEpisode
+import org.siloserver.silo.model.companion.WatchCompanionCapability
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.CompanionAnswer
 import kotlin.test.Test
@@ -736,5 +737,73 @@ class CatchMeUpControllerTest {
         advanceTimeBy(30_000)
         assertEquals(RecapTranslationView.Failed, page.state.value.translation)
         assertEquals("Jetzt.", page.state.value.soFar.bullets.single().text)
+    }
+
+    @Test
+    fun turningItOffEndsWhateverThePanelWaitsFor() = runTest {
+        val untranslated = ready("One.").copy(translation = RecapTranslation("ready", "de"))
+        val events = EarlierEpisodes(listOf(RecappedEpisode(episode(1), listOf(RecapBullet("Event.")), translation = RecapTranslation("preparing", "de"))))
+        val learns = mapOf<String, () -> Unit>(
+            "a read" to { api.onRead = { turnedOff() } },
+            "a request" to { api.onRead = { ok(read(previously = MISSING, target = playing)) }; api.onAsk = { turnedOff() } },
+            "the episodes" to { api.onEarlier = { turnedOff() } },
+            "the original" to { api.onRead = { if (it.original) turnedOff() else ok(read(previously = untranslated, target = playing)) } },
+        )
+        for ((name, turnOff) in learns) {
+            api.onRead = { ok(read(previously = if (name == "a read") WRITING else untranslated, target = playing)) }
+            api.onEarlier = { ok(events) }
+            val page = controller()
+            page.preview(target)
+            advanceTimeBy(1_000)
+            page.open(target)
+            runCurrent()
+            turnOff()
+            when (name) {
+                "a request" -> page.open(target)
+                "the episodes" -> page.openEpisode("ep1-1")
+                "the original" -> page.showOriginal(true)
+            }
+            advanceTimeBy(4_000)
+            assertEquals(RecapStatus.Off, page.state.value.previously.status, name)
+            assertTrue(page.state.value.stops.isEmpty(), name)
+            assertFalse(page.state.value.offers(target), name)
+            api.log.clear()
+            advanceTimeBy(600_000)
+            assertTrue(api.log.isEmpty(), "$name goes on with ${api.log}")
+        }
+    }
+
+    @Test
+    fun aPageFindsTheSwitchAsItStandsWhenItOpens() = runTest {
+        val repository = WatchCompanionRepository(api, { "en" }, { testScheduler.currentTime })
+        fun opened() = CatchMeUpController(repository, backgroundScope).also {
+            it.preview(target)
+            advanceTimeBy(1_000)
+        }.state.value
+        val on = api.capability
+        api.capability = ApiResult.Success(WatchCompanionCapability("disabled"))
+        assertFalse(opened().offered)
+        api.capability = on
+        api.onRead = { ok(read(target = playing)) }
+        assertTrue(opened().offers(target))
+        api.capability = ApiResult.Success(WatchCompanionCapability("disabled"))
+        api.onRead = { turnedOff() }
+        assertFalse(opened().offered)
+    }
+
+    @Test
+    fun aRecapWhoseTitleIsRemovedIsNotWaitedFor() = runTest {
+        api.onRead = { ok(read(previously = WRITING, soFar = WRITING, target = playing)) }
+        val page = controller()
+        page.open(target)
+        advanceTimeBy(10_000)
+        assertEquals(RecapStatus.Preparing, page.state.value.previously.status)
+        api.onRead = { refused(404) }
+        advanceTimeBy(4_000)
+        assertEquals(RecapStatus.Failed, page.state.value.previously.status)
+        assertFalse(page.state.value.previously.canRetry)
+        api.log.clear()
+        advanceTimeBy(600_000)
+        assertTrue(api.log.isEmpty())
     }
 }

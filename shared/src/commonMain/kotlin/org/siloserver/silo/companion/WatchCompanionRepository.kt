@@ -12,9 +12,11 @@ import org.siloserver.silo.network.apiv2.WatchCompanionApi
 
 /**
  * The Watch Companion's client and what the server offers this profile.
- * The capability is read again once its answer is a minute old, and never
- * carried to another account or profile. A server without the feature answers
- * 404, which reads as nothing offered.
+ * An admin can turn it on and off at any time. That it is on is read again once
+ * the answer is a minute old, and its reads say sooner when it no longer is.
+ * That it is off is never kept: nothing else would say that it is on again. No
+ * answer is carried to another account or profile. A server without the feature
+ * answers 404, which reads as nothing offered.
  */
 class WatchCompanionRepository(
     val api: WatchCompanionApi,
@@ -30,22 +32,28 @@ class WatchCompanionRepository(
     /** What the server offers [owner]; null when nothing is. An error means it could not be asked yet. */
     suspend fun capability(owner: AuthScopeSnapshot): CompanionAnswer<WatchCompanionCapability?> = mutex.withLock {
         val cached = known?.takeIf { it.owner.isSameIdentityAs(owner) && it.owner.profileId == owner.profileId }
-        if (cached != null && nowMs() - cached.atMs < FRESH_MS) return@withLock answer(cached.capability.offered())
+        if (cached != null && nowMs() - cached.atMs < FRESH_MS) return@withLock answer(cached.capability)
         val result = api.capability(owner)
         when {
             result is ApiResult.Success -> {
-                known = Known(owner, result.data, nowMs())
-                answer(result.data.offered())
+                val offered = result.data.offered()
+                known = offered?.takeIf { it.recaps }?.let { Known(owner, it, nowMs()) }
+                answer(offered)
             }
             // A busy server or a lost connection leaves the last offer standing. That there was none may be over.
             CompanionAnswer(result).isTransient ->
-                cached?.capability?.offered()?.takeIf { it.recaps }?.let(::answer) ?: CompanionAnswer(result)
+                cached?.capability?.let(::answer) ?: CompanionAnswer(result)
             // A refusal is an answer.
             else -> {
                 known = null
                 answer(null)
             }
         }
+    }
+
+    /** The server said that it is off since it was last asked. */
+    fun forgetCapability() {
+        known = null
     }
 
     private fun answer(offered: WatchCompanionCapability?) = CompanionAnswer(ApiResult.Success(offered))

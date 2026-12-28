@@ -214,14 +214,22 @@ class PlayerCompanionController(
         offerJob = scope.launch {
             val owner = repository.api.captureOwner() ?: return@launch
             this@PlayerCompanionController.owner = owner
-            val capability = untilAnswered { repository.capability(owner) }.data ?: return@launch
+            val capability = untilAnswered { repository.capability(owner) }.data ?: return@launch withdraw()
             // A library can be off while the server is on; only this read knows. It starts nothing.
             if (!capability.recaps) return@launch showOffer(playback, capability, read = null)
             val answer = untilAnswered(onMissed = { showOffer(playback, capability, read = null) }) {
                 repository.api.read(owner, query(playback))
             }
-            // Just said can be open by now, with lines the viewer may no longer read.
-            if (answer.isAccessLost) withdraw() else showOffer(playback, capability, answer.data)
+            when {
+                // Just said can be open by now, with lines the viewer may no longer read.
+                answer.isAccessLost -> withdraw()
+                // Turned off since the capability was read. That goes for Just said too.
+                answer.isTurnedOff -> {
+                    repository.forgetCapability()
+                    withdraw()
+                }
+                else -> showOffer(playback, capability, answer.data)
+            }
         }
     }
 
@@ -395,20 +403,27 @@ class PlayerCompanionController(
         offerRetry(slot)
     }
 
-    /** The viewer may no longer read this title: its text, the panel and the button go. */
+    /** There is nothing here for the viewer, or no longer: the text, the panel and the button go. */
     private fun withdraw() = reset()
 
-    /** Recaps are off: nothing more is asked for. With the library off the panel goes, else what is stored stays. */
+    /** True when [answer] says that there is nothing here for the viewer any more, which closes the panel. */
+    private fun endedBy(answer: CompanionAnswer<*>): Boolean {
+        if (answer.isAccessLost) withdraw() else if (answer.isTurnedOff) turnedOff() else return false
+        return true
+    }
+
+    /** Recaps are off: nothing more is asked for. Once an admin turned them off the panel goes, else what is stored stays. */
     private fun end(failure: RecapFailure.Off) {
-        if (failure.library) return turnedOff()
+        if (failure.feature) return turnedOff()
         stopWork()
         grants.clear()
         listOf(previously, lastSeason, soFar).forEach { it.turnOff(failure) }
         publish()
     }
 
-    /** The library was turned off while it played: its text and the panel go, and the offer is read anew. */
+    /** An admin turned it off while the film played: the text and the panel go, and the offer is read anew. */
     private fun turnedOff() {
+        repository.forgetCapability()
         reset()
         playback?.let(::loadOffer)
     }
@@ -478,7 +493,7 @@ class PlayerCompanionController(
             // The server can take minutes to read the subtitles: only failures in a row end the wait.
             if (data != null) failures = 0
             when {
-                answer.isAccessLost -> return withdraw()
+                endedBy(answer) -> return
                 data == null -> {
                     if (!answer.isTransient || ++failures > RecapFollower.MAX_RETRIES) {
                         return show(JustSaidStatus.Failed)
@@ -518,7 +533,7 @@ class PlayerCompanionController(
         _state.value = _state.value.copy(earlier = EarlierView())
         work = scope.launch {
             val answer = repository.api.earlier(owner, playback.contentId, playback.fileId, cursor)
-            if (answer.isAccessLost) return@launch withdraw()
+            if (endedBy(answer)) return@launch
             val page = (answer.result as? ApiResult.Success)?.data
             // A failed page keeps its place, so asking again asks for the same one.
             earlierCursor = if (page != null) page.page?.nextCursor else cursor
@@ -561,7 +576,7 @@ class PlayerCompanionController(
                 owner,
                 query(playback, at = at, openLastSeason = kind == RecapKind.LastSeason, original = true),
             )
-            if (answer.isAccessLost) return@launch withdraw()
+            if (endedBy(answer)) return@launch
             val read = (answer.result as? ApiResult.Success)?.data
             if (read?.isOff == true) return@launch turnedOff()
             // An older recap of So far says nothing of the point that is asked for.

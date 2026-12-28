@@ -9,8 +9,8 @@ import org.siloserver.silo.network.apiv2.CompanionAnswer
 
 /** Why a recap has no text to show, once nothing more is on its way. */
 sealed interface RecapFailure {
-    /** The server writes no recaps: the [library] is off, or nobody can write them now. */
-    data class Off(val library: Boolean) : RecapFailure
+    /** The server writes no recaps: the [feature] is off for it or for the library, or nobody can write them now. */
+    data class Off(val feature: Boolean) : RecapFailure
 
     /** The title, the file or the profile is no longer the viewer's: nothing known of it may stay on screen. */
     data object AccessLost : RecapFailure
@@ -35,9 +35,13 @@ internal val CompanionAnswer<*>.isHeldBack: Boolean
 internal val CompanionAnswer<*>.isAccessLost: Boolean
     get() = (result as? ApiResult.Error)?.let { it.code in setOf(401, 403, 404) || it.error == "identity_changed" } == true
 
+/** Whether an admin turned the Watch Companion off, for the server or the library. */
+internal val CompanionAnswer<*>.isTurnedOff: Boolean
+    get() = (result as? ApiResult.Error)?.let { it.code == 409 && it.error == "capability_disabled" } == true
+
 internal fun CompanionAnswer<*>.asRecapFailure(): RecapFailure = when {
     isAccessLost -> RecapFailure.AccessLost
-    (result as? ApiResult.Error)?.code == 409 -> RecapFailure.Off(library = result.error == "capability_disabled")
+    (result as? ApiResult.Error)?.code == 409 -> RecapFailure.Off(feature = isTurnedOff)
     isTransient -> RecapFailure.Failed(retryAfterSeconds ?: 0)
     else -> RecapFailure.Failed(retryAfterSeconds = null)
 }
