@@ -149,6 +149,7 @@ class CompanionPairingViewModel(
         if (enabled) {
             // Another account may have signed in on this phone since.
             refusedPins.clear()
+            pinRequests.startOver()
             browser.start()
         } else {
             dismissPairing()

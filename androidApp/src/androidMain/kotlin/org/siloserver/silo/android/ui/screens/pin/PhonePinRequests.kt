@@ -3,6 +3,10 @@ package org.siloserver.silo.android.ui.screens.pin
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
 import org.siloserver.silo.android.ui.navigation.PhonePinLink
 import org.siloserver.silo.common.pairing.CompanionPairingServer
 import org.siloserver.silo.common.pairing.CompanionPairingTarget
@@ -14,6 +18,7 @@ import org.siloserver.silo.network.SiloAuthUnavailableException
 import org.siloserver.silo.network.api.PinRequestApi
 import org.siloserver.silo.network.api.PinRequestStatus
 import org.siloserver.silo.network.api.PinRequestSummary
+import org.siloserver.silo.network.api.ServerIdentityProbe
 
 /** A nearby TV's request that one of this phone's accounts may answer. */
 class PhonePinOffer(val summary: PinRequestSummary, val request: PhonePinRequest)
@@ -37,26 +42,47 @@ class PhonePinRequests(
     /** The address of the saved server a link is for, or null when this phone doesn't have it. */
     private val savedServerUrl: suspend (PhonePinLink) -> String?,
 ) {
+    /** Addresses whose server answered that it has no identity, so it isn't asked every few seconds. */
+    private val withoutIdentity = mutableSetOf<String>()
+
+    /** Discovery starts anew: a server may have been updated since. */
+    fun startOver() = withoutIdentity.clear()
+
     /**
      * Whether an account on one of [servers] may answer [target]. Only the
      * account that asked can read the request, so each one saved for that
-     * server is tried. The record itself is never trusted for a name.
+     * server is tried, at every address it is saved under. The record itself
+     * is never trusted for a name.
      */
     suspend fun check(target: CompanionPairingTarget, servers: List<CompanionPairingServer>): PhonePinCheck {
         val serverId = target.serverIdentity?.takeIf { target.isPinTv } ?: return PhonePinCheck.Refused
         val requestId = target.requestId ?: return PhonePinCheck.Refused
-        val matching = identitySource.serversWithIdentity(servers, serverId) ?: return PhonePinCheck.Unknown
-        val accounts = matching
-            .flatMap { server -> server.approvableAccounts.map { AccountRequest(server.id, server.url, it.id, requestId) } }
         var unanswered = false
-        for (some in accounts.chunked(ACCOUNTS_AT_ONCE)) {
-            val answers = coroutineScope { some.map { account -> async { account to account.lookup() } }.awaitAll() }
-            for ((account, answer) in answers) {
-                if (answer is ApiResult.Success) return judge(answer.data, account)
+        // Side by side, so an address that hangs doesn't hold up one that answers.
+        val decided = servers.map { server -> flow { emit(checkOn(server, serverId, requestId)) } }.merge()
+            .onEach { if (it is PhonePinCheck.Unknown) unanswered = true }
+            .firstOrNull { it is PhonePinCheck.Offer || it is PhonePinCheck.Refused }
+        return decided ?: if (unanswered) PhonePinCheck.Unknown else PhonePinCheck.Refused
+    }
+
+    /** Null when nobody on [server] asked, whatever the other servers say. */
+    private suspend fun checkOn(server: CompanionPairingServer, serverId: String, requestId: String): PhonePinCheck? {
+        if (server.url in withoutIdentity) return null
+        when (val identity = identitySource.probe(server)) {
+            is ServerIdentityProbe.Identity -> if (identity.serverId != serverId) return null
+            ServerIdentityProbe.UnsupportedServer -> return null.also { withoutIdentity += server.url }
+            ServerIdentityProbe.Unreachable -> return PhonePinCheck.Unknown
+        }
+        var unanswered = false
+        for (some in server.approvableAccounts.chunked(ACCOUNTS_AT_ONCE)) {
+            val requests = some.map { AccountRequest(server.id, server.url, it.id, requestId) }
+            val answers = coroutineScope { requests.map { async { it to it.lookup() } }.awaitAll() }
+            for ((request, answer) in answers) {
+                if (answer is ApiResult.Success) return judge(answer.data, request)
                 if (answer.isSignedOut || answer.isUnanswered) unanswered = true
             }
         }
-        return if (unanswered) PhonePinCheck.Unknown else PhonePinCheck.Refused
+        return if (unanswered) PhonePinCheck.Unknown else null
     }
 
     /**

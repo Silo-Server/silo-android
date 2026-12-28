@@ -42,6 +42,7 @@ import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.ServerIdentityApi
+import org.siloserver.silo.network.api.ServerIdentityProbe
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.currentAccountOn
 import org.siloserver.silo.pairing.PairingEndpoint
@@ -177,19 +178,15 @@ interface CompanionServerIdentitySource {
     /** Addresses [server] offers other devices, or null when unavailable. */
     suspend fun endpoints(server: CompanionPairingServer): List<PairingEndpoint>?
 
-    /**
-     * The servers among [servers] whose verified identity is [serverId], in
-     * the order given. Null when none is but one couldn't be verified, so it
-     * may still be the one.
-     */
+    /** [server]'s identity, telling one that has none from one that didn't answer. Only an unrecorded one is asked. */
+    suspend fun probe(server: CompanionPairingServer): ServerIdentityProbe =
+        identity(server)?.let(ServerIdentityProbe::Identity) ?: ServerIdentityProbe.Unreachable
+
+    /** The servers among [servers] whose verified identity is [serverId], in the order given. */
     suspend fun serversWithIdentity(
         servers: List<CompanionPairingServer>,
         serverId: String,
-    ): List<CompanionPairingServer>? {
-        val identities = servers.map { it to identity(it) }
-        return identities.filter { (_, id) -> id == serverId }.map { (server, _) -> server }
-            .takeIf { it.isNotEmpty() || identities.none { (_, id) -> id == null } }
-    }
+    ): List<CompanionPairingServer> = servers.filter { identity(it) == serverId }
 }
 
 /** Production identity source over the saved-server registry. */
@@ -204,15 +201,18 @@ class RegistryCompanionServerIdentitySource(
         return identities.identityOf(entry)
     }
 
+    override suspend fun probe(server: CompanionPairingServer): ServerIdentityProbe {
+        val entry = registry.entries.value.firstOrNull { it.id == server.id } ?: return ServerIdentityProbe.Unreachable
+        return entry.verifiedServerId?.takeIf { it.isNotBlank() }?.let(ServerIdentityProbe::Identity) ?: identities.verify(entry)
+    }
+
     /** Recorded identities match without the network; the rest are probed in parallel. */
     override suspend fun serversWithIdentity(
         servers: List<CompanionPairingServer>,
         serverId: String,
-    ): List<CompanionPairingServer>? {
-        fun candidates() = registry.entries.value.filter { entry -> servers.any { it.id == entry.id } }
-        val matched = identities.entriesFor(serverId, candidates()).map { it.id }.toSet()
-        // A probe that got an answer has recorded it by now.
-        if (matched.isEmpty() && candidates().any { it.verifiedServerId.isNullOrBlank() }) return null
+    ): List<CompanionPairingServer> {
+        val candidates = registry.entries.value.filter { entry -> servers.any { it.id == entry.id } }
+        val matched = identities.entriesFor(serverId, candidates).map { it.id }.toSet()
         return servers.filter { it.id in matched }
     }
 
@@ -505,7 +505,7 @@ class CompanionPairingCoordinator(
         val wanted = target.serverIdentity?.takeIf { target.isSignedOutTv && it.isNotBlank() } ?: return null
         val source = identitySource ?: return null
         val candidates = serverStore.snapshot().orderedServers().filter { it.approvableAccounts.isNotEmpty() }
-        return source.serversWithIdentity(candidates, wanted)?.firstOrNull()
+        return source.serversWithIdentity(candidates, wanted).firstOrNull()
     }
 
     /**
