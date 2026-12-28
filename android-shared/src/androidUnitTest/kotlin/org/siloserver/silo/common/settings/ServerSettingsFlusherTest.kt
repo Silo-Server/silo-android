@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.settings
 
+import org.siloserver.silo.model.settings.SettingBatchEntry
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SettingScopeIdentity
@@ -315,33 +316,6 @@ class ServerSettingsFlusherTest {
 
         assertEquals(JsonPrimitive(40), sentAppearance(api)[SubtitleAppearance.TEXT_OPACITY_FIELD])
         assertTrue(flusher.pendingFor("p1").isEmpty())
-    }
-
-    @Test
-    fun `a free position waits for the revision and is left out below 40`() = runTest {
-        // Without an opacity of its own, which used to decide whether to gate at all.
-        val moved = """{"fontColor":"#facc15","position":"top","positionX":5,"positionY":60}"""
-        suspend fun sentTo(revision: Int): JsonObject {
-            val api = RecordingSettingsApi().apply {
-                capabilities = ApiResult.NetworkError(IllegalStateException("offline"))
-            }
-            val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
-            flusher.enqueue("p1", objectKey, moved, serverUrl)
-            flusher.flushNow()
-            assertTrue(api.calls.none { it.key == objectKey }, "sent before the server's revision was known")
-            api.manifestRevision(revision)
-            flusher.flushNow()
-            return sentAppearance(api)
-        }
-
-        val older = sentTo(39)
-        assertTrue(SubtitleAppearance.FREE_POSITION_FIELDS.none(older::containsKey), "a revision 39 server rejects the object")
-        assertEquals(JsonPrimitive("top"), older["position"])
-        assertEquals(JsonPrimitive("#facc15"), older["fontColor"])
-
-        val current = sentTo(40)
-        assertEquals(JsonPrimitive(60), current["positionY"])
-        assertEquals(JsonPrimitive(5), current["positionX"])
     }
 
     // ---- Settings revision gate for cellular quality (revision 20) ----------
@@ -690,6 +664,204 @@ class ServerSettingsFlusherTest {
         assertEquals(setOf(boolKey), shown)
         assertEquals(listOf<String?>("480p"), journal.lists.values.single().map { it.value })
     }
+
+    // ---- A preset and this device's subtitle place ---------------------------
+
+    private val placeKey = SettingKeys.PLAYER_SUBTITLE_PLACE
+    private val preset = SubtitleAppearance.DEFAULT.toJsonString()
+    private val device = SettingScopeIdentity.profileDevice()
+    private val profile = SettingScopeIdentity.profile()
+
+    private fun ServerSettingsFlusher.move(height: Int, authority: AuthScopeSnapshot? = null) =
+        enqueue("p1", placeKey, "{\"positionY\":$height}", serverUrl, authority)
+
+    private fun ServerSettingsFlusher.pickPreset(
+        scope: SettingWriteScope = SettingWriteScope.Profile(clearDevice = false),
+        authority: AuthScopeSnapshot? = null,
+    ) = enqueue("p1", objectKey, preset, serverUrl, authority, scope, clearing = placeKey)
+
+    private fun RecordingSettingsApi.sent() = calls.map { Triple(it.kind, it.key, it.scope) }
+
+    @Test
+    fun `a preset and the clear of the place go out in one request`() = runTest {
+        val api = RecordingSettingsApi()
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+        flusher.move(40)
+        flusher.pickPreset(SettingWriteScope.Profile(clearDevice = true))
+        advanceUntilIdle()
+
+        assertTrue(api.calls.isEmpty(), "the older move is not sent, nor anything one by one")
+        assertEquals(
+            listOf(listOf(Triple(objectKey, profile, true), Triple(objectKey, device, false), Triple(placeKey, device, false))),
+            api.batches.map { batch -> batch.map { Triple(it.key, it.scope, it.value != null) } },
+        )
+        assertTrue(flusher.pendingFor("p1").isEmpty())
+    }
+
+    @Test
+    fun `a move made after a preset is sent after it and kept`() = runTest {
+        val api = RecordingSettingsApi()
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+        flusher.pickPreset()
+        flusher.move(70)
+        advanceUntilIdle()
+        assertTrue(api.batches.isEmpty(), "the newer move replaced the clear")
+        assertEquals(listOf(objectKey, placeKey), api.calls.map { it.key })
+
+        // And one made while the preset is on its way.
+        api.calls.clear()
+        api.onBatch = { flusher.move(80) }
+        flusher.pickPreset()
+        advanceUntilIdle()
+        assertEquals(1, api.batches.size)
+        assertEquals("{\"positionY\":80}", api.calls.single().value.toString())
+    }
+
+    @Test
+    fun `a preset waits for the move being sent`() = runTest {
+        val api = RecordingSettingsApi()
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+        val order = mutableListOf<String>()
+        api.onPut = { order += it.key; if (order.size == 1) flusher.pickPreset() }
+        api.onBatch = { order += "batch" }
+        flusher.move(40)
+        advanceUntilIdle()
+        assertEquals(listOf(placeKey, "batch"), order)
+    }
+
+    @Test
+    fun `without batches the preset goes first and a refused one keeps the place`() = runTest {
+        for (batchAnswer in listOf(null, ApiResult.Error(501, "not_implemented", ""))) {
+            val api = RecordingSettingsApi().apply { batches(batchAnswer != null) }
+            val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+            batchAnswer?.let { api.batchFailures += it }
+            flusher.pickPreset()
+            advanceUntilIdle()
+            assertEquals(
+                listOf(
+                    Triple(RecordingSettingsApi.Call.Kind.PUT, objectKey, profile),
+                    Triple(RecordingSettingsApi.Call.Kind.DELETE, placeKey, device),
+                ),
+                api.sent(),
+            )
+
+            api.calls.clear()
+            api.failNextPuts(1, ApiResult.Error(400, "invalid_value", "no"))
+            flusher.pickPreset()
+            advanceUntilIdle()
+            assertEquals(listOf(objectKey), api.calls.map { it.key }, "the place must outlive a preset that wasn't saved")
+            assertEquals(setOf(objectKey, placeKey), flusher.unsaved.value.values.single().refused)
+        }
+    }
+
+    @Test
+    fun `a clear that fails after its preset landed is retried alone`() = runTest {
+        val api = RecordingSettingsApi().apply { batches(false) }
+        api.failNextDeletes(1, ApiResult.Error(503, "unavailable", "busy"))
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+        flusher.pickPreset()
+        advanceUntilIdle()
+        assertEquals(listOf(objectKey, placeKey, placeKey), api.calls.map { it.key })
+        assertTrue(flusher.pendingFor("p1").isEmpty())
+
+        api.failNextDeletes(1, ApiResult.Error(400, "invalid_value", "no"))
+        flusher.pickPreset()
+        advanceUntilIdle()
+        assertEquals(setOf(placeKey), flusher.unsaved.value.values.single().refused)
+    }
+
+    @Test
+    fun `a refused batch says so for both, a lost one is sent again whole`() = runTest {
+        val api = RecordingSettingsApi()
+        val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+        api.batchFailures += offline
+        flusher.pickPreset()
+        advanceUntilIdle()
+        assertEquals(2, api.batches.size)
+        assertEquals(api.batches[0], api.batches[1])
+        assertTrue(flusher.unsaved.value.isEmpty())
+
+        api.batchFailures += ApiResult.Error(400, "invalid_value", "no")
+        flusher.pickPreset()
+        advanceUntilIdle()
+        assertEquals(3, api.batches.size)
+        assertTrue(api.calls.isEmpty())
+        assertEquals(setOf(objectKey, placeKey), flusher.unsaved.value.values.single().refused)
+    }
+
+    @Test
+    fun `nothing of a preset is sent before the server is known, and an older server gets no place`() = runTest {
+        for (revision in listOf(39, 40)) {
+            val api = RecordingSettingsApi().apply { capabilities = offline }
+            val flusher = DefaultServerSettingsFlusher(api, this, debounceMs = 200)
+            flusher.pickPreset()
+            flusher.flushNow()
+            assertTrue(api.calls.isEmpty() && api.batches.isEmpty())
+
+            api.manifestRevision(revision)
+            flusher.flushNow()
+            advanceUntilIdle()
+            if (revision == 40) {
+                assertEquals(1, api.batches.size)
+                assertTrue(api.calls.isEmpty())
+            } else {
+                assertTrue(api.batches.isEmpty())
+                assertEquals(listOf(objectKey), api.calls.map { it.key })
+                flusher.move(30)
+                advanceUntilIdle()
+                assertEquals(listOf(objectKey), api.calls.map { it.key }, "a revision 39 server refuses the key")
+            }
+            assertTrue(flusher.pendingFor("p1").isEmpty())
+        }
+    }
+
+    @Test
+    fun `a move and a device preset made offline are sent after a restart, in one piece`() = runTest {
+        val offlineApi = RecordingSettingsApi().apply {
+            failNextPuts(Int.MAX_VALUE, offline)
+            repeat(20) { batchFailures += offline }
+        }
+        val journal = MemoryJournal()
+        val before = signedIn()
+        val moved = flusher(offlineApi, journal, { before })
+        moved.move(55, before)
+        advanceUntilIdle()
+
+        val after = signedIn(profileToken = "new-proof", generation = 9)
+        val api = RecordingSettingsApi()
+        flusher(api, journal, { after }).flushNow()
+        assertEquals("{\"positionY\":55}", api.calls.single().value.toString())
+        assertTrue(journal.lists.isEmpty())
+
+        val picked = flusher(offlineApi, journal, { before })
+        picked.move(60, before)
+        picked.pickPreset(SettingWriteScope.Device, before)
+        advanceUntilIdle()
+        api.calls.clear()
+        flusher(api, journal, { after }).flushNow()
+        assertTrue(api.calls.isEmpty(), "the superseded move must not come back: ${api.calls}")
+        assertEquals(listOf(objectKey to true, placeKey to false), api.batches.single().map { it.key to (it.value != null) })
+        assertTrue(journal.lists.isEmpty())
+    }
+
+    @Test
+    fun `a clear waits as long as its preset waits for the viewer`() = runTest {
+        val api = RecordingSettingsApi().apply { repeat(20) { batchFailures += offline } }
+        val owner = signedIn()
+        val flusher = flusher(api, MemoryJournal(), { owner })
+        flusher.pickPreset(authority = owner)
+        advanceUntilIdle()
+        val tried = api.batches.size
+        api.batchFailures.clear()
+        flusher.flushNow()
+        assertEquals(tried, api.batches.size)
+        assertTrue(api.calls.isEmpty(), "half a choice: ${api.calls}")
+
+        flusher.releaseHeld(settingsOwnerKey("p1", serverUrl, owner), setOf(objectKey), owner)
+        flusher.flushNow()
+        assertEquals(tried + 1, api.batches.size)
+        assertTrue(flusher.pendingFor("p1", owner).isEmpty())
+    }
 }
 
 /**
@@ -733,8 +905,28 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
 
     private fun capabilitiesAt(revision: Int): ApiResult<SettingsContractCapabilities> =
         ApiResult.Success(
-            SettingsContractCapabilities(apiVersion = 1, manifestRevision = revision, supportsBatchedEffective = true),
+            SettingsContractCapabilities(
+                apiVersion = 1, manifestRevision = revision, supportsBatchedEffective = true, supportsBatchedWrites = true,
+            ),
         )
+
+    fun batches(supported: Boolean) {
+        capabilities = ApiResult.Success((capabilitiesAt(SettingKeys.REVISION) as ApiResult.Success).data.copy(supportsBatchedWrites = supported))
+    }
+
+    val batches = mutableListOf<List<SettingBatchEntry>>()
+    val batchFailures = ArrayDeque<ApiResult<Unit>>()
+    var onBatch: (() -> Unit)? = null
+
+    override suspend fun putValues(
+        entries: List<SettingBatchEntry>,
+        profileId: String?,
+        authority: org.siloserver.silo.network.AuthScopeSnapshot?,
+    ): ApiResult<Unit> {
+        batches += entries
+        onBatch?.invoke()
+        return batchFailures.removeFirstOrNull() ?: ApiResult.Success(Unit)
+    }
 
     fun failNextPuts(count: Int, failure: ApiResult<StoredSettingValue>) {
         putFailuresRemaining = count

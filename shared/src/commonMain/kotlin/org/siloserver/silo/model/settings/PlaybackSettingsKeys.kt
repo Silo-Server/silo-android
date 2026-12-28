@@ -72,6 +72,13 @@ object PlaybackSettingsKeys {
      * servers.
      */
     const val SubtitleBrightness = "playback.subtitle_brightness"
+
+    /**
+     * Where the viewer moved text subtitles on this device; see
+     * [SubtitlePlacement]. Per device only, and kept away from older servers
+     * by [DeviceSettingRevisions].
+     */
+    const val SubtitlePlace = "player.subtitle_place"
     const val HdrEnabled = "player.hdr_enabled"
     const val PlaybackSpeed = "player.playback_speed"
     const val AudioSyncMs = "player.audio_sync_ms"
@@ -104,8 +111,6 @@ object PlaybackSettingsKeys {
     const val SubtitleTextOutline = "subtitle.text_outline"
     const val SubtitleTextOutlineColor = "subtitle.text_outline_color"
     const val SubtitlePosition = "subtitle.position"
-    const val SubtitlePositionX = "subtitle.position_x"
-    const val SubtitlePositionY = "subtitle.position_y"
 
     /**
      * Play local theme music on movie and show detail pages, and repeat it
@@ -254,6 +259,7 @@ object PlaybackSettingsKeys {
         NextUpEnabled,
         SubtitleAppearance,
         SubtitleBrightness,
+        SubtitlePlace,
         HdrEnabled,
         PlaybackSpeed,
         AudioSyncMs,
@@ -275,8 +281,6 @@ object PlaybackSettingsKeys {
         SubtitleTextOutline,
         SubtitleTextOutlineColor,
         SubtitlePosition,
-        SubtitlePositionX,
-        SubtitlePositionY,
         ThemeMusicEnabled,
         ThemeMusicLoop,
     )

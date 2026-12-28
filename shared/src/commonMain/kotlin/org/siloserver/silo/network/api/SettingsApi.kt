@@ -1,6 +1,7 @@
 package org.siloserver.silo.network.api
 
 import org.siloserver.silo.model.settings.EffectiveSettingValuesResponse
+import org.siloserver.silo.model.settings.SettingBatchEntry
 import org.siloserver.silo.model.settings.SettingScopeIdentity
 import org.siloserver.silo.model.settings.SettingsContractCapabilities
 import org.siloserver.silo.model.settings.StoredSettingValue
@@ -96,4 +97,14 @@ open class SettingsApi(
         profileId: String? = null,
         authority: AuthScopeSnapshot? = null,
     ): ApiResult<Unit> = v2.delete(key, scope, profileId, authority)
+
+    /**
+     * Applies every entry or none. Clearing a value that isn't stored counts
+     * as done. Only where the server reports `supports_batched_writes`.
+     */
+    open suspend fun putValues(
+        entries: List<SettingBatchEntry>,
+        profileId: String? = null,
+        authority: AuthScopeSnapshot? = null,
+    ): ApiResult<Unit> = v2.putAll(entries, profileId, authority)
 }

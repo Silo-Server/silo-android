@@ -7,6 +7,8 @@ import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitlePlacement
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.settings.ThemeMusicMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -242,26 +244,37 @@ interface PlayerSettingsStore {
 
     /**
      * Whether subtitles can be moved freely: only once the active server is
-     * known to run settings manifest
-     * [SubtitleAppearance.FREE_POSITION_MIN_MANIFEST_REVISION] or later.
+     * known to store `player.subtitle_place`. Until then text stays at its preset.
      */
-    val subtitleFreePositionSupportedFlow: Flow<Boolean>
+    val subtitlePlaceSupportedFlow: Flow<Boolean>
         get() = flowOf(false)
 
-    /** [subtitleAppearanceFlow] with whose it is, for [updateSubtitleAppearanceOf]. */
-    val ownedSubtitleAppearanceFlow: Flow<OwnedSubtitleAppearance>
-        get() = subtitleAppearanceFlow.map { OwnedSubtitleAppearance("", it) }
+    /** Where text subtitles go on this device: the preset in [subtitleAppearanceFlow], and the move where it applies. */
+    val subtitlePlacementFlow: Flow<OwnedSubtitlePlacement>
+        get() = subtitleAppearanceFlow.map { OwnedSubtitlePlacement("", SubtitlePlacement(it.position)) }
 
     /**
-     * [updateSubtitleAppearance], but only while [owner]
-     * ([OwnedSubtitleAppearance.owner]) is still the active one. False, with
-     * nothing changed, when another profile or server is. A store that has
-     * only one owner, as this default, doesn't check.
+     * Stores the move in [placement] for this device, or that there is none.
+     * The preset is left alone. False, with nothing changed, when [owner]
+     * ([OwnedSubtitlePlacement.owner]) isn't active any more.
      */
-    suspend fun updateSubtitleAppearanceOf(owner: String, transform: (SubtitleAppearance) -> SubtitleAppearance): Boolean {
-        updateSubtitleAppearance(transform)
+    suspend fun moveSubtitles(owner: String, placement: SubtitlePlacement): Boolean = false
+
+    /**
+     * Saves [preset] in the subtitle appearance, where its other edits go, and
+     * drops this device's move with it. [keepMove] leaves the move, for a
+     * preset picked for subtitles that can't be moved. False as in [moveSubtitles].
+     */
+    suspend fun pickSubtitlePreset(owner: String, preset: SubtitlePositionPreset, keepMove: Boolean = false): Boolean {
+        updateSubtitleAppearance { it.copy(position = preset) }
         return true
     }
+
+    /**
+     * Shows what the server has after it refused a move, or a preset with its
+     * move. While the server can't be read, the next sync does that.
+     */
+    suspend fun undoRefusedSubtitlePlace(owner: String) = Unit
 
     /**
      * `playback.subtitle_brightness` as this device resolves it (its own
@@ -442,10 +455,9 @@ interface PlayerSettingsStore {
      * deletes this device's subtitle appearance (and, where the server stores
      * timing per profile, its timing) and refetches the profile's values.
      * When true, pins the appearance on screen to this device; later edits
-     * stay on this device. With [owner] ([OwnedSubtitleAppearance.owner]),
-     * nothing changes when another profile or server is active by then.
+     * stay on this device.
      */
-    suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean, owner: String? = null)
+    suspend fun setSubtitleDeviceOverrideEnabled(enabled: Boolean)
     suspend fun setSubtitleMatchesDevice(enabled: Boolean)
     suspend fun setShowAudiobooks(enabled: Boolean)
 
@@ -499,15 +511,6 @@ interface PlayerSettingsStore {
 
     /** Shows the server's values again after it refused changes to [keys]. */
     suspend fun dismissRefusedSettings(keys: Set<String>) = Unit
-
-    /**
-     * After the server refused a subtitle appearance of [owner]
-     * ([OwnedSubtitleAppearance.owner]): shows what the server has, and only
-     * then forgets the refusal. While the server can't be read, tries again
-     * after the next sync. Ends without a change once a newer edit has
-     * replaced the refused one.
-     */
-    suspend fun undoRefusedSubtitleAppearance(owner: String) = Unit
 }
 
 /**

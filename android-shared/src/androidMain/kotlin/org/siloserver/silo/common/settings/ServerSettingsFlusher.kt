@@ -5,6 +5,7 @@ import org.siloserver.silo.common.store.AccountScopedKeys
 import org.siloserver.silo.domain.settings.ProfileSettingsQueue
 import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
+import org.siloserver.silo.model.settings.SettingBatchEntry
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScopeIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
@@ -75,6 +76,11 @@ interface ServerSettingsFlusher {
      * a server switch has to be identified by its origin, not just by
      * (profileId, key). See [ServerSettingsFlusher] implementations for what
      * happens to an op whose origin is no longer active.
+     *
+     * [clearing] names another setting whose own value on this device goes
+     * away with this write: in one request, so both land or neither does,
+     * where the server takes that; otherwise right after the write. An older
+     * unsent value for [clearing] is dropped, a newer one is kept.
      */
     fun enqueue(
         profileId: String,
@@ -83,6 +89,7 @@ interface ServerSettingsFlusher {
         serverUrl: String,
         authority: AuthScopeSnapshot? = null,
         scope: SettingWriteScope = SettingWriteScope.Device,
+        clearing: String? = null,
     )
 
     /**
@@ -225,6 +232,8 @@ private sealed class PendingOp {
          * until this clear lands. For showing only: it is never sent again.
          */
         val savedValue: String? = null,
+        /** The key whose write this clear belongs to while that is unsent; see `clearing` in [ServerSettingsFlusher.enqueue]. */
+        val joins: String? = null,
     ) : PendingOp()
 
     /** Whether sending this op deletes the device row for its key. */
@@ -256,6 +265,7 @@ private fun PendingOp.toJournal(slot: PendingKey): JournaledSettingWrite = when 
         profileGated = profileGated,
         replacedValue = replacedSet?.value,
         held = held,
+        joins = joins,
     )
 }
 
@@ -277,6 +287,7 @@ private fun JournaledSettingWrite.toOp(authority: AuthScopeSnapshot): PendingOp 
             profileGated = profileGated,
             replacedSet = replacedValue?.let { PendingOp.Set(it, serverUrl, authority) },
             held = held,
+            joins = joins,
         )
     }
 }
@@ -345,6 +356,9 @@ class DefaultServerSettingsFlusher(
     private var retryAttempts: Int = 0
     private val flushMutex = Mutex()
 
+    /** The server that said it can't batch this account's writes after all. */
+    private var serverWithoutBatches: String? = null
+
     override fun enqueue(
         profileId: String,
         key: String,
@@ -352,8 +366,14 @@ class DefaultServerSettingsFlusher(
         serverUrl: String,
         authority: AuthScopeSnapshot?,
         scope: SettingWriteScope,
-    ) {
+        clearing: String?,
+    ) = synchronized(lock) {
+        // Under one lock, so no drain takes the write without its clear.
         enqueueSet(profileId, key, PendingOp.Set(value, serverUrl, authority, scope))
+        if (clearing != null) {
+            val slot = PendingKey(settingsOwnerKey(profileId, serverUrl, authority), profileId, clearing, profileLevel = false)
+            scheduleDebounced(slot, authority) { PendingOp.Delete(serverUrl, authority, joins = key) }
+        }
     }
 
     private fun enqueueSet(profileId: String, key: String, op: PendingOp.Set) {
@@ -385,7 +405,11 @@ class DefaultServerSettingsFlusher(
             val replaced = (existing as? PendingOp.Delete)?.replacedSet ?: existing as? PendingOp.Set
             val keep = onlyWhereStoredPerProfile && replaced != null &&
                 replaced.serverUrl == serverUrl && replaced.authority == authority
-            PendingOp.Delete(serverUrl, authority, onlyWhereStoredPerProfile, replacedSet = replaced.takeIf { keep })
+            PendingOp.Delete(
+                serverUrl, authority, onlyWhereStoredPerProfile,
+                replacedSet = replaced.takeIf { keep },
+                joins = (existing as? PendingOp.Delete)?.joins,
+            )
         }
     }
 
@@ -636,13 +660,28 @@ class DefaultServerSettingsFlusher(
                 val snapshot: Map<PendingKey, PendingOp> = synchronized(lock) {
                     parkHeldLocked(active)
                     restoreLocked(active)
-                    val sendable = pending.filterValues { !it.waitsForViewer }
+                    val sendable = pending.filter { (slot, op) -> !op.waitsForViewer && !waitsWithItsWriteLocked(slot, op) }
                     pending.keys.removeAll(sendable.keys)
                     inFlight.putAll(sendable)
                     sendable
                 }
                 if (snapshot.isEmpty()) break
+                val clears = snapshot.mapNotNull { (slot, op) -> slot.writeJoinedBy(op, snapshot)?.let { it to slot } }.toMap()
+                fun finish(composite: PendingKey, op: PendingOp, sent: Sent) {
+                    settle(composite, op, sent)
+                    // Moved to the end, so the retries go out in the
+                    // order their ops were made: a newer profile save
+                    // keeping an older one's slot would be requeued ahead
+                    // of a device write made between them, and below its
+                    // revision both write the device row.
+                    retryable.remove(composite)
+                    if (sent is Sent.Retry) {
+                        retryable[composite] = sent.op
+                        failedAt[composite] = sequence
+                    }
+                }
                 snapshot.forEach { (composite, queued) ->
+                    if (composite in clears.values) return@forEach
                     sequence += 1
                     if (!composite.profileLevel) deviceHandledAt[composite] = sequence
                     // A newer op settles the slot, so it also takes over the
@@ -659,20 +698,22 @@ class DefaultServerSettingsFlusher(
                         queued is PendingOp.Delete -> queued.keepingReplacedSetOf(failedEarlier)
                         else -> queued
                     }
-                    val sent = flushOne(composite, op)
-                    val retry = (sent as? Sent.Retry)?.op
-                    settle(composite, op, sent)
-                    if (retry != null) {
-                        // Moved to the end, so the retries go out in the
-                        // order their ops were made: a newer profile save
-                        // keeping an older one's slot would be requeued ahead
-                        // of a device write made between them, and below its
-                        // revision both write the device row.
-                        retryable.remove(composite)
-                        retryable[composite] = retry
-                        failedAt[composite] = sequence
+                    val clearSlot = clears[composite]
+                    val clear = clearSlot?.let(snapshot::getValue)
+                    if (clearSlot == null || clear == null) {
+                        finish(composite, op, flushOne(composite, op))
                     } else {
-                        retryable.remove(composite)
+                        val batched = canBatch(op.serverUrl, clearSlot.key)
+                        val sent = flushOne(composite, op, clearSlot.key.takeIf { batched })
+                        finish(composite, op, sent)
+                        finish(
+                            clearSlot, clear,
+                            when {
+                                sent is Sent.Retry -> Sent.Retry(clear)
+                                sent == Sent.Settled && !batched -> flushOne(clearSlot, clear)
+                                else -> sent
+                            },
+                        )
                     }
                 }
             }
@@ -717,6 +758,21 @@ class DefaultServerSettingsFlusher(
             if (attempt != null) scheduleRetry(attempt)
         }
     }
+
+    /** Whether the server at [serverUrl] stores [clearing] and takes its clear in one request with another write. */
+    private suspend fun canBatch(serverUrl: String, clearing: String): Boolean = serverWithoutBatches != serverUrl &&
+        runCatching { contractRevision.storesKey(serverUrl, clearing) }.getOrNull() == true &&
+        contractRevision.batchesWrites(serverUrl)
+
+    /** The slot in [among] of the write that [op], a clear in this slot, belongs to. Null when that isn't there. */
+    private fun PendingKey.writeJoinedBy(op: PendingOp, among: Map<PendingKey, PendingOp>): PendingKey? {
+        val key = (op as? PendingOp.Delete)?.joins ?: return null
+        return listOf(copy(key = key, profileLevel = true), copy(key = key)).firstOrNull { among[it] is PendingOp.Set }
+    }
+
+    /** Whether [op] is a clear whose write waits for the viewer. Sent before it, it would change one half of a choice. */
+    private fun waitsWithItsWriteLocked(slot: PendingKey, op: PendingOp): Boolean =
+        slot.writeJoinedBy(op, pending) != null && slot.writeJoinedBy(op, pending.filterValues { !it.waitsForViewer }) == null
 
     /** Takes [op]'s result out of [inFlight], the journal and what shows as unsaved. */
     private fun settle(composite: PendingKey, op: PendingOp, sent: Sent) = synchronized(lock) {
@@ -766,9 +822,10 @@ class DefaultServerSettingsFlusher(
 
     /**
      * Sends one op. A retry keeps the same captured authority, and can
-     * increment revision again.
+     * increment revision again. A write also clears this device's own value of
+     * [clearing] in the same request.
      */
-    private suspend fun flushOne(slot: PendingKey, op: PendingOp): Sent {
+    private suspend fun flushOne(slot: PendingKey, op: PendingOp, clearing: String? = null): Sent {
         val key = slot.key
         if (getAuthScope != null && !op.isOwnedBy(getAuthScope.invoke(), slot.profileId)) return park(op)
         val active = runCatching { getServerUrl() }.getOrNull()
@@ -802,7 +859,7 @@ class DefaultServerSettingsFlusher(
                     Sent.Settled
                 }
                 true -> when (op) {
-                    is PendingOp.Set -> flushSet(slot, op)
+                    is PendingOp.Set -> flushSet(slot, op, clearing)
                     is PendingOp.Delete -> flushDeleteOrReplacedSet(slot, op)
                 }
             }
@@ -814,7 +871,7 @@ class DefaultServerSettingsFlusher(
         }
     }
 
-    private suspend fun flushSet(slot: PendingKey, op: PendingOp.Set): Sent {
+    private suspend fun flushSet(slot: PendingKey, op: PendingOp.Set, clearing: String? = null): Sent {
         val key = slot.key
         val encoded = encodeSettingWireValue(key, op.value)
         if (encoded == null) {
@@ -831,7 +888,18 @@ class DefaultServerSettingsFlusher(
         }
         // The contract spells "no language" for a whole profile as no row.
         val clearsProfileRow = wire is JsonNull && key in NULLABLE_LANGUAGE_KEYS && target.identity == SettingScopeIdentity.profile()
-        val result = if (clearsProfileRow) {
+        val result = if (clearing != null) {
+            val device = SettingScopeIdentity.profileDevice()
+            val entries = listOfNotNull(
+                SettingBatchEntry(key, target.identity, wire),
+                SettingBatchEntry(key, device).takeIf { target.clearDevice },
+                SettingBatchEntry(clearing, device),
+            )
+            settingsApi.putValues(entries, slot.profileId, op.authority).also {
+                // Not a failure of the write: the next try sends them one by one.
+                if (it is ApiResult.Error && it.code == NOT_IMPLEMENTED) serverWithoutBatches = op.serverUrl
+            }
+        } else if (clearsProfileRow) {
             settingsApi.deleteValue(key = key, scope = target.identity, profileId = slot.profileId, authority = op.authority)
                 .let { if (it is ApiResult.Error && it.code == 404) ApiResult.Success(Unit) else it }
         } else {
@@ -854,7 +922,7 @@ class DefaultServerSettingsFlusher(
             // the app closes during the clear or what follows a save throws, so
             // the save leaves the queue first.
             is ApiResult.Success -> {
-                val clear = if (target.clearDevice) PendingOp.Delete(op.serverUrl, op.authority, savedValue = op.value) else null
+                val clear = if (target.clearDevice && clearing == null) PendingOp.Delete(op.serverUrl, op.authority, savedValue = op.value) else null
                 synchronized(lock) {
                     if (clear != null) inFlight[slot] = clear else inFlight.remove(slot)
                     changedLocked(slot.owner)
@@ -902,16 +970,15 @@ class DefaultServerSettingsFlusher(
      * Decided here, at send time, rather than at enqueue: a value queued
      * before the revision was known has to reach a revision-14 server whole,
      * because a PUT replaces the stored object and a stripped one would reset
-     * the textOpacity stored there. The free position arrived the same way at
-     * revision 40. While the revision is unknown the write is held — kept
-     * queued and retried like a transient failure — because both alternatives
-     * lose data: sent whole, a server below 14 rejects it as a
+     * the textOpacity stored there. While the revision is unknown the write is
+     * held — kept queued and retried like a transient failure — because both
+     * alternatives lose data: sent whole, a server below 14 rejects it as a
      * contract error, the op is dropped and the next refresh reverts every
      * field in it; sent stripped, it can reset a revision-14 server's value.
      */
     private suspend fun gateForServerRevision(key: String, encoded: JsonElement, serverUrl: String): JsonElement? {
         if (key != SettingKeys.PLAYBACK_SUBTITLE_APPEARANCE) return encoded
-        if (encoded !is JsonObject || !SubtitleAppearance.dependsOnRevision(encoded)) return encoded
+        if (encoded !is JsonObject || SubtitleAppearance.TEXT_OPACITY_FIELD !in encoded) return encoded
         val revision = contractRevision.revisionFor(serverUrl) ?: return null
         return SubtitleAppearance.wireObjectForRevision(encoded, revision)
     }
@@ -1010,6 +1077,7 @@ class DefaultServerSettingsFlusher(
         /** How the API client reports a request whose account or profile stopped being the active one. */
         const val IDENTITY_CHANGED = "identity_changed"
 
+        const val NOT_IMPLEMENTED = 501
         const val MAX_AUTO_RETRIES = 5
         const val RETRY_BASE_DELAY_MS = 1_000L
         const val RETRY_MAX_DELAY_MS = 60_000L
@@ -1050,6 +1118,7 @@ private val NULLABLE_INT_KEYS: Set<String> = setOf(
 private val SETTING_OBJECT_KEYS: Set<String> = setOf(
     SettingKeys.PLAYBACK_SUBTITLE_APPEARANCE,
     SettingKeys.PLAYBACK_SUBTITLE_BRIGHTNESS,
+    SettingKeys.PLAYER_SUBTITLE_PLACE,
 )
 
 /**

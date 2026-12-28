@@ -1,18 +1,26 @@
 package org.siloserver.silo.model.settings
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+
 /**
- * Where the viewer put the subtitles: the position part of a
- * [SubtitleAppearance]. Every change goes through here so the fields that
- * have to move together do.
+ * Where subtitles are drawn: at [position], the preset in the subtitle
+ * appearance, unless the viewer moved them on this device. [x] and [y] are
+ * that move, stored as `player.subtitle_place`.
  */
 data class SubtitlePlacement(
     val position: SubtitlePositionPreset = SubtitlePositionPreset.Bottom,
+    /** Sideways shift of the text's centre in percent of the frame's width, positive to the right. */
     val x: Int? = null,
+    /** Height in the frame from 0 (lowest) to 100 (highest). Null: [position] decides. */
     val y: Int? = null,
 ) {
-    /** The usual place: nothing moved, and no older preset either. */
-    val isDefault: Boolean
-        get() = y == null && (x ?: 0) == 0 && position == SubtitlePositionPreset.Bottom
+    val isMoved: Boolean
+        get() = y != null || (x ?: 0) != 0
 
     /** [y], or about where [position] puts text while nothing is measured. */
     val shownHeight: Int
@@ -22,26 +30,53 @@ data class SubtitlePlacement(
             SubtitlePositionPreset.Top -> 99
         }
 
-    /** [position] stays as it was: older apps and subtitles that can't be moved go on following it. */
+    fun unmoved(): SubtitlePlacement = SubtitlePlacement(position)
+
     fun atHeight(height: Int): SubtitlePlacement = copy(y = height.coerceIn(Y_RANGE))
 
-    fun shiftedTo(shift: Int): SubtitlePlacement = copy(x = shift.coerceIn(X_RANGE))
+    fun shiftedTo(shift: Int): SubtitlePlacement = copy(x = shift.coerceIn(X_RANGE).takeIf { it != 0 })
 
     /**
      * Moved by [right] and [up] steps. The first step up or down starts from
-     * [currentHeight], where the text is now; a sideways one leaves the height
-     * alone.
+     * [measuredHeight], where the text is now. A preset can be outside the
+     * frame, below 0 or above 100: then a step towards the frame goes to its
+     * nearest end, and one away from it does nothing. A sideways step leaves
+     * the height alone.
      */
-    fun movedBy(right: Int, up: Int, currentHeight: Int = shownHeight): SubtitlePlacement {
+    fun movedBy(right: Int, up: Int, measuredHeight: Int = shownHeight): SubtitlePlacement {
         val shifted = if (right == 0) this else shiftedTo((x ?: 0) + right)
-        return if (up == 0) shifted else shifted.atHeight((y ?: currentHeight) + up)
+        if (up == 0) return shifted
+        val from = y ?: measuredHeight
+        val nearest = from.coerceIn(Y_RANGE)
+        return when {
+            nearest == from -> (from + up).coerceIn(Y_RANGE).let { if (it == from) shifted else shifted.atHeight(it) }
+            (nearest - from > 0) == (up > 0) -> shifted.atHeight(nearest)
+            else -> shifted
+        }
+    }
+
+    /** The move as `player.subtitle_place` stores it, or empty while there is none and the row has to go. */
+    fun placeJson(): String {
+        if (!isMoved) return ""
+        return buildJsonObject {
+            x?.takeIf { it != 0 }?.let { put(X_FIELD, it) }
+            y?.let { put(Y_FIELD, it) }
+        }.toString()
+    }
+
+    /** This preset with the move [json] holds. Anything that isn't a valid coordinate counts as not moved. */
+    fun withPlace(json: String): SubtitlePlacement {
+        val stored = runCatching { Json.parseToJsonElement(json) }.getOrNull() as? JsonObject ?: return unmoved()
+        fun coordinate(field: String, range: IntRange): Int? =
+            (stored[field] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull?.takeIf { it in range }
+        return SubtitlePlacement(position, coordinate(X_FIELD, X_RANGE)?.takeIf { it != 0 }, coordinate(Y_FIELD, Y_RANGE))
     }
 
     companion object {
         val X_RANGE = -20..20
         val Y_RANGE = 0..100
 
-        /** The usual place, and what Reset writes. */
-        val DEFAULT = SubtitlePlacement()
+        private const val X_FIELD = "positionX"
+        private const val Y_FIELD = "positionY"
     }
 }

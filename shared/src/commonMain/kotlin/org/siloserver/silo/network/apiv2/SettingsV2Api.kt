@@ -125,6 +125,37 @@ class SettingsV2Api(
         client.delete("/api/v2/settings/values/${key.encodeURLPathPart()}") { identity(scope, profileId, owner) }
     }) { _, _ -> }
 
+    suspend fun putAll(
+        entries: List<SettingBatchEntry>, profileId: String?, expected: AuthScopeSnapshot?,
+    ): ApiResult<Unit> = exchange<JsonObject, Unit>(expected, HttpStatusCode.OK, { owner ->
+        client.put("/api/v2/settings/values/batch") {
+            authScope(owner); requireSiloAuth()
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    putJsonArray("entries") {
+                        for (entry in entries) addJsonObject {
+                            put("key", entry.key)
+                            put("scope", entry.scope.scope.wire)
+                            if (entry.scope.scope != SettingScope.ACCOUNT) profileId?.let { put("profile_id", it) }
+                            entry.scope.libraryId?.let { put("library_id", it.toString()) }
+                            entry.scope.seriesId?.let { put("series_id", it) }
+                            if (entry.value != null) put("value", entry.value) else put("delete", true)
+                        }
+                    }
+                },
+            )
+        }
+    }) { body, _ ->
+        val stored = requireNotNull(body["items"]).jsonArray.map { it.jsonObject }
+        require(stored.size == entries.size)
+        entries.zip(stored).forEach { (entry, row) ->
+            require(row.getValue("key").jsonPrimitive.content == entry.key)
+            require(row.getValue("scope").jsonPrimitive.content == entry.scope.scope.wire)
+            require(row.getValue("is_set").jsonPrimitive.boolean == (entry.value != null))
+        }
+    }
+
     private fun HttpRequestBuilder.identity(scope: SettingScopeIdentity, profileId: String?, owner: AuthScopeSnapshot) {
         authScope(owner); requireSiloAuth()
         url {

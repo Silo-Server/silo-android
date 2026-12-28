@@ -25,8 +25,6 @@ class SubtitleAppearanceProjectionTest {
                 PlaybackSettingsKeys.SubtitleTextOutline to "true",
                 PlaybackSettingsKeys.SubtitleTextOutlineColor to "#001122",
                 PlaybackSettingsKeys.SubtitlePosition to "lower-third",
-                PlaybackSettingsKeys.SubtitlePositionX to "-7",
-                PlaybackSettingsKeys.SubtitlePositionY to "35",
             ),
         )
 
@@ -40,8 +38,6 @@ class SubtitleAppearanceProjectionTest {
         assertEquals(true, projected.textOutline)
         assertEquals("#001122", projected.textOutlineColor)
         assertEquals(SubtitlePositionPreset.LowerThird, projected.position)
-        assertEquals(-7, projected.positionX)
-        assertEquals(35, projected.positionY)
     }
 
     @Test
@@ -81,8 +77,6 @@ class SubtitleAppearanceProjectionTest {
             textOutline = true,
             textOutlineColor = "#334455",
             position = SubtitlePositionPreset.Top,
-            positionX = 12,
-            positionY = 100,
         )
 
         // Projecting over the DEFAULT base, not over the appearance itself:

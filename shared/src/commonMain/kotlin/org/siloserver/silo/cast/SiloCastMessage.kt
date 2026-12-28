@@ -474,6 +474,9 @@ data class SiloCastControlCommand(
         fun setSubtitleSyncMs(milliseconds: Int): SiloCastControlCommand =
             SiloCastControlCommand(name = SetSubtitleSyncMs, milliseconds = milliseconds)
 
+        fun setSubtitlePosition(value: String): SiloCastControlCommand =
+            SiloCastControlCommand(name = SetSubtitlePosition, value = value)
+
         fun setVolume(volume: Double): SiloCastControlCommand =
             SiloCastControlCommand(name = SetVolume, volume = volume)
 

@@ -19,6 +19,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.LibraryPlaybackPrefRequest
+import org.siloserver.silo.model.settings.SettingBatchEntry
 import org.siloserver.silo.model.settings.SettingScopeIdentity
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeAttributeKey
@@ -236,6 +237,32 @@ class SettingsApiValuesTest {
         assertIs<ApiResult.Error>(api.delete("ui.theme", SettingScopeIdentity.profile(), null, original))
         assertIs<ApiResult.Error>(api.delete("ui.theme", SettingScopeIdentity.profile(), null, original))
         assertEquals(3, captured.sends)
+    }
+
+    // ---- several writes at once ----
+
+    @Test
+    fun `putValues sends writes and clears in order and checks the receipt`() = runTest {
+        fun receipt(placeSet: Boolean) =
+            """{"items":[{"key":"playback.subtitle_appearance","scope":"profile","profile_id":"p1","is_set":true,"value":{}},""" +
+                """{"key":"player.subtitle_place","scope":"profile_device","profile_id":"p1","is_set":$placeSet}]}"""
+        val entries = listOf(
+            SettingBatchEntry("playback.subtitle_appearance", SettingScopeIdentity.profile(), JsonPrimitive("x")),
+            SettingBatchEntry("player.subtitle_place", SettingScopeIdentity.profileDevice()),
+        )
+        val (api, captured) = api(responseBody = receipt(placeSet = false))
+        assertIs<ApiResult.Success<Unit>>(api.putValues(entries, "p1", scope))
+        assertEquals(HttpMethod.Put, captured.method)
+        assertEquals("/api/v2/settings/values/batch", captured.path)
+        assertEquals(scope, captured.pinned)
+        assertEquals(
+            """{"entries":[{"key":"playback.subtitle_appearance","scope":"profile","profile_id":"p1","value":"x"},""" +
+                """{"key":"player.subtitle_place","scope":"profile_device","profile_id":"p1","delete":true}]}""",
+            captured.body,
+        )
+
+        assertFalse(api(responseBody = receipt(placeSet = true)).first.putValues(entries, "p1", scope) is ApiResult.Success)
+        assertEquals(501, assertIs<ApiResult.Error>(api(HttpStatusCode.NotImplemented).first.putValues(entries, "p1", scope)).code)
     }
 
     // ---- library playback prefs ----

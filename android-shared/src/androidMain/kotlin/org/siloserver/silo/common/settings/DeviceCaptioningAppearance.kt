@@ -41,7 +41,8 @@ fun deviceCaptioningAppearance(context: Context, base: SubtitleAppearance): Subt
         backgroundOpacity = backgroundAlpha?.let { (it * 100) / 255 } ?: base.backgroundOpacity,
         textOutline = edgeType == CaptioningManager.CaptionStyle.EDGE_TYPE_OUTLINE,
         textOutlineColor = edgeColor?.let(::rgbHex) ?: base.textOutlineColor,
-    ).withPlacement(base.placement).sanitized()
+        position = base.position,
+    ).sanitized()
 }
 
 private fun fontSizePresetFor(scale: Float): SubtitleFontSizePreset = when {

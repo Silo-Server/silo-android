@@ -41,7 +41,15 @@ data class JournaledSettingWrite(
     /** The device value such a clear replaced before it was sent. */
     val replacedValue: String? = null,
     val held: Boolean = false,
-)
+    /** The key whose write this clear goes out with. */
+    val joins: String? = null,
+) {
+    /** Whether this clear belongs to a value for the whole profile in [writes]. The two are kept, or lost, together. */
+    internal fun joinsProfileValueIn(writes: List<JournaledSettingWrite>): Boolean {
+        val joined = writes.filter { joins != null && it.key == joins && it.value != null }
+        return joined.isNotEmpty() && joined.all { it.profileLevel }
+    }
+}
 
 /** `AccountLocalData` deletes a signed-out account's lists by the account id in their names, and calls [retainAccounts]. */
 class SharedPreferencesSettingsWriteJournal(context: Context) : SettingsWriteJournal {
@@ -56,7 +64,7 @@ class SharedPreferencesSettingsWriteJournal(context: Context) : SettingsWriteJou
         }.orEmpty()
 
     override fun write(owner: String, writes: List<JournaledSettingWrite>) {
-        val (values, device) = writes.partition { it.profileLevel && it.value != null }
+        val (values, device) = writes.partition { it.profileLevel && it.value != null || it.joinsProfileValueIn(writes) }
         if (values.isEmpty()) profileValues.remove(owner) else profileValues[owner] = values
         val next = if (device.isEmpty()) null else json.encodeToString(device)
         if (next == prefs.getString(owner, null)) return
