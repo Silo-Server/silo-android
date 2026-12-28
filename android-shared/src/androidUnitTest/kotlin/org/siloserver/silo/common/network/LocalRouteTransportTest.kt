@@ -200,6 +200,26 @@ class LocalRouteTransportTest {
         assertNull(saved.takeRequest().getHeader(LocalRouteHeaders.SAVED_ADDRESS))
     }
 
+    /** The server puts the address it was reached on into the QR code, for a phone that doesn't trust the LAN one. */
+    @Test
+    fun pinRequestsStayOnTheSavedAddress() {
+        activate(pin = server.pin)
+        val client = client()
+        val calls = listOf(
+            get("/api/v2/pin-requests/capability").build(),
+            post("/api/v2/pin-requests"),
+            get("/api/v2/pin-requests/r1").build(),
+            post("/api/v2/pin-requests/r1/verify"),
+        )
+        calls.forEach {
+            saved.enqueue(MockResponse().setBody("{}"))
+            lan.enqueue(MockResponse().setBody("{}"))
+            client.newCall(it).execute().close()
+        }
+        assertEquals(calls.map { it.url.encodedPath }, calls.map { saved.takeRequest(5, TimeUnit.SECONDS)?.path })
+        assertEquals(0, lan.requestCount)
+    }
+
     @Test
     fun mediaTakesOnlyTheRouteItStartedOn() {
         val route = activate(pin = server.pin)

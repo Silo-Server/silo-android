@@ -41,8 +41,11 @@ private class LocalRouteRefusal : ProtocolException("Media cannot leave the requ
  * abandons a load that way on a seek) or a slow answer on a working
  * connection says nothing about the route and leaves it alone.
  *
- * Never routed: sign-in and token refresh (`/api/v2/auth/`), WebSocket upgrades,
- * and requests marked with [LocalRouteHeaders.SAVED_ADDRESS]. With
+ * Never routed: sign-in and token refresh (`/api/v2/auth/`), PIN requests
+ * (`/api/v2/pin-requests`), WebSocket upgrades, and requests marked with
+ * [LocalRouteHeaders.SAVED_ADDRESS]. The server builds the links it shows for
+ * sign-in and PIN requests from the address it was reached on, and another
+ * device's browser doesn't trust the LAN address's key. With
  * [media], only requests carrying [LocalRouteHeaders.MEDIA] for the route still
  * in use are routed, so a stream never moves onto a route that appeared after it
  * started, and bodies stream without read-ahead. Media that requires the
@@ -138,7 +141,7 @@ class LocalRouteInterceptor(
         ) return null
         val url = request.url
         if (!route.coversSaved(url.scheme, url.host, url.port)) return null
-        if (url.encodedPath.contains(AUTH_PATH)) return null
+        if (NEVER_ROUTED.any { it in url.encodedPath }) return null
         if (request.header("Upgrade").equals("websocket", ignoreCase = true)) return null
         return route
     }
@@ -150,7 +153,7 @@ class LocalRouteInterceptor(
         /** How much of an API or artwork body is read before it is handed on. */
         const val PREFETCH_BYTES = 2L * 1024 * 1024
 
-        private const val AUTH_PATH = "/api/v2/auth/"
+        private val NEVER_ROUTED = listOf("/api/v2/auth/", "/api/v2/pin-requests")
         private val REPEATABLE_METHODS = setOf("GET", "HEAD")
     }
 }
