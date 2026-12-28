@@ -59,6 +59,20 @@ val networkModule = module {
     }
     single { OnboardingApi(get(), get(), get()) }
     single<DeviceLoginApi> { DefaultDeviceLoginApi(get(), get()) }
+    single<PinRequestApi> {
+        DefaultPinRequestApi(
+            // A PIN check counts towards the lockout and must never be resent by the engine.
+            createSiloClient(
+                tokenManager = get(),
+                deviceMetadataProvider = getOrNull(),
+                diagnosticsObserver = getOrNull(),
+                cleartextOriginConsent = getOrNull(),
+                retryOnConnectionFailure = false,
+                accessChangeSignals = get(),
+            ),
+            get(),
+        )
+    }
     single<ServerIdentityApi> { DefaultServerIdentityApi(get()) }
     // /me with a token not saved yet, on a client without the Silo auth plugin.
     single { UnsavedSessionAccountReader() }

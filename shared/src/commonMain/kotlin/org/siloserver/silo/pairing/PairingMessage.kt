@@ -21,7 +21,13 @@ enum class PairingReceiverState(val wire: String) {
     Setup("setup"),
 
     /** TV already has a server — only needs a user signed in. */
-    Login("login");
+    Login("login"),
+
+    /**
+     * Signed-in TV waiting for a profile's PIN. Announced in TXT only: this TV
+     * takes no connections, and the phone answers through the server.
+     */
+    Pin("pin");
 
     companion object {
         fun fromWire(value: String): PairingReceiverState =

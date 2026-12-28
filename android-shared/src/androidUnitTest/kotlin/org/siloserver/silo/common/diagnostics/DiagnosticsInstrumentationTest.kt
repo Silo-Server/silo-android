@@ -56,6 +56,16 @@ class DiagnosticsInstrumentationTest {
     }
 
     @Test
+    fun pinRequestPathsNameNoRequest() {
+        val id = "0b0f6a52-6f0e-4d0c-9d53-2f6f3c1d7a10"
+        val paths = listOf("", "/capability", "/lookup", "/verify", "/$id", "/$id/summary", "/$id/verify")
+        assertEquals(
+            paths.map { "/api/v2/pin-requests" + it.replace(id, "{id}") },
+            paths.map { safeDiagnosticsNetworkPath("/api/v2/pin-requests$it") },
+        )
+    }
+
+    @Test
     fun unknownNavigationRouteCannotBecomeEvidence() {
         val lines = mutableListOf<String>()
         SiloLog.installSink { lines += it }
