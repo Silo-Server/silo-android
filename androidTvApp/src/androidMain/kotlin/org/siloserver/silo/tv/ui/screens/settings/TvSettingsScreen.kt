@@ -2274,6 +2274,7 @@ private fun TvSubtitleSettingsPane(
         TvDockedSubtitlePreviewPanel(
             appearance = state.effectiveSubtitleAppearance,
             placement = position.shownPlacement,
+            presetInPlayer = subtitlePosition.presetHeight,
             brightness = previewBrightness,
             activeRange = brightnessPreviewRange,
             brightnessSupported = state.subtitleBrightnessSupported && !state.subtitleMatchesDevice,
@@ -2412,6 +2413,7 @@ private fun TvSubtitleSettingsPane(
 private fun TvDockedSubtitlePreviewPanel(
     appearance: SubtitleAppearance,
     placement: SubtitlePlacement,
+    presetInPlayer: Int,
     brightness: Int,
     activeRange: SubtitleDynamicRange,
     brightnessSupported: Boolean,
@@ -2471,15 +2473,17 @@ private fun TvDockedSubtitlePreviewPanel(
         TvSettingsSubtitlePreview(
             appearance = appearance,
             placement = placement,
+            presetInPlayer = presetInPlayer,
             brightness = brightness,
         )
     }
 }
 
 @Composable
-private fun TvSettingsSubtitlePreview(
+internal fun TvSettingsSubtitlePreview(
     appearance: SubtitleAppearance,
     placement: SubtitlePlacement,
+    presetInPlayer: Int,
     brightness: Int = 100,
 ) {
     val safe = appearance.sanitized()
@@ -2502,6 +2506,7 @@ private fun TvSettingsSubtitlePreview(
     SubtitlePlacementPreview(
         placement = placement,
         titleSafe = TV_TITLE_SAFE_FRACTION,
+        presetInPlayer = presetInPlayer,
         modifier = Modifier
             .fillMaxWidth()
             .height(132.dp)
