@@ -179,6 +179,8 @@ private class LabelTextNode(private var spec: LabelTextElement) :
             paragraph = it
             laidOutFor = constraints
             size = constraints.constrain(IntSize(it.width.toPx(), it.height.toPx()))
+            // Compose draws again by itself only if the size changed.
+            invalidateDraw()
         }
         val placeable = measurable.measure(Constraints.fixed(size.width, size.height))
         val baselines = mapOf<AlignmentLine, Int>(
