@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -189,18 +190,24 @@ internal fun TvPartyBackdrop(
     modifier: Modifier = Modifier,
     /** Spoiler protection hides this artwork: an unwatched episode's still. */
     hidden: Boolean = false,
+    /** Whose artwork this is, where a larger copy may follow. The first stays up until then. */
+    contentId: String? = null,
 ) {
     Box(modifier = modifier.fillMaxSize().background(DarkBackground)) {
         if (!url.isNullOrBlank() || !thumbhash.isNullOrBlank()) {
-            SpoilerImage(
-                url = url,
-                thumbhash = thumbhash,
-                hidden = hidden,
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (isPoster) Modifier.blur(14.dp).alpha(0.7f) else Modifier),
-            )
+            // Another title's artwork, or a sharp poster, must not stand in.
+            key(contentId, isPoster) {
+                SpoilerImage(
+                    url = url,
+                    thumbhash = thumbhash,
+                    hidden = hidden,
+                    contentDescription = null,
+                    holdPreviousImage = contentId != null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (isPoster) Modifier.blur(14.dp).alpha(0.7f) else Modifier),
+                )
+            }
         }
         Box(
             modifier = Modifier

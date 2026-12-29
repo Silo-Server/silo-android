@@ -13,6 +13,9 @@ enum class ArtworkSurface {
     /** Item detail: the hero backdrop, title logo and cast photos. */
     DETAIL,
 
+    /** Item detail for a Watch Party's room, whose backdrop fills the screen on TV. */
+    WATCH_PARTY,
+
     /** A season's episodes on its series' page. */
     EPISODES,
 

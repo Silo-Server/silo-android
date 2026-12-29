@@ -339,14 +339,21 @@ class CatalogRepository(
      *
      * [fresh] reads the server only: it neither joins a warm-up nor falls back
      * to the cache, both of which can still hold the state from before a write.
+     *
+     * [surface] is the screen to size the artwork for. Another than the detail
+     * page always reads the server, and leaves the cached copy, which is sized
+     * for that page, as it is.
      */
     suspend fun getItemDetail(
         contentId: String,
         libraryId: Int? = null,
         joinWarmup: Boolean = true,
         fresh: Boolean = false,
+        surface: ArtworkSurface = ArtworkSurface.DETAIL,
     ): ApiResult<ItemDetail> {
-        if (libraryId != null) return catalogApi.getItemDetail(contentId, libraryId, artwork.request(ArtworkSurface.DETAIL))
+        if (libraryId != null || surface != ArtworkSurface.DETAIL) {
+            return catalogApi.getItemDetail(contentId, libraryId, artwork.request(surface))
+        }
         val requestIdentityGeneration = identityTransitions.generation.value
         val requestLanguageRevision = currentLanguageRevision
         if (fresh) return fetchItemDetail(contentId, requestIdentityGeneration, requestLanguageRevision, serveCacheOnFailure = false)
