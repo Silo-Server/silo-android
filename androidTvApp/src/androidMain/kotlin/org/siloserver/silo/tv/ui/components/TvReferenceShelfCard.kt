@@ -89,7 +89,7 @@ fun TvReferenceShelfCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .describesCard(title = title, overlay = null, userState = null, wide = true, subtitle, detail),
+                    .describesCard(title = title, overlay = null, userState = null, wide = true, progress = progress, subtitle, detail),
             ) {
                 SpoilerImage(
                     hidden = hideArtwork,

@@ -138,6 +138,7 @@ fun TvEpisodeCard(
                         overlay = overlay,
                         userState = userState,
                         wide = true,
+                        progress = progress,
                     ),
             ) {
                 SpoilerImage(

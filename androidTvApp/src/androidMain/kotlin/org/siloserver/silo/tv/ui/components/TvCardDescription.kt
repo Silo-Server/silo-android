@@ -2,8 +2,10 @@ package org.siloserver.silo.tv.ui.components
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.overlays.CardOverlayVariant
 import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
@@ -14,7 +16,8 @@ import org.siloserver.silo.overlays.OverlayData
 
 /**
  * Describes a card's contents as one element: [title], what its badges say
- * ([TvCardOverlays] with the same values), then [extras].
+ * ([TvCardOverlays] with the same values), then [extras], with how far
+ * [progress] says it was watched.
  *
  * While any accessibility service runs, Compose rebuilds its accessibility tree
  * every time something on screen moves. On a TV that service is often no screen
@@ -31,6 +34,7 @@ internal fun Modifier.describesCard(
     overlay: OverlayData?,
     userState: MediaItemUserState?,
     wide: Boolean,
+    progress: Float?,
     vararg extras: String?,
 ): Modifier {
     val overlays = LocalCardOverlayUiState.current
@@ -45,5 +49,9 @@ internal fun Modifier.describesCard(
             resources = resources,
         )
         contentDescription = (listOf(title) + badges + extras).filterNot { it.isNullOrBlank() }.joinToString(", ")
+        // As WatchProgressBar says it, which draws nothing at 0.
+        if (progress != null && progress > 0f) {
+            progressBarRangeInfo = ProgressBarRangeInfo(progress.coerceAtMost(1f), 0f..1f)
+        }
     }
 }

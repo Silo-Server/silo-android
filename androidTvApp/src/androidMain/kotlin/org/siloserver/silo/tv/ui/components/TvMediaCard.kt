@@ -202,6 +202,7 @@ fun TvMediaCard(
                             overlay = overlay,
                             userState = userState,
                             wide = effectiveAspectRatio > 1f,
+                            progress = progress,
                             badge,
                             cornerLabel,
                         ),
