@@ -226,7 +226,8 @@ private fun View.onlyWindowWatchersAreListening(): Boolean {
  * can do without the screen's content. One that also asks where focus is and
  * what is clicked may do something with it, such as filling in a password. A
  * launcher or a button mapper, such as Projectivy, [filtersKeys] as well, and
- * only wants to know that something happened.
+ * only wants to know that something happened. Vibrating says nothing about what
+ * a service reads: Projectivy says it does that.
  */
 internal fun watchesWindowsOnly(eventTypes: Int, feedbackType: Int, filtersKeys: Boolean): Boolean {
     val harmless = if (filtersKeys) WindowEvents or FocusEvents else WindowEvents
@@ -242,7 +243,6 @@ private const val FocusEvents = AccessibilityEvent.TYPE_VIEW_FOCUSED or Accessib
 private const val TellsTheViewer = AccessibilityServiceInfo.FEEDBACK_SPOKEN or
     AccessibilityServiceInfo.FEEDBACK_BRAILLE or
     AccessibilityServiceInfo.FEEDBACK_AUDIBLE or
-    AccessibilityServiceInfo.FEEDBACK_HAPTIC or
     AccessibilityServiceInfo.FEEDBACK_VISUAL
 
 private val MoveKeys = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
