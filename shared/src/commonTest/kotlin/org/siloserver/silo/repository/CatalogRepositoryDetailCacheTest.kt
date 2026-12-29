@@ -1,6 +1,7 @@
 package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionKind
@@ -79,6 +80,37 @@ class CatalogRepositoryDetailCacheTest {
         assertEquals("Cached", result.data.title)
         // A 4xx is the server's answer: never hidden behind the cached copy.
         assertTrue(repo(HttpStatusCode.NotFound, "{}", cache).getItemDetail("c1") is ApiResult.Error)
+    }
+
+    /** Spoiler protection decides from the cached copy while the server is out of reach. */
+    @Test
+    fun readForAnotherScreenUpdatesWhatTheCachedCopySaysWasWatched() = runTest {
+        var cached: ItemDetail? = ItemDetail(
+            contentId = "c1",
+            type = "episode",
+            title = "A",
+            backdropUrl = "detail-size",
+            userData = LeafItemUserData(played = true),
+        )
+        val cache = object : CatalogCachePort {
+            override suspend fun getCachedItemDetail(contentId: String) = cached
+            override suspend fun cacheItemDetail(contentId: String, detail: ItemDetail) {
+                cached = detail
+            }
+        }
+        val unwatched = """{"content_id":"c1","type":"episode","title":"A","backdrop_url":"screen-size",""" +
+            """"user_data":{"played":false},"cast":[],"crew":[],"subtitles":[],"versions":[]}"""
+
+        val read = repo(HttpStatusCode.OK, unwatched, cache).getItemDetail("c1", surface = ArtworkSurface.WATCH_PARTY)
+
+        assertEquals("screen-size", (read as ApiResult.Success).data.backdropUrl)
+        assertEquals(false, cached?.userData?.played)
+        assertEquals("detail-size", cached?.backdropUrl)
+
+        // Without a copy, this one is better than none.
+        cached = null
+        repo(HttpStatusCode.OK, unwatched, cache).getItemDetail("c1", surface = ArtworkSurface.WATCH_PARTY)
+        assertEquals("screen-size", cached?.backdropUrl)
     }
 
     @Test

@@ -3,6 +3,7 @@ package org.siloserver.silo.common.startup
 import android.content.Context
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
+import coil3.size.Precision
 import coil3.size.Scale
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.common.ui.components.resolveProfileAvatar
@@ -264,6 +265,8 @@ private suspend fun warmHomeArtwork(
             ImageRequest.Builder(context)
                 .data(url)
                 .size(widthPx, heightPx)
+                // The TV's marquee draws art smaller than its box as it is, too.
+                .apply { if (plan.warmFirstRowHeroArt) precision(Precision.INEXACT) }
                 .scale(scale)
                 .build(),
         )
