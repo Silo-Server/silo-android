@@ -265,8 +265,8 @@ private suspend fun warmHomeArtwork(
             ImageRequest.Builder(context)
                 .data(url)
                 .size(widthPx, heightPx)
-                // The screens draw art smaller than its box as it is, too.
-                .precision(Precision.INEXACT)
+                // The TV's marquee draws art smaller than its box as it is, too.
+                .apply { if (plan.warmFirstRowHeroArt) precision(Precision.INEXACT) }
                 .scale(scale)
                 .build(),
         )
