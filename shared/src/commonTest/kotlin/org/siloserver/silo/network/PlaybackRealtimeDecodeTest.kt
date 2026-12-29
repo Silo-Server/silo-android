@@ -1,5 +1,6 @@
 package org.siloserver.silo.network
 
+import kotlin.test.assertFalse
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -25,5 +26,18 @@ class PlaybackRealtimeDecodeTest {
             val ev = decodePlaybackFrame(json, "$base\"$issuer}") as PlaybackRealtimeEvent.Command
             assertNull(ev.issuedBy, issuer)
         }
+    }
+
+    @Test fun onlyAnEndedSessionStopsTheControlSocket() {
+        fun ended(code: Int, error: String) = PlaybackRealtimeEvent.Closed(
+            controlTicketFailureReason(ApiResult.Error(code, error, "")),
+        ).sessionEnded
+
+        assertTrue(ended(410, "playback_session_ended"))
+        // The session is alive but not rebuilt yet, or the answer says nothing about it.
+        assertFalse(ended(503, "dependency_unavailable"))
+        assertFalse(ended(404, "not_found"))
+        assertFalse(ended(410, "playback_session_paused_timeout"))
+        assertFalse(PlaybackRealtimeEvent.Closed(controlTicketFailureReason(ApiResult.NetworkError(Exception()))).sessionEnded)
     }
 }
