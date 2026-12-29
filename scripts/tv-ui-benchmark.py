@@ -337,7 +337,7 @@ def one_run(device, package, first_screen_seconds, prelude, chosen, passes=PASSE
             result["stages"] = parse_framestats(text)
             result["seconds"] = round(pressed, 2)
             result["cpu"] = {kind: after[kind] - before[kind] for kind in before}
-            # One step is left when every press landed.
+            # One step is left when every press landed, or as many went astray each way.
             result["steps_left"] = return_to(device, start, back)
             parts[f"{name}/{part}"] = result
     if foreground(device) != package:
@@ -383,27 +383,19 @@ def compile_with_profile(device, package):
 
 
 def check_package(apk, package):
-    """Stops before an APK of another app is installed, where the Android SDK is there to ask."""
+    """Stops before an APK of another app is installed, which could replace the one in daily use."""
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     tools = sorted(glob.glob(f"{sdk}/build-tools/*/aapt2")) if sdk else []
     if not tools:
-        return
+        raise BenchmarkError("set ANDROID_HOME to an Android SDK with build tools, which tell the app an APK holds")
     result = subprocess.run([tools[-1], "dump", "packagename", apk], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     found = result.stdout.strip()
     if result.returncode != 0 or found != package:
         raise BenchmarkError(f"{apk} is {found or 'no APK'}, not {package}; name the app to time with --package")
 
 
-def updated_at(device, package):
-    match = re.search(r"lastUpdateTime=(.+)", device.shell(f"dumpsys package {package}"))
-    return match.group(1).strip() if match else None
-
-
 def install(device, apk, package):
-    before = updated_at(device, package)
     device.adb("install", "-r", "-d", "-t", apk, timeout=300)
-    if updated_at(device, package) == before:
-        raise BenchmarkError(f"{apk} was installed as another app than {package}; name the app to time with --package")
     # The profile installer answers only once the app has run after an install.
     launch(device, package)
     time.sleep(3)
