@@ -66,6 +66,7 @@ PARTS = {
 }
 PASSES = ("cold", "warm")
 SETTLE_SECONDS = 1.0
+PRELUDE_GAP_SECONDS = 1.5
 ATTEMPTS = 4
 FRAME_BUDGET_MS = 1000 / 60
 
@@ -309,8 +310,9 @@ def one_run(device, package, first_screen_seconds, prelude, chosen):
     launch(device, package)
     time.sleep(first_screen_seconds)
     if prelude:
-        press(device, package, prelude, 0.6)
-        time.sleep(SETTLE_SECONDS)
+        # A menu needs a moment to open before it takes the next key, and the page it opens loads like the first one did.
+        press(device, package, prelude, PRELUDE_GAP_SECONDS)
+        time.sleep(first_screen_seconds)
     parts = {}
     start = settled_screen(device)
     time.sleep(SETTLE_SECONDS)
@@ -549,7 +551,7 @@ def main():
             help=f"app package to time (default: {SILO}; use {SILO}.bench for -PsiloApplicationIdSuffix=.bench)",
         )
         command.add_argument("--runs", type=count, default=1, help="runs per build (default: 1; use 3+ for compare)")
-        command.add_argument("--first-screen", type=float, default=4, help="seconds to wait before looking for the first screen")
+        command.add_argument("--first-screen", type=float, default=4, help="seconds to wait for the first screen, and again after --prelude")
         command.add_argument(
             "--prelude", type=str.split, default=[],
             help="space-separated keys to press first, for an app that doesn't open on its first card, such as 'KEYCODE_DPAD_DOWN'",
