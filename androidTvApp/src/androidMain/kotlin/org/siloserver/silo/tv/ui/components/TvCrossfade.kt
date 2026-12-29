@@ -6,22 +6,36 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.SubcomposeLayoutState
 import androidx.compose.ui.layout.SubcomposeSlotReusePolicy
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import org.siloserver.silo.common.ui.plainLayer
+import org.siloserver.silo.tv.ui.focus.isReadByAService
 
 /**
  * A crossfade for something that changes while the viewer is still browsing.
@@ -60,9 +74,10 @@ internal fun <T> TvCrossfade(
 /**
  * [TvCrossfade] for content that takes longer to build than a frame lasts.
  * [next] is what [target] is likely to become, null when nothing is coming. It
- * is built a piece at a time in what is left of each frame, so showing it takes
- * no more than drawing it. [target] is read outside composition for the same
- * reason: a new one composes nothing again. [millis] is asked at each change.
+ * is built a piece at a time in what is left of each frame, and drawn too where
+ * it fades as one picture, so showing it takes next to nothing. [target] is read
+ * outside composition for the same reason: a new one composes nothing again.
+ * [millis] is asked at each change.
  */
 @Composable
 internal fun <T : Any> TvPreparedCrossfade(
@@ -95,12 +110,15 @@ internal fun <T : Any> TvPreparedCrossfade(
     // Keeps the last block's nodes for the next one.
     val host = remember { SubcomposeLayoutState(SubcomposeSlotReusePolicy(1)) }
     val room = remember { TvCrossfadeRoom() }
-    SubcomposeLayout(host, modifier) { constraints ->
+    val spareTime = rememberTvSpareTime()
+    val spareLayers = rememberSpareLayers(spareTime, room) { latestTarget()?.let(fading) == CompositingStrategy.Offscreen }
+    SubcomposeLayout(host, modifier.drawBehind { spareLayers.forEach { drawLayer(it) } }) { constraints ->
         val loose = constraints.copyMaxDimensions()
         room.constraints = loose
         val placeables = slots.all().map { slot -> slot to subcompose(slot, body(slot)).single().measure(loose) }
         val width = placeables.maxOf { it.second.width }.coerceAtLeast(constraints.minWidth)
         val height = placeables.maxOf { it.second.height }.coerceAtLeast(constraints.minHeight)
+        room.taken = placeables.last().second.run { IntSize(this.width, this.height) }
         layout(width, height) {
             placeables.forEach { (slot, placeable) ->
                 val at = contentAlignment.align(IntSize(placeable.width, placeable.height), IntSize(width, height), layoutDirection)
@@ -109,23 +127,72 @@ internal fun <T : Any> TvPreparedCrossfade(
         }
     }
 
-    val spareTime = rememberTvSpareTime()
+    val view = LocalView.current
     LaunchedEffect(host) {
         var ahead: TvCrossfadeAhead? = null
         snapshotFlow { latestNext() }.collectLatest { state ->
             // Nothing is coming once it has come: what was built stays for the
             // composition about to show it.
             if (state == null || slots.has(state)) return@collectLatest
-            ahead?.discard()
-            val slot = slots.prepare(state)
-            TvCrossfadeAhead(host.createPausedPrecomposition(slot, body(slot))).also { ahead = it }
-                .build(spareTime, room)
+            // The viewer may have turned back and come again: then it goes on where it stopped.
+            val slot = slots.preparing(state) ?: slots.prepare(state).also { slot ->
+                ahead?.discard()
+                ahead = TvCrossfadeAhead(host.createPausedPrecomposition(slot, body(slot)))
+            }
+            ahead?.build(spareTime, room)
+            if (fading(state) == CompositingStrategy.Offscreen) {
+                spareTime.await(atLeastMillis = 6)
+                // A service that reads the page would be told of the state while
+                // it is invisible, and not again when it fades in.
+                if (!view.isReadByAService()) slots.drawAhead(slot)
+            }
         }
     }
 }
 
-/** The room a crossfade's states were last measured in. */
-private class TvCrossfadeRoom(var constraints: Constraints? = null)
+/** The room a crossfade's states were last measured in, and what the last of them took. */
+private class TvCrossfadeRoom(var constraints: Constraints? = null, var taken: IntSize = IntSize.Zero)
+
+/**
+ * Empty layers to draw for a moment once the first state is up, so the first
+ * changes find theirs set up. Android keeps the memory of a layer that is gone
+ * for the next one of its size, but setting up a new one takes the graphics
+ * driver 6 ms, and now and then over 20.
+ */
+@Composable
+private fun rememberSpareLayers(spareTime: TvSpareTime, room: TvCrossfadeRoom, areNeeded: () -> Boolean): List<GraphicsLayer> {
+    val graphics = LocalGraphicsContext.current
+    val density = LocalDensity.current
+    val latestAreNeeded by rememberUpdatedState(areNeeded)
+    val layers = remember { mutableStateListOf<GraphicsLayer>() }
+    LaunchedEffect(graphics) {
+        snapshotFlow { latestAreNeeded() }.first { it }
+        delay(SettleMillis)
+        try {
+            repeat(SpareLayers) {
+                spareTime.await(atLeastMillis = 8)
+                layers += graphics.createGraphicsLayer().apply {
+                    alpha = 0f
+                    compositingStrategy = LayerCompositingStrategy.Offscreen
+                    record(density, LayoutDirection.Ltr, room.taken) { drawRect(Color.Black) }
+                }
+            }
+            // The last one is drawn in the first of these.
+            repeat(2) { withFrameNanos {} }
+        } finally {
+            val done = layers.toList()
+            layers.clear()
+            done.forEach(graphics::releaseGraphicsLayer)
+        }
+    }
+    return layers
+}
+
+/** As many states as can be fading out when one more comes in. */
+private const val SpareLayers = 2
+
+/** By then a page that just opened has stopped moving. */
+private const val SettleMillis = 500L
 
 /** A state being built before it is shown. */
 private class TvCrossfadeAhead(private val composition: SubcomposeLayoutState.PausedPrecomposition) {
@@ -141,7 +208,7 @@ private class TvCrossfadeAhead(private val composition: SubcomposeLayoutState.Pa
             spareTime.await(atLeastMillis = 3)
             // Something it read may have changed meanwhile, which leaves more to do.
         } while (!composition.isComplete)
-        val ready = composition.apply().also { handle = it }
+        val ready = handle ?: composition.apply().also { handle = it }
         spareTime.await(atLeastMillis = 5)
         val constraints = room.constraints ?: return
         if (ready.placeablesCount > 0) ready.premeasure(0, constraints)
@@ -174,9 +241,24 @@ private class TvCrossfadeSlots<T>(first: T) {
     /** Built but not on screen. */
     private var prepared: TvCrossfadeSlot<T>? = null
 
-    fun has(state: T): Boolean = slots.any { it.state == state } || prepared?.state == state
+    /** Whether [prepared] is among [all] already, invisible. */
+    private var isDrawnAhead = false
 
-    fun prepare(state: T): TvCrossfadeSlot<T> = TvCrossfadeSlot(state, alpha = 0f).also { prepared = it }
+    fun has(state: T): Boolean = slots.any { it.state == state }
+
+    fun preparing(state: T): TvCrossfadeSlot<T>? = prepared?.takeIf { it.state == state }
+
+    fun prepare(state: T): TvCrossfadeSlot<T> {
+        if (isDrawnAhead) changes++
+        isDrawnAhead = false
+        return TvCrossfadeSlot(state, alpha = 0f).also { prepared = it }
+    }
+
+    fun drawAhead(slot: TvCrossfadeSlot<T>) {
+        if (slot !== prepared || isDrawnAhead) return
+        isDrawnAhead = true
+        changes++
+    }
 
     /** For a composition, which goes on to show the slot. */
     fun show(state: T): TvCrossfadeSlot<T> =
@@ -190,11 +272,14 @@ private class TvCrossfadeSlots<T>(first: T) {
     }
 
     private fun takePrepared(state: T): TvCrossfadeSlot<T>? =
-        prepared?.takeIf { it.state == state }?.also { prepared = null }
+        preparing(state)?.also {
+            prepared = null
+            isDrawnAhead = false
+        }
 
     fun all(): List<TvCrossfadeSlot<T>> {
         changes
-        return slots
+        return prepared?.takeIf { isDrawnAhead }?.let { slots + it } ?: slots
     }
 
     /** Fades [shown] in and the others out, dropping each once it is gone. */
