@@ -74,7 +74,6 @@ import kotlin.math.roundToInt
  * External subtitles come from the server as URLs that need authentication.
  * This manager builds subtitle configurations and applies track selection.
  */
-@UnstableApi
 enum class AndroidSubtitlePresentation {
     Phone,
     Television,
