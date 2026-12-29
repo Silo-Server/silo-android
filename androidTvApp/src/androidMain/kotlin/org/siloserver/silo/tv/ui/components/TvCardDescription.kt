@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.overlays.CardOverlayVariant
 import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
@@ -43,7 +44,10 @@ internal fun Modifier.describesCard(
     return clearAndSetSemantics {
         val badges = cardOverlayLabels(
             // The caption in [title] often has the year, which can be a badge too.
-            data = overlay?.takeIf { overlays.enabled }?.let { if (it.year.toString() in title) it.copy(year = null) else it },
+            data = overlay?.takeIf { overlays.enabled }?.let { data ->
+                val year = data.year
+                if (year != null && LocaleFormat.integer(year) in title) data.copy(year = null) else data
+            },
             prefs = overlays.prefs,
             watchStatus = CardWatchStatus.of(userState),
             variant = if (wide) CardOverlayVariant.Wide else CardOverlayVariant.Poster,
