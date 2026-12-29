@@ -327,7 +327,8 @@ private fun TvMarqueeBlock(
                     null
                 }
                 TvText(
-                    text = synopsis.take(MarqueeSynopsisChars),
+                    // Without a description of the whole block, this is all TalkBack has to read.
+                    text = if (describesItself) synopsis.take(MarqueeSynopsisChars) else synopsis,
                     style = marqueeSynopsisStyle(LocalTextStyle.current),
                     maxLines = if (titleLineCount > 1) 1 else 2,
                     overflow = TextOverflow.Ellipsis,

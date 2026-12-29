@@ -243,7 +243,9 @@ internal fun rememberTvMarqueeTranslation(
             }
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 delay(TvMarqueeTranslateDwellMs)
-                latestItem()?.let { shown -> state.translateOnView(shown) { latestOnTranslated() } }
+                // Focus may have moved on in this very frame.
+                val shown = latestItem()?.takeIf { it.contentId == view.contentId && latestAutoTranslate() } ?: return@repeatOnLifecycle
+                state.translateOnView(shown) { latestOnTranslated() }
             }
         }
     }

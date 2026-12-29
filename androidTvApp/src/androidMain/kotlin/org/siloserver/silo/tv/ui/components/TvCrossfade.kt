@@ -132,8 +132,16 @@ internal fun <T : Any> TvPreparedCrossfade(
         var ahead: TvCrossfadeAhead? = null
         snapshotFlow { latestNext() }.collectLatest { state ->
             // Nothing is coming once it has come: what was built stays for the
-            // composition about to show it.
-            if (state == null || slots.has(state)) return@collectLatest
+            // composition about to show it. If that isn't what happened, the
+            // viewer turned back, and may come again right away.
+            if (state == null || slots.has(state)) {
+                delay(KeepPreparedMillis)
+                if (slots.dropPrepared()) {
+                    ahead?.discard()
+                    ahead = null
+                }
+                return@collectLatest
+            }
             // The viewer may have turned back and come again: then it goes on where it stopped.
             val slot = slots.preparing(state) ?: slots.prepare(state).also { slot ->
                 ahead?.discard()
@@ -194,6 +202,9 @@ private const val SpareLayers = 2
 /** By then a page that just opened has stopped moving. */
 private const val SettleMillis = 500L
 
+/** How long a state built ahead waits for a viewer who turned back. It holds pictures, and may go on loading them. */
+private const val KeepPreparedMillis = 2_000L
+
 /** A state being built before it is shown. */
 private class TvCrossfadeAhead(private val composition: SubcomposeLayoutState.PausedPrecomposition) {
     private var handle: SubcomposeLayoutState.PrecomposedSlotHandle? = null
@@ -252,6 +263,15 @@ private class TvCrossfadeSlots<T>(first: T) {
         if (isDrawnAhead) changes++
         isDrawnAhead = false
         return TvCrossfadeSlot(state, alpha = 0f).also { prepared = it }
+    }
+
+    /** Whether there was one that never came on screen. */
+    fun dropPrepared(): Boolean {
+        if (prepared == null) return false
+        if (isDrawnAhead) changes++
+        prepared = null
+        isDrawnAhead = false
+        return true
     }
 
     fun drawAhead(slot: TvCrossfadeSlot<T>) {

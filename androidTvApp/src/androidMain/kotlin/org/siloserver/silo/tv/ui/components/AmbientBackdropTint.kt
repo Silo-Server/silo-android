@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -158,8 +159,9 @@ internal suspend fun ambientAccent(context: Context, url: String): Color? {
 internal fun ImageRequest.Builder.samplesAccent(url: String): ImageRequest.Builder {
     // Before Android 9, Coil decides per device whether the GPU may hold the art.
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || AmbientTintCache.get(url) != null) return this
-    // Filed as the plain picture, which it is.
-    return transformations(AccentSampler(url)).memoryCacheKey(url)
+    // Filed as the plain picture, which it is. The key as a whole: a text alone
+    // would keep what the transformation added to it, and nobody would find it.
+    return transformations(AccentSampler(url)).memoryCacheKey(MemoryCache.Key(url))
 }
 
 @RequiresApi(Build.VERSION_CODES.P)
