@@ -298,6 +298,7 @@ fun TvSkylineSectionFeed(
     // focusedContentId on progress rows, where it names the show, not the episode.
     var focusedReturnItemId by remember { mutableStateOf<String?>(null) }
     var removalFocusRequest by remember { mutableIntStateOf(0) }
+    var firstRowFocusRequest by remember { mutableIntStateOf(0) }
 
     val priorityPrefetchRequest = remember(
         rows,
@@ -483,6 +484,10 @@ fun TvSkylineSectionFeed(
     // collection card previews [item] as a stand-in built from its poster.
     val onItemFocused: (SectionItem, String, ResolvedSection, Int, Int) -> Unit =
         { item, returnItemId, section, rowIndex, itemIndex ->
+        // Spent once a card has focus. The first row acts on it whenever it is
+        // composed, so left standing it would pull focus out of the row below
+        // each time the first row scrolls back into view.
+        firstRowFocusRequest = 0
         marquee.preview(item, section.title, section.id, section.isTvContinueWatchingRow())
         focusedRowIndex = rowIndex
         focusedSectionId = section.id
@@ -753,7 +758,6 @@ fun TvSkylineSectionFeed(
     // both first-card effects after focusRestorer has correctly restored the
     // previously entered card.
     var initialFocusRequested by rememberSaveable { mutableStateOf(false) }
-    var firstRowFocusRequest by remember { mutableIntStateOf(0) }
     // Where the launch card is NOW. Resolved against the rows this feed
     // actually renders — Skyline drops empty rows before layout, so a
     // projection taken from further upstream would put these indices in a
