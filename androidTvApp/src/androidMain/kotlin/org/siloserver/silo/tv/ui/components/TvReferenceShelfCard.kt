@@ -86,12 +86,16 @@ fun TvReferenceShelfCard(
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .fillMaxSize(),
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .describesCard(title = title, overlay = null, userState = null, wide = true, progress = progress, subtitle, detail),
+            ) {
                 SpoilerImage(
                     hidden = hideArtwork,
                     url = imageUrl,
                     thumbhash = imageThumbhash,
-                    contentDescription = title,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                     defaultArtwork = DefaultArtworkKind.forItemType(mediaType),

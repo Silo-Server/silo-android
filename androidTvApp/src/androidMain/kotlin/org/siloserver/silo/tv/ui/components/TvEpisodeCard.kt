@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -94,6 +95,15 @@ fun TvEpisodeCard(
     val cardFocus = siloCardDefaults(shape = cardShape)
 
     var menuExpanded by remember(contentKey) { mutableStateOf(false) }
+    val primaryLine = seriesTitle ?: title
+    val episodeTag = tvEpisodeTag(seasonNumber, episodeNumber, episodeLabels, airDate)
+    // With the series on the line above, the episode number is what
+    // separates two same-named episodes in a rail, so it leads.
+    val secondaryLine = when {
+        seriesTitle != null -> tvEpisodeTitleLine(seasonNumber, episodeNumber, title, episodeLabels, airDate)
+        episodeTag != null -> episodeTag
+        else -> years
+    }
 
     Column(
         modifier = modifier.width(width),
@@ -120,12 +130,22 @@ fun TvEpisodeCard(
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f),
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .describesCard(
+                        title = secondaryLine?.let { "$primaryLine, $it" } ?: primaryLine,
+                        overlay = overlay,
+                        userState = userState,
+                        wide = true,
+                        progress = progress,
+                    ),
+            ) {
                 SpoilerImage(
                     url = stillUrl,
                     thumbhash = stillThumbhash,
                     hidden = hideStill,
-                    contentDescription = title,
+                    contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                     defaultArtwork = DefaultArtworkKind.forItemType(mediaType),
@@ -157,12 +177,14 @@ fun TvEpisodeCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 7.dp),
+                .padding(top = 7.dp)
+                // The card above already says both lines.
+                .clearAndSetSemantics {},
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = seriesTitle ?: title,
+                text = primaryLine,
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontSize = 15.5.sp,
                     lineHeight = 18.5.sp,
@@ -172,14 +194,6 @@ fun TvEpisodeCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
             )
-            val episodeTag = tvEpisodeTag(seasonNumber, episodeNumber, episodeLabels, airDate)
-            // With the series on the line above, the episode number is what
-            // separates two same-named episodes in a rail, so it leads.
-            val secondaryLine = when {
-                seriesTitle != null -> tvEpisodeTitleLine(seasonNumber, episodeNumber, title, episodeLabels, airDate)
-                episodeTag != null -> episodeTag
-                else -> years
-            }
             if (secondaryLine != null) {
                 Text(
                     text = secondaryLine,

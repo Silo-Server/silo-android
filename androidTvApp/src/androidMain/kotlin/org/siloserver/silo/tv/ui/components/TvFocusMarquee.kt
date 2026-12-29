@@ -35,6 +35,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.titleLogoUrl
 import org.siloserver.silo.common.ui.components.MachineTranslatedLabel
 import org.siloserver.silo.common.ui.components.ThumbhashImage
@@ -176,11 +180,34 @@ private fun TvMarqueeBlock(
         label = "marqueeLogoAlpha",
     )
     val logoFadeDone by remember(logoAlpha) { derivedStateOf { logoAlpha.value >= 1f } }
+    val hidesSynopsis = content.isEpisode && LocalEpisodeSpoilerPrefs.current.hidesOverview(
+        org.siloserver.silo.model.settings.EpisodeSpoilers.isUnwatched(content.source),
+    )
+    val synopsisText = (translation?.synopsis ?: content.synopsis)
+        ?.takeIf { it.isNotBlank() && !hidesSynopsis }
+    val translating = translation?.translating == true
+    val machineTranslated = !translating && synopsisText != null &&
+        (translation?.machineTranslated ?: hasMachineTranslatedOverview(content.source.machineTranslatedFields))
+    // The whole block is one element to accessibility services, for the reason
+    // given in [describesCard]. It keeps its elements where one of them can't be
+    // put into words here: a page's own footer, or a fact without plain text.
+    val facts = content.metaParts.map { it.spokenText() }
+    val translatedLabel = stringResource(CommonR.string.detail_translation_translated).takeIf { machineTranslated }
+    val description = if (footer != null || null in facts) {
+        Modifier
+    } else {
+        Modifier.clearAndSetSemantics {
+            contentDescription =
+                (listOf(content.title) + content.badges + facts + translatedLabel + synopsisText + detailLine + content.specLine)
+                    .filterNot { it.isNullOrBlank() }
+                    .joinToString(", ")
+        }
+    }
     // 6dp rows and an 84dp logo slot: the marquee viewport (screen minus the
     // top-bar zone minus the row band) fits five text rows only if the block
     // stays under ~206dp, and the format spec line is the fifth row.
     Column(
-        modifier = Modifier.widthIn(max = MarqueeContentWidth),
+        modifier = Modifier.widthIn(max = MarqueeContentWidth).then(description),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         // The text title stays composed (for layout and line count) until the
@@ -239,15 +266,6 @@ private fun TvMarqueeBlock(
                 onTextLayout = { titleLineCount = it.lineCount },
             )
         }
-
-        val hidesSynopsis = content.isEpisode && LocalEpisodeSpoilerPrefs.current.hidesOverview(
-            org.siloserver.silo.model.settings.EpisodeSpoilers.isUnwatched(content.source),
-        )
-        val synopsisText = (translation?.synopsis ?: content.synopsis)
-            ?.takeIf { it.isNotBlank() && !hidesSynopsis }
-        val translating = translation?.translating == true
-        val machineTranslated = !translating && synopsisText != null &&
-            (translation?.machineTranslated ?: hasMachineTranslatedOverview(content.source.machineTranslatedFields))
 
         // Badge + meta line.
         if (content.badges.isNotEmpty() || content.metaParts.isNotEmpty() || machineTranslated) {
