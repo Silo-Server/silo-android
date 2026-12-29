@@ -17,7 +17,6 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -36,6 +35,7 @@ import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.ProfileRepository
 import org.koin.compose.koinInject
+import org.siloserver.silo.tv.ui.focus.rememberTvRowPlace
 import org.siloserver.silo.tv.ui.theme.TvRailScrollBehavior
 import org.siloserver.silo.tv.ui.theme.tvRailPinOnFocus
 
@@ -152,6 +152,7 @@ internal fun TvCollectionRow(
 ) {
     if (collections.isEmpty()) return
     val rowState = rememberLazyListState()
+    val place = rememberTvRowPlace()
 
     LaunchedEffect(restoreFocusRequest, restoreFocusIndex) {
         prepareTvMediaRowFocusRestore(
@@ -196,9 +197,7 @@ internal fun TvCollectionRow(
                             Modifier
                         },
                     )
-                    .focusRestorer(
-                        restoreFocusRequester ?: firstItemFocusRequester ?: FocusRequester.Default,
-                    )
+                    .then(place.row(returning = restoreFocusRequester, first = firstItemFocusRequester))
                     .then(
                         if (onDirectionUp != null) {
                             Modifier.onPreviewKeyEvent { event ->
@@ -245,7 +244,7 @@ internal fun TvCollectionRow(
                         width = posterWidth,
                         onClick = { onCollectionClick(card, index) },
                         focusRequester = firstItemFocusRequester.takeIf { index == 0 },
-                        modifier = Modifier
+                        modifier = place.card(card.rowKey)
                             .then(
                                 if (restoreFocusRequester != null && index == restoreFocusIndex) {
                                     Modifier.focusRequester(restoreFocusRequester)

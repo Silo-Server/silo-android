@@ -18,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -39,6 +38,7 @@ import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.overlays.OverlayDataExtractor
 import org.siloserver.silo.tv.ui.focus.TvFocusLog
+import org.siloserver.silo.tv.ui.focus.rememberTvRowPlace
 import org.siloserver.silo.tv.ui.theme.TvRailScrollBehavior
 import org.siloserver.silo.tv.ui.theme.tvRailPinOnFocus
 import org.siloserver.silo.tv.ui.theme.Spacing
@@ -128,7 +128,7 @@ fun TvMediaRow(
     firstItemFocusRequester: FocusRequester? = null,
     firstItemFocusRequest: Int = 0,
     /** Targets the LazyRow GROUP itself (not a card). Programmatic requests
-     *  that cross this row's focusRestorer toward a descendant card are
+     *  that cross into this row toward a descendant card are
      *  cancelled by its `enter` interception; a request on the group is
      *  honored, letting callers hop onto the row before targeting card 0. */
     rowContainerFocusRequester: FocusRequester? = null,
@@ -189,6 +189,7 @@ fun TvMediaRow(
     }
     if (items.isEmpty()) return
     val rowState = rememberLazyListState()
+    val place = rememberTvRowPlace()
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
     // The configuration: shelf years are written in the app's digits when the model is built.
     val configuration = LocalConfiguration.current
@@ -289,13 +290,13 @@ fun TvMediaRow(
         TvRailScrollBehavior {
         LazyRow(
             state = rowState,
-            // focusRestorer remembers the last-focused card inside this row.
-            // After the user UPs to the menu and DOWNs back to the row,
-            // focus returns to that exact card instead of jumping back to
-            // index 0. The fallback (used the very first time, when nothing
-            // is remembered yet) is the explicit firstItemFocusRequester
-            // attached to index 0 — or Compose's default first-focusable
-            // search if the row wasn't given one.
+            // The row remembers its last-focused card (see TvRowPlace). After
+            // the user UPs to the menu and DOWNs back to the row, focus returns
+            // to that exact card instead of jumping back to index 0. The very
+            // first time, when nothing is remembered yet, it enters at the
+            // explicit firstItemFocusRequester attached to index 0 — or
+            // Compose's default first-focusable search if the row wasn't given
+            // one.
             modifier = Modifier
                 .then(
                     if (rowContainerFocusRequester != null) {
@@ -313,9 +314,7 @@ fun TvMediaRow(
                         Modifier
                     },
                 )
-                .focusRestorer(
-                    restoreFocusRequester ?: firstItemFocusRequester ?: FocusRequester.Default,
-                ),
+                .then(place.row(returning = restoreFocusRequester, first = firstItemFocusRequester)),
             horizontalArrangement = Arrangement.spacedBy(itemSpacing),
             contentPadding = PaddingValues(
                 start = startPadding,
@@ -325,11 +324,12 @@ fun TvMediaRow(
             ),
         ) {
             /**
-             * Restore target, Up handling, and rail pinning for the slot at
-             * [index]: the same for a card and for the "Explore all" card.
+             * The row's memory of its place, restore target, Up handling, and
+             * rail pinning for the slot at [index]: the same for a card and for
+             * the "Explore all" card.
              */
             @Composable
-            fun slotFocusModifier(index: Int, isRestoreFocusTarget: Boolean): Modifier = Modifier.then(
+            fun slotFocusModifier(slotKey: String, index: Int, isRestoreFocusTarget: Boolean): Modifier = place.card(slotKey).then(
                 if (restoreFocusRequester != null && index == resolvedRestoreFocusIndex) {
                     Modifier.focusRequester(restoreFocusRequester)
                 } else {
@@ -403,13 +403,13 @@ fun TvMediaRow(
                     }
                 }
                 // Always anchor firstItemFocusRequester to index 0 so it can
-                // serve as a stable fallback target for focusRestorer and for
+                // serve as the row's stable entry point and for
                 // imperative requestFocus() calls from parent screens.
                 val itemFocusRequester = firstItemFocusRequester.takeIf { index == 0 }
                 val appliedCardModifier = itemCardModifier.then(
                     if (index == 0) firstItemCardModifier else Modifier,
                 ).then(
-                    slotFocusModifier(index, isRestoreFocusTarget),
+                    slotFocusModifier(rowItem.slotKey, index, isRestoreFocusTarget),
                 ).then(
                     if (playKeyStartsCards) {
                         Modifier.tvCardPlayKey(item.contentId, item.type, playLibraryId, item.positionSeconds)
@@ -539,7 +539,7 @@ fun TvMediaRow(
                         posterWidth = posterWidth ?: tvCardWidth(),
                         onClick = onExploreAllClick,
                         cardModifier = itemCardModifier
-                            .then(slotFocusModifier(index, isRestoreFocusTarget))
+                            .then(slotFocusModifier(TvExploreAllItemKey, index, isRestoreFocusTarget))
                             .then(
                                 if (onExploreAllFocused != null) {
                                     Modifier.onFocusChanged { if (it.isFocused) onExploreAllFocused() }
