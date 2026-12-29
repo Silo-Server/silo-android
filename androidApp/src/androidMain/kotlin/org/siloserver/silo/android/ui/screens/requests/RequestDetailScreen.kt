@@ -417,7 +417,7 @@ private fun StepRow(step: RequestStep, progress: RequestProgress, record: MediaR
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = stepTitle(step, isCurrent, progress).text(),
+                text = progress.stepTitle(step).text(),
                 fontSize = 15.sp,
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
                 color = if (isDone || isCurrent) SiloOnSurface else SiloOnSurface.copy(alpha = 0.45f),
@@ -441,15 +441,6 @@ private fun StepMarker(isDone: Boolean, isCurrent: Boolean, tint: Color) {
             contentAlignment = Alignment.Center,
         ) { Box(modifier = Modifier.size(9.dp).background(tint, CircleShape)) }
         else -> Box(modifier = Modifier.size(22.dp).border(2.dp, Color.White.copy(alpha = 0.18f), CircleShape))
-    }
-}
-
-/** The current step reads as what's happening now: "Declined" instead of "Approved", "Queued" instead of "Downloading". */
-private fun stepTitle(step: RequestStep, isCurrent: Boolean, progress: RequestProgress): UiText {
-    if (!isCurrent) return step.text
-    return when (progress.display) {
-        is RequestDisplayState.NeedsAttention, RequestDisplayState.OnTheWay -> progress.shortText
-        else -> step.text
     }
 }
 

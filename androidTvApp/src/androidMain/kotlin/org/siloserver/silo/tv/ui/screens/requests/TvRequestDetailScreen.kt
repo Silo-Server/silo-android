@@ -501,7 +501,7 @@ private fun RequestStatusStrip(progress: RequestProgress, state: RequestDetailUi
                         else -> SiloOnSurface.copy(alpha = 0.45f)
                     }
                     Text(
-                        text = step.text.text(),
+                        text = progress.stepTitle(step).text(),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                         color = color,
                         maxLines = 1,
