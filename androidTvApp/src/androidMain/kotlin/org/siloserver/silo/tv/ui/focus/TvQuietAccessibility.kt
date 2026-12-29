@@ -77,6 +77,9 @@ private class QuietAccessibilityNode :
     private var rest: Job? = null
     private var askedAtMillis = 0L
 
+    /** The last answer: a service is on that reads the description, or none at all. */
+    private var isNeeded = false
+
     override val shouldClearDescendantSemantics: Boolean
         get() = quiet
 
@@ -95,12 +98,15 @@ private class QuietAccessibilityNode :
     }
 
     private fun onMove() {
-        if (!quiet) {
-            askedAtMillis = SystemClock.uptimeMillis()
-            if (!currentValueOf(LocalView).onlyWindowWatchersAreListening()) return
-            setQuiet(true)
-        } else {
+        if (quiet) {
             askAgain()
+        } else {
+            val now = SystemClock.uptimeMillis()
+            if (isNeeded && now - askedAtMillis < AskAgainMillis) return
+            askedAtMillis = now
+            isNeeded = !currentValueOf(LocalView).onlyWindowWatchersAreListening()
+            if (isNeeded) return
+            setQuiet(true)
         }
         rest?.cancel()
         rest = coroutineScope.launch {
@@ -117,6 +123,7 @@ private class QuietAccessibilityNode :
         val view = currentValueOf(LocalView)
         coroutineScope.launch {
             if (withContext(Dispatchers.Default) { view.onlyWindowWatchersAreListening() } || !quiet) return@launch
+            isNeeded = true
             rest?.cancel()
             setQuiet(false)
         }
