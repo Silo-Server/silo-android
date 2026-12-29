@@ -18,8 +18,8 @@ import org.siloserver.silo.common.player.SleepTimerState
  * Arms the sleep timer. Mirrors iOS `SleepTimerSheet` semantics:
  *  - preset rows (15/30/45/60/90) call [onStart] and close the menu,
  *  - "Cancel timer" appears while the timer is [SleepTimerState.Active],
- *  - while it is, the preset it was started with ([defaultMinutes]) carries the
- *    check. With the timer off nothing is checked.
+ *  - while it is, the preset matching [defaultMinutes] carries the check. With
+ *    the timer off nothing is checked.
  */
 @Composable
 fun SleepTimerSheet(
