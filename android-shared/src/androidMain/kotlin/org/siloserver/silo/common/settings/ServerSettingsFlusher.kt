@@ -745,8 +745,6 @@ class DefaultServerSettingsFlusher(
                         val sentWith = when {
                             sent is Sent.Retry -> Sent.Retry(with)
                             sent == Sent.Settled && !batched -> flushOne(joinedSlot, with)
-                            // A newer value of the refused write waits. This belongs to that one now.
-                            sent == Sent.Refused && synchronized(lock) { joinedSlot.writeJoinedBy(with, pending) } != null -> Sent.Retry(with)
                             else -> sent
                         }
                         finish(Result(composite, op, sent), Result(joinedSlot, with, sentWith))

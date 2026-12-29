@@ -1143,6 +1143,41 @@ class ServerSettingsFlusherTest {
         }
     }
 
+    @Test
+    fun `a refused device preset keeps the place, whatever becomes of an older profile style that is held`() = runTest {
+        for (released in listOf(true, false)) {
+            val api = RecordingSettingsApi().apply { failNextPuts(Int.MAX_VALUE, offline) }
+            val owner = signedIn()
+            val ownerKey = settingsOwnerKey("p1", serverUrl, owner)
+            val journal = MemoryJournal()
+            val flusher = flusher(api, journal, { owner })
+            flusher.enqueue("p1", objectKey, translucentText, serverUrl, owner, wholeProfile)
+            advanceUntilIdle()
+            assertEquals(setOf(objectKey), flusher.unsaved.value.getValue(ownerKey).held)
+            api.failNextPuts(0, offline)
+            api.calls.clear()
+
+            api.batchFailures += refusal
+            flusher.pickPreset(SettingWriteScope.Device, owner)
+            advanceUntilIdle()
+            assertEquals(1, api.batches.size)
+            assertTrue(placeKey in flusher.unsaved.value.getValue(ownerKey).refused)
+            assertEquals(setOf(objectKey), flusher.pendingFor("p1", owner), "nothing may still hide the place")
+            assertEquals(listOf(objectKey), journal.read(ownerKey).map { it.key })
+
+            if (released) {
+                flusher.releaseHeld(ownerKey, setOf(objectKey), owner)
+            } else {
+                assertTrue(flusher.discardHeld(ownerKey, setOf(objectKey), { true }, { assertEquals(setOf(objectKey), it) }))
+            }
+            flusher.flushNow()
+            advanceUntilIdle()
+            assertEquals(1, api.batches.size)
+            assertEquals(if (released) listOf(Triple(put, objectKey, profile)) else emptyList(), api.sent())
+            assertTrue(flusher.pendingFor("p1", owner).isEmpty() && journal.lists.isEmpty())
+        }
+    }
+
     // What can happen to a preset and the clear of the place, crossed with each other below.
     private enum class Batches { Yes, No, SaysNoWhenAsked }
 
@@ -1172,18 +1207,37 @@ class ServerSettingsFlusherTest {
         }
     }
 
+    /**
+     * A style edited while the preset before it is being refused goes on without the clear, which was refused with
+     * that preset. The edit has the preset in it, so the place stays over it until the viewer picks a preset again.
+     * Keeping the clear would tie it to any style that waits, also one made before the preset.
+     */
+    private fun styleGoesOnAlone(edit: Edit, at: EditedAt, answer: Answer) =
+        edit == Edit.Style && at == EditedAt.WhileSending && answer == Answer.Refused
+
+    /**
+     * Every scope, kind of server, edit, moment of the edit, answer and start, one walk each: 1,260, of which 126
+     * repeat another, as without an edit its moment changes nothing.
+     */
     @Test
     fun `whatever happens to a preset, the app is never closed on half of it`() = runTest {
         val wrong = mutableSetOf<String>()
+        var walks = 0
         for (scope in listOf(SettingWriteScope.Device, wholeProfile, SettingWriteScope.Profile(clearDevice = true))) {
             for (batches in Batches.entries) for (edit in Edit.entries) for (at in EditedAt.entries) for (answer in Answer.entries) {
                 for (restored in listOf(false, true)) {
+                    walks++
                     val halves = walk(scope, batches, edit, at, answer, restored)
+                    if (styleGoesOnAlone(edit, at, answer)) {
+                        assertEquals(setOf("the preset without its clear"), halves.toSet())
+                        continue
+                    }
                     halves.mapTo(wrong) { "$it: $scope, batches=$batches, $edit $at, $answer, restored=$restored" }
                 }
             }
         }
         assertEquals("", wrong.joinToString("\n"))
+        assertEquals(1_260, walks)
     }
 
     private suspend fun TestScope.walk(
