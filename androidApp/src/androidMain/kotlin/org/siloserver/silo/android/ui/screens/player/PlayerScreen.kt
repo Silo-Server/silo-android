@@ -2365,9 +2365,11 @@ fun PlayerScreen(
                 useTabletopPlayerLayout
             }
             val videoHeight = activeTabletopPaneLayout?.videoHeightPx
+            // The video and the layer of moved subtitles have the same rectangle.
+            val videoIsInNextUp = fitNextUp && !isInPictureInPictureMode
             // The part of the screen the video has, whatever shape the picture takes in it.
             val videoPaneModifier = when {
-                fitNextUp && !isInPictureInPictureMode ->
+                videoIsInNextUp ->
                     Modifier.fillMaxSize().videoPlayerViewport(nextUpVideoBounds, playerRootBounds)
                 videoHeight != null ->
                     Modifier.align(Alignment.TopCenter)
@@ -2375,7 +2377,7 @@ fun PlayerScreen(
                         .height(with(density) { videoHeight.toDp() })
                 else -> Modifier.align(Alignment.Center).fillMaxSize()
             }
-            val videoSurfaceModifier = if (fitNextUp && !isInPictureInPictureMode) {
+            val videoSurfaceModifier = if (videoIsInNextUp) {
                 videoPaneModifier
             } else {
                 // The system keeps the picture-in-picture window clear of the
