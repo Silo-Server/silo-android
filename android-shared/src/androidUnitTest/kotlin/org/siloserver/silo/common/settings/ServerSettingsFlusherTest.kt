@@ -527,8 +527,10 @@ class ServerSettingsFlusherTest {
 
     private class MemoryJournal : SettingsWriteJournal {
         val lists = mutableMapOf<String, List<JournaledSettingWrite>>()
+        val written = mutableListOf<List<JournaledSettingWrite>>()
         override fun read(owner: String) = lists[owner].orEmpty()
         override fun write(owner: String, writes: List<JournaledSettingWrite>) {
+            written += writes
             if (writes.isEmpty()) lists.remove(owner) else lists[owner] = writes
         }
     }
@@ -696,6 +698,19 @@ class ServerSettingsFlusherTest {
             api.batches.map { batch -> batch.map { Triple(it.key, it.scope, it.value != null) } },
         )
         assertTrue(flusher.pendingFor("p1").isEmpty())
+    }
+
+    @Test
+    fun `the app can be killed at any moment without keeping a preset and losing its clear`() = runTest {
+        val journal = MemoryJournal()
+        val owner = signedIn()
+        val flusher = flusher(RecordingSettingsApi(), journal, { owner })
+        flusher.move(40, owner)
+        flusher.pickPreset(SettingWriteScope.Device, owner)
+        advanceUntilIdle()
+        val withPreset = journal.written.filter { writes -> writes.any { it.key == objectKey } }
+        assertTrue(withPreset.isNotEmpty())
+        assertTrue(withPreset.all { writes -> writes.any { it.key == placeKey && it.value == null } }, "$withPreset")
     }
 
     /** What one request carried: each key and its value, null for a clear. */

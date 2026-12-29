@@ -388,18 +388,22 @@ class DefaultServerSettingsFlusher(
         scope: SettingWriteScope,
         clearing: String?,
     ) = synchronized(lock) {
-        // Under one lock, so no drain takes the write without its clear.
-        enqueueSet(profileId, key, PendingOp.Set(value, serverUrl, authority, scope))
+        // Queued together, so neither a drain nor the journal has the write without its clear.
+        val slot = stageSetLocked(profileId, key, PendingOp.Set(value, serverUrl, authority, scope))
         if (clearing != null) {
-            val slot = PendingKey(settingsOwnerKey(profileId, serverUrl, authority), profileId, clearing, profileLevel = false)
-            scheduleDebounced(slot, authority) { PendingOp.Delete(serverUrl, authority, joins = key) }
+            stageLocked(slot.copy(key = clearing, profileLevel = false), authority) { PendingOp.Delete(serverUrl, authority, joins = key) }
         }
+        scheduleDebouncedLocked(slot.owner, setOfNotNull(key, clearing))
     }
 
-    private fun enqueueSet(profileId: String, key: String, op: PendingOp.Set) {
+    private fun enqueueSet(profileId: String, key: String, op: PendingOp.Set) = synchronized(lock) {
+        scheduleDebouncedLocked(stageSetLocked(profileId, key, op).owner, setOf(key))
+    }
+
+    private fun stageSetLocked(profileId: String, key: String, op: PendingOp.Set): PendingKey {
         val owner = settingsOwnerKey(profileId, op.serverUrl, op.authority)
         val composite = PendingKey(owner, profileId, key, profileLevel = op.scope is SettingWriteScope.Profile)
-        scheduleDebounced(composite, op.authority) { existing ->
+        stageLocked(composite, op.authority) { existing ->
             val next = op.keepingDeviceClearOf(existing)
             // Identical pending intent may coalesce only under the same owner.
             if (existing is PendingOp.Set && !existing.deviceWroteAfter && next.answer == null &&
@@ -411,6 +415,7 @@ class DefaultServerSettingsFlusher(
                 next.joinedLike(existing)
             }
         }
+        return composite
     }
 
     override fun enqueueDelete(
@@ -419,9 +424,9 @@ class DefaultServerSettingsFlusher(
         serverUrl: String,
         authority: AuthScopeSnapshot?,
         onlyWhereStoredPerProfile: Boolean,
-    ) {
+    ) = synchronized(lock) {
         val owner = settingsOwnerKey(profileId, serverUrl, authority)
-        scheduleDebounced(PendingKey(owner, profileId, key, profileLevel = false), authority) { existing ->
+        stageLocked(PendingKey(owner, profileId, key, profileLevel = false), authority) { existing ->
             val replaced = (existing as? PendingOp.Delete)?.replacedSet ?: existing as? PendingOp.Set
             val keep = onlyWhereStoredPerProfile && replaced != null &&
                 replaced.serverUrl == serverUrl && replaced.authority == authority
@@ -430,6 +435,7 @@ class DefaultServerSettingsFlusher(
                 replacedSet = replaced.takeIf { keep },
             ).joinedLike(existing)
         }
+        scheduleDebouncedLocked(owner, setOf(key))
     }
 
     /**
@@ -465,45 +471,48 @@ class DefaultServerSettingsFlusher(
         return delete.copy(replacedSet = set)
     }
 
-    private fun scheduleDebounced(
+    /** Queues an op without publishing it: [scheduleDebouncedLocked] follows once all that belongs together is queued. */
+    private fun stageLocked(
         composite: PendingKey,
         authority: AuthScopeSnapshot?,
         op: (PendingOp?) -> PendingOp,
     ) {
-        synchronized(lock) {
-            // First, so the new op takes over what an unsent one still owes.
-            restoreLocked(authority)
-            val next = op(pending.remove(composite))
-            if (composite.profileLevel) {
-                // A profile save that clears this device's row supersedes a
-                // device write queued before it: that row is going away.
-                if (next.clearsDevice) pending.remove(composite.copy(profileLevel = false))
-            } else {
-                // A device intent made after a profile save keeps the profile
-                // value but must not be undone by that save's device clear.
-                // A revision-gated clear is not one yet: below its revision it
-                // leaves the device row alone, so it supersedes nothing.
-                val profileKey = composite.copy(profileLevel = true)
-                val gated = next is PendingOp.Delete && next.profileGated
-                if (!gated) pending[profileKey]?.let { queued ->
-                    val kept = queued.supersededByDeviceIntent(composite.key)
-                    if (kept == null) pending.remove(profileKey) else pending[profileKey] = kept
-                }
+        // First, so the new op takes over what an unsent one still owes.
+        restoreLocked(authority)
+        val next = op(pending.remove(composite))
+        if (composite.profileLevel) {
+            // A profile save that clears this device's row supersedes a
+            // device write queued before it: that row is going away.
+            if (next.clearsDevice) pending.remove(composite.copy(profileLevel = false))
+        } else {
+            // A device intent made after a profile save keeps the profile
+            // value but must not be undone by that save's device clear.
+            // A revision-gated clear is not one yet: below its revision it
+            // leaves the device row alone, so it supersedes nothing.
+            val profileKey = composite.copy(profileLevel = true)
+            val gated = next is PendingOp.Delete && next.profileGated
+            if (!gated) pending[profileKey]?.let { queued ->
+                val kept = queued.supersededByDeviceIntent(composite.key)
+                if (kept == null) pending.remove(profileKey) else pending[profileKey] = kept
             }
-            // Re-inserted at the end, so the drain sends it after the intents
-            // it superseded or followed.
-            pending[composite] = next
-            changedLocked(composite.owner) { it.copy(refused = it.refused - composite.key) }
-            // Fresh user activity re-arms the retry budget.
-            retryAttempts = 0
-            retryJob?.cancel()
-            retryJob = null
-            flushJob?.cancel()
-            flushJob = scope.launch {
-                delay(debounceMs)
-                // Once admitted, a newer enqueue must not cancel an active send.
-                scope.launch { drainAndFlush() }
-            }
+        }
+        // Re-inserted at the end, so the drain sends it after the intents
+        // it superseded or followed.
+        pending[composite] = next
+    }
+
+    /** Publishes [owner]'s newly queued [keys] and starts the wait to send them. */
+    private fun scheduleDebouncedLocked(owner: String, keys: Set<String>) {
+        changedLocked(owner) { it.copy(refused = it.refused - keys) }
+        // Fresh user activity re-arms the retry budget.
+        retryAttempts = 0
+        retryJob?.cancel()
+        retryJob = null
+        flushJob?.cancel()
+        flushJob = scope.launch {
+            delay(debounceMs)
+            // Once admitted, a newer enqueue must not cancel an active send.
+            scope.launch { drainAndFlush() }
         }
     }
 
