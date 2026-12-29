@@ -1674,6 +1674,7 @@ fun AppNavigation(
             ).route
             val requeueRoute = pairDeviceRoute(code)
             val pairingScope = rememberCoroutineScope()
+            /** Leaves this screen, finished or not. */
             val pairingDone: () -> Unit = {
                 if (!navController.popBackStack()) {
                     navController.navigate(Route.Home.route) {
@@ -1762,6 +1763,7 @@ fun AppNavigation(
                             code = code,
                             serverId = inPlace.id,
                             lockServer = true,
+                            onBack = pairingDone,
                             onDone = pairingDone,
                             onSignIn = { selectedServerId, typedCode ->
                                 signInThenReturn(selectedServerId ?: inPlace.id, typedCode)
@@ -1849,6 +1851,7 @@ fun AppNavigation(
                     serverId = activeServer?.id,
                     // A link that names this server keeps the code on it.
                     lockServer = requiredServerId != null || requiredOrigin != null,
+                    onBack = pairingDone,
                     onDone = pairingDone,
                     // "Sign in" after a 401 on the chosen server: sign in there
                     // (it becomes active) and come back to the typed code.
