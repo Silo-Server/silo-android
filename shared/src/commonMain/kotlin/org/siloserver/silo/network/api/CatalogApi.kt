@@ -1,5 +1,6 @@
 package org.siloserver.silo.network.api
 
+import org.siloserver.silo.catalog.CatalogRules
 import io.ktor.client.*
 import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.apiv2.UnavailableEpisodesSupport
@@ -59,12 +60,12 @@ class CatalogApi(client: HttpClient, private val v2: CatalogV2Api = CatalogV2Api
         groups = queryGroups.toV2Groups(), order = order,
     ))
 
-    suspend fun getAudiobookGroups(libraryId: Int, groupBy: String, sort: String = "name",
+    suspend fun getBookGroups(libraryId: Int, mediaType: String?, groupBy: String, sort: String = "name",
         continuation: CatalogContinuationV2? = null, limit: Int? = null, query: String? = null,
-        includeTotal: Boolean? = null): ApiResult<AudiobookGroupsResponse> =
-        v2.audiobookGroups(libraryId.toString(), groupBy, sort, query, limit ?: 50,
+        includeTotal: Boolean? = null): ApiResult<BookGroupsResponse> =
+        v2.bookGroups(libraryId.toString(), mediaType, groupBy, sort, query, limit ?: 50,
             includeTotal == false, continuation).map {
-            AudiobookGroupsResponse(it.total, it.totalExact, it.continuation != null, it.items, it.continuation)
+            BookGroupsResponse(it.total, it.totalExact, it.continuation != null, it.items, it.continuation)
         }
 
     suspend fun getFilters(libraryId: Int? = null, includeTechnical: Boolean = false,
@@ -143,9 +144,10 @@ class CatalogApi(client: HttpClient, private val v2: CatalogV2Api = CatalogV2Api
     suspend fun refreshPerson(id: Long, owner: AuthScopeSnapshot): ApiResult<Unit> = personRefresh.refresh(id, owner)
 
     suspend fun getPersonItems(personId: Long, mediaType: String? = null,
-        continuation: CatalogContinuationV2? = null, limit: Int? = null, widths: ArtworkWidths? = null): ApiResult<CatalogResponse> =
+        continuation: CatalogContinuationV2? = null, limit: Int? = null, widths: ArtworkWidths? = null,
+        rules: CatalogRules? = null): ApiResult<CatalogResponse> =
         v2.browse(CatalogQueryV2(source = "person", personId = personId.toString(), type = mediaType,
-            sort = "year", order = "desc", limit = limit ?: 50), continuation, widths = widths).map { it.toCatalogResponse() }
+            groups = rules?.groups.orEmpty().toV2Groups(), match = rules?.match, sort = "year", order = "desc", limit = limit ?: 50), continuation, widths = widths).map { it.toCatalogResponse() }
 }
 
 internal fun List<CatalogQueryGroup>.toV2Groups() = map { group ->

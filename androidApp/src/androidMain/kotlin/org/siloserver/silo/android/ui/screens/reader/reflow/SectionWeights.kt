@@ -17,4 +17,14 @@ class SectionWeights(private val approxChars: List<Int>) {
         val span = if (weight <= 0.0 && approxChars.size == 1) 1.0 else weight
         return (before + span * pageProgression.coerceIn(0.0, 1.0)).coerceIn(0.0, 1.0)
     }
+
+    /** The place at a share of the book: the way back from [bookProgression]. */
+    fun locatorAt(bookProgression: Double): ReflowLocator {
+        val share = bookProgression.coerceIn(0.0, 1.0)
+        val chars = share * total
+        val section = approxChars.indices.lastOrNull { approxChars[it] > 0 && cumulativeBefore[it] <= chars } ?: 0
+        val length = approxChars.getOrElse(section) { 0 }
+        val within = if (length > 0) (chars - cumulativeBefore[section]) / length else 0.0
+        return ReflowLocator(section, within.coerceIn(0.0, 1.0), share)
+    }
 }

@@ -89,6 +89,20 @@ interface DirtyOperationDao {
     @Query("UPDATE dirty_operations SET state = 'ebook_identity_quarantined' WHERE id = :id AND opKind = 'SET_EBOOK_PROGRESS' AND state = 'pending'")
     suspend fun quarantineEbookProgress(id: Long): Int
 
+    /** The pages of these ebooks that the server hasn't taken, oldest first, also those that can't be sent any more. */
+    @Query(
+        "SELECT * FROM dirty_operations WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +
+            "AND targetContentId IN (:contentIds) AND opKind = 'SET_EBOOK_PROGRESS' ORDER BY id",
+    )
+    suspend fun ebookTurns(serverId: String, accountId: String, profileId: String, contentIds: List<String>): List<DirtyOperationEntity>
+
+    /** Drops the pages of these ebooks that were turned to before the op [beforeId] was queued. */
+    @Query(
+        "DELETE FROM dirty_operations WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +
+            "AND targetContentId IN (:contentIds) AND opKind = 'SET_EBOOK_PROGRESS' AND id < :beforeId",
+    )
+    suspend fun deleteEbookTurns(serverId: String, accountId: String, profileId: String, contentIds: List<String>, beforeId: Long)
+
     @Query(
         "DELETE FROM dirty_operations WHERE coalesceKey = :coalesceKey AND state = '${DirtyOperationEntity.STATE_PENDING}'",
     )

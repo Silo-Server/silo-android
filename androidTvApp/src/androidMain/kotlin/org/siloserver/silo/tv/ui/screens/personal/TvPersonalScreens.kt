@@ -49,7 +49,7 @@ import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.koin.compose.koinInject
 import org.koin.core.parameter.parametersOf
-import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
+import org.siloserver.silo.model.navigation.holdsAudiobooks
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.tv.data.preferences.TvLibraryScopeStore
@@ -190,7 +190,7 @@ fun TvFavoritesInline(
     LaunchedEffect(personalDataRepository) {
         val libraries = personalDataRepository.knownUserLibraries()
         if (libraries is ApiResult.Success) {
-            hasAudiobookLibrary = libraries.data.any { isAudiobookLikeLibraryType(it.type) }
+            hasAudiobookLibrary = libraries.data.any { it.holdsAudiobooks }
         }
     }
     val showAudiobooks = (showAudiobooksSetting ?: return) && hasAudiobookLibrary

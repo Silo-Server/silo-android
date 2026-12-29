@@ -83,6 +83,7 @@ class ApiV2ContractTest {
                     "linkAccountIdentityWithNetwork" -> ApiV2Fixtures.decode<AccountIdentityV2>(body)
                     "getImageCapabilities" -> ApiV2Fixtures.decode<org.siloserver.silo.network.api.ImageCapabilities>(body)
                     "getCatalogItem" -> ApiV2Fixtures.decode<ItemDetailReadV2>(body)
+                    "listCatalogItems" -> ApiV2Fixtures.decode<CatalogPageWireV2>(body)
                     "getThemeSongsCapability" -> ApiV2Fixtures.decode<ThemeSongsCapabilityV2>(body)
                     "createThemeSongPlayback" -> ApiV2Fixtures.decode<ThemePlaybackGrantV2>(body)
                     "getWatchTrickplay" -> ApiV2Fixtures.decode<WatchTrickplayV2>(body)

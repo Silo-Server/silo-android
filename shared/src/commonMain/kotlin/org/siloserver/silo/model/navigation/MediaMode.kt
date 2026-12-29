@@ -1,17 +1,12 @@
 package org.siloserver.silo.model.navigation
 
+import org.siloserver.silo.model.book.BookFormats
 import org.siloserver.silo.model.personal.UserLibrary
 
 enum class MediaMode(val label: String) {
     Video("Video"),
     Audio("Audio"),
     Reading("Reading"),
-}
-
-enum class ReadingFormatFilter(val label: String) {
-    All("All"),
-    Ebooks("Ebooks"),
-    Audiobooks("Audiobooks"),
 }
 
 data class MediaModeCapabilities(
@@ -53,8 +48,6 @@ private val audioLibraryTypes = setOf(
 private val ebookLikeLibraryTypes = setOf(
     "ebook",
     "ebooks",
-    "book",
-    "books",
     "comic",
     "comics",
     "manga",
@@ -69,18 +62,9 @@ private val audiobookLikeLibraryTypes = setOf(
 private fun normalizedLibraryType(type: String?): String? =
     type?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
-fun mobileMediaModeForLibraryType(type: String?): MediaMode? = when {
-    normalizedLibraryType(type) in videoLibraryTypes -> MediaMode.Video
-    normalizedLibraryType(type) in audioLibraryTypes || isAudiobookLikeLibraryType(type) -> MediaMode.Audio
-    isEbookLikeLibraryType(type) -> MediaMode.Reading
-    else -> null
-}
-
-fun tvMediaModeForLibraryType(type: String?): MediaMode? = when {
-    normalizedLibraryType(type) in videoLibraryTypes -> MediaMode.Video
-    normalizedLibraryType(type) in audioLibraryTypes || isAudiobookLikeLibraryType(type) -> MediaMode.Audio
-    else -> null
-}
+/** A library of audiobooks, ebooks or both; [UserLibrary.bookFormats] says which. */
+fun isBooksLibraryType(type: String?): Boolean =
+    normalizedLibraryType(type) == "books"
 
 fun isEbookLikeLibraryType(type: String?): Boolean =
     normalizedLibraryType(type) in ebookLikeLibraryTypes
@@ -88,43 +72,47 @@ fun isEbookLikeLibraryType(type: String?): Boolean =
 fun isAudiobookLikeLibraryType(type: String?): Boolean =
     normalizedLibraryType(type) in audiobookLikeLibraryTypes
 
-fun isReadingLibraryType(type: String?): Boolean =
-    isEbookLikeLibraryType(type) || isAudiobookLikeLibraryType(type)
+/** A books library that names no format counts as holding both, so it never disappears. */
+private fun UserLibrary.holdsFormat(format: String): Boolean =
+    isBooksLibraryType(type) && (format in bookFormats || bookFormats.none { it in knownBookFormats })
 
-fun UserLibrary.matchesReadingFormat(format: ReadingFormatFilter): Boolean =
-    when (format) {
-        ReadingFormatFilter.All -> isReadingLibraryType(type)
-        ReadingFormatFilter.Ebooks -> isEbookLikeLibraryType(type)
-        ReadingFormatFilter.Audiobooks -> isAudiobookLikeLibraryType(type)
-    }
+private val knownBookFormats = setOf(BookFormats.AUDIOBOOK, BookFormats.EBOOK)
 
-fun Iterable<UserLibrary>.filterByReadingFormat(format: ReadingFormatFilter): List<UserLibrary> =
-    filter { it.matchesReadingFormat(format) }
+/** Whether there is something to listen to: what Show Audiobooks and Android TV go by. */
+val UserLibrary.holdsAudiobooks: Boolean
+    get() = isAudiobookLikeLibraryType(type) || holdsFormat(BookFormats.AUDIOBOOK)
 
-fun Iterable<UserLibrary>.availableReadingFormatFilters(): List<ReadingFormatFilter> {
-    val libraries = toList()
-    val hasEbooks = libraries.any { isEbookLikeLibraryType(it.type) }
-    val hasAudiobooks = libraries.any { isAudiobookLikeLibraryType(it.type) }
-    return buildList {
-        if (hasEbooks && hasAudiobooks) add(ReadingFormatFilter.All)
-        if (hasEbooks) add(ReadingFormatFilter.Ebooks)
-        if (hasAudiobooks) add(ReadingFormatFilter.Audiobooks)
-    }
+/** Whether there is something to read. */
+val UserLibrary.holdsEbooks: Boolean
+    get() = isEbookLikeLibraryType(type) || holdsFormat(BookFormats.EBOOK)
+
+/** Nothing but audiobooks: what turning Show Audiobooks off hides. A library that also has ebooks stays. */
+val UserLibrary.holdsOnlyAudiobooks: Boolean
+    get() = holdsAudiobooks && !holdsEbooks
+
+/** A books library with both formats, which its pages can be narrowed to. */
+val UserLibrary.holdsBothBookFormats: Boolean
+    get() = holdsAudiobooks && holdsEbooks
+
+fun UserLibrary.mobileMediaModes(): Set<MediaMode> = buildSet {
+    if (normalizedLibraryType(type) in videoLibraryTypes) add(MediaMode.Video)
+    if (normalizedLibraryType(type) in audioLibraryTypes || holdsAudiobooks) add(MediaMode.Audio)
+    if (holdsEbooks) add(MediaMode.Reading)
 }
 
-fun Iterable<UserLibrary>.readingLibraries(): List<UserLibrary> =
-    filterByReadingFormat(ReadingFormatFilter.All)
+/** TV has no reader. */
+fun UserLibrary.tvMediaModes(): Set<MediaMode> = mobileMediaModes() - MediaMode.Reading
 
 fun Iterable<UserLibrary>.mobileMediaModeCapabilities(): MediaModeCapabilities =
-    mediaModeCapabilitiesUsing(::mobileMediaModeForLibraryType)
+    mediaModeCapabilitiesUsing { it.mobileMediaModes() }
 
 fun Iterable<UserLibrary>.tvMediaModeCapabilities(): MediaModeCapabilities =
-    mediaModeCapabilitiesUsing(::tvMediaModeForLibraryType)
+    mediaModeCapabilitiesUsing { it.tvMediaModes() }
 
 private fun Iterable<UserLibrary>.mediaModeCapabilitiesUsing(
-    mapper: (String?) -> MediaMode?,
+    modesOf: (UserLibrary) -> Set<MediaMode>,
 ): MediaModeCapabilities {
-    val present = mapNotNull { mapper(it.type) }.toSet()
+    val present = flatMap(modesOf).toSet()
     return MediaModeCapabilities(
         modes = listOf(MediaMode.Video, MediaMode.Audio, MediaMode.Reading).filter { it in present },
     )

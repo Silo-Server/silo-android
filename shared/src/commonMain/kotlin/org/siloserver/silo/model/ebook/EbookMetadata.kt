@@ -18,11 +18,18 @@ data class MediaRelatedItem(
     val year: Int? = null,
     @SerialName("poster_url") val posterUrl: String? = null,
     @SerialName("series_index") val seriesIndex: Double? = null,
+    @SerialName("poster_thumbhash") val posterThumbhash: String? = null,
+    /** Length of its longest audiobook; absent without one. */
+    @SerialName("duration_seconds") val durationSeconds: Int? = null,
+    val played: Boolean = false,
+    @SerialName("progress_ratio") val progressRatio: Double? = null,
 )
 
 @Serializable
 data class MediaSeriesGroup(
     val name: String = "",
+    /** The page's own place in the series, which can lie between two books. */
+    val index: Double? = null,
     val entries: List<MediaRelatedItem> = emptyList(),
 )
 

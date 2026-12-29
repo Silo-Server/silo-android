@@ -1,5 +1,12 @@
 package org.siloserver.silo.android.ui.screens.libraries
 
+import org.siloserver.silo.catalog.filter.browseFacetMediaType
+import org.siloserver.silo.model.book.markedBook
+import org.siloserver.silo.model.book.withoutContinueListening
+import org.siloserver.silo.model.book.BookFormats
+import org.siloserver.silo.model.navigation.isBooksLibraryType
+import org.siloserver.silo.model.navigation.holdsAudiobooks
+import org.siloserver.silo.model.navigation.holdsOnlyAudiobooks
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.AutoStories
@@ -158,7 +165,6 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSurface
 import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
-import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.android.ui.screens.home.HomeSectionRow
 import org.siloserver.silo.android.ui.screens.home.HomeSectionsEditor
@@ -168,7 +174,8 @@ import org.siloserver.silo.model.catalog.CatalogResponse
 import org.siloserver.silo.viewmodel.RecommendationMembershipRead
 import org.siloserver.silo.viewmodel.WatchedChanges
 import org.siloserver.silo.viewmodel.withWatched
-import org.siloserver.silo.viewmodel.withLocalContentState
+import org.siloserver.silo.viewmodel.withLocalBookPlaces
+import org.siloserver.silo.viewmodel.withLocalState
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.section.LibraryCollection
@@ -225,6 +232,8 @@ data class LibrariesUiState(
     val libraries: List<UserLibrary> = emptyList(),
     val selectedLibraryId: Int? = null,
     val mediaScope: String? = null,
+    /** Settings, Show Audiobooks. Off, a library that also holds ebooks stays, without its audiobook filter. */
+    val showAudiobooks: Boolean = true,
     val selectedTab: LibrariesSubtab = LibrariesSubtab.Recommended,
     /** The viewer pulled the open page down and it is being read again. */
     val isRefreshing: Boolean = false,
@@ -283,10 +292,12 @@ data class LibrariesUiState(
 
     /** The sort list's media: the selected library's type, or the mixed library side being browsed. */
     val browseSortRelevance: CatalogSortRelevance
-        get() = CatalogSortRelevance.forLibrary(
-            libraries.firstOrNull { it.id == selectedLibraryId }?.type,
-            mediaScope,
-        )
+        get() = CatalogSortRelevance.forLibrary(selectedLibrary?.type, mediaScope, selectedLibrary?.bookFormats.orEmpty())
+
+    private val selectedLibrary: UserLibrary? get() = libraries.firstOrNull { it.id == selectedLibraryId }
+
+    /** What the open library can be narrowed to, in the switch's order; null is all of it. A single entry is no choice. */
+    val mediaScopes: List<String?> get() = selectedLibrary?.mediaScopes(showAudiobooks) ?: listOf(null)
 
     /** The browse order, "asc" or "desc"; it rides [filterState] with the sort. */
     val browseOrder: String get() = filterState.order
@@ -419,6 +430,7 @@ class LibrariesViewModel(
             ?.onEach { show ->
                 if (show != showAudiobooks) {
                     showAudiobooks = show
+                    _uiState.update { it.copy(showAudiobooks = show) }
                     refresh()
                 }
             }
@@ -438,12 +450,15 @@ class LibrariesViewModel(
     }
 
     private fun isHiddenAudiobookLibrary(library: UserLibrary): Boolean =
-        !showAudiobooks && library.type.trim().lowercase() in setOf("audiobook", "audiobooks")
+        !showAudiobooks && library.holdsOnlyAudiobooks
 
     fun refresh() = loadLibraries(reloadContent = true)
 
     /** Shows the change on the title's Recommended cards at once and drops it if the write fails. */
-    fun setWatched(itemId: String, watched: Boolean) = watchedChanges.set(itemId, watched)
+    fun setWatched(itemId: String, watched: Boolean) {
+        val state = _uiState.value
+        watchedChanges.set(itemId, watched, state.sections.markedBook(itemId, state.selectedLibraryId))
+    }
 
     /** Puts a change the server saved into the pages already loaded, Browse included. */
     private fun showSavedWatched(itemId: String, watched: Boolean) {
@@ -656,12 +671,12 @@ class LibrariesViewModel(
                 // A *new* selection (first load, or the prior library
                 // vanished) gets the same reset as selectLibrary. An
                 // unchanged selection keeps its rows and active filters.
-                // A mixed library keeps its Movies/Series scope across a list
-                // refresh; a library that stops being mixed drops it.
+                // A library keeps what it is narrowed to across a list refresh
+                // while it still offers that: a mixed one its Movies or Series
+                // side, a books one its format.
                 val previousScope = _uiState.value.mediaScope
-                val mediaScope = libraries.firstOrNull { it.id == selectedLibraryId }
-                    ?.let(::defaultMediaScope)
-                    ?.let { default -> if (selectedLibraryId == previousLibraryId) previousScope ?: default else default }
+                val offered = libraries.firstOrNull { it.id == selectedLibraryId }?.mediaScopes(showAudiobooks) ?: listOf(null)
+                val mediaScope = previousScope.takeIf { selectedLibraryId == previousLibraryId && it in offered } ?: offered.first()
                 val selectionChanged = selectedLibraryId != previousLibraryId || mediaScope != previousScope
                 if (selectionChanged) resetForLibrary(selectedLibraryId, mediaScope)
                 _uiState.update {
@@ -753,14 +768,14 @@ class LibrariesViewModel(
         browsePrefs?.rememberLastLibrary(libraryId)
         if (_uiState.value.selectedLibraryId == libraryId) return
         val library = _uiState.value.libraries.firstOrNull { it.id == libraryId }
-        resetForLibrary(libraryId, library?.let(::defaultMediaScope))
+        resetForLibrary(libraryId, library?.mediaScopes(showAudiobooks)?.first())
         loadCurrentTab(libraryId, force = true)
         loadHeaderDetails(libraryId)
     }
 
-    fun selectMediaScope(mediaScope: String) {
+    fun selectMediaScope(mediaScope: String?) {
         val state = _uiState.value
-        if (mediaScope !in setOf("movie", "series") || state.mediaScope == null || state.mediaScope == mediaScope) return
+        if (mediaScope !in state.mediaScopes || state.mediaScope == mediaScope) return
         val libraryId = state.selectedLibraryId ?: return
         resetForLibrary(libraryId, mediaScope)
         loadCurrentTab(libraryId, force = true)
@@ -792,10 +807,6 @@ class LibrariesViewModel(
             }
         }
     }
-
-    /** A mixed library opens on Movies; other libraries have no media scope. */
-    private fun defaultMediaScope(library: UserLibrary): String? =
-        if (library.type.trim().lowercase() == "mixed") "movie" else null
 
     /**
      * Point the state at [libraryId] and [mediaScope], dropping the previous
@@ -1026,7 +1037,8 @@ class LibrariesViewModel(
             when (result) {
                 is ApiResult.Success -> {
                     val permits = Semaphore(3)
-                    val scoped = result.data.sections.map { section ->
+                    val shown = if (showAudiobooks) result.data.sections else result.data.sections.withoutContinueListening()
+                    val loaded = shown.map { section ->
                         async {
                             permits.withPermit {
                                 scopeLibrarySection(section, mediaScope) { cursor ->
@@ -1036,6 +1048,8 @@ class LibrariesViewModel(
                             }
                         }
                     }.awaitAll()
+                    val rows = userItemState.withLocalBookPlaces(loaded.map { it.section })
+                    val scoped = loaded.zip(rows) { read, row -> read.copy(section = row) }
                     if (!isRecommendedRequestCurrent(requestGeneration, libraryId)) return@launch
                     val stillAuthorized = sectionRepository.isLibrarySectionAuthorityCurrent(owner)
                     if (!isRecommendedRequestCurrent(requestGeneration, libraryId) || !currentCoroutineContext().isActive) return@launch
@@ -1315,27 +1329,20 @@ class LibrariesViewModel(
         else -> catalogRepository.libraryHasItems(libraryId, request.mediaScope)
     }
 
-    /**
-     * Audiobook libraries expose book-native facets (author/narrator/series),
-     * detected from the first item.
-     */
-    private fun facetMediaType(items: List<BrowseItem>): BrowseFacetMediaType? = items.firstOrNull()?.let { first ->
-        if (isAudiobookItemType(first.type)) BrowseFacetMediaType.Audiobook else BrowseFacetMediaType.Video
-    }
-
-    /** Overlay local optimistic watched/favorite onto the library grid, so an
-     *  offline mutation, or one made after the read that started at [readAtMs],
-     *  shows immediately. Mirrors Home/Browse. No-op on the default port. */
-    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> {
-        val ids = items.map { it.contentId }.distinct()
-        if (ids.isEmpty()) return items
-        val local = userItemState.localContentStates(ids)
-        if (local.isEmpty()) return items
-        return items.map { item ->
-            val ls = local[item.contentId] ?: return@map item
-            item.copy(userState = item.userState.withLocalContentState(ls, readAtMs))
+    /** Books have facets of their own (author/narrator/series); an ebook has no narrator. */
+    private fun facetMediaType(items: List<BrowseItem>): BrowseFacetMediaType? {
+        val state = _uiState.value
+        val library = state.libraries.firstOrNull { it.id == state.selectedLibraryId }
+        return when {
+            library != null && isBooksLibraryType(library.type) ->
+                if (state.mediaScope == BookFormats.EBOOK || !library.holdsAudiobooks) BrowseFacetMediaType.Ebook
+                else BrowseFacetMediaType.Audiobook
+            else -> items.firstOrNull()?.browseFacetMediaType
         }
     }
+
+    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> =
+        userItemState.withLocalState(items, readAtMs)
 
     private fun loadCollections(libraryId: Int, force: Boolean) {
         // Already shown, or already on its way (the early load the header
@@ -1751,6 +1758,7 @@ fun LibrariesScreen(
             remoteControl = remoteControl,
             selectedTab = state.selectedTab,
             mediaScope = state.mediaScope,
+            mediaScopes = state.mediaScopes,
             onMediaScopeSelected = viewModel::selectMediaScope,
             onPickLibrary = viewModel::selectLibrary,
             onTabSelected = { tab ->
@@ -1815,7 +1823,7 @@ private fun RecommendedTabContent(
                 EmptyStateView(
                     title = stringResource(CommonR.string.library_noRecommendations),
                     subtitle = stringResource(CommonR.string.library_noRecommendationsBody),
-                    icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }?.type.orEmpty()),
+                    icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }),
                     action = { CustomizeRowsButton(customizeRows, onClick = onCustomize) },
                 )
             }
@@ -1998,7 +2006,7 @@ private fun BrowseTabContent(
                                     }
                                 },
                             ),
-                            icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }?.type.orEmpty()),
+                            icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }),
                         )
                     }
                 }
@@ -2009,6 +2017,7 @@ private fun BrowseTabContent(
                 val showRetry = state.catalogLoadMoreError != null && letterJump == null
                 CatalogGrid(
                     items = state.catalogItems,
+                    libraryId = state.selectedLibraryId,
                     // A re-sort keeps the old page up while it reloads, and
                     // loadMoreCatalog turns a next page away until then. Count
                     // that reload as loading so the grid asks again once it
@@ -2212,7 +2221,8 @@ private fun LibrariesFloatingChrome(
     remoteControl: TopBarRemoteControl,
     selectedTab: LibrariesSubtab,
     mediaScope: String?,
-    onMediaScopeSelected: (String) -> Unit,
+    mediaScopes: List<String?>,
+    onMediaScopeSelected: (String?) -> Unit,
     onTabSelected: (LibrariesSubtab) -> Unit,
     onSearchClick: () -> Unit,
     onRequestsClick: (() -> Unit)?,
@@ -2276,9 +2286,10 @@ private fun LibrariesFloatingChrome(
                     onSignOutClick = onSignOutClick,
                 )
             }
-            if (mediaScope != null) {
+            if (mediaScopes.size > 1) {
                 Spacer(modifier = Modifier.height(TabHeaderPillGap))
                 LibraryScopeSwitch(
+                    scopes = mediaScopes,
                     mediaScope = mediaScope,
                     onSelect = onMediaScopeSelected,
                     // Stays on screen, moving up into the row's place.
@@ -2292,26 +2303,32 @@ private fun LibrariesFloatingChrome(
     }
 }
 
-internal fun libraryIcon(type: String): ImageVector = when (type.trim().lowercase()) {
-    "mixed" -> Icons.Outlined.Layers
-    "music" -> Icons.Outlined.MusicNote
-    "movies", "movie" -> Icons.Outlined.Theaters
-    "series", "tv", "shows" -> Icons.Outlined.Tv
-    "audiobook", "audiobooks" -> Icons.Outlined.Headphones
-    "book", "books", "ebook", "ebooks" -> Icons.AutoMirrored.Outlined.MenuBook
-    "comic", "comics", "manga" -> Icons.Outlined.AutoStories
-    else -> Icons.Outlined.VideoLibrary
+internal fun libraryIcon(library: UserLibrary?): ImageVector = when {
+    library == null -> Icons.Outlined.VideoLibrary
+    library.holdsOnlyAudiobooks -> Icons.Outlined.Headphones
+    else -> when (library.type.trim().lowercase()) {
+        "mixed" -> Icons.Outlined.Layers
+        "music" -> Icons.Outlined.MusicNote
+        "movies", "movie" -> Icons.Outlined.Theaters
+        "series", "tv", "shows" -> Icons.Outlined.Tv
+        "book", "books", "ebook", "ebooks" -> Icons.AutoMirrored.Outlined.MenuBook
+        "comic", "comics", "manga" -> Icons.Outlined.AutoStories
+        else -> Icons.Outlined.VideoLibrary
+    }
 }
 
 @Composable
 private fun UserLibrary.typeLabel(): String = stringResource(
-    when (type.lowercase()) {
-        "movies", "movie" -> CommonR.string.library_type_movies
-        "series", "tv", "shows" -> CommonR.string.library_type_tv
-        "audiobook", "audiobooks" -> CommonR.string.library_type_audiobooks
-        "book", "books", "ebook", "ebooks" -> CommonR.string.library_type_books
-        "comic", "comics", "manga" -> CommonR.string.library_type_comics
-        else -> CommonR.string.library_type_generic
+    if (holdsOnlyAudiobooks) {
+        CommonR.string.library_type_audiobooks
+    } else {
+        when (type.lowercase()) {
+            "movies", "movie" -> CommonR.string.library_type_movies
+            "series", "tv", "shows" -> CommonR.string.library_type_tv
+            "book", "books", "ebook", "ebooks" -> CommonR.string.library_type_books
+            "comic", "comics", "manga" -> CommonR.string.library_type_comics
+            else -> CommonR.string.library_type_generic
+        }
     },
 )
 

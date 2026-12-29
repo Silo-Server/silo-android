@@ -12,6 +12,8 @@ import org.siloserver.silo.common.data.sync.revertForTerminalOp
 import org.siloserver.silo.common.data.sync.restorePlaybackProgressForTerminalOp
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.port.EbookLocalProgress
+import org.siloserver.silo.repository.port.EbookPlace
+import org.siloserver.silo.repository.port.EbookTurn
 import org.siloserver.silo.repository.port.LocalContentState
 import org.siloserver.silo.repository.port.LocalPlaybackProgress
 import org.siloserver.silo.repository.port.LocalTrackSelection
@@ -130,8 +132,12 @@ class RoomUserItemStateRepository(
                     is PersonalWrite.Rating -> previous.copy(ratingValue = command.rating)
                 }
                 contentDao.upsert(projected.copy(clientUpdatedAtMs = nowMs))
-                if (handle.command is PersonalWrite.Watched)
+                val watched = handle.command as? PersonalWrite.Watched
+                if (watched != null)
                     userStateDao.clearPlaybackProgressBefore(row.serverId, row.accountId, row.profileId, row.targetContentId, row.createdAtMs, now())
+                // Sent after the mark, a page from before it would bring the ebook back.
+                if (watched?.watched == false)
+                    outboxDao.deleteEbookTurns(row.serverId, row.accountId, row.profileId, listOfNotNull(watched.itemId, watched.book?.ebookId), row.id)
             }
             outboxDao.deleteById(row.id)
         }
@@ -598,6 +604,39 @@ class RoomUserItemStateRepository(
         val location = row.cfi ?: return null
         return EbookLocalProgress(location = location, progress = row.readProgress ?: 0.0)
     }
+
+    override suspend fun lastEbookTurn(contentId: String): EbookTurn? {
+        val snapshot = snapshotProvider() ?: return null
+        val profileId = snapshot.profileId ?: return null
+        val accountId = snapshot.accountId.orEmpty()
+        return db.withTransaction {
+            val row = userStateDao.getByContent(snapshot.serverId, accountId, profileId, contentId)
+                .filter { it.cfi != null }.maxByOrNull { it.clientUpdatedAtMs } ?: return@withTransaction null
+            val unsent = outboxDao.ebookTurns(snapshot.serverId, accountId, profileId, listOf(contentId)).lastOrNull()
+            EbookTurn(
+                place = EbookPlace(row.fileId, row.cfi.orEmpty(), row.readProgress ?: 0.0),
+                atMs = row.clientUpdatedAtMs,
+                // One that can't be sent any more, after a new sign-in, counts while no other page followed it.
+                waits = unsent != null && (unsent.isOnItsWay || unsent.createdAtMs == row.clientUpdatedAtMs),
+            )
+        }
+    }
+
+    override suspend fun waitingEbookProgress(contentIds: List<String>): Map<String, EbookLocalProgress> {
+        if (contentIds.isEmpty()) return emptyMap()
+        val snapshot = snapshotProvider() ?: return emptyMap()
+        val profileId = snapshot.profileId ?: return emptyMap()
+        return contentIds.distinct().chunked(MAX_IN_LIST_IDS)
+            .flatMap { outboxDao.ebookTurns(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, it) }
+            .filter { it.isOnItsWay }
+            .mapNotNull { op ->
+                runCatching { OutboxOperation.decodeEbookProgressPayload(op.payloadJson) }.getOrNull()
+                    ?.let { op.targetContentId to EbookLocalProgress(it.location, it.progress) }
+            }.toMap()
+    }
+
+    private val DirtyOperationEntity.isOnItsWay: Boolean
+        get() = state == DirtyOperationEntity.STATE_PENDING || state == DirtyOperationEntity.STATE_IN_FLIGHT
 
     override suspend fun resolve(handle: OutboxHandle, outcome: WriteOutcome) {
         if (handle.opId < 0) return

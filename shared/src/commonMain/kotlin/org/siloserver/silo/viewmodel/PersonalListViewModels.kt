@@ -1,5 +1,9 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.network.map
+import org.siloserver.silo.catalog.readPastEmptyPages
+import org.siloserver.silo.catalog.needsReader
+import org.siloserver.silo.catalog.CatalogRules
 import kotlinx.coroutines.flow.stateIn
 
 import androidx.lifecycle.ViewModel
@@ -73,6 +77,8 @@ abstract class PersonalListViewModel(
     private val pageSize: Int = 40,
     private val memberships: org.siloserver.silo.repository.MembershipActions? = null,
     private val membershipKind: org.siloserver.silo.repository.port.MembershipPort.Kind? = null,
+    /** On a device without a reader: leaves out what only one could open. */
+    private val withoutReader: Boolean = false,
 ) : ViewModel() {
 
     protected val _uiState = MutableStateFlow(PersonalListUiState())
@@ -112,6 +118,21 @@ abstract class PersonalListViewModel(
         query: PersonalListQuery,
         continuation: CatalogContinuationV2?,
     ): ApiResult<CatalogResponse>
+
+    private suspend fun readPage(
+        offset: Int,
+        limit: Int,
+        query: PersonalListQuery,
+        continuation: CatalogContinuationV2?,
+    ): ApiResult<CatalogResponse> {
+        // A list of one type has nothing to leave out.
+        if (!withoutReader || query.mediaType != null) return fetchPage(offset, limit, query, continuation)
+        val rules = CatalogRules(query.queryGroups, query.match).withoutReader()
+        val narrowed = rules?.let { query.copy(queryGroups = it.groups, match = it.match) } ?: query
+        return readPastEmptyPages(continuation, isEmpty = { it.items.isEmpty() }, next = { page -> page.continuation.takeIf { page.hasMore } }) { cursor ->
+            fetchPage(offset, limit, narrowed, cursor).map { page -> page.copy(items = page.items.filterNot { it.needsReader }) }
+        }
+    }
 
     protected fun loadInitial() {
         load(reset = true)
@@ -180,12 +201,12 @@ abstract class PersonalListViewModel(
      */
     private suspend fun fetchPages(count: Int, limit: Int, generation: Int): ApiResult<CatalogResponse> {
         val requestQuery = query
-        var read = fetchPage(0, limit, requestQuery, null)
+        var read = readPage(0, limit, requestQuery, null)
         while (generation == contentGeneration) {
             if (read !is ApiResult.Success) break
             val soFar = read.data
             if (!soFar.hasMore || soFar.items.size >= count) break
-            val next = fetchPage(soFar.items.size, limit, requestQuery, soFar.continuation)
+            val next = readPage(soFar.items.size, limit, requestQuery, soFar.continuation)
             read = if (next is ApiResult.Success) {
                 // An empty page would never reach the count.
                 if (next.data.items.isEmpty()) break
@@ -273,7 +294,7 @@ abstract class PersonalListViewModel(
         val limit = if (reset) pageSize else continuationLimit
         viewModelScope.launch {
             val membershipWitnesses = memberships?.readWitnesses().orEmpty()
-            val result = fetchPage(offset, limit, requestQuery, cursor)
+            val result = readPage(offset, limit, requestQuery, cursor)
             // Superseded WHILE IN FLIGHT: something replaced the list, so this
             // page's offset no longer describes anything. Checked here rather
             // than before the fetch — before it, there is nothing to be stale
@@ -341,7 +362,8 @@ abstract class PersonalListViewModel(
 class FavoritesViewModel(
     private val personalDataRepository: PersonalDataRepository,
     private val catalogRepository: CatalogRepository,
-) : PersonalListViewModel(memberships = personalDataRepository.memberships, membershipKind = org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE) {
+    withoutReader: Boolean = false,
+) : PersonalListViewModel(memberships = personalDataRepository.memberships, membershipKind = org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE, withoutReader = withoutReader) {
 
     init {
         loadInitial()
@@ -372,7 +394,8 @@ class FavoritesViewModel(
 class WatchlistViewModel(
     private val personalDataRepository: PersonalDataRepository,
     private val catalogRepository: CatalogRepository,
-) : PersonalListViewModel(memberships = personalDataRepository.memberships, membershipKind = org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST) {
+    withoutReader: Boolean = false,
+) : PersonalListViewModel(memberships = personalDataRepository.memberships, membershipKind = org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, withoutReader = withoutReader) {
 
     init {
         loadInitial()

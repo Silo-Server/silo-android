@@ -367,7 +367,7 @@ private fun SectionPageSwitcher(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Icon(library?.let { libraryIcon(it.type) } ?: Icons.Default.Home, null, Modifier.size(18.dp), tint = color)
+                Icon(library?.let(::libraryIcon) ?: Icons.Default.Home, null, Modifier.size(18.dp), tint = color)
                 Text(library?.name ?: stringResource(CommonR.string.tab_home),
                     Modifier.widthIn(max = 220.dp), color = color, style = MaterialTheme.typography.labelLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)

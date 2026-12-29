@@ -596,14 +596,18 @@ class DownloadEnqueuer(
             is ApiResult.Success -> r.data
             else -> null
         }
+        // An edition without a cover of its own shows its book's, as the book's page does.
+        val cover = detail?.workId?.takeIf { detail.posterUrl.isNullOrBlank() }
+            ?.let { book -> (catalogRepository.getItemDetail(book) as? ApiResult.Success)?.data }
+            ?: detail
         val version = detail?.versionFor(record.mediaFileId)
         val mediaType = DownloadMediaType.fromCatalogType(detail?.type)
         return DownloadSidecar(
             record = record,
             title = detail?.title ?: fallbackTitle,
-            posterUrl = detail?.posterUrl,
-            posterThumbhash = detail?.posterThumbhash,
-            posterIsEpisodeStill = detail?.posterIsEpisodeStill,
+            posterUrl = cover?.posterUrl,
+            posterThumbhash = cover?.posterThumbhash,
+            posterIsEpisodeStill = cover?.posterIsEpisodeStill,
             // The server's progress list leaves ebooks out, so nothing would ever correct theirs.
             episodeUserData = detail?.userData?.takeIf { mediaType != DownloadMediaType.Ebook },
             year = detail?.year?.takeIf { it > 0 },

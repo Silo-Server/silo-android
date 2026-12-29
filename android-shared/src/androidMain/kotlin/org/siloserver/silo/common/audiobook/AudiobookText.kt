@@ -5,6 +5,7 @@ import org.siloserver.silo.audiobook.AudiobookDetailFormatting
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.getStringWithNames
+import org.siloserver.silo.model.book.stateId
 import org.siloserver.silo.model.catalog.ItemDetail
 import android.view.View
 import java.time.LocalDate
@@ -18,16 +19,18 @@ object AudiobookText {
 
     /** The title without the series name and volume the server baked into it. */
     fun title(detail: ItemDetail): String =
-        AudiobookDetailFormatting.cleanTitle(detail.title, detail.audiobook?.series?.name)
+        AudiobookDetailFormatting.cleanTitle(detail.title, (detail.audiobook?.series ?: detail.ebook?.series)?.name)
 
     /** "Black Rose Chronicles · Book 2", "… · Book 5 of 5", or the bare series name. */
     fun seriesLine(resources: Resources, detail: ItemDetail): String? {
-        val series = detail.audiobook?.series ?: return null
+        val series = detail.audiobook?.series ?: detail.ebook?.series ?: return null
         val name = series.name.trim().takeIf { it.isNotEmpty() } ?: return null
         val index = AudiobookDetailFormatting.seriesIndex(
-            contentId = detail.contentId,
+            // The entries are books, and [detail] can be one edition of one.
+            contentId = detail.stateId,
             rawTitle = detail.title,
             entries = series.entries.map { it.contentId to it.seriesIndex },
+            index = series.index,
         ) ?: return name
         val total = AudiobookDetailFormatting.volume(detail.title).total
         return if (total != null && total >= index && total > 1) {

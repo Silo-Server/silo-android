@@ -59,6 +59,8 @@ SELECTED=(
   link_account_identity_with_network_ok
   get_image_capabilities_ok
   get_catalog_item_ok
+  get_catalog_item_book
+  list_catalog_items_books
   theme_songs_capability
   theme_songs_playback
   theme_songs_playback_converted

@@ -281,6 +281,7 @@ fun BrowseScreen(
                     Box(modifier = Modifier.fillMaxSize()) {
                         CatalogGrid(
                             items = state.items,
+                            libraryId = state.libraryId,
                             // A reload counts too, so the grid asks for page two again even if page one came back the same.
                             isLoadingMore = state.isLoadingMore || state.isLoading,
                             // A failed page waits for Retry instead of re-firing as the grid settles.
@@ -341,6 +342,8 @@ internal fun browseSortRelevance(
     org.siloserver.silo.catalog.filter.BrowseFacetMediaType.Video -> CatalogSortRelevance.Any
     org.siloserver.silo.catalog.filter.BrowseFacetMediaType.Audiobook ->
         CatalogSortRelevance.Only(CatalogSortScope.Audiobook)
+    org.siloserver.silo.catalog.filter.BrowseFacetMediaType.Ebook ->
+        CatalogSortRelevance.Only(CatalogSortScope.Ebook)
 }
 
 /** Sort fields per media type, in the web client's order. [current] stays listed while it is the active sort. */

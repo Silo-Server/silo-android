@@ -41,6 +41,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.DIRECT_DEVICE_LIMIT
 import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.model.catalog.isPodcastItemType
 import org.siloserver.silo.model.server.AccountEntry
@@ -133,7 +134,7 @@ object SiloDirect {
 
     /** The detail page of an item of [type] opened. Audio and reading items play nothing from here. */
     fun detailOpened(type: String?) {
-        if (isAudiobookItemType(type) || isBookLikeItemType(type) || isPodcastItemType(type)) return
+        if (isBookItemType(type) || isAudiobookItemType(type) || isBookLikeItemType(type) || isPodcastItemType(type)) return
         coordinator?.noteIntent(Intent.DETAIL)
     }
 

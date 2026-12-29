@@ -1,6 +1,9 @@
 package org.siloserver.silo.android.ui.navigation
 
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.catalog.isBookItemType
+import org.siloserver.silo.model.catalog.isBookLikeItemType
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -12,7 +15,8 @@ import java.nio.charset.StandardCharsets
  *
  * - `silo://downloads`          → the Downloads tab
  * - `silo://item/<contentId>`   → item detail
- * - `silo://play/<contentId>`   → the player (immediate playback)
+ * - `silo://play/<contentId>`   → the player (immediate playback), once
+ *   [otherPlayRoute] has ruled out a title that is no video
  *
  * Auth gating is inherited from the pendingExternalRoute mechanism: a link
  * opened before sign-in stays queued until the authenticated graph shows.
@@ -51,6 +55,17 @@ internal fun contentDeepLinkRouteOrNull(rawUri: String?): String? {
         }
         else -> null
     }
+}
+
+/**
+ * Where a play link goes when [contentId] is no video: an audiobook to its
+ * player, a book or something to read to its page, and so does a title that
+ * can't be looked up, whose page says why and can retry. Null for a video.
+ */
+internal fun otherPlayRoute(contentId: String, itemType: String?): String? = when {
+    isAudiobookItemType(itemType) -> Route.AudiobookPlayer(contentId).route
+    itemType == null || isBookItemType(itemType) || isBookLikeItemType(itemType) -> Route.ItemDetail(contentId).route
+    else -> null
 }
 
 private fun URI.queryParameter(name: String): String? = rawQuery

@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.recommendations
 
+import org.siloserver.silo.model.book.stateId
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -306,8 +307,8 @@ fun TvRecommendationsScreen(
                 cardActions = { _, item ->
                     TvMediaCardActions(
                         onSetWatched = { viewModel.setWatched(item.contentId, it) },
-                        onToggleFavorite = { viewModel.toggleFavorite(item.contentId, it) },
-                        onToggleWatchlist = { viewModel.toggleWatchlist(item.contentId, it) },
+                        onToggleFavorite = { viewModel.toggleFavorite(item.stateId, it) },
+                        onToggleWatchlist = { viewModel.toggleWatchlist(item.stateId, it) },
                     )
                 },
             )

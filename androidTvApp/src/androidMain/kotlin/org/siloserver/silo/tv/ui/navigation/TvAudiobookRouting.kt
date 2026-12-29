@@ -1,6 +1,8 @@
 package org.siloserver.silo.tv.ui.navigation
 
 import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.catalog.isBookItemType
+import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
 
 /**
@@ -8,6 +10,8 @@ import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
  *
  * Audiobook-type items ([isAudiobookItemType]) open the dedicated
  * [TvRoute.AudiobookPlayer]; everything else opens the video [TvRoute.Player].
+ * A book ([opensPageInsteadOfPlaying]) opens its page: it has no files, and its
+ * ID must never reach a player.
  * Pure: returns the route string, with no Android or Nav types.
  */
 fun tvPlayDestinationFor(
@@ -57,7 +61,9 @@ fun tvPlayDestinationFor(
     /** The viewer picked [fileId]'s version: the start pins it. */
     versionChosen: Boolean = false,
 ): String =
-    if (isAudiobookItemType(itemType)) {
+    if (opensPageInsteadOfPlaying(itemType)) {
+        TvRoute.ItemDetail(contentId = contentId, libraryId = libraryId).route
+    } else if (isAudiobookItemType(itemType)) {
         // Audiobooks have no audio/subtitle track selection — ignore the indexes.
         TvRoute.AudiobookPlayer(
             libraryId = libraryId,
@@ -79,6 +85,10 @@ fun tvPlayDestinationFor(
             subtitleAutoResolved = subtitleSelection?.autoResolved == true,
         ).route
     }
+
+/** A book, whose audiobook edition plays from its page, or something to read, which TV has no reader for. */
+internal fun opensPageInsteadOfPlaying(itemType: String?): Boolean =
+    isBookItemType(itemType) || isBookLikeItemType(itemType)
 
 /** Parsed, bounded playback parameters accepted from the app-owned `silo://play` link. */
 internal data class TvPlaybackDeepLinkArgs(
@@ -117,6 +127,7 @@ internal fun tvPlaybackDeepLinkArrived(
     requested: TvPlaybackDeepLinkArgs,
 ): Boolean {
     if (currentContentId != contentId) return false
+    if (opensPageInsteadOfPlaying(itemType)) return currentRoute == TvRoute.ItemDetail.ROUTE
     if (isAudiobookItemType(itemType)) {
         return currentRoute == TvRoute.AudiobookPlayer.ROUTE &&
             currentFileId == requested.fileId

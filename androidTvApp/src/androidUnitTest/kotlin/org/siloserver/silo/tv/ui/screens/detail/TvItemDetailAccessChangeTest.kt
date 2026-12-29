@@ -1,5 +1,12 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.repository.port.UserItemStatePort
+import org.siloserver.silo.repository.port.PersonalWriteHandle
+import org.siloserver.silo.repository.port.PersonalWrite
+import org.siloserver.silo.repository.port.NoOpUserItemStatePort
+import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.AuthScopeSnapshot
+import kotlinx.coroutines.test.runCurrent
 import androidx.lifecycle.viewModelScope
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -46,7 +53,8 @@ import kotlin.test.assertTrue
 /**
  * An access change refreshes an open TV detail page. A refusal replaces the
  * page with the error, and neither the durable cached copy nor an answer from
- * before the change may bring the refused title back.
+ * before the change may bring the refused title back. The same goes for a book
+ * that has nothing left to play, and a page keeps the audiobook that is open.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TvItemDetailAccessChangeTest {
@@ -94,6 +102,83 @@ class TvItemDetailAccessChangeTest {
         assertTrue(viewModel.uiState.value.error != null)
     }
 
+    @Test
+    fun `a book whose last audiobook is out of reach leaves the page as on a first load`() = runDetailTest {
+        var editions = edition("audio-1")
+        val viewModel = createViewModel(available = { true }, bookEditions = { editions })
+        viewModel.loadAll()
+        advanceUntilIdle()
+        assertEquals("audio-1", viewModel.uiState.value.detail?.contentId)
+
+        editions = """{"content_id":"ebook-1","format":"ebook","files":[{"file_id":"9","container":"epub"}]}"""
+        viewModel.refreshAfterAccessChange()
+        advanceUntilIdle()
+
+        assertEquals(null, viewModel.uiState.value.detail)
+        assertTrue(viewModel.uiState.value.error != null)
+    }
+
+    @Test
+    fun `an audiobook without files has no Play and is not what the page opens on`() = runDetailTest {
+        var editions = edition("audio-1", files = "") + "," + edition("audio-2")
+        val viewModel = createViewModel(available = { true }, bookEditions = { editions })
+        viewModel.loadAll()
+        advanceUntilIdle()
+        assertEquals("audio-2" to true, viewModel.uiState.value.run { detail?.contentId to hasAudiobookToPlay })
+
+        editions = edition("audio-1", files = "")
+        viewModel.refreshAfterAccessChange()
+        advanceUntilIdle()
+        assertEquals("audio-1" to false, viewModel.uiState.value.run { detail?.contentId to hasAudiobookToPlay })
+    }
+
+    @Test
+    fun `a selected audiobook that loses its files makes way for one that plays`() = runDetailTest {
+        var editions = edition("audio-1") + "," + edition("audio-2")
+        val viewModel = createViewModel(available = { true }, bookEditions = { editions })
+        viewModel.loadAll()
+        advanceUntilIdle()
+        viewModel.onSelectEdition("audio-2")
+
+        editions = edition("audio-1") + "," + edition("audio-2", files = "")
+        viewModel.refreshAfterAccessChange()
+        advanceUntilIdle()
+        assertEquals("audio-1", viewModel.uiState.value.detail?.contentId)
+
+        // Someone can still look at the other one, and keeps it through the next refresh.
+        viewModel.onSelectEdition("audio-2")
+        viewModel.refreshAfterAccessChange()
+        advanceUntilIdle()
+        assertEquals("audio-2", viewModel.uiState.value.detail?.contentId)
+    }
+
+    @Test
+    fun `a Finished that fails takes back its own audiobook and leaves the open one`() = runDetailTest {
+        val answer = CompletableDeferred<Unit>()
+        val marked = mutableListOf<String>()
+        val viewModel = createViewModel(
+            available = { true },
+            bookEditions = { edition("audio-1", position = 250) + "," + edition("audio-2") },
+            // Every other answer is a 404, which fails the mark.
+            onWatchedWrite = { marked += it; answer.await() },
+        )
+        viewModel.loadAll()
+        advanceUntilIdle()
+
+        viewModel.onToggleWatched()
+        runCurrent()
+        assertEquals("audio-1" to true, viewModel.uiState.value.run { detail?.contentId to isWatched })
+        viewModel.onSelectEdition("audio-2")
+        answer.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("audio-2" to false, viewModel.uiState.value.run { detail?.contentId to isWatched })
+
+        viewModel.onSelectEdition("audio-1")
+        runCurrent()
+        assertEquals(250.0 to false, viewModel.uiState.value.run { detail?.userData?.positionSeconds to isWatched })
+        assertEquals(listOf("/api/v2/watched/audio-1"), marked)
+    }
+
     // ------------------------------------------------------------------
 
     private val createdViewModels = mutableListOf<androidx.lifecycle.ViewModel>()
@@ -121,6 +206,10 @@ class TvItemDetailAccessChangeTest {
         cached: ItemDetail? = null,
         holdFirst: CompletableDeferred<Unit>? = null,
         holdRequest: Int = 1,
+        /** The page is a book with these editions, as JSON. */
+        bookEditions: (() -> String)? = null,
+        /** Hears the path of each watched write before it fails. */
+        onWatchedWrite: suspend (String) -> Unit = {},
     ): TvItemDetailViewModel {
         val dispatcher = StandardTestDispatcher(testScheduler)
         var detailRequests = 0
@@ -132,11 +221,18 @@ class TvItemDetailAccessChangeTest {
                         val isDetail = request.url.encodedPath == "/api/v2/catalog/items/$CONTENT_ID"
                         val allowed = isDetail && available()
                         if (isDetail && ++detailRequests == holdRequest) holdFirst?.await()
+                        if (request.url.encodedPath.startsWith("/api/v2/watched/")) onWatchedWrite(request.url.encodedPath)
                         when {
                             !isDetail -> respond(
                                 """{"type":"about:blank","title":"not_found","status":404,"detail":"not found"}""",
                                 HttpStatusCode.NotFound,
                                 PROBLEM_HEADERS,
+                            )
+                            allowed && bookEditions != null -> respond(
+                                """{"content_id":"$CONTENT_ID","type":"book","title":"Book","cast":[],"crew":[],"versions":[],"subtitles":[],""" +
+                                    """"book":{"formats":["audiobook","ebook"],"editions":[${bookEditions()}]}}""",
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, "application/json"),
                             )
                             allowed -> respond(
                                 """{"content_id":"$CONTENT_ID","type":"movie","title":"Movie","cast":[],"crew":[],"versions":[],"subtitles":[]}""",
@@ -153,7 +249,13 @@ class TvItemDetailAccessChangeTest {
                 },
             ),
         ) { install(ContentNegotiation) { json(SiloJson) } }
-        val tokenManager = TokenManagerImpl()
+        val scope = AuthScopeSnapshot("server", "profile", "https://silo.example", null)
+        val tokenManager = object : TokenManager by TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = scope
+        }
+        val userItemState = object : UserItemStatePort by NoOpUserItemStatePort {
+            override suspend fun beginPersonalWrite(command: PersonalWrite) = PersonalWriteHandle(1L, scope, command)
+        }
         return TvItemDetailViewModel(
             catalogRepository = CatalogRepository(
                 CatalogApi(client),
@@ -162,7 +264,7 @@ class TvItemDetailAccessChangeTest {
                 },
                 requestDispatcher = dispatcher,
             ),
-            personalDataRepository = PersonalDataRepository(PersonalDataApi(client)),
+            personalDataRepository = PersonalDataRepository(PersonalDataApi(client, tokenManager = tokenManager), userItemStatePort = userItemState),
             playerSettingsStore = FakePlayerSettingsStore(),
             profileRepository = ProfileRepository(ProfileApi(client, ApiV2Gate.Unrestricted), tokenManager),
             profileSettings = ProfileSettingsController(
@@ -174,6 +276,9 @@ class TvItemDetailAccessChangeTest {
             identityTransitions = DefaultIdentityTransitionBarrier(),
         ).also { createdViewModels += it }
     }
+
+    private fun edition(id: String, files: String = """{"file_id":"3","container":"mp3"}""", position: Int = 0) =
+        """{"content_id":"$id","format":"audiobook","duration_seconds":1000,"position_seconds":$position,"files":[$files]}"""
 
     private companion object {
         const val CONTENT_ID = "movie-1"

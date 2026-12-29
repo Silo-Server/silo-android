@@ -1,5 +1,9 @@
 package org.siloserver.silo.catalog.filter
 
+import org.siloserver.silo.model.catalog.isBookLikeItemType
+import org.siloserver.silo.model.catalog.isBookItemType
+import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.catalog.BrowseItem
 import kotlinx.serialization.Serializable
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
@@ -13,7 +17,20 @@ import org.siloserver.silo.model.catalog.CatalogQueryRule
  * authoritative and the wire contract is pinned against silo-server's
  * catalog_parser.go.
  */
-enum class BrowseFacetMediaType { Video, Audiobook }
+enum class BrowseFacetMediaType {
+    Video,
+    /** Books with or without an ebook: they have narrators. */
+    Audiobook,
+    Ebook,
+}
+
+/** The filters for a list that starts with this title, where only its titles tell what it holds. */
+val BrowseItem.browseFacetMediaType: BrowseFacetMediaType
+    get() = when {
+        book?.hasAudiobook == true || isAudiobookItemType(type) -> BrowseFacetMediaType.Audiobook
+        isBookItemType(type) || isBookLikeItemType(type) -> BrowseFacetMediaType.Ebook
+        else -> BrowseFacetMediaType.Video
+    }
 
 /**
  * One filter dimension. [WatchStatus] is single-select; everything else is
@@ -52,6 +69,7 @@ enum class CatalogFacet(val label: String) {
             BrowseFacetMediaType.Audiobook -> listOf(
                 Genre, Author, Narrator, SeriesName, Decade, WatchStatus,
             )
+            BrowseFacetMediaType.Ebook -> listOf(Genre, Author, SeriesName, Decade, WatchStatus)
         }
 
         /** iOS `CatalogFacets.decadeLadder`. */

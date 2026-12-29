@@ -45,11 +45,11 @@ object AudiobookDetailFormatting {
     }
 
     /**
-     * This book's place in its series: the series entry for [contentId] when
-     * it has a whole-number index, else the title's "(N of M)" locator.
+     * This book's place in its series: [index], or the series entry for
+     * [contentId], when it is a whole number, else the title's "(N of M)" locator.
      */
-    fun seriesIndex(contentId: String, rawTitle: String, entries: List<Pair<String, Double?>>): Int? {
-        val entryIndex = entries.firstOrNull { it.first == contentId }?.second
+    fun seriesIndex(contentId: String, rawTitle: String, entries: List<Pair<String, Double?>>, index: Double? = null): Int? {
+        val entryIndex = index ?: entries.firstOrNull { it.first == contentId }?.second
         if (entryIndex != null && entryIndex > 0 && entryIndex % 1.0 == 0.0) return entryIndex.toInt()
         return volume(rawTitle).index
     }

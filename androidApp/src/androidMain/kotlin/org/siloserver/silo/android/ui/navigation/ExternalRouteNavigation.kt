@@ -149,16 +149,16 @@ internal fun shouldPopPlayerBeforeExternalTab(currentDestinationRoute: String?):
     currentDestinationRoute == Route.Player.ROUTE
 
 /**
- * Whether AndroidX may reuse the current destination node for [targetRoute].
+ * Whether the page on screen already is what [targetRoute] asks for.
  *
  * External requests currently produce only Inbox, item detail, player,
  * pairing, invitation, the Watch Party hub, and the Downloads tab (handled
- * before this function). Inbox has no arguments. Item detail is reusable only
+ * before this function). Inbox has no arguments. Item detail is the same page
  * for the same decoded content id. A player opens in its own window and never
  * gets here. Pairing, invitation, and Watch Party hub routes carry
  * one-shot arguments, so each delivery must retain its own entry.
  */
-internal fun shouldLaunchExternalRouteSingleTop(
+internal fun isExternalRouteAlreadyShown(
     currentDestinationRoute: String?,
     currentContentId: String?,
     targetRoute: String,

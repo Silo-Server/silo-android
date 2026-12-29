@@ -1,5 +1,12 @@
 package org.siloserver.silo.android.ui.screens.personal
 
+import org.siloserver.silo.model.catalog.cardYears
+import org.siloserver.silo.model.book.openTarget
+import org.siloserver.silo.model.book.bookCard
+import org.siloserver.silo.common.ui.components.WatchProgressBar
+import org.siloserver.silo.common.ui.components.BookCoverImage
+import org.siloserver.silo.android.ui.components.BookCardLine
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.android.ui.components.cardArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.cardCaption
 import org.siloserver.silo.viewmodel.DetailSeeds
@@ -369,6 +376,7 @@ fun MediaGridItem(
     val menu = remember { CardMenuState() }
     val heroHandoff = LocalHeroSourceHandoff.current
     val caption = item.cardCaption()
+    val book = item.bookCard?.let { if (userState.played) it.copy(progressRatio = null) else it }
 
     androidx.compose.foundation.layout.Column(
         modifier = modifier.cardMenuClickable(
@@ -385,23 +393,34 @@ fun MediaGridItem(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(cardArtworkAspectRatio(item.type))
+                .aspectRatio(cardArtworkAspectRatio(item.artworkType))
                 .clip(RoundedCornerShape(8.dp)),
         ) {
-            SpoilerImage(
-                hidden = hideArtwork,
-                url = item.posterUrl,
-                thumbhash = item.posterThumbhash,
-                contentDescription = caption.title,
-                modifier = Modifier.fillMaxSize(),
-            )
+            if (book != null) {
+                BookCoverImage(
+                    url = item.posterUrl,
+                    thumbhash = item.posterThumbhash,
+                    contentDescription = caption.title,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                SpoilerImage(
+                    hidden = hideArtwork,
+                    url = item.posterUrl,
+                    thumbhash = item.posterThumbhash,
+                    contentDescription = caption.title,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
 
             CardOverlays(
                 data = if (overlayState.enabled) OverlayDataExtractor.fromBrowseItem(item) else null,
                 prefs = overlayState.prefs,
                 watchStatus = CardWatchStatus.of(userState),
             )
-            DownloadedMark(item.contentId)
+            val bookProgress = book?.progressRatio?.toFloat()?.takeIf { it > 0f }
+            if (bookProgress != null) WatchProgressBar(bookProgress)
+            DownloadedMark(item.openTarget?.contentId, clearsProgressBar = bookProgress != null)
 
             // In the artwork box: an open menu adds an empty child, which the spaced Column would add a gap for.
             MediaCardContextMenu(
@@ -425,7 +444,9 @@ fun MediaGridItem(
         )
 
         val line = caption.episode ?: caption.years
-        if (line != null) {
+        if (book != null) {
+            BookCardLine(book, year = item.cardYears()?.text())
+        } else if (line != null) {
             androidx.compose.material3.Text(
                 text = line,
                 fontSize = 12.sp,

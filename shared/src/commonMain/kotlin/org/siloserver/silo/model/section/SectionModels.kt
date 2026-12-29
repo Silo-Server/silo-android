@@ -58,6 +58,13 @@ data class SectionItem(
     @SerialName("pending_translation_language") val pendingTranslationLanguage: String? = null,
     /** Localized fields ("overview", "tagline") whose text was machine-translated by AI. */
     @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
+    /** A book's edition to open; see model/book/BookIds.kt. */
+    @SerialName("play_content_id") val playContentId: String? = null,
+    /** The book of a Continue card, which is an edition, unless [workTitle] is there too; see [bookId]. */
+    @SerialName("work_id") val workId: String? = null,
+    @SerialName("work_title") val workTitle: String? = null,
+    /** Present on a book. */
+    val book: org.siloserver.silo.model.book.BookCard? = null,
 )
 
 @Serializable

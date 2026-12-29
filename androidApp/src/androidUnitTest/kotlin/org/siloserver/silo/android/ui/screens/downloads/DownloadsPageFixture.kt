@@ -108,7 +108,7 @@ internal class DownloadsPageFixture(
     private val profiles = object : ProfileRepository(ProfileApi(client, ApiV2Gate.Unrestricted), TokenManagerImpl()) {
         override suspend fun getActiveProfileId() = activeProfile()
     }
-    private val enqueuer = DownloadEnqueuer(context, repository, servers, profiles, settings, catalog, storage, metadata)
+    val enqueuer = DownloadEnqueuer(context, repository, servers, profiles, settings, catalog, storage, metadata)
 
     /** The page's monitored series, of which there are none. */
     fun monitoredSeries(): MonitoredSeriesViewModel {

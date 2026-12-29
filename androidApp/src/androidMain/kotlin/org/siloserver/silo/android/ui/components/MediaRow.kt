@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.model.book.artworkType
+import org.siloserver.silo.model.book.bookCard
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
@@ -38,7 +40,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.PlayArrow
 import org.siloserver.silo.model.catalog.cardYears
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
-import org.siloserver.silo.model.catalog.isBookLikeItemType
+import org.siloserver.silo.model.book.openTarget
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -119,7 +121,8 @@ fun MediaRow(
     items: List<SectionItem>,
     onItemClick: (String) -> Unit,
     /** Direct-resume action for the backdrop card's center play glyph;
-     *  null keeps the glyph decorative. Never applied to book items. */
+     *  null keeps the glyph decorative. Never applied to an ebook, or to a
+     *  book that names no edition to open. */
     onItemPlay: ((SectionItem) -> Unit)? = null,
     /** Opens the row's full page: the title gains a chevron and the row ends
      *  with an "Explore all" card. Null shows neither. */
@@ -140,7 +143,7 @@ fun MediaRow(
     val uniqueItems = remember(items) { items.distinctBy { it.contentId } }
     // Square covers when the row is all audiobooks, as on iOS; the row keeps
     // one card height otherwise.
-    val posterAspectRatio = remember(uniqueItems) { sharedArtworkAspectRatio(uniqueItems.map { it.type }) }
+    val posterAspectRatio = remember(uniqueItems) { sharedArtworkAspectRatio(uniqueItems.map { it.artworkType }) }
     val diagnosticsKeySnapshot = remember(items) {
         DiagnosticsListSnapshot.fromKeys(items.map { it.contentId })
     }
@@ -176,7 +179,7 @@ fun MediaRow(
                 backdropUrl = imageUrl,
                 backdropThumbhash = imageThumbhash,
                 overlay = OverlayDataExtractor.fromSectionItem(item),
-                isBook = isBookLikeItemType(item.type),
+                isBook = item.openTarget?.isReading ?: true,
                 contentType = "${cardStyle.name}:${item.type}",
                 hidesArtwork = hidesEpisodeArtwork(item, spoilerPrefs),
             )
@@ -330,7 +333,7 @@ fun MediaRow(
                         MediaCard(
                             title = episodeLabel?.seriesTitle ?: item.title,
                             subtitle = episodeLabel?.let { episodeCaption(item.seasonNumber, item.episodeNumber, it.episodeTitle, item.episodeLabels, item.airDate) }
-                                ?: item.cardYears()?.text(),
+                                ?: item.cardYears()?.text().takeIf { item.bookCard == null },
                             // An episode caption stays on one line, so a long title cannot make its card taller than the row.
                             subtitleMaxLines = 1,
                             hideArtwork = item.type.equals("episode", ignoreCase = true) && spoilerPrefs.hidesImage(EpisodeSpoilers.isUnwatched(item), item.posterIsEpisodeStill),
@@ -343,6 +346,9 @@ fun MediaRow(
                             overlay = rowItem.overlay,
                             actions = cardActions(item),
                             modifier = Modifier.animateItem(),
+                            book = item.bookCard,
+                            year = item.year,
+                            downloadedId = item.openTarget?.contentId,
                             artworkAspectRatio = posterAspectRatio,
                             sharedContentId = item.contentId,
                             widthIsExact = true,

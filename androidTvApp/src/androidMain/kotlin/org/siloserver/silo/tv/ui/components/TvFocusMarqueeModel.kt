@@ -1,5 +1,9 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.tv.ui.util.audiobookCard
+import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.book.artworkType
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -29,6 +33,7 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -187,11 +192,13 @@ data class TvMarqueeContent(
                 lengthText(item.runtime, item.durationSeconds)?.let { meta += it }
             } else {
                 if (item.year > 0) meta += TvHeroFactToken.NumberToken(LocaleInteger(item.year))
-                lengthText(item.runtime, item.durationSeconds)?.let { meta += it }
+                lengthText(item.runtime, item.durationSeconds ?: item.audiobookCard?.durationSeconds?.toDouble())?.let { meta += it }
                 ExternalRatings.primary(item.ratingImdb, item.ratingTmdb)?.let { meta += TvHeroFactToken.ExternalRating(it) }
                 item.genres.firstOrNull { it.isNotBlank() }?.let { meta += TvHeroFactToken.TextToken(it) }
             }
-            if (isContinueWatching) timeLeftText(item.positionSeconds, item.durationSeconds)?.let { meta += it }
+            if (isContinueWatching) {
+                timeLeftText(item.positionSeconds, item.durationSeconds, isAudiobookItemType(item.type))?.let { meta += it }
+            }
 
             val badges = item.contentRating
                 ?.takeIf { it.isNotBlank() }
@@ -298,11 +305,15 @@ data class TvMarqueeContent(
             return runtimeText((duration / 60.0).roundToInt())
         }
 
-        /** "23 min left" for a started title under 95% watched, by tvOS's rule. */
-        private fun timeLeftText(positionSeconds: Double?, durationSeconds: Double?): TvHeroFactToken? {
+        /**
+         * "23 min left" for a started title under 95% watched, by tvOS's rule.
+         * An audiobook counts whole minutes, as its card and its page do.
+         */
+        private fun timeLeftText(positionSeconds: Double?, durationSeconds: Double?, isAudiobook: Boolean): TvHeroFactToken? {
             if (positionSeconds == null || durationSeconds == null) return null
             if (positionSeconds <= 0.0 || durationSeconds <= 0.0 || positionSeconds / durationSeconds >= 0.95) return null
-            val minutes = ceil((durationSeconds - positionSeconds) / 60.0).toInt()
+            val left = (durationSeconds - positionSeconds) / 60.0
+            val minutes = (if (isAudiobook) floor(left) else ceil(left)).toInt()
             return runtimeText(minutes)?.let { TvHeroFactToken.ResToken(CommonR.string.home_timeLeft, listOf(it)) }
         }
 
@@ -372,7 +383,8 @@ data class TvMarqueeEnrichment(
                 backdropUrl = detail.backdropUrl?.takeIf { it.isNotBlank() },
                 backdropThumbhash = detail.backdropThumbhash,
                 backdropIsEpisodeStill = detail.backdropIsEpisodeStill,
-                posterUrl = detail.posterUrl?.takeIf { it.isNotBlank() },
+                // An edition has its own cover, while its card shows its book's.
+                posterUrl = detail.posterUrl?.takeIf { it.isNotBlank() && detail.stateId == detail.contentId },
                 // A date-labeled game's date already leads the meta row; a
                 // series card's row has no date, so it keeps "Aired …".
                 airDate = detail.airDate?.takeIf {
@@ -560,7 +572,7 @@ internal fun SectionItem.heroCoverAspect(): Float? = when {
     type.equals("episode", ignoreCase = true) || posterIsEpisodeStill == true -> null
     !backdropUrl.isNullOrBlank() || posterUrl.isNullOrBlank() -> null
     // The shape the item's card draws the same artwork at.
-    else -> tvArtworkAspectRatioForMediaType(type) ?: TvPosterCoverAspect
+    else -> tvArtworkAspectRatioForMediaType(artworkType) ?: TvPosterCoverAspect
 }
 
 /** Detail image replacing a framed cover. A null aspect requests a landscape backdrop. */

@@ -22,6 +22,7 @@ class HomeScreenV2Test {
     private var owner = AuthScopeSnapshot("s", "p", "https://example.invalid", "pin", identityGeneration = 1)
     private val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
     private var title = "Old"
+    private var cards: String? = null
     private var unresolved = false
     private var failFallback = false
     private var failLayout = false
@@ -44,7 +45,7 @@ class HomeScreenV2Test {
             this.dispatcher = dispatcher
             addHandler { request ->
                 val snapshotTitle = title
-                val row = """{"id":"row/a","section_type":"continue_watching","title":"Row","total_count":1,"items":[{"content_id":"movie:a","type":"movie","title":"$snapshotTitle"}]}"""
+                val row = """{"id":"row/a","section_type":"continue_watching","title":"Row","total_count":1,"items":[${cards ?: """{"content_id":"movie:a","type":"movie","title":"$snapshotTitle"}"""}]}"""
                 val fallback = request.url.encodedPath.endsWith("/items")
                 val body = if (fallback) {
                     assertEquals("/api/v2/home/sections/row%2Fa/items", request.url.encodedPath)
@@ -83,6 +84,21 @@ class HomeScreenV2Test {
         vm.refresh(); runCurrent(); assertTrue(vm.uiState.value.sections.isEmpty())
         assertFalse(vm.uiState.value.isRefreshing)
     }
+    /** Nothing here saves a mark. */
+    @Test fun aMarkThatFailsTakesBackItsOwnCardWithTheBooksProgress() = scenario { vm ->
+        cards = """{"content_id":"audio-1","work_id":"book-1","type":"audiobook","title":"One","position_seconds":123.0},""" +
+            """{"content_id":"book-2","type":"book","title":"Two","play_content_id":"ebook-2","book":{"formats":["ebook"],"format":"ebook","progress_ratio":0.4}}"""
+        runCurrent()
+        val asRead = vm.uiState.value.sections
+        assertEquals(listOf(123.0, null), asRead.single().items.map { it.positionSeconds })
+
+        vm.setWatched("audio-1", true)
+        vm.setWatched("book-2", true)
+        runCurrent()
+
+        assertEquals(asRead, vm.uiState.value.sections)
+    }
+
     @Test fun confirmedHideSurvivesAnOlderReadAndFailedRefresh() = scenario { vm ->
         runCurrent()
         val gate = CompletableDeferred<Unit>()

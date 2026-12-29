@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.model.book.hasSquareBookCover
+import org.siloserver.silo.common.book.BookText
+import androidx.compose.material.icons.filled.Layers
 import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,8 +67,11 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.eligibleResumePosition
 import org.siloserver.silo.common.ui.resumeFraction
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.tv.ui.components.TvAnchoredSelectorMenu
 import org.siloserver.silo.tv.ui.components.TvPrimaryPillButton
 import org.siloserver.silo.tv.ui.components.TvSecondaryPillButton
+import org.siloserver.silo.tv.ui.components.TvSelectorOption
+import org.siloserver.silo.tv.ui.components.TvSelectorTriggerStyle
 import org.siloserver.silo.tv.ui.components.TvSquareToggleButton
 import org.siloserver.silo.tv.ui.navigation.explicitTvSubtitleLaunchSelection
 import org.siloserver.silo.tv.ui.navigation.TvSubtitleLaunchSelection
@@ -99,6 +105,8 @@ internal fun TvAudiobookDetailHero(
     onOpenChapters: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleFinished: () -> Unit,
+    /** Shows another recording of the book. */
+    onSelectEdition: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val resources = localizedResources()
@@ -112,8 +120,10 @@ internal fun TvAudiobookDetailHero(
     // saved place too, so the played flag doesn't rule Resume out.
     val resumePosition = eligibleResumePosition(position, totalSeconds)
 
+    val canPlay = state.hasAudiobookToPlay
+
     fun play(startPosition: Double?) {
-        if (state.isProvisional) return
+        if (state.isProvisional || !canPlay) return
         onPlay(
             detail.contentId,
             null,
@@ -143,6 +153,9 @@ internal fun TvAudiobookDetailHero(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(42.dp),
         ) {
+            // An audiobook's own cover is square; a book's is upright, unless
+            // it is that of its audiobook.
+            val coverModifier = if (detail.book == null || detail.hasSquareBookCover) Modifier.size(230.dp) else Modifier.size(200.dp, 300.dp)
             ThumbhashImage(
                 url = detail.posterUrl,
                 thumbhash = detail.posterThumbhash,
@@ -151,8 +164,7 @@ internal fun TvAudiobookDetailHero(
                 defaultArtwork = DefaultArtworkKind.Audiobook,
                 // Keeps the card's cover while the full-size one loads.
                 holdPreviousImage = true,
-                modifier = Modifier
-                    .size(230.dp)
+                modifier = coverModifier
                     .shadow(20.dp, RoundedCornerShape(CoverCorner), ambientColor = Color.Black, spotColor = Color.Black)
                     .clip(RoundedCornerShape(CoverCorner))
                     .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(CoverCorner)),
@@ -228,19 +240,37 @@ internal fun TvAudiobookDetailHero(
                         icon = if (resumePosition == null && isFinished) Icons.Filled.Replay else Icons.Filled.PlayArrow,
                         title = when {
                             state.isProvisional -> stringResource(CommonR.string.common_loading)
+                            !canPlay -> stringResource(CommonR.string.audiobook_detail_unavailable)
                             resumePosition != null -> stringResource(CommonR.string.detail_resume)
                             isFinished -> stringResource(CommonR.string.detail_playAgain)
                             else -> stringResource(CommonR.string.common_play)
                         },
-                        progress = if (state.isProvisional) null else resumeFraction(resumePosition, totalSeconds),
+                        progress = if (state.isProvisional || !canPlay) null else resumeFraction(resumePosition, totalSeconds),
                         focusRequester = playFocus,
-                        onClick = {
-                            // Resume names no position: the player picks the newest
-                            // one, and this page's copy can predate listening done
-                            // here. Only a finished book starts over.
-                            play(if (resumePosition == null && isFinished) 0.0 else null)
-                        },
+                        // Resume names no position: the player picks the newest
+                        // one, and this page's copy can predate listening done
+                        // here. Only a finished book starts over.
+                        onClick = { play(if (resumePosition == null && isFinished) 0.0 else null) }.takeIf { canPlay },
                     )
+                    val recordings = detail.book?.editions.orEmpty().filter { it.isAudiobook }
+                    if (recordings.size > 1) {
+                        TvAnchoredSelectorMenu(
+                            icon = Icons.Filled.Layers,
+                            label = stringResource(CommonR.string.detail_edition),
+                            value = recordings.firstOrNull { it.contentId == detail.contentId }?.let { BookText.editionName(resources, it) }.orEmpty(),
+                            options = recordings.map { edition ->
+                                TvSelectorOption(
+                                    key = "edition:${edition.contentId}",
+                                    title = BookText.editionName(resources, edition),
+                                    detail = BookText.editionLine(resources, edition, recordings),
+                                    selected = edition.contentId == detail.contentId,
+                                    onSelect = { onSelectEdition(edition.contentId) },
+                                )
+                            },
+                            interactive = !state.isProvisional,
+                            triggerStyle = TvSelectorTriggerStyle.CircularAction,
+                        )
+                    }
                     if (showsChapters) {
                         TvSecondaryPillButton(
                             icon = Icons.AutoMirrored.Filled.List,
@@ -250,7 +280,7 @@ internal fun TvAudiobookDetailHero(
                     }
                     // Only with progress to discard: before the first listen Play
                     // starts at the beginning, and after the last Play Again does.
-                    if (resumePosition != null) {
+                    if (resumePosition != null && canPlay) {
                         TvSecondaryPillButton(
                             icon = Icons.Filled.Replay,
                             title = stringResource(CommonR.string.detail_startOver),

@@ -8,6 +8,8 @@ enum class CatalogSortScope {
     Movie,
     Series,
     Episode,
+    /** Books in either format. */
+    Book,
     Audiobook,
     Ebook,
     Manga,
@@ -15,7 +17,7 @@ enum class CatalogSortScope {
 
     companion object {
         val Video: Set<CatalogSortScope> = setOf(Movie, Series, Episode)
-        val Media: Set<CatalogSortScope> = Video + setOf(Audiobook, Ebook)
+        val Media: Set<CatalogSortScope> = Video + setOf(Book, Audiobook, Ebook)
     }
 }
 
@@ -40,17 +42,28 @@ sealed interface CatalogSortRelevance {
 
     companion object {
         /**
-         * The relevance for a library's sort list. [mediaScope] is the
-         * `movie` / `series` side a mixed library is browsed on, if any.
+         * The relevance for a library's sort list. [mediaScope] is what the
+         * library is narrowed to, if anything: a mixed library's `movie` or
+         * `series` side, or a books library's `audiobook` or `ebook` format.
+         * [bookFormats] is what a books library holds.
          */
-        fun forLibrary(libraryType: String?, mediaScope: String? = null): CatalogSortRelevance {
+        fun forLibrary(
+            libraryType: String?,
+            mediaScope: String? = null,
+            bookFormats: List<String> = emptyList(),
+        ): CatalogSortRelevance {
             val type = libraryType?.trim()?.lowercase().orEmpty()
             return when (type) {
+                "books" -> when (mediaScope?.trim()?.lowercase() ?: bookFormats.singleOrNull()) {
+                    "audiobook" -> Only(CatalogSortScope.Audiobook)
+                    "ebook" -> Only(CatalogSortScope.Ebook)
+                    else -> Only(CatalogSortScope.Book)
+                }
                 "movie", "movies", "film" -> Only(CatalogSortScope.Movie)
                 "series", "show", "shows", "tv" -> Only(CatalogSortScope.Series)
                 "audiobook", "audiobooks" -> Only(CatalogSortScope.Audiobook)
                 "manga" -> Only(CatalogSortScope.Manga)
-                "ebook", "ebooks", "book", "books", "comic", "comics", "reading" -> Only(CatalogSortScope.Ebook)
+                "ebook", "ebooks", "comic", "comics", "reading" -> Only(CatalogSortScope.Ebook)
                 else -> when (mediaScope?.trim()?.lowercase()) {
                     "movie" -> Only(CatalogSortScope.Movie)
                     "series" -> Only(CatalogSortScope.Series)
@@ -111,9 +124,9 @@ enum class CatalogSortField(
     Progress("progress", "desc", true, CatalogSortScope.Media + CatalogSortScope.Manga, CatalogSortDirectionStyle.Magnitude),
     DateViewed("date_viewed", "desc", true, CatalogSortScope.Media + CatalogSortScope.Manga, CatalogSortDirectionStyle.Chronological),
     Plays("plays", "desc", true, CatalogSortScope.Media + CatalogSortScope.Manga, CatalogSortDirectionStyle.Count),
-    Author("author", "asc", false, setOf(CatalogSortScope.Audiobook, CatalogSortScope.Ebook, CatalogSortScope.Manga), CatalogSortDirectionStyle.Alphabetical),
-    Narrator("narrator", "asc", false, setOf(CatalogSortScope.Audiobook), CatalogSortDirectionStyle.Alphabetical),
-    Series("series", "asc", false, setOf(CatalogSortScope.Audiobook, CatalogSortScope.Ebook), CatalogSortDirectionStyle.Alphabetical),
+    Author("author", "asc", false, setOf(CatalogSortScope.Book, CatalogSortScope.Audiobook, CatalogSortScope.Ebook, CatalogSortScope.Manga), CatalogSortDirectionStyle.Alphabetical),
+    Narrator("narrator", "asc", false, setOf(CatalogSortScope.Book, CatalogSortScope.Audiobook), CatalogSortDirectionStyle.Alphabetical),
+    Series("series", "asc", false, setOf(CatalogSortScope.Book, CatalogSortScope.Audiobook, CatalogSortScope.Ebook), CatalogSortDirectionStyle.Alphabetical),
     ;
 
     fun appliesTo(relevance: CatalogSortRelevance): Boolean = when (relevance) {

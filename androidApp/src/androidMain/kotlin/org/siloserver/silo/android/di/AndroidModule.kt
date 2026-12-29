@@ -235,6 +235,24 @@ val androidModule = module {
             snapshotProvider = { tokenManager.snapshotCurrentScope() },
         )
     }
+    single {
+        val tokenManager: TokenManager = get()
+        val engine: org.siloserver.silo.common.data.sync.SyncEngine = get()
+        val network: org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider = get()
+        val sender = org.siloserver.silo.common.data.sync.WaitingEbookSender(
+            db = get(),
+            snapshotProvider = { tokenManager.snapshotCurrentScope() },
+            drain = { org.siloserver.silo.common.data.sync.SyncWorker.drain(engine) },
+            hasNetwork = { network.snapshot().connected },
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
+        )
+        org.siloserver.silo.repository.EbookPlaces(
+            here = get(),
+            server = get(),
+            currentOwner = { tokenManager.snapshotCurrentScope() },
+            sendWaiting = sender::send,
+        )
+    }
 
     // App-wide services
     single<AndroidServerSettingsCache> { AndroidServerSettingsCache(androidContext()) }
@@ -603,6 +621,7 @@ val androidModule = module {
             seriesPlaybackReturns = get(),
             awaitPlayerExit = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()::awaitPlayerExit,
             savedDownloads = get(),
+            ebookPlaces = get(),
         )
     }
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
@@ -874,6 +893,7 @@ val androidModule = module {
             serverRegistry = get(),
             profileRepository = get(),
             savedStateHandle = get(),
+            ebookPlaces = get(),
         )
     }
     // Watch Party (phone). The shared ViewModels own the state; the handoff

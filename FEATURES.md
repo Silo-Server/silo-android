@@ -118,6 +118,7 @@ Shown only while Settings → Experimental → Watch Party is on (default on in 
 | Feature | Phone | TV | Notes |
 |---|:---:|:---:|---|
 | Audiobook detail surface | ✅ | ✅ | TV has a dedicated tvOS-style audiobook hero/detail flow |
+| Book page with its editions | ✅ | ✅ | One page for all editions of a book, with a menu to pick one. TV shows only the audiobooks |
 | Audiobook player (cover, metadata, chapters) | ✅ | ✅ | Shares the Media3 engine and shared audiobook ViewModel |
 | Resume + periodic progress save | ✅ | ✅ | Progress flows through the shared user-state path |
 | Playback speed | ✅ | ✅ | TV includes speed panel and default speed support |

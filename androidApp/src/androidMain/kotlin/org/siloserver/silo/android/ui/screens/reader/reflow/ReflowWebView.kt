@@ -31,9 +31,10 @@ import org.json.JSONObject
  * quotes or newlines produces a safe JS string literal.
  */
 class ReflowController(private val web: WebView) {
-    fun load(html: String, baseUrl: String) {
+    /** Shows a section from [start], the share of its pages that comes before, 0 to 1. */
+    fun load(html: String, baseUrl: String, start: Double) {
         web.evaluateJavascript(
-            "window.ReflowApi.load(${jsString(html)},${jsString(baseUrl)})",
+            "window.ReflowApi.load(${jsString(html)},${jsString(baseUrl)},${start.coerceIn(0.0, 1.0)})",
             null,
         )
     }

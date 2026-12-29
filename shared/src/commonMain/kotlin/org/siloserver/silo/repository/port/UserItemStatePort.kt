@@ -234,6 +234,12 @@ interface UserItemStatePort {
     /** Locally-recorded ebook resume point for a file, or null. No-op (null) by default. */
     suspend fun localEbookProgress(contentId: String, fileId: Int): EbookLocalProgress? = null
 
+    /** The last page of an ebook that was turned to on this device, or null. */
+    suspend fun lastEbookTurn(contentId: String): EbookTurn? = null
+
+    /** The pages turned to here that still wait to reach the server, by ebook, for cards. */
+    suspend fun waitingEbookProgress(contentIds: List<String>): Map<String, EbookLocalProgress> = emptyMap()
+
     /**
      * Local optimistic content-level state (watched/favorite) for the given content
      * ids, for overlaying onto displayed cards so a mutation — especially one made
@@ -284,6 +290,12 @@ data class LocalTrackSelection(val audioFingerprint: String?, val subtitleFinger
 
 /** Local ebook resume point: CFI [location] + [progress] fraction (0..1). */
 data class EbookLocalProgress(val location: String, val progress: Double)
+
+/** A place in one file of an ebook: CFI [location] and [progress] fraction (0..1). */
+data class EbookPlace(val fileId: Int, val location: String, val progress: Double)
+
+/** A page turned to on this device at [atMs]. [waits] while the server can't have it: it wasn't sent, or couldn't be. */
+data class EbookTurn(val place: EbookPlace, val atMs: Long, val waits: Boolean)
 
 /** Local video/audio resume point that has not necessarily synced to the server yet. */
 data class LocalPlaybackProgress(

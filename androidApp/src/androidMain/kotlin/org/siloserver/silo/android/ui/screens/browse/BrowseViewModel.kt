@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.browse
 
+import org.siloserver.silo.catalog.filter.browseFacetMediaType
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import androidx.lifecycle.SavedStateHandle
@@ -12,12 +13,11 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.BrowsePrefsStore
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
-import org.siloserver.silo.viewmodel.withLocalContentState
+import org.siloserver.silo.viewmodel.withLocalState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
-import org.siloserver.silo.repository.port.LocalContentState
 import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.UserItemStatePort
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -185,22 +185,8 @@ class BrowseViewModel(
         }
     }
 
-    /**
-     * Overlay local optimistic watched/favorite onto the grid items, so a mutation
-     * made offline — or just-made online, after the read that started at [readAtMs] —
-     * shows immediately instead of the stale server snapshot. Mirrors
-     * [org.siloserver.silo.viewmodel.HomeViewModel]. No-op on the default port.
-     */
-    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> {
-        val ids = items.map { it.contentId }.distinct()
-        if (ids.isEmpty()) return items
-        val local: Map<String, LocalContentState> = userItemState.localContentStates(ids)
-        if (local.isEmpty()) return items
-        return items.map { item ->
-            val ls = local[item.contentId] ?: return@map item
-            item.copy(userState = item.userState.withLocalContentState(ls, readAtMs))
-        }
-    }
+    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> =
+        userItemState.withLocalState(items, readAtMs)
 
     private fun loadItems(reset: Boolean) {
         pagingJob?.cancel()
@@ -261,13 +247,7 @@ class BrowseViewModel(
                     // Audiobook libraries surface book-native facets
                     // (author/narrator/series) — detected from the first item
                     // like iOS BrowseMediaType.from.
-                    val mediaType = overlaid.firstOrNull()?.let { first ->
-                        if (org.siloserver.silo.model.catalog.isAudiobookItemType(first.type)) {
-                            BrowseFacetMediaType.Audiobook
-                        } else {
-                            BrowseFacetMediaType.Video
-                        }
-                    }
+                    val mediaType = overlaid.firstOrNull()?.browseFacetMediaType
                     _uiState.update {
                         it.copy(
                             isLoading = false,

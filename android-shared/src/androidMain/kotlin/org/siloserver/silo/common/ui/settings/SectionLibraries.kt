@@ -8,7 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.isActive
-import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
+import org.siloserver.silo.model.navigation.holdsOnlyAudiobooks
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.PersonalDataRepository
@@ -33,7 +33,7 @@ fun rememberSectionLibraries(showAudiobooks: Boolean, refresh: Int, personalData
             result is ApiResult.Success -> result.data
             result.canServeCache() -> personalData.withoutHidden(libraries.items)
             else -> emptyList()
-        }.filterNot { !showAudiobooks && isAudiobookLikeLibraryType(it.type) }.sortedBy { it.sortOrder }
+        }.filterNot { !showAudiobooks && it.holdsOnlyAudiobooks }.sortedBy { it.sortOrder }
         libraries = SectionLibraries(
             items,
             failed = result !is ApiResult.Success,

@@ -1,5 +1,9 @@
 package org.siloserver.silo.android.ui.screens.libraries
 
+import org.siloserver.silo.model.navigation.holdsBothBookFormats
+import org.siloserver.silo.model.navigation.holdsEbooks
+import org.siloserver.silo.model.navigation.holdsAudiobooks
+import org.siloserver.silo.model.book.BookFormats
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.animation.animateColorAsState
@@ -86,7 +90,7 @@ internal fun LibraryHeaderTitle(
 private fun libraryCountLabel(count: Int, library: UserLibrary, mediaScope: String?): String {
     val type = library.type.trim().lowercase()
     val plural = when {
-        type in AudiobookTypes -> CommonR.plurals.library_collectionCard_books
+        type in BookTypes -> CommonR.plurals.library_collectionCard_books
         mediaScope == "movie" -> CommonR.plurals.library_collectionCard_movies
         mediaScope == "series" -> CommonR.plurals.library_collectionCard_shows
         type in SeriesTypes -> CommonR.plurals.library_collectionCard_shows
@@ -96,17 +100,40 @@ private fun libraryCountLabel(count: Int, library: UserLibrary, mediaScope: Stri
     return pluralStringResource(plural, count, count, LocaleFormat.groupedCount(count, currentNumberLocale()))
 }
 
-/** A mixed library's Movies / Series switch: one full-width segmented control under the header. */
+/**
+ * What [this] library can be narrowed to; null is all of it. A mixed library
+ * shows its movies or its series, and opens on Movies. A books library that
+ * holds both formats opens on all its books. Others have the one entry.
+ */
+internal fun UserLibrary.mediaScopes(showAudiobooks: Boolean): List<String?> = when {
+    type.trim().lowercase() == "mixed" -> listOf("movie", "series")
+    holdsBothBookFormats -> buildList {
+        add(null)
+        if (showAudiobooks) add(BookFormats.AUDIOBOOK)
+        add(BookFormats.EBOOK)
+    }
+    else -> listOf(null)
+}
+
+/** What of a library is shown, such as a mixed one's Movies or Series: one full-width segmented control under the header. */
 @Composable
 internal fun LibraryScopeSwitch(
-    mediaScope: String,
-    onSelect: (String) -> Unit,
+    scopes: List<String?>,
+    mediaScope: String?,
+    onSelect: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val options = listOf(
-        "movie" to stringResource(CommonR.string.filters_value_movie),
-        "series" to stringResource(CommonR.string.filters_value_series),
-    )
+    val options = scopes.map { scope ->
+        scope to stringResource(
+            when (scope) {
+                "movie" -> CommonR.string.filters_value_movie
+                "series" -> CommonR.string.filters_value_series
+                BookFormats.AUDIOBOOK -> CommonR.string.library_kind_audiobooks
+                BookFormats.EBOOK -> CommonR.string.library_kind_ebooks
+                else -> CommonR.string.search_filter_all
+            },
+        )
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -174,7 +201,7 @@ internal fun LibrarySectionMenu(
                 members.forEach { member ->
                     SiloMenuItem(
                         label = member.name,
-                        icon = libraryIcon(member.type),
+                        icon = libraryIcon(member),
                         checked = member.id == library.id,
                         onClick = {
                             close()
@@ -201,7 +228,7 @@ private val LibrariesSubtab.labelRes: Int
         LibrariesSubtab.Collections -> CommonR.string.library_collections
     }
 
-private val AudiobookTypes = setOf("audiobook", "audiobooks")
+private val BookTypes = setOf("books", "audiobook", "audiobooks", "ebook", "ebooks")
 private val SeriesTypes = setOf("series", "tv", "shows")
 private val MovieTypes = setOf("movies", "movie")
 
@@ -209,18 +236,21 @@ private val MovieTypes = setOf("movies", "movie")
 internal enum class LibraryMenuGroup(val titleRes: Int) {
     Watch(CommonR.string.shell_tab_libraries),
     Listen(CommonR.string.library_switcher_listen),
+    /** Libraries with both audiobooks and ebooks: neither Listen nor Read alone. */
+    Books(CommonR.string.library_switcher_books),
     Read(CommonR.string.library_switcher_read),
     ;
 
     companion object {
         /** Libraries of a kind the app does not know fall under Watch, so none is dropped. */
-        fun of(library: UserLibrary): LibraryMenuGroup = when (library.type.trim().lowercase()) {
-            "audiobook", "audiobooks", "music" -> Listen
-            "book", "books", "ebook", "ebooks", "comic", "comics", "manga" -> Read
+        fun of(library: UserLibrary): LibraryMenuGroup = when {
+            library.holdsBothBookFormats -> Books
+            library.holdsAudiobooks || library.type.trim().lowercase() == "music" -> Listen
+            library.holdsEbooks -> Read
             else -> Watch
         }
 
-        /** Groups in Watch, Listen, Read order, skipping empty ones; libraries keep their order. */
+        /** Groups in Watch, Listen, Books, Read order, skipping empty ones; libraries keep their order. */
         fun grouped(libraries: List<UserLibrary>): List<Pair<LibraryMenuGroup, List<UserLibrary>>> {
             val byGroup = libraries.groupBy(::of)
             return entries.mapNotNull { group -> byGroup[group]?.let { group to it } }

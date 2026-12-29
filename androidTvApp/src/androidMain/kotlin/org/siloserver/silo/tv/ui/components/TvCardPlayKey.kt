@@ -22,7 +22,8 @@ internal fun interface TvCardPlay {
 /** What the remote's Play button does on a card. Null where a card must not start playback. */
 internal val LocalTvCardPlay = staticCompositionLocalOf<TvCardPlay?> { null }
 
-private val DirectlyPlayableTypes = setOf("movie", "episode")
+/** A book is one: Play starts its audiobook, or opens its page (see tvPlayTarget). */
+private val DirectlyPlayableTypes = setOf("movie", "episode", "book")
 
 /**
  * Starts this card's movie, episode or audiobook when the remote's Play or
