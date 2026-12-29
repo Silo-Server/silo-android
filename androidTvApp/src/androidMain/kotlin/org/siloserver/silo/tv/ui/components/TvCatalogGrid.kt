@@ -139,6 +139,11 @@ fun TvCatalogGrid(
     /** The one library this page shows; the remote's Play button starts titles in it. */
     playLibraryId: Int? = null,
     header: (@Composable () -> Unit)? = null,
+    /**
+     * Stay at the top while the focused element and everything above it fit on
+     * screen, so [header] isn't pushed part-way under the top bar.
+     */
+    keepHeaderInView: Boolean = false,
     footer: (@Composable () -> Unit)? = null,
     emptyState: (@Composable () -> Unit)? = null,
 ) {
@@ -235,7 +240,13 @@ fun TvCatalogGrid(
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides rememberTvGridBringIntoViewSpec(
             contentPadding.calculateTopPadding(),
-        ),
+        ) {
+            if (keepHeaderInView) {
+                resolvedGridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }?.offset?.y?.toFloat()
+            } else {
+                null
+            }
+        },
     ) {
     LazyVerticalGrid(
         state = resolvedGridState,
