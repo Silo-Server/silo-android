@@ -434,7 +434,7 @@ fun TvMainShell(
     val contentFocusRequester = remember { FocusRequester() }
     val homeFirstItemFocusRequester = remember { FocusRequester() }
     val homeFirstRowContainerFocusRequester = remember { FocusRequester() }
-    var homeFirstRowHasFocus by remember { mutableStateOf(false) }
+    var homeRowsHaveFocus by remember { mutableStateOf(false) }
     // For You renders the same Skyline feed as Home, so it needs its own pair:
     // one feed's requesters cannot be attached in two compositions at once.
     val forYouFirstItemFocusRequester = remember { FocusRequester() }
@@ -875,8 +875,9 @@ fun TvMainShell(
             route == TvMainRoute.Home.route || route == TvMainRoute.Video.route -> {
                 val content =
                     runCatching { contentFocusRequester.requestFocus() }.getOrDefault(false)
-                // A row that has focus must not be asked again: see the feed's rowWithFocus.
-                val firstRow = homeFirstRowHasFocus || runCatching {
+                // Not once a row has focus. The first one stays composed while the
+                // viewer is a few rows down, and asking it could move focus there.
+                val firstRow = homeRowsHaveFocus || runCatching {
                     homeFirstRowContainerFocusRequester.requestFocus()
                 }.getOrDefault(false)
                 content || firstRow
@@ -1407,7 +1408,7 @@ fun TvMainShell(
                         detailReturnCardFocusRequester = homeDetailReturnCardFocusRequester,
                         firstRowFocusRequester = homeFirstItemFocusRequester,
                         firstRowContainerFocusRequester = homeFirstRowContainerFocusRequester,
-                        onFirstRowFocusChanged = { homeFirstRowHasFocus = it },
+                        onRowsFocusChanged = { homeRowsHaveFocus = it },
                         shouldRefreshOnResume = { !suppressFeedRefreshAfterDetail },
                         onContentUpFallbackChanged = onContentUpFallback,
                     )
@@ -1431,7 +1432,7 @@ fun TvMainShell(
                         detailReturnCardFocusRequester = homeDetailReturnCardFocusRequester,
                         firstRowFocusRequester = homeFirstItemFocusRequester,
                         firstRowContainerFocusRequester = homeFirstRowContainerFocusRequester,
-                        onFirstRowFocusChanged = { homeFirstRowHasFocus = it },
+                        onRowsFocusChanged = { homeRowsHaveFocus = it },
                         shouldRefreshOnResume = { !suppressFeedRefreshAfterDetail },
                         onContentUpFallbackChanged = onContentUpFallback,
                     )
