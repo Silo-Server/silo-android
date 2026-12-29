@@ -42,15 +42,14 @@ internal fun Modifier.describesCard(
     // Runs only when an accessibility service asks.
     return clearAndSetSemantics {
         val badges = cardOverlayLabels(
-            data = overlay.takeIf { overlays.enabled },
+            // The caption in [title] often has the year, which can be a badge too.
+            data = overlay?.takeIf { overlays.enabled }?.let { if (it.year.toString() in title) it.copy(year = null) else it },
             prefs = overlays.prefs,
             watchStatus = CardWatchStatus.of(userState),
             variant = if (wide) CardOverlayVariant.Wide else CardOverlayVariant.Poster,
             resources = resources,
         )
-        // The caption in [title] often ends with the year, which can be a badge too.
-        val caption = title.split(", ")
-        contentDescription = (listOf(title) + (badges - caption) + extras).filterNot { it.isNullOrBlank() }.joinToString(", ")
+        contentDescription = (listOf(title) + badges + extras).filterNot { it.isNullOrBlank() }.joinToString(", ")
         // As WatchProgressBar says it, which draws nothing at 0.
         if (progress != null && progress > 0f) {
             progressBarRangeInfo = ProgressBarRangeInfo(progress.coerceAtMost(1f), 0f..1f)
