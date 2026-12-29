@@ -300,7 +300,8 @@ def press(device, package, keys, gap):
         f"printf '%s\\n' {shlex.quote(f'start data >>{chr(10)}{steps}')} > {path}; "
         f"monkey -p {package} -c android.intent.category.LEANBACK_LAUNCHER -f {path} 1; rm -f {path}",
     )
-    if "Events injected" not in output:
+    # It reports how many it injected even when it stops early, as it does after a crash.
+    if "Events injected" not in output or "aborted" in output:
         raise BenchmarkError(f"the presses could not be sent: {output.strip()}")
 
 
@@ -333,8 +334,9 @@ def one_run(device, package, first_screen_seconds, prelude, chosen):
             parts[f"{name}/{part}"] = result
     if foreground(device) != package:
         raise BenchmarkError(f"{package} was no longer on screen at the end of the run")
-    if not any(part["frames"] for part in parts.values()):
-        raise BenchmarkError(f"{package} drew no frames; is it signed in and on its home screen?")
+    still = [name for name, part in parts.items() if not part["frames"]]
+    if still:
+        raise BenchmarkError(f"{package} drew no frames in {', '.join(still)}; is it signed in and on its home screen?")
     return parts
 
 
@@ -423,7 +425,8 @@ def print_report(results):
     width = max(12, *(len(result["label"]) for result in results))
     print(f"{'':12} {'':{width}}  frames  janky   late  (runs)         P50   P95   P99 ms")
     tables = [dict(rows_of(result)) for result in results]
-    for row in tables[0]:
+    rows = dict.fromkeys(row for table in tables for row in table)
+    for row in rows:
         for result, table in zip(results, tables):
             figures = table.get(row)
             if not figures:
@@ -524,6 +527,13 @@ def command_compare(args, device):
     save(args.out, builds)
 
 
+def count(text):
+    number = int(text)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -538,7 +548,7 @@ def main():
             "--package", default=SILO,
             help=f"app package to time (default: {SILO}; use {SILO}.bench for -PsiloApplicationIdSuffix=.bench)",
         )
-        command.add_argument("--runs", type=int, default=1, help="runs per build (default: 1; use 3+ for compare)")
+        command.add_argument("--runs", type=count, default=1, help="runs per build (default: 1; use 3+ for compare)")
         command.add_argument("--first-screen", type=float, default=4, help="seconds to wait before looking for the first screen")
         command.add_argument(
             "--prelude", type=str.split, default=[],
