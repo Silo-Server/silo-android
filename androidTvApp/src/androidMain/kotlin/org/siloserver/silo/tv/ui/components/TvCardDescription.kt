@@ -42,15 +42,14 @@ internal fun cardDescription(
     // Runs only when an accessibility service asks.
     return {
         val badges = cardOverlayLabels(
-            data = overlay.takeIf { overlays.enabled },
+            // The caption in [title] often has the year, which can be a badge too.
+            data = overlay?.takeIf { overlays.enabled }?.let { if (it.year.toString() in title) it.copy(year = null) else it },
             prefs = overlays.prefs,
             watchStatus = CardWatchStatus.of(userState),
             variant = if (wide) CardOverlayVariant.Wide else CardOverlayVariant.Poster,
             resources = resources,
         )
-        // The caption in [title] often ends with the year, which can be a badge too.
-        val caption = title.split(", ")
-        contentDescription = (listOf(title) + (badges - caption) + extras).filterNot { it.isNullOrBlank() }.joinToString(", ")
+        contentDescription = (listOf(title) + badges + extras).filterNot { it.isNullOrBlank() }.joinToString(", ")
         // As WatchProgressBar says it, which draws nothing at 0. As a range it
         // would have the whole card announced as a progress bar.
         if (progress != null && progress > 0f) {
