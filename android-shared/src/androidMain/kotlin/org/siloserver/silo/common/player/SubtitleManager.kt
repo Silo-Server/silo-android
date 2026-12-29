@@ -1754,9 +1754,9 @@ private class SubtitleVideoRectSync(
         set(value) {
             if (field === value) return
             field?.removeOnLayoutChangeListener(onHostLayout)
-            removeFreeLayer()
             field = value
             value?.addOnLayoutChangeListener(onHostLayout)
+            addFreeLayer()
             reforwardLastCues()
         }
 
@@ -1766,9 +1766,17 @@ private class SubtitleVideoRectSync(
 
     private fun freeHost(playerView: PlayerView): FrameLayout = movedTextHost ?: playerView
 
-    /** The layer moved text is drawn in, once there was any. */
-    var freeLayer: SubtitleView? = null
-        private set
+    /**
+     * The layer moved text is drawn in. In its host from the start: Android
+     * leaves a view added while the host is being laid out without a size.
+     */
+    val freeLayer: SubtitleView = SubtitleView(playerView.context).apply {
+        id = R.id.free_subtitle_view
+        setApplyEmbeddedStyles(true)
+        setApplyEmbeddedFontSizes(false)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        playerView.subtitleView?.let { visibility = it.visibility }
+    }
 
     /** See [SubtitleManager.placement]. */
     var placement = SubtitlePlacement()
@@ -1891,6 +1899,7 @@ private class SubtitleVideoRectSync(
         // survive after the video frame narrows and shift authored ASS cues.
         contentFrameRef.get()?.addOnLayoutChangeListener(this)
         playerView.subtitleView?.addOnLayoutChangeListener(onCanvasLayout)
+        addFreeLayer()
     }
 
     fun update() {
@@ -1926,7 +1935,7 @@ private class SubtitleVideoRectSync(
             player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) &&
             (player.videoSize.width <= 0 || player.videoSize.height <= 0)
         subtitleView.alpha = if (awaitingSize) 0f else 1f
-        freeLayer?.alpha = subtitleView.alpha
+        freeLayer.alpha = subtitleView.alpha
     }
 
     fun updateAndReconcileAfterLayout() {
@@ -2117,19 +2126,18 @@ private class SubtitleVideoRectSync(
         val height = host.height
         val idle = !placement.isMoved && sample == null
         if (idle || (first.isEmpty() && secondary.isEmpty()) || host.width <= 0 || height <= 0) {
-            if (measuresFreeCues) freeLayer?.setCues(emptyList())
+            if (measuresFreeCues) freeLayer.setCues(emptyList())
             measuresFreeCues = false
             if (sample != null) onMoveLayout(null)
             return
         }
-        val layer = freeLayer ?: addFreeLayer(playerView, subtitleView)
         val textSizePx = subtitleTextSizePx(playerView, presentation, appearance.fontSize)
         val style = captionStyles?.forCues(first + secondary)
         if (style != null && style !== appliedFreeCaptionStyle) {
-            layer.setStyle(style)
+            freeLayer.setStyle(style)
             appliedFreeCaptionStyle = style
         }
-        layer.setFixedTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
+        freeLayer.setFixedTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
 
         val x = if (placement.isMoved) placement.x ?: 0 else null
         val text = FreeText(playerView, subtitleView, first, secondary, appearance.position)
@@ -2142,10 +2150,10 @@ private class SubtitleVideoRectSync(
         // A block taller than the player is cut off at its end. The
         // painter would push its lines up instead if they left the canvas, so
         // the canvas reaches as far as they do.
-        layer.setPadding(0, 0, 0, height - stack.canvasHeight)
-        layer.clipBounds = Rect(pane.safeLeft.roundToInt(), 0, pane.safeRight.roundToInt(), height)
+        freeLayer.setPadding(0, 0, 0, height - stack.canvasHeight)
+        freeLayer.clipBounds = Rect(pane.safeLeft.roundToInt(), 0, pane.safeRight.roundToInt(), height)
         val drawnByCanvas = !placement.isMoved && (!primary.isNullOrEmpty() || secondary.isNotEmpty())
-        layer.setCues(if (drawnByCanvas) emptyList() else stack.cues)
+        freeLayer.setCues(if (drawnByCanvas) emptyList() else stack.cues)
         measuresFreeCues = true
         if (sample != null) {
             onMoveLayout(
@@ -2260,24 +2268,15 @@ private class SubtitleVideoRectSync(
 
     private fun View.locationInWindow(): Point = IntArray(2).also(::getLocationInWindow).let { (x, y) -> Point(x, y) }
 
-    private fun addFreeLayer(playerView: PlayerView, subtitleView: SubtitleView): SubtitleView =
-        SubtitleView(playerView.context).apply {
-            id = R.id.free_subtitle_view
-            setApplyEmbeddedStyles(true)
-            setApplyEmbeddedFontSizes(false)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            visibility = subtitleView.visibility
-            alpha = subtitleView.alpha
-            // In the player view: above the picture and its captions, below everything else.
-            freeHost(playerView).let { it.addView(this, it.indexOfChild(contentFrameRef.get()) + 1) }
-            freeLayer = this
-        }
+    private fun addFreeLayer() {
+        val playerView = playerViewRef.get()?.takeUnless { isDisposed } ?: return
+        removeFreeLayer()
+        // In the player view: above the picture and its captions, below everything else.
+        freeHost(playerView).let { it.addView(freeLayer, it.indexOfChild(contentFrameRef.get()) + 1) }
+    }
 
     private fun removeFreeLayer() {
-        (freeLayer?.parent as? ViewGroup)?.removeView(freeLayer)
-        freeLayer = null
-        appliedFreeCaptionStyle = null
-        measuresFreeCues = false
+        (freeLayer.parent as? ViewGroup)?.removeView(freeLayer)
     }
 
     private fun placedSecondaryCues(playerView: PlayerView, subtitleView: SubtitleView, primary: List<Cue>): List<Cue> {

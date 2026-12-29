@@ -592,6 +592,20 @@ class FreeSubtitlePlacementTest {
     }
 
     @Test
+    fun `a line already up before the first layout shows where it was moved to`() {
+        for (ownHost in listOf(false, true)) {
+            size(view, 0, 0)
+            val host = if (ownHost) FrameLayout(view.context) else view
+            if (ownHost) manager.movedTextHost = host
+            show(SubtitlePlacement(y = 100), text("Hello"))
+            for (laidOut in setOf(view, host)) size(laidOut, 1600, 900)
+            val layer = host.findViewById<SubtitleView>(R.id.free_subtitle_view)
+            assertEquals("Hello", drawn(layer).single().text.toString())
+            assertEquals(1600 to 900, layer.width to layer.height, "own host: $ownHost")
+        }
+    }
+
+    @Test
     fun `text below the picture starts from there, one step at a time`() {
         for (second in listOf(false, true)) {
             if (second) manager.secondaryTrack = ClockedCueTrack(listOf(TimedCue(0L, Long.MAX_VALUE, text("Zweite Zeile"))))
