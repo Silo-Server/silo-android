@@ -327,7 +327,9 @@ class TvLoginViewModel(
     fun onLoginClick() {
         if (_uiState.value.signingIn) return
         val s = _uiState.value
-        if (s.username.isBlank()) {
+        // A pasted email can bring a space or a line break with it.
+        val username = s.username.trim()
+        if (username.isEmpty()) {
             _uiState.update { it.copy(error = TvLoginError.UsernameRequired) }
             return
         }
@@ -337,7 +339,7 @@ class TvLoginViewModel(
         }
 
         _uiState.update { it.copy(isLoading = true, error = null) }
-        signInWithTokens(TokenSignIn.Password) { expected -> authRepository.loginForTokens(s.username, s.password, expected) }
+        signInWithTokens(TokenSignIn.Password) { expected -> authRepository.loginForTokens(username, s.password, expected) }
     }
 
     /**
