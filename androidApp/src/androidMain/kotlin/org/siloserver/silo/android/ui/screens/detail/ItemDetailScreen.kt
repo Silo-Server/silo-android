@@ -8,6 +8,7 @@ import dev.chrisbanes.haze.hazeSource
 import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPreview
 import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.components.DescriptionTranslationAnnouncer
 import org.siloserver.silo.common.ui.detailResumePosition
 import org.siloserver.silo.common.ui.resumeFraction
 import org.siloserver.silo.common.remote.names
@@ -699,6 +700,11 @@ fun ItemDetailScreen(
                 )
                 val showsMachineTranslated = translationOffer != DescriptionTranslationPhase.Translating &&
                     hasMachineTranslatedOverview(detail.machineTranslatedFields) && !detail.overview.isNullOrBlank()
+                DescriptionTranslationAnnouncer(
+                    contentId = detail.contentId,
+                    translating = translationOffer == DescriptionTranslationPhase.Translating,
+                    translated = showsMachineTranslated,
+                )
                 val translationSlot: (@Composable () -> Unit)? = if (translationOffer != null || showsMachineTranslated) {
                     {
                         Row(
