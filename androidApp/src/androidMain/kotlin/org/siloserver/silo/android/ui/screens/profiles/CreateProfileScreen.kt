@@ -69,7 +69,7 @@ fun CreateProfileScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val formScroll = rememberScrollState()
-    val errors = rememberProfileFormErrors(formScroll)
+    val errors = rememberProfileFormErrors(formScroll, state.error)
 
     LaunchedEffect(state.createSuccess) {
         if (state.createSuccess) {

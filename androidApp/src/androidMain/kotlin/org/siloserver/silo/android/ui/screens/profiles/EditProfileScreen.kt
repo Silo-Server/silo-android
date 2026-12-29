@@ -79,7 +79,7 @@ fun EditProfileScreen(
     }
     val allowancesState by allowances.uiState.collectAsState()
     val formScroll = rememberScrollState()
-    val errors = rememberProfileFormErrors(formScroll)
+    val errors = rememberProfileFormErrors(formScroll, state.error)
 
     // Load the profile data once.
     LaunchedEffect(profileId) {
