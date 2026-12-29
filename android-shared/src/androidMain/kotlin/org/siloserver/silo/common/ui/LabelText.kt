@@ -143,17 +143,22 @@ private class LabelTextNode(private var spec: LabelTextElement) :
         }
     }
 
-    // A font that finished loading, such as the one for emoji, makes the old measurements wrong.
-    private fun intrinsics(): ParagraphIntrinsics = intrinsics?.takeUnless { it.hasStaleResolvedFonts } ?: ParagraphIntrinsics(
-        text = spec.text,
-        style = resolveDefaults(
-            if (spec.style.localeList == null) spec.style.copy(localeList = spec.locales) else spec.style,
-            requireLayoutDirection(),
-        ),
-        annotations = emptyList(),
-        density = requireDensity(),
-        fontFamilyResolver = spec.fonts,
-    ).also { intrinsics = it }
+    private fun intrinsics(): ParagraphIntrinsics {
+        intrinsics?.takeUnless { it.hasStaleResolvedFonts }?.let { return it }
+        // A font that finished loading, such as the one for emoji, makes all earlier measurements wrong.
+        paragraph = null
+        laidOutFor = null
+        return ParagraphIntrinsics(
+            text = spec.text,
+            style = resolveDefaults(
+                if (spec.style.localeList == null) spec.style.copy(localeList = spec.locales) else spec.style,
+                requireLayoutDirection(),
+            ),
+            annotations = emptyList(),
+            density = requireDensity(),
+            fontFamilyResolver = spec.fonts,
+        ).also { intrinsics = it }
+    }
 
     private fun paragraphIn(constraints: Constraints): Paragraph {
         val widest = intrinsics().maxIntrinsicWidth.toPx()
@@ -168,8 +173,9 @@ private class LabelTextNode(private var spec: LabelTextElement) :
     }
 
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
-        val isCurrent = laidOutFor == constraints && intrinsics?.hasStaleResolvedFonts == false
-        val shown = paragraph?.takeIf { isCurrent } ?: paragraphIn(constraints).also {
+        // Forgets the paragraph if it is out of date.
+        intrinsics()
+        val shown = paragraph?.takeIf { laidOutFor == constraints } ?: paragraphIn(constraints).also {
             paragraph = it
             laidOutFor = constraints
             size = constraints.constrain(IntSize(it.width.toPx(), it.height.toPx()))
