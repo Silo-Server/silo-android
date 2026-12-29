@@ -689,24 +689,29 @@ class DefaultServerSettingsFlusher(
                     parkHeldLocked(active)
                     restoreLocked(active)
                     val sendable = pending.filter { (slot, op) -> !op.waitsForViewer && !waitsWithItsWriteLocked(slot, op) }
-                        .mapValues { (slot, op) -> op.joinedLike(retryable[slot]) }
+                        .mapValuesTo(LinkedHashMap()) { (slot, op) -> op.joinedLike(retryable[slot]) }
+                    // One that failed goes again with a newer value of the write it belongs to, not after it.
+                    val asked = retryable + sendable
+                    sendable += retryable.filter { (slot, op) -> slot !in pending && slot.writeJoinedBy(op, asked) in sendable }
                     pending.keys.removeAll(sendable.keys)
                     inFlight.putAll(sendable)
                     sendable
                 }
                 if (snapshot.isEmpty()) break
                 val joined = snapshot.mapNotNull { (slot, op) -> slot.writeJoinedBy(op, snapshot)?.let { it to slot } }.toMap()
-                fun finish(composite: PendingKey, op: PendingOp, sent: Sent) {
-                    settle(composite, op, sent)
-                    // Moved to the end, so the retries go out in the
-                    // order their ops were made: a newer profile save
-                    // keeping an older one's slot would be requeued ahead
-                    // of a device write made between them, and below its
-                    // revision both write the device row.
-                    retryable.remove(composite)
-                    if (sent is Sent.Retry) {
-                        retryable[composite] = sent.op
-                        failedAt[composite] = sequence
+                fun finish(vararg results: Result) {
+                    settle(results)
+                    for ((composite, _, sent) in results) {
+                        // Moved to the end, so the retries go out in the
+                        // order their ops were made: a newer profile save
+                        // keeping an older one's slot would be requeued ahead
+                        // of a device write made between them, and below its
+                        // revision both write the device row.
+                        retryable.remove(composite)
+                        if (sent is Sent.Retry) {
+                            retryable[composite] = sent.op
+                            failedAt[composite] = sequence
+                        }
                     }
                 }
                 snapshot.forEach { (composite, queued) ->
@@ -733,19 +738,18 @@ class DefaultServerSettingsFlusher(
                         // Made while the write it belongs to was on its way,
                         // which failed: the two go out together next time.
                         val waits = composite.writeJoinedBy(op, retryable) != null
-                        finish(composite, op, if (waits) Sent.Retry(op) else flushOne(composite, op))
+                        finish(Result(composite, op, if (waits) Sent.Retry(op) else flushOne(composite, op)))
                     } else {
                         val batched = canBatch(op.serverUrl, joinedSlot.key)
                         val sent = flushOne(composite, op, (joinedSlot.key to with).takeIf { batched })
-                        finish(composite, op, sent)
-                        finish(
-                            joinedSlot, with,
-                            when {
-                                sent is Sent.Retry -> Sent.Retry(with)
-                                sent == Sent.Settled && !batched -> flushOne(joinedSlot, with)
-                                else -> sent
-                            },
-                        )
+                        val sentWith = when {
+                            sent is Sent.Retry -> Sent.Retry(with)
+                            sent == Sent.Settled && !batched -> flushOne(joinedSlot, with)
+                            // A newer value of the refused write waits. This belongs to that one now.
+                            sent == Sent.Refused && synchronized(lock) { joinedSlot.writeJoinedBy(with, pending) } != null -> Sent.Retry(with)
+                            else -> sent
+                        }
+                        finish(Result(composite, op, sent), Result(joinedSlot, with, sentWith))
                     }
                 }
             }
@@ -812,15 +816,23 @@ class DefaultServerSettingsFlusher(
     private fun waitsWithItsWriteLocked(slot: PendingKey, op: PendingOp): Boolean =
         slot.writeJoinedBy(op, pending) != null && slot.writeJoinedBy(op, pending.filterValues { !it.waitsForViewer }) == null
 
-    /** Takes [op]'s result out of [inFlight], the journal and what shows as unsaved. */
-    private fun settle(composite: PendingKey, op: PendingOp, sent: Sent) = synchronized(lock) {
-        if (sent is Sent.Retry) inFlight[composite] = sent.op else inFlight.remove(composite)
-        // Its journal entry stays, and is read again once its profile is active.
-        if (sent == Sent.Parked) restoredOwners.remove(composite.owner)
-        if (sent == Sent.Refused) (op as? PendingOp.Set)?.answer?.complete(ProfileSettingsQueue.Save.REFUSED)
+    private data class Result(val slot: PendingKey, val op: PendingOp, val sent: Sent)
+
+    /**
+     * Takes [results] out of [inFlight], the journal and what shows as unsaved. A write and the one that
+     * belongs to it are settled in one call: the journal must never hold half of a choice the server refused.
+     */
+    private fun settle(results: Array<out Result>) = synchronized(lock) {
+        for ((slot, op, sent) in results) {
+            if (sent is Sent.Retry) inFlight[slot] = sent.op else inFlight.remove(slot)
+            // Its journal entry stays, and is read again once its profile is active.
+            if (sent == Sent.Parked) restoredOwners.remove(slot.owner)
+            if (sent == Sent.Refused) (op as? PendingOp.Set)?.answer?.complete(ProfileSettingsQueue.Save.REFUSED)
+        }
+        val owner = results.first().slot.owner
         // Refusing an older value says nothing about the newer one that waits.
-        val refused = sent == Sent.Refused && composite.key !in pendingKeys(composite.owner)
-        changedLocked(composite.owner) { if (refused) it.copy(refused = it.refused + composite.key) else it }
+        val refused = results.filter { it.sent == Sent.Refused }.map { it.slot.key } - pendingKeys(owner)
+        changedLocked(owner) { it.copy(refused = it.refused + refused) }
     }
 
     /**
@@ -964,6 +976,7 @@ class DefaultServerSettingsFlusher(
                 val clear = if (target.clearDevice && with == null) PendingOp.Delete(op.serverUrl, op.authority, savedValue = op.value) else null
                 synchronized(lock) {
                     if (clear != null) inFlight[slot] = clear else inFlight.remove(slot)
+                    if (with != null) inFlight.remove(slot.copy(key = with.first, profileLevel = false))
                     changedLocked(slot.owner)
                 }
                 if (target.identity == SettingScopeIdentity.profile()) {

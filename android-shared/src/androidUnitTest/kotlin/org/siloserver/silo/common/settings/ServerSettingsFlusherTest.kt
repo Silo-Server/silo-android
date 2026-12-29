@@ -13,7 +13,10 @@ import org.siloserver.silo.network.api.SettingsApi
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
@@ -1139,6 +1142,109 @@ class ServerSettingsFlusherTest {
             assertTrue(flusher.pendingFor("p1", owner).isEmpty())
         }
     }
+
+    // What can happen to a preset and the clear of the place, crossed with each other below.
+    private enum class Batches { Yes, No, SaysNoWhenAsked }
+
+    private enum class Edit { None, NewerPreset, Move, Reset, Style }
+
+    private enum class EditedAt { BeforeSending, WhileSending }
+
+    private enum class Answer { Accepted, Refused, LostThenAccepted, LostThenRefused, LostForGood, ProfileSwitched, ServerSwitched }
+
+    /** Fails on a snapshot the app must not be closed in: one with half of a choice the server has not taken. */
+    private inner class PairJournal(private val api: RecordingSettingsApi, private val batched: Boolean) : SettingsWriteJournal {
+        private val lists = mutableMapOf<String, List<JournaledSettingWrite>>()
+        val halves = mutableListOf<String>()
+
+        override fun read(owner: String) = lists[owner].orEmpty()
+
+        override fun write(owner: String, writes: List<JournaledSettingWrite>) {
+            lists[owner] = writes
+            val style = writes.any { it.key == objectKey && it.value != null }
+            val place = writes.firstOrNull { it.key == placeKey }
+            if (style && place == null && api.landed.none { it.first == placeKey }) halves += "the preset without its clear"
+            // Sent one by one, the clear is still owed after a preset that landed.
+            val owed = !batched && api.landed.any { it.first == objectKey }
+            if (!style && place?.joins != null && place.value == null && !owed) {
+                halves += "the clear without its preset"
+            }
+        }
+    }
+
+    @Test
+    fun `whatever happens to a preset, the app is never closed on half of it`() = runTest {
+        val wrong = mutableSetOf<String>()
+        for (scope in listOf(SettingWriteScope.Device, wholeProfile, SettingWriteScope.Profile(clearDevice = true))) {
+            for (batches in Batches.entries) for (edit in Edit.entries) for (at in EditedAt.entries) for (answer in Answer.entries) {
+                for (restored in listOf(false, true)) {
+                    val halves = walk(scope, batches, edit, at, answer, restored)
+                    halves.mapTo(wrong) { "$it: $scope, batches=$batches, $edit $at, $answer, restored=$restored" }
+                }
+            }
+        }
+        assertEquals("", wrong.joinToString("\n"))
+    }
+
+    private suspend fun TestScope.walk(
+        scope: SettingWriteScope, batches: Batches, edit: Edit, at: EditedAt, answer: Answer, restored: Boolean,
+    ): List<String> {
+        fun style(size: String) = "{\"fontSize\":\"$size\"}"
+        val api = RecordingSettingsApi().apply {
+            if (batches == Batches.No) batches(false)
+            if (batches == Batches.SaysNoWhenAsked) batchFailures += ApiResult.Error(501, "not_implemented", "")
+        }
+        val journal = PairJournal(api, batched = batches == Batches.Yes)
+        val owner = signedIn()
+        var active = owner
+        var server = serverUrl
+        fun start(running: CoroutineScope) = DefaultServerSettingsFlusher(
+            api, running, debounceMs = 200, getServerUrl = { server }, getAuthScope = { active }, journal = journal,
+        )
+        fun ServerSettingsFlusher.pick(value: String) = enqueue("p1", objectKey, value, serverUrl, owner, scope, clearing = placeKey)
+
+        val flusher = start(this)
+        if (restored) {
+            val closed = CoroutineScope(coroutineContext + Job())
+            start(closed).pick(style("Small"))
+            closed.cancel()
+            flusher.restore(owner)
+        } else {
+            flusher.pick(style("Small"))
+        }
+        fun edit() = when (edit) {
+            Edit.None -> Unit
+            Edit.NewerPreset -> flusher.pick(style("Large"))
+            Edit.Move -> flusher.move(70, owner)
+            Edit.Reset -> flusher.enqueueDelete("p1", placeKey, serverUrl, owner)
+            Edit.Style -> flusher.enqueue("p1", objectKey, style("Medium"), serverUrl, owner, scope)
+        }
+        if (at == EditedAt.BeforeSending) edit()
+
+        // The first request that carries the preset gets [answer]; the 501 is not one.
+        var asked = 0
+        api.answerStyle = {
+            asked++
+            if (asked == 1 && at == EditedAt.WhileSending) edit()
+            when (answer) {
+                Answer.Accepted -> null
+                Answer.Refused -> refusal.takeIf { asked == 1 }
+                Answer.LostThenAccepted -> offline.takeIf { asked == 1 }
+                Answer.LostThenRefused -> if (asked == 1) offline else refusal.takeIf { asked == 2 }
+                Answer.LostForGood -> offline
+                Answer.ProfileSwitched -> ApiResult.Error(409, "identity_changed", "").takeIf { asked == 1 }?.also { active = signedIn("p2") }
+                Answer.ServerSwitched -> offline.takeIf { asked == 1 }?.also { server = otherServerUrl }
+            }
+        }
+        flusher.flushNow()
+        advanceUntilIdle()
+        active = owner
+        server = serverUrl
+        flusher.flushNow()
+        advanceUntilIdle()
+        assertTrue(asked > 0)
+        return journal.halves
+    }
 }
 
 /**
@@ -1178,6 +1284,12 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
     /** The answer to one write, for a test that refuses some and not others. Null: as usual. */
     var answer: ((Call) -> ApiResult.Error?)? = null
 
+    /** The answer to any request that saves a subtitle style. Null: it lands. */
+    var answerStyle: (() -> ApiResult<Nothing>?)? = null
+
+    /** Each key and value that was saved, null for a clear. */
+    val landed = mutableListOf<Pair<String, String?>>()
+
     private var putFailuresRemaining = 0
     private var putFailure: ApiResult<StoredSettingValue>? = null
     private var deleteFailuresRemaining = 0
@@ -1205,7 +1317,10 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
     ): ApiResult<Unit> {
         batches += entries
         onBatch?.invoke()
-        return batchFailures.removeFirstOrNull() ?: ApiResult.Success(Unit)
+        val style = entries.firstOrNull { it.key == SettingKeys.PLAYBACK_SUBTITLE_APPEARANCE && it.value != null }
+        (batchFailures.removeFirstOrNull() ?: style?.let { answerStyle?.invoke() })?.let { return it }
+        landed += entries.map { it.key to it.value?.toString() }
+        return ApiResult.Success(Unit)
     }
 
     fun failNextPuts(count: Int, failure: ApiResult<StoredSettingValue>) {
@@ -1238,6 +1353,8 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
             putFailuresRemaining--
             return putFailure ?: ApiResult.Error(500, "internal", "boom")
         }
+        if (key == SettingKeys.PLAYBACK_SUBTITLE_APPEARANCE) answerStyle?.invoke()?.let { return it }
+        landed += key to value.toString()
         return ApiResult.Success(
             StoredSettingValue(key = key, scope = SettingScope.PROFILE_DEVICE.wire, value = value),
         )
@@ -1257,6 +1374,7 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
             deleteFailuresRemaining--
             return deleteFailure ?: ApiResult.Error(500, "internal", "boom")
         }
+        landed += key to null
         return ApiResult.Success(Unit)
     }
 }
