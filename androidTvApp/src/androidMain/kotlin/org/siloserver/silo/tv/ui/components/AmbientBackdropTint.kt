@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.components
 
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -7,18 +8,28 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.memory.MemoryCache
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import coil3.request.transformations
+import coil3.size.Precision
+import coil3.size.Size
 import coil3.toBitmap
+import coil3.transform.Transformation
 import org.siloserver.silo.model.section.SectionItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 /**
@@ -89,52 +100,79 @@ fun rememberAmbientBackdropTintState(): AmbientBackdropTintState {
     val context = LocalContext.current
     val state = remember { AmbientBackdropTintState() }
 
-    LaunchedEffect(state.pendingUrl.value) {
-        val url = state.pendingUrl.value
-        if (url.isNullOrBlank()) {
-            state.acceptAccent(url, null)
-            return@LaunchedEffect
+    // Watched, not a key: a key would recompose the whole page on every move.
+    LaunchedEffect(state) {
+        snapshotFlow { state.pendingUrl.value }.collectLatest { url ->
+            state.acceptAccent(url, url?.takeIf { it.isNotBlank() }?.let { ambientAccent(context, it) })
         }
-
-        // Memoized accent (tvOS HeroBackdropPalette.tintCache parity): a
-        // re-visit or feed recreation publishes the wash without re-decoding,
-        // so the tint paints alongside the restored artwork instead of
-        // lagging it by an extraction round-trip.
-        AmbientTintCache.get(url)?.let { cached ->
-            state.acceptAccent(url, cached)
-            return@LaunchedEffect
-        }
-
-        val accent: Color? = withContext(Dispatchers.IO) {
-            runCatching {
-                val loader: ImageLoader = SingletonImageLoader.get(context)
-                val result = loader.execute(
-                    ImageRequest.Builder(context)
-                        .data(url)
-                        .allowHardware(false) // Palette requires a software bitmap.
-                        // Cap the decode at 128px: this request runs per hero
-                        // focus change and allowHardware(false) forces a
-                        // software bitmap, so an unconstrained request decodes
-                        // the full-res backdrop on every D-pad move. Palette
-                        // resizes to a small bitmap before quantizing anyway,
-                        // so 128px loses nothing for accent extraction.
-                        .size(128)
-                        .build(),
-                )
-                val bitmap = (result as? SuccessResult)?.image?.toBitmap()
-                    ?: return@runCatching null
-                // Match tvOS HeroBackdropPalette: a luminance-normalized AVERAGE
-                // color, not the vibrant swatch. The vibrant swatch is the most
-                // saturated colour in the art, which produced a heavy over-tinted
-                // wash; the average (clamped to ~0.22 luminance) is the subtle,
-                // consistent tint tvOS renders.
-                averageTint(bitmap)
-            }.getOrNull()
-        }
-        if (accent != null) AmbientTintCache.put(url, accent)
-        state.acceptAccent(url, accent)
     }
     return state
+}
+
+/**
+ * The accent of the art at [url], sampled once: a re-visit or feed recreation
+ * paints the wash alongside the restored artwork instead of lagging it by an
+ * extraction round-trip (tvOS HeroBackdropPalette.tintCache parity). Called
+ * ahead for a card about to be reached, it does the same there.
+ */
+internal suspend fun ambientAccent(context: Context, url: String): Color? {
+    AmbientTintCache.get(url)?.let { return it }
+    val accent = withContext(Dispatchers.IO) {
+        runCatching {
+            val loader: ImageLoader = SingletonImageLoader.get(context)
+            val result = loader.execute(
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .allowHardware(false) // Palette requires a software bitmap.
+                    // Cap the decode at 128px: this request runs per hero
+                    // focus change and allowHardware(false) forces a
+                    // software bitmap, so an unconstrained request decodes
+                    // the full-res backdrop on every D-pad move. Palette
+                    // resizes to a small bitmap before quantizing anyway,
+                    // so 128px loses nothing for accent extraction.
+                    .size(128)
+                    // The art itself will do if it is in memory and can be
+                    // read. A copy this small must not take its place there:
+                    // the hero would have to decode the art again.
+                    .precision(Precision.INEXACT)
+                    .memoryCachePolicy(CachePolicy.READ_ONLY)
+                    .build(),
+            )
+            val bitmap = (result as? SuccessResult)?.image?.toBitmap()
+                ?: return@runCatching null
+            // Match tvOS HeroBackdropPalette: a luminance-normalized AVERAGE
+            // color, not the vibrant swatch. The vibrant swatch is the most
+            // saturated colour in the art, which produced a heavy over-tinted
+            // wash; the average (clamped to ~0.22 luminance) is the subtle,
+            // consistent tint tvOS renders.
+            averageTint(bitmap)
+        }.getOrNull()
+    }
+    if (accent != null) AmbientTintCache.put(url, accent)
+    return accent
+}
+
+/**
+ * Has this request for the art at [url] note its [ambientAccent] on the way. The
+ * accent needs pixels it can read, and would otherwise decode the art again.
+ */
+internal fun ImageRequest.Builder.samplesAccent(url: String): ImageRequest.Builder {
+    // Before Android 9, Coil decides per device whether the GPU may hold the art.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || AmbientTintCache.get(url) != null) return this
+    // Filed as the plain picture, which it is. The key as a whole: a text alone
+    // would keep what the transformation added to it, and nobody would find it.
+    return transformations(AccentSampler(url)).memoryCacheKey(MemoryCache.Key(url))
+}
+
+@RequiresApi(Build.VERSION_CODES.P)
+private class AccentSampler(private val url: String) : Transformation() {
+    override val cacheKey = "ambient-accent"
+
+    override suspend fun transform(input: Bitmap, size: Size): Bitmap {
+        averageTint(input)?.let { AmbientTintCache.put(url, it) }
+        // To the GPU, where the art would have been decoded to in the first place.
+        return input.copy(Bitmap.Config.HARDWARE, false) ?: input
+    }
 }
 
 /**

@@ -216,6 +216,10 @@ private class DescriptionNode(
     override fun SemanticsPropertyReceiver.applySemantics() = properties()
 }
 
+/** Whether an accessibility service is on that reads what is on the screen. */
+internal fun View.isReadByAService(): Boolean =
+    context.getSystemService(AccessibilityManager::class.java)?.isEnabled == true && !onlyWindowWatchersAreListening()
+
 /** True when services are on and none of them would notice the screen's content going quiet. */
 private fun View.onlyWindowWatchersAreListening(): Boolean {
     val manager = context.getSystemService(AccessibilityManager::class.java) ?: return false
