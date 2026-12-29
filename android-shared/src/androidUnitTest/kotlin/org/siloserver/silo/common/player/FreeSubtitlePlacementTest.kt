@@ -38,6 +38,7 @@ import org.siloserver.silo.common.R
 import org.siloserver.silo.common.player.subtitle.ClockedCueTrack
 import org.siloserver.silo.common.player.subtitle.ClockedCueTrack.TimedCue
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import java.lang.reflect.Proxy
@@ -301,11 +302,13 @@ class FreeSubtitlePlacementTest {
         view.layout(0, 0, width, height)
     }
 
+    private var fontSize = SubtitleAppearance.DEFAULT.fontSize
+
     private fun show(placement: SubtitlePlacement, vararg shown: Cue) {
         if (view.player == null) view.player = player
         cues = shown.toList()
         manager.placement = placement
-        manager.applyAppearance(view, SubtitleAppearance(position = placement.position), 100)
+        manager.applyAppearance(view, SubtitleAppearance(position = placement.position, fontSize = fontSize), 100)
         manager.syncSubtitleVideoBounds(view)
         listeners.toList().forEach {
             it.onTracksChanged(tracks)
@@ -541,10 +544,10 @@ class FreeSubtitlePlacementTest {
     /** An upright phone, with the picture across its middle. */
     private fun upright(placement: SubtitlePlacement, vararg shown: Cue) = onScreen(900, 1600, placement, *shown)
 
-    private fun onScreen(width: Int, height: Int, placement: SubtitlePlacement, vararg shown: Cue) {
-        videoSize = VideoSize(1920, 1080)
+    private fun onScreen(width: Int, height: Int, placement: SubtitlePlacement, vararg shown: Cue, aspectRatio: Float = 16f / 9f) {
+        videoSize = VideoSize((1080 * aspectRatio).roundToInt(), 1080)
         show(placement, *shown)
-        view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame).setAspectRatio(16f / 9f)
+        view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame).setAspectRatio(aspectRatio)
         repeat(2) {
             size(view, width, height)
             manager.syncSubtitleVideoBounds(view)
@@ -611,6 +614,25 @@ class FreeSubtitlePlacementTest {
             val layer = host.findViewById<SubtitleView>(R.id.free_subtitle_view)
             assertEquals("Hello", drawn(layer).single().text.toString())
             assertEquals(1600 to 900, layer.width to layer.height, "own host: $ownHost")
+        }
+    }
+
+    @Test
+    fun `the first step goes the way it was asked for when moved lines wrap sooner`() {
+        // A wide film: its captions get wider than moved text. On a phone held sideways, and in a very wide window.
+        val line = text("A line of dialogue wide enough to wrap as soon as it is moved up or down by a single step, wherever it was shown before")
+        fontSize = SubtitleFontSizePreset.XXLarge
+        for ((width, height) in listOf(2400 to 1080, 3440 to 1240)) for (preset in SubtitlePositionPreset.entries) for (up in listOf(1, -1)) {
+            manager.moveSample = null
+            onScreen(width, height, SubtitlePlacement(preset), line, aspectRatio = 2.39f)
+            manager.moveSample = "Sample"
+            val start = manager.moveLayout.value!!
+            show(SubtitlePlacement(preset).movedBy(right = 0, up = up, measuredHeight = start.height), line)
+            val moved = manager.moveLayout.value!!.text
+            assertTrue(moved.height() > start.text.height(), "wraps: ${start.text} $moved")
+            // The edge the preset holds. One step is 10 to 12 px here, and the start is rounded to a whole one.
+            val raised = if (preset == SubtitlePositionPreset.Top) start.text.top - moved.top else start.text.bottom - moved.bottom
+            assertTrue(raised * up in 4..18, "$width wide, $preset by $up: $raised px")
         }
     }
 

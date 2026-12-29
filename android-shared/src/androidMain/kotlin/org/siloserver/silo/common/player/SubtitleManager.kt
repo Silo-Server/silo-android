@@ -2160,7 +2160,7 @@ private class SubtitleVideoRectSync(
                 SubtitleMoveLayout(
                     text = stack.bounds,
                     usualPlace = text.layOut(null, text::presetTop).bounds,
-                    height = placement.y ?: text.presetHeight(x),
+                    height = placement.y ?: text.presetHeight(placement.x ?: 0),
                     pane = pane,
                     placedTop = placedTop,
                 ),
@@ -2218,8 +2218,11 @@ private class SubtitleVideoRectSync(
             )
         }
 
-        /** The height [preset] has the text at when it is shifted by [x]; see [FreeSubtitlePane.heightAt]. */
-        fun presetHeight(x: Int?): Int {
+        /**
+         * The height a move to [x] starts from: where [preset] puts the text
+         * once its lines are as wide as a move makes them; see [FreeSubtitlePane.heightAt].
+         */
+        fun presetHeight(x: Int): Int {
             var result = 0
             layOut(x) { blockHeight, primaryTop ->
                 presetTop(blockHeight, primaryTop).also { result = pane.heightAt(it, blockHeight) }
@@ -2236,7 +2239,7 @@ private class SubtitleVideoRectSync(
         val secondary = if (primaryIsUnseen(playerView)) emptyList() else stackedSecondaryCues()
         val primary = if (plainCues.isEmpty() && secondary.isEmpty()) listOf(unplacedCue("X")) else plainCues.asReversed()
         val text = FreeText(playerView, subtitleView, primary, secondary, placement.position)
-        val x = if (placement.isMoved) placement.x ?: 0 else null
+        val x = placement.x ?: 0
         val stackHeight = text.layOut(x, text::presetTop).height
         return SubtitleHeight(placement.y ?: text.presetHeight(x), canChange = text.pane.hasTravel(stackHeight))
     }
