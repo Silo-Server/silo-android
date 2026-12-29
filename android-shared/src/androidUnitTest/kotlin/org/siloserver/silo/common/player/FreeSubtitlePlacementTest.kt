@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.player
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -7,8 +8,10 @@ import android.graphics.Color
 import android.graphics.Insets
 import android.graphics.Rect
 import android.os.Looper
+import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
+import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.MediaMetadata
@@ -26,7 +29,9 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import androidx.test.core.app.ApplicationProvider
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.siloserver.silo.common.R
@@ -49,7 +54,7 @@ import kotlin.test.assertTrue
 @Config(sdk = [36]) // Older ones measure text of every size alike.
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FreeSubtitlePlacementTest {
-    private val pane = FreeSubtitlePane(left = 0f, top = 50f, right = 1600f, bottom = 950f)
+    private val pane = FreeSubtitlePane(left = 0f, right = 1600f, height = 1000f)
 
     private fun text(value: String): Cue = Cue.Builder().setText(value).build()
 
@@ -60,68 +65,61 @@ class FreeSubtitlePlacementTest {
             1600, 1000, textSizePx = 40f, typeface = null, pane = pane, canvasLeft = 0f, canvasRight = 1600f, captionHeight = 1000,
         ).layOut(primary, secondary, below, x = x) { height, _ -> pane.topAt(y, height) }
 
-    private fun assertFrame(left: Float, top: Float, width: Float, height: Float, actual: FreeSubtitlePane) {
-        assertEquals(listOf(left, top, width, height), listOf(actual.left, actual.top, actual.width, actual.bottom - actual.top).map { (it * 10).roundToInt() / 10f })
+    /** The frame's left edge and width, and the top of a block 100 tall at heights 0, 50 and 100. */
+    private fun assertPane(left: Float, width: Float, tops: List<Float>, actual: FreeSubtitlePane) {
+        assertEquals(listOf(left, width), listOf(actual.left, actual.width).map { (it * 10).roundToInt() / 10f })
+        assertEquals(tops, listOf(0, 50, 100).map { actual.topAt(it, 100f) })
     }
 
     @Test
-    fun `the frame is the largest centred 16 to 9 in the player`() {
-        assertFrame(0f, 0f, 1920f, 1080f, FreeSubtitlePane.of(1920f, 1080f))
-        assertFrame(617.8f, 0f, 2204.4f, 1240f, FreeSubtitlePane.of(3440f, 1240f))
-        assertFrame(0f, 312.3f, 390f, 219.4f, FreeSubtitlePane.of(390f, 844f))
-        assertFrame(0f, 96f, 1024f, 576f, FreeSubtitlePane.of(1024f, 768f))
+    fun `height runs from edge to edge of the player, sideways the frame is 16 to 9`() {
+        assertPane(0f, 1920f, listOf(980f, 490f, 0f), FreeSubtitlePane.of(1920f, 1080f))
+        assertPane(617.8f, 2204.4f, listOf(1140f, 570f, 0f), FreeSubtitlePane.of(3440f, 1240f))
+        assertPane(0f, 390f, listOf(744f, 372f, 0f), FreeSubtitlePane.of(390f, 844f))
+        assertPane(0f, 1024f, listOf(668f, 334f, 0f), FreeSubtitlePane.of(1024f, 768f))
+        assertPane(0f, 768f, listOf(924f, 462f, 0f), FreeSubtitlePane.of(768f, 1024f))
+        // The unfolded, near-square phone.
+        assertPane(0f, 900f, listOf(800f, 400f, 0f), FreeSubtitlePane.of(900f, 900f))
+        // A TV's edges count sideways only.
+        assertPane(96f, 1728f, listOf(980f, 490f, 0f), FreeSubtitlePane.of(1920f, 1080f, 96f, 96f))
     }
 
     @Test
-    fun `the safe area cuts the frame on every side it reaches, and only there`() {
+    fun `a camera cuts the frame on the side it reaches, and only there`() {
         // Sideways phone: the camera is in the bar beside the frame.
-        assertFrame(617.8f, 0f, 2204.4f, 1240f, FreeSubtitlePane.of(3440f, 1240f, insetLeft = 120f))
+        assertPane(617.8f, 2204.4f, listOf(1140f, 570f, 0f), FreeSubtitlePane.of(3440f, 1240f, insetLeft = 120f))
         // A frame as wide as the player loses what the camera takes, on that side alone.
-        assertFrame(120f, 0f, 1800f, 1080f, FreeSubtitlePane.of(1920f, 1080f, insetLeft = 120f))
-        assertFrame(0f, 0f, 1800f, 1080f, FreeSubtitlePane.of(1920f, 1080f, insetRight = 120f))
-        assertFrame(96f, 54f, 1728f, 972f, FreeSubtitlePane.of(1920f, 1080f, 96f, 54f, 96f, 54f))
-    }
-
-    @Test
-    fun `text taller than the frame grows it both ways, up to the safe area`() {
-        val upright = FreeSubtitlePane.of(390f, 844f, insetTop = 40f)
-        val grown = upright.roomFor(300f)
-        assertEquals(300f, grown.bottom - grown.top, 0.01f)
-        assertEquals(422f, (grown.top + grown.bottom) / 2f, 0.01f)
-        assertFalse(upright.hasTravel(300f))
-        assertEquals(upright.topAt(0, 300f), upright.topAt(100, 300f))
-
-        val all = upright.roomFor(2_000f)
-        assertEquals(40f to 844f, all.top to all.bottom)
-        assertTrue(upright.hasTravel(100f))
-        assertEquals(upright, upright.roomFor(100f))
+        assertPane(120f, 1800f, listOf(980f, 490f, 0f), FreeSubtitlePane.of(1920f, 1080f, insetLeft = 120f))
+        assertPane(0f, 1800f, listOf(980f, 490f, 0f), FreeSubtitlePane.of(1920f, 1080f, insetRight = 120f))
     }
 
     @Test
     fun `text that fills its room keeps the height it has when it is dragged`() {
-        val pane = FreeSubtitlePane.of(390f, 844f)
-        val start = SubtitleMoveLayout(Rect(45, 272, 345, 572), Rect(45, 272, 345, 572), height = 0, pane = pane)
-        assertFalse(start.canMoveUpAndDown)
-        assertEquals(SubtitlePlacement(x = 10, y = 30), start.dragged(SubtitlePlacement(y = 30), 39f, -200f))
+        for (height in listOf(844, 900)) {
+            val block = Rect(45, 0, 345, height)
+            val start = SubtitleMoveLayout(block, block, height = 0, pane = FreeSubtitlePane.of(390f, 844f))
+            assertFalse(start.canMoveUpAndDown)
+            assertEquals(SubtitlePlacement(x = 10, y = 30), start.dragged(SubtitlePlacement(y = 30), 39f, -200f))
+        }
     }
 
     @Test
     fun `height runs from the lowest to the highest place the block fits`() {
         for (height in listOf(100f, 400f)) {
-            assertEquals(950f - height, freeStackTop(0, height, 50f, 950f))
-            assertEquals(50f, freeStackTop(100, height, 50f, 950f))
+            assertEquals(1000f - height, pane.topAt(0, height))
+            assertEquals(0f, pane.topAt(100, height))
             // And back, so starting to move changes nothing on screen.
             for (y in 0..100) assertEquals(y, pane.heightAt(pane.topAt(y, height), height))
         }
     }
 
     @Test
-    fun `a block with no room left stays inside the pane`() {
-        assertEquals(50f, freeStackTop(0, 1200f, 50f, 950f))
-        assertEquals(0, pane.heightAt(50f, 1200f))
+    fun `a block with no room left starts at the top of the player`() {
+        assertEquals(0f, pane.topAt(0, 1200f))
+        assertEquals(0, pane.heightAt(0f, 1200f))
 
         val tall = layOut(listOf(lines(60)), y = 0)
-        assertEquals(50f, tall.top)
+        assertEquals(0f, tall.top)
         // Full size and cut off at the bottom, not squeezed or pushed up.
         assertEquals(tall.top, tall.cues.single().line * tall.canvasHeight, 0.5f)
         assertTrue(tall.canvasHeight >= tall.top + tall.height)
@@ -136,7 +134,7 @@ class FreeSubtitlePlacementTest {
             val centre = 1600 * (50 + x) / 100f
             assertTrue(centre - shifted.width / 2 >= 0f && centre + shifted.width / 2 <= 1600f, "x=$x width=${shifted.width}")
             assertTrue(shifted.height > centred.height, "wraps at x=$x")
-            assertEquals(950f, shifted.top + shifted.height, 0.5f)
+            assertEquals(1000f, shifted.top + shifted.height, 0.5f)
         }
     }
 
@@ -144,7 +142,7 @@ class FreeSubtitlePlacementTest {
     fun `two subtitles move as one block and keep their order`() {
         fun order(below: Boolean): Boolean {
             val stack = layOut(listOf(text("first")), listOf(text("second")), y = 50, below = below)
-            assertTrue(stack.top >= 50f && stack.top + stack.height <= 950f)
+            assertTrue(stack.top >= 0f && stack.top + stack.height <= 1000f)
             fun line(value: String) = stack.cues.single { it.text.toString() == value }.line
             return line("second") > line("first")
         }
@@ -163,15 +161,16 @@ class FreeSubtitlePlacementTest {
 
     @Test
     fun `dragging follows the finger and snaps to the middle`() {
-        val start = SubtitleMoveLayout(Rect(700, 850, 900, 950), Rect(700, 850, 900, 950), height = 0, pane = pane)
+        val start = SubtitleMoveLayout(Rect(700, 900, 900, 1000), Rect(700, 900, 900, 1000), height = 0, pane = pane)
         val from = SubtitlePlacement()
 
-        assertEquals(SubtitlePlacement(x = 10, y = 50), start.dragged(from, 160f, -400f))
+        assertEquals(SubtitlePlacement(x = 10, y = 50), start.dragged(from, 160f, -450f))
         assertNull(start.dragged(from, 32f, -400f).x)
         assertEquals(3, start.dragged(from, 48f, -400f).x)
         assertNull(start.dragged(from, 160f, 0f).y, "sideways only: the height stays unset")
         assertEquals(1, start.dragged(SubtitlePlacement(x = 1), 0f, -400f).x, "up only: a small shift stays")
         assertEquals(20 to 100, start.dragged(from, 5_000f, -5_000f).let { it.x to it.y })
+        assertEquals(0, start.dragged(SubtitlePlacement(y = 30), 0f, 5_000f).y)
     }
 
     @Test
@@ -201,7 +200,7 @@ class FreeSubtitlePlacementTest {
         assertEquals(900 * 0.85f, start.text.top.toFloat(), 1f, "starting to move leaves the text where it was")
 
         show(SubtitlePlacement(y = 100), mp4Text("Hello"))
-        assertEquals(start.pane.top, manager.moveLayout.value!!.text.top.toFloat())
+        assertEquals(0, manager.moveLayout.value!!.text.top)
         show(SubtitlePlacement(y = 100), mp4Text("Sign", line = 0.3f))
         assertEquals(emptyList(), moved)
         assertEquals(0.3f, usual.single().line)
@@ -363,10 +362,15 @@ class FreeSubtitlePlacementTest {
         fun controls(top: Int, bottom: Int) = manager.liftTextCues(canvas, 0, windowTopPx = top, windowBottomPx = bottom)
 
         val alone = manager.moveLayout.value!!.text.top
+        assertEquals(0, alone)
         controls(top = 700, bottom = 700)
         assertTrue(manager.moveLayout.value!!.text.top >= 700)
         show(SubtitlePlacement(y = 0), text("Hello"))
-        assertTrue(manager.moveLayout.value!!.text.bottom <= 900)
+        val lifted = manager.moveLayout.value!!
+        assertTrue(lifted.text.bottom <= 900)
+        // Dragged while it is out of the way, text goes from its own place, not from there.
+        assertEquals(0, lifted.dragged(SubtitlePlacement(y = 0), 0f, -1f).y)
+        assertEquals(0 to 0, lifted.height to manager.heightOf(SubtitlePlacement(y = 0), view).value)
         show(SubtitlePlacement(y = 100), text("Hello"))
         controls(top = 0, bottom = 0)
         assertEquals(alone, manager.moveLayout.value!!.text.top)
@@ -420,7 +424,7 @@ class FreeSubtitlePlacementTest {
             assertEquals(manager.moveLayout.value!!.height, inMenu, "$preset")
         }
         // Bottom puts the text low on the screen, far below the picture in its middle.
-        assertTrue(manager.heightOf(SubtitlePlacement(), view).value < 0)
+        assertEquals(6, manager.heightOf(SubtitlePlacement(), view).value)
         assertEquals(40, manager.heightOf(SubtitlePlacement(SubtitlePositionPreset.Top, y = 40), view).value)
     }
 
@@ -433,6 +437,28 @@ class FreeSubtitlePlacementTest {
                 val inPlayer = manager.heightOf(SubtitlePlacement(preset), view).value
                 val estimate = manager.heightOf(SubtitlePlacement(preset), null).value
                 assertTrue(kotlin.math.abs(estimate - inPlayer) <= 1, "$preset at $titleSafe: $estimate, in the player $inPlayer")
+            }
+        }
+    }
+
+    @Test
+    fun `a move in Settings starts where the player on this screen draws the preset`() {
+        // Upright phone, unfolded phone, upright and sideways tablet, sideways phone.
+        for ((width, height) in listOf(900 to 1950, 1000 to 960, 1200 to 1600, 1600 to 1200, 1600 to 720)) {
+            val textSize = androidSubtitleTextSize(AndroidSubtitlePresentation.Phone, SubtitleAppearance.DEFAULT.fontSize, width, height)
+                .px(view.resources.displayMetrics)
+            for (preset in SubtitlePositionPreset.entries) {
+                manager.moveSample = null
+                onScreen(width, height, SubtitlePlacement(preset), text("Hello"))
+                manager.moveSample = "Sample"
+                val drawn = manager.moveLayout.value!!.text.top
+                val start = presetHeightOnScreen(preset, width, height, textSize, titleSafe = 0f)
+                for (up in listOf(1, -1)) {
+                    show(SubtitlePlacement(preset).movedBy(right = 0, up = up, measuredHeight = start), text("Hello"))
+                    val raised = drawn - manager.moveLayout.value!!.text.top
+                    // One step, the way it was asked for, give or take the rounding.
+                    assertTrue(raised * up in 0..height / 50, "$preset ${width}x$height from $start by $up: $raised px")
+                }
             }
         }
     }
@@ -461,7 +487,7 @@ class FreeSubtitlePlacementTest {
         for (preset in SubtitlePositionPreset.entries) {
             show(SubtitlePlacement(preset, x = 20), tall)
             val layout = manager.moveLayout.value!!
-            assertTrue(layout.text.top >= layout.pane.safeTop && layout.text.bottom <= layout.pane.safeBottom, "$preset $layout")
+            assertTrue(layout.text.top >= 0 && layout.text.bottom <= 900, "$preset $layout")
         }
     }
 
@@ -504,57 +530,92 @@ class FreeSubtitlePlacementTest {
     }
 
     /** An upright phone, with the picture across its middle. */
-    private fun upright(placement: SubtitlePlacement, vararg shown: Cue) {
+    private fun upright(placement: SubtitlePlacement, vararg shown: Cue) = onScreen(900, 1600, placement, *shown)
+
+    private fun onScreen(width: Int, height: Int, placement: SubtitlePlacement, vararg shown: Cue) {
         videoSize = VideoSize(1920, 1080)
         show(placement, *shown)
         view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame).setAspectRatio(16f / 9f)
         repeat(2) {
-            size(view, 900, 1600)
+            size(view, width, height)
             manager.syncSubtitleVideoBounds(view)
         }
     }
 
     @Test
-    fun `one saved place is over the picture on an upright phone and a sideways one`() {
+    fun `one saved place reaches the same edge on an upright phone, a sideways one and a TV`() {
         manager.moveSample = "Sample"
-        for (y in listOf(0, 100)) {
-            upright(SubtitlePlacement(y = y), text("Hello"))
-            val layout = manager.moveLayout.value!!
-            assertTrue(layout.text.top >= 546 && layout.text.bottom <= 1054, "y=$y ${layout.text}")
+        fun assertEdges(height: Int, place: (SubtitlePlacement) -> Unit) {
+            place(SubtitlePlacement(y = 0))
+            assertEquals(height, manager.moveLayout.value!!.text.bottom)
+            place(SubtitlePlacement(y = 100))
+            assertEquals(0, manager.moveLayout.value!!.text.top)
         }
+        // A camera at the top doesn't hold the text back.
+        windowInsets = WindowInsets.Builder().setInsets(WindowInsets.Type.displayCutout(), Insets.of(0, 120, 0, 0)).build()
+        assertEdges(1600) { upright(it, text("Hello")) }
         size(view, 1600, 900)
-        show(SubtitlePlacement(y = 0), text("Hello"))
-        assertEquals(900, manager.moveLayout.value!!.text.bottom)
+        assertEdges(900) { show(it, text("Hello")) }
+        manager.titleSafeFraction = 0.05f
+        assertEdges(900) { show(it, text("Hello")) }
+        assertEquals(80f, manager.moveLayout.value!!.pane.left)
     }
 
     @Test
-    fun `a camera at the side of a sideways phone doesn't cover shifted text`() {
-        windowInsets = WindowInsets.Builder().setInsets(WindowInsets.Type.displayCutout(), Insets.of(140, 0, 0, 0)).build()
+    @Config(qualifiers = "w900dp-h1600dp-mdpi")
+    fun `text reaches the edges of its host when the player view is only as big as the picture`() {
+        val host = FrameLayout(view.context)
+        val screen = FrameLayout(view.context).apply {
+            addView(view, FrameLayout.LayoutParams(900, 380, Gravity.CENTER))
+            addView(host)
+        }
+        // Views only know where they are in a window.
+        Robolectric.buildActivity(Activity::class.java).setup().get().setContentView(screen)
+        fun move(placement: SubtitlePlacement): SubtitleMoveLayout {
+            show(placement, text("Hello"))
+            shadowOf(Looper.getMainLooper()).idle()
+            return manager.moveLayout.value!!
+        }
         manager.moveSample = "Sample"
-        val long = text("A long line that fills the whole width of the picture ".repeat(4))
-        show(SubtitlePlacement(x = -20, y = 50), long)
-        val layout = manager.moveLayout.value!!
-        assertTrue(layout.text.left >= 140, "${layout.text}")
+        val alone = move(SubtitlePlacement()).text
+        manager.movedTextHost = host
+        assertTrue(view.top > 500 && host.height > 1400, "${view.top} ${host.height}")
+        assertEquals(alone.top + view.top, move(SubtitlePlacement()).text.top, "where the preset has it")
+        assertEquals(host.height, move(SubtitlePlacement(y = 0)).text.bottom)
+        assertEquals("Hello", drawn(host.findViewById(R.id.free_subtitle_view)).single().text.toString())
+        assertEquals(0, move(SubtitlePlacement(y = 100)).text.top)
+        assertEquals(900f, manager.moveLayout.value!!.pane.width)
+
+        manager.movedTextHost = null
+        assertEquals(0, host.childCount)
+        assertEquals(380, move(SubtitlePlacement(y = 0)).text.bottom)
     }
 
     @Test
-    fun `text below the picture stays there until it is moved up`() {
-        upright(SubtitlePlacement(), text("Hello"))
-        manager.moveSample = "Sample"
-        val start = manager.moveLayout.value!!
-        assertEquals(emptyList(), moved, "still drawn where the preset has it")
-        assertTrue(start.text.top > 1054 && start.height < 0, "$start")
-        assertEquals(start.usualPlace, start.text)
+    fun `text below the picture starts from there, one step at a time`() {
+        for (second in listOf(false, true)) {
+            if (second) manager.secondaryTrack = ClockedCueTrack(listOf(TimedCue(0L, Long.MAX_VALUE, text("Zweite Zeile"))))
+            manager.moveSample = null
+            upright(SubtitlePlacement(), text("Hello"))
+            manager.moveSample = "Sample"
+            val start = manager.moveLayout.value!!
+            assertEquals(emptyList(), moved, "still drawn where the preset has it")
+            assertTrue(start.text.top > 1054 && start.height in 1..10, "$start")
+            assertEquals(start.usualPlace, start.text)
 
-        val sideways = SubtitlePlacement().movedBy(right = 5, up = 0, measuredHeight = start.height)
-        show(sideways, text("Hello"))
-        assertEquals(start.text.top, manager.moveLayout.value!!.text.top)
+            val sideways = SubtitlePlacement().movedBy(right = 5, up = 0, measuredHeight = start.height)
+            show(sideways, text("Hello"))
+            assertEquals(start.text.top, manager.moveLayout.value!!.text.top)
 
-        val up = SubtitlePlacement().movedBy(right = 0, up = 1, measuredHeight = start.height)
-        assertEquals(0, up.y)
-        show(up, text("Hello"))
-        assertEquals(1053f, manager.moveLayout.value!!.text.bottom.toFloat(), 1f)
-        assertEquals(0, start.dragged(SubtitlePlacement(), 0f, -5f).y)
+            val up = SubtitlePlacement().movedBy(right = 0, up = 1, measuredHeight = start.height)
+            assertEquals(start.height + 1, up.y)
+            show(up, text("Hello"))
+            // One step of height is at most 16 px here, and the start is rounded to a whole one.
+            assertTrue(start.text.top - manager.moveLayout.value!!.text.top in 7..24, "${start.text} ${manager.moveLayout.value!!.text}")
+
+            show(up.unmoved(), text("Hello"))
+            assertEquals(start, manager.moveLayout.value, "Reset")
+        }
     }
 
     @Test

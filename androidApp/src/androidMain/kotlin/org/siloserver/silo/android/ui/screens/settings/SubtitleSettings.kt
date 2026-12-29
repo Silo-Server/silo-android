@@ -127,12 +127,12 @@ fun PinnedSubtitlePreview(
                         colors = listOf(Color(0xFF282C36), Color(0xFF12141B), Color(0xFF0A0B0F)),
                     ),
                 )
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp),
         ) {
             // Room to show the height; more of it for larger text.
             SubtitlePlacementPreview(
                 placement = placement,
-                modifier = Modifier.fillMaxWidth().height((96 * LocalDensity.current.fontScale).dp),
+                modifier = Modifier.fillMaxWidth().height((108 * LocalDensity.current.fontScale).dp),
             ) {
                 Box(
                     modifier = Modifier

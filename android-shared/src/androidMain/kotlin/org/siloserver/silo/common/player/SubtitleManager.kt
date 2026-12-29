@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.net.Uri
@@ -160,6 +161,18 @@ class SubtitleManager(
         }
 
     /**
+     * What moved text is drawn in and measured by, for a player view smaller
+     * than the screen: it stops at the picture while the black bars in a film
+     * are cropped. Null: the player view.
+     */
+    var movedTextHost: FrameLayout? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            videoRectSyncs.values.forEach { it.movedTextHost = value }
+        }
+
+    /**
      * Whether text follows the viewer's free position. Off in picture in
      * picture, where it stays at its usual place.
      */
@@ -200,7 +213,7 @@ class SubtitleManager(
     fun setCuesVisible(playerView: PlayerView, visible: Boolean) {
         val visibility = if (visible) View.VISIBLE else View.INVISIBLE
         playerView.subtitleView?.visibility = visibility
-        freeSubtitleView(playerView)?.visibility = visibility
+        videoRectSyncs[playerView]?.freeLayer?.visibility = visibility
     }
 
     /** Drawn from the player's clock beside whatever the first subtitle is; see [placeSecondaryCue]. */
@@ -517,6 +530,7 @@ class SubtitleManager(
                 it.secondaryTrack = secondaryTrack
                 it.coveredTopPx = coveredTopPx
                 it.controlsReach = controlsReach
+                it.movedTextHost = movedTextHost
                 it.placement = placement
                 it.freePositionEnabled = freePositionEnabled
                 it.moveSample = moveSample
@@ -1736,6 +1750,25 @@ private class SubtitleVideoRectSync(
     /** See [SubtitleManager.liftTextCues]. */
     var controlsReach = ControlsReach()
 
+    /** See [SubtitleManager.movedTextHost]. */
+    var movedTextHost: FrameLayout? = null
+        set(value) {
+            if (field === value) return
+            field?.removeOnLayoutChangeListener(onHostLayout)
+            removeFreeLayer()
+            field = value
+            value?.addOnLayoutChangeListener(onHostLayout)
+            reforwardLastCues()
+        }
+
+    private val onHostLayout = View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+        if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) reforwardLastCues()
+    }
+
+    /** The layer moved text is drawn in, once there was any. */
+    var freeLayer: SubtitleView? = null
+        private set
+
     /** See [SubtitleManager.placement]. */
     var placement = SubtitlePlacement()
         set(value) {
@@ -1892,7 +1925,7 @@ private class SubtitleVideoRectSync(
             player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) &&
             (player.videoSize.width <= 0 || player.videoSize.height <= 0)
         subtitleView.alpha = if (awaitingSize) 0f else 1f
-        freeSubtitleView(playerView)?.alpha = subtitleView.alpha
+        freeLayer?.alpha = subtitleView.alpha
     }
 
     fun updateAndReconcileAfterLayout() {
@@ -2079,16 +2112,16 @@ private class SubtitleVideoRectSync(
             // As the caption canvas orders them: the earliest is lowest.
             else -> primary.orEmpty().asReversed()
         }
-        val width = playerView.width
-        val height = playerView.height
+        val host = movedTextHost ?: playerView
+        val height = host.height
         val idle = !placement.isMoved && sample == null
-        if (idle || (first.isEmpty() && secondary.isEmpty()) || width <= 0 || height <= 0) {
-            if (measuresFreeCues) freeSubtitleView(playerView)?.setCues(emptyList())
+        if (idle || (first.isEmpty() && secondary.isEmpty()) || host.width <= 0 || height <= 0) {
+            if (measuresFreeCues) freeLayer?.setCues(emptyList())
             measuresFreeCues = false
             if (sample != null) onMoveLayout(null)
             return
         }
-        val layer = freeSubtitleView(playerView) ?: addFreeSubtitleView(playerView, subtitleView)
+        val layer = freeLayer ?: addFreeLayer(playerView, subtitleView)
         val textSizePx = subtitleTextSizePx(playerView, presentation, appearance.fontSize)
         val style = captionStyles?.forCues(first + secondary)
         if (style != null && style !== appliedFreeCaptionStyle) {
@@ -2100,17 +2133,16 @@ private class SubtitleVideoRectSync(
         val x = if (placement.isMoved) placement.x ?: 0 else null
         val text = FreeText(playerView, subtitleView, first, secondary, appearance.position)
         val pane = text.pane
+        var placedTop = 0f
         val stack = text.layOut(x) { blockHeight, primaryTop ->
-            val top = placement.y?.let { pane.topAt(it, blockHeight) } ?: text.presetTop(blockHeight, primaryTop)
-            pane.clearOfControls(top, blockHeight)
+            placedTop = placement.y?.let { pane.topAt(it, blockHeight) } ?: text.presetTop(blockHeight, primaryTop)
+            pane.clearOfControls(placedTop, blockHeight)
         }
-        // A block taller than the safe area is cut off at its end. The
+        // A block taller than the player is cut off at its end. The
         // painter would push its lines up instead if they left the canvas, so
         // the canvas reaches as far as they do.
         layer.setPadding(0, 0, 0, height - stack.canvasHeight)
-        layer.clipBounds = Rect(
-            pane.safeLeft.roundToInt(), pane.safeTop.roundToInt(), pane.safeRight.roundToInt(), pane.safeBottom.roundToInt(),
-        )
+        layer.clipBounds = Rect(pane.safeLeft.roundToInt(), 0, pane.safeRight.roundToInt(), height)
         val drawnByCanvas = !placement.isMoved && (!primary.isNullOrEmpty() || secondary.isNotEmpty())
         layer.setCues(if (drawnByCanvas) emptyList() else stack.cues)
         measuresFreeCues = true
@@ -2121,6 +2153,7 @@ private class SubtitleVideoRectSync(
                     usualPlace = text.layOut(null, text::presetTop).bounds,
                     height = placement.y ?: text.presetHeight(x),
                     pane = pane,
+                    placedTop = placedTop,
                 ),
             )
         }
@@ -2139,18 +2172,25 @@ private class SubtitleVideoRectSync(
         private val secondary: List<Cue>,
         private val preset: SubtitlePositionPreset,
     ) {
+        private val host = movedTextHost ?: playerView
         private val playerHeight = playerView.height
+        // Everything is placed in the host, which can reach past the player view.
+        private val playerLeft = playerView.locationInWindow().x - host.locationInWindow().x
+        private val playerTop = playerView.locationInWindow().y - host.locationInWindow().y
+        private val canvasLeft =
+            playerLeft + if (subtitleView.width > 0) (contentFrameRef.get()?.left ?: 0) + subtitleView.left else 0
+        private val canvasRight = canvasLeft + (subtitleView.width.takeIf { it > 0 } ?: playerView.width)
         private val canvasTop =
-            if (subtitleView.height > 0) (contentFrameRef.get()?.top ?: 0) + subtitleView.top else 0
-        val pane = freePane(playerView, subtitleView)
+            playerTop + if (subtitleView.height > 0) (contentFrameRef.get()?.top ?: 0) + subtitleView.top else 0
+        val pane = freePane(host, menuEdge = (canvasRight - subtitleView.paddingRight).takeIf { subtitleView.paddingRight > 0 })
         private val layout = FreeSubtitleLayout(
-            playerView.width,
-            playerHeight,
+            host.width,
+            host.height,
             subtitleTextSizePx(playerView, presentation, appearance.fontSize),
             captionStyles?.forCues(primary + secondary)?.typeface,
             pane,
-            canvasLeft = if (subtitleView.width > 0) canvasLeft(subtitleView).toFloat() else 0f,
-            canvasRight = if (subtitleView.width > 0) (canvasLeft(subtitleView) + subtitleView.width).toFloat() else playerView.width.toFloat(),
+            canvasLeft = canvasLeft.toFloat(),
+            canvasRight = canvasRight.toFloat(),
             captionHeight = subtitleView.height.takeIf { it > 0 } ?: playerHeight,
         )
 
@@ -2164,12 +2204,9 @@ private class SubtitleVideoRectSync(
             primary.firstOrNull()?.takeIf { it.lineType == Cue.LINE_TYPE_FRACTION }?.let {
                 return canvasTop + (canvasHeight * it.line - primaryTop).coerceAtMost(canvasHeight - stackHeight)
             }
-            return when (preset) {
-                SubtitlePositionPreset.Bottom -> playerHeight * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION) - stackHeight
-                SubtitlePositionPreset.LowerThird ->
-                    canvasTop + canvasHeight * (1f - subtitleBottomPaddingFraction(preset, titleSafeFraction)) - stackHeight
-                SubtitlePositionPreset.Top -> canvasTop + canvasHeight * SUBTITLE_TOP_LINE_FRACTION
-            }
+            return playerTop + presetTop(
+                preset, stackHeight, playerHeight.toFloat(), (canvasTop - playerTop).toFloat(), canvasHeight.toFloat(), titleSafeFraction,
+            )
         }
 
         /** The height [preset] has the text at when it is shifted by [x]; see [FreeSubtitlePane.heightAt]. */
@@ -2195,41 +2232,34 @@ private class SubtitleVideoRectSync(
         return SubtitleHeight(placement.y ?: text.presetHeight(x), canChange = text.pane.hasTravel(stackHeight))
     }
 
-    private fun canvasLeft(subtitleView: SubtitleView): Int = (contentFrameRef.get()?.left ?: 0) + subtitleView.left
-
-    private fun freePane(playerView: PlayerView, subtitleView: SubtitleView): FreeSubtitlePane {
-        val width = playerView.width
-        val height = playerView.height
-        val cutout = ViewCompat.getRootWindowInsets(playerView)?.getInsets(WindowInsetsCompat.Type.displayCutout())
-        val location = IntArray(2)
-        playerView.getLocationInWindow(location)
-        val belowPlayer = playerView.rootView.height - location[1] - height
-        val besidePlayer = playerView.rootView.width - location[0] - width
-        fun inset(size: Int, cut: Int, outside: Int): Float = size * titleSafeFraction + (cut - outside).coerceIn(0, size / 4)
+    /** [menuEdge] is where a menu docked on the right begins. */
+    private fun freePane(host: FrameLayout, menuEdge: Int?): FreeSubtitlePane {
+        val width = host.width
+        val height = host.height
+        val cutout = ViewCompat.getRootWindowInsets(host)?.getInsets(WindowInsetsCompat.Type.displayCutout())
+        val location = host.locationInWindow()
+        val belowHost = host.rootView.height - location.y - height
+        val besideHost = host.rootView.width - location.x - width
+        fun inset(cut: Int, outside: Int): Float = width * titleSafeFraction + (cut - outside).coerceIn(0, width / 4)
         val pane = FreeSubtitlePane.of(
             width.toFloat(),
             height.toFloat(),
-            insetLeft = inset(width, cutout?.left ?: 0, location[0]),
-            insetTop = inset(height, cutout?.top ?: 0, location[1]),
-            insetRight = inset(width, cutout?.right ?: 0, besidePlayer),
-            insetBottom = inset(height, cutout?.bottom ?: 0, belowPlayer),
+            insetLeft = inset(cutout?.left ?: 0, location.x),
+            insetRight = inset(cutout?.right ?: 0, besideHost),
         )
-        val menuEdge = if (subtitleView.paddingRight > 0) {
-            (canvasLeft(subtitleView) + subtitleView.width - subtitleView.paddingRight).coerceIn(width / 2, width).toFloat()
-        } else {
-            pane.right
-        }
-        val coveredTop = controlsReach.top - location[1]
-        val coveredBottom = controlsReach.bottom - belowPlayer
+        val coveredTop = controlsReach.top - location.y
+        val coveredBottom = controlsReach.bottom - belowHost
         val gap = height * MIN_SUBTITLE_BOTTOM_PADDING
         return pane.copy(
-            right = min(pane.right, menuEdge),
-            controlsTop = if (coveredBottom > 0) (height - coveredBottom - gap).coerceIn(pane.safeTop, pane.safeBottom) else pane.safeBottom,
-            controlsBottom = if (coveredTop > 0) (coveredTop + gap).coerceIn(pane.safeTop, pane.safeBottom) else pane.safeTop,
+            right = min(pane.right, menuEdge?.coerceIn(width / 2, width)?.toFloat() ?: pane.right),
+            controlsTop = if (coveredBottom > 0) (height - coveredBottom - gap).coerceIn(0f, pane.height) else pane.height,
+            controlsBottom = if (coveredTop > 0) (coveredTop + gap).coerceIn(0f, pane.height) else 0f,
         )
     }
 
-    private fun addFreeSubtitleView(playerView: PlayerView, subtitleView: SubtitleView): SubtitleView =
+    private fun View.locationInWindow(): Point = IntArray(2).also(::getLocationInWindow).let { (x, y) -> Point(x, y) }
+
+    private fun addFreeLayer(playerView: PlayerView, subtitleView: SubtitleView): SubtitleView =
         SubtitleView(playerView.context).apply {
             id = R.id.free_subtitle_view
             setApplyEmbeddedStyles(true)
@@ -2237,13 +2267,17 @@ private class SubtitleVideoRectSync(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             visibility = subtitleView.visibility
             alpha = subtitleView.alpha
-            // Above the picture and its captions, below everything else.
-            playerView.addView(
-                this,
-                playerView.indexOfChild(contentFrameRef.get()) + 1,
-                FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
-            )
+            // In the player view: above the picture and its captions, below everything else.
+            (movedTextHost ?: playerView).let { it.addView(this, it.indexOfChild(contentFrameRef.get()) + 1) }
+            freeLayer = this
         }
+
+    private fun removeFreeLayer() {
+        (freeLayer?.parent as? ViewGroup)?.removeView(freeLayer)
+        freeLayer = null
+        appliedFreeCaptionStyle = null
+        measuresFreeCues = false
+    }
 
     private fun placedSecondaryCues(playerView: PlayerView, subtitleView: SubtitleView, primary: List<Cue>): List<Cue> {
         val secondary = stackedSecondaryCues()
@@ -2743,8 +2777,9 @@ private class SubtitleVideoRectSync(
         val playerView = (view as? PlayerView) ?: playerViewRef.get()
         setContentFrameClipping(clipped = true)
         playerView?.subtitleView?.alpha = 1f
-        playerView?.let(::freeSubtitleView)?.setCues(emptyList())
         isDisposed = true
+        removeFreeLayer()
+        movedTextHost?.removeOnLayoutChangeListener(onHostLayout)
         reconciliationGeneration++
         clearPendingPostLayoutUpdate()
         clearPendingVerification(playerView)
@@ -2777,10 +2812,6 @@ private class SubtitleVideoRectSync(
         pendingVerification = null
     }
 }
-
-/** The layer [SubtitleVideoRectSync] draws moved text in, once it has drawn any. */
-@UnstableApi
-private fun freeSubtitleView(playerView: PlayerView): SubtitleView? = playerView.findViewById(R.id.free_subtitle_view)
 
 @UnstableApi
 private fun PlayerView.contentFrameSubtitleRect(): SubtitleVideoRect? {

@@ -16,7 +16,7 @@ class SubtitlePlacementTest {
     }
 
     @Test
-    fun `a preset outside the frame steps in to its nearest end and never further out`() {
+    fun `a preset past an edge steps in to that edge and never further out`() {
         val below = SubtitlePlacement(SubtitlePositionPreset.Bottom)
         assertEquals(0, below.movedBy(right = 0, up = 1, measuredHeight = -180).y)
         assertEquals(below, below.movedBy(right = 0, up = -1, measuredHeight = -180))
@@ -26,6 +26,17 @@ class SubtitlePlacementTest {
         assertEquals(above, above.movedBy(right = 0, up = 1, measuredHeight = 240))
         // Already at the end: moving on outwards isn't a move either.
         assertEquals(above, above.movedBy(right = 0, up = 1, measuredHeight = 100))
+    }
+
+    @Test
+    fun `a preset's height depends on how tall the text is`() {
+        val bottom = SubtitlePlacement(SubtitlePositionPreset.Bottom)
+        val top = SubtitlePlacement(SubtitlePositionPreset.Top)
+        assertEquals(listOf(7, 12), listOf(bottom.shownHeight(), bottom.shownHeight(stackHeight = 0.5f)))
+        // A TV keeps the top preset out of its edges; the bottom one is that far in already.
+        assertEquals(listOf(99, 93), listOf(top.shownHeight(), top.shownHeight(titleSafe = 0.05f)))
+        assertEquals(7, bottom.shownHeight(titleSafe = 0.05f))
+        assertEquals(40, bottom.atHeight(40).shownHeight(stackHeight = 0.5f))
     }
 
     @Test

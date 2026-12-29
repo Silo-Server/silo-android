@@ -5036,7 +5036,7 @@ private fun VideoQualityOption.toSiloCastQualityOption(): SiloCastQualityOption 
         detail = resolution,
     )
 
-/** What a TV may hide of the picture at each edge, so subtitles stay out of it. */
+/** What a TV may hide of the picture at each edge. Subtitles stay out of it unless the viewer moves them up or down. */
 internal const val TV_TITLE_SAFE_FRACTION = 0.05f
 
 private val KEYS_WORKING_WHILE_MOVING = setOf(

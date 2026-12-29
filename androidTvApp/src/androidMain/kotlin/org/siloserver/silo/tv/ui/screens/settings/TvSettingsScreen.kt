@@ -115,6 +115,7 @@ import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.network.clientVersionLabel
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.player.AndroidSubtitlePresentation
 import org.siloserver.silo.common.player.SubtitlePositionSettings
 import org.siloserver.silo.common.player.message
 import org.siloserver.silo.common.player.rememberSubtitlePositionSettings
@@ -361,7 +362,12 @@ fun TvSettingsScreen(
         onSubtitleBackgroundStyleChanged = viewModel::setSubtitleBackgroundStyle,
         onSubtitleBackgroundOpacityChanged = viewModel::setSubtitleBackgroundOpacity,
         onSubtitleBackgroundColorChanged = viewModel::setSubtitleBackgroundColor,
-        subtitlePosition = rememberSubtitlePositionSettings(viewModel.subtitlePosition, TV_TITLE_SAFE_FRACTION),
+        subtitlePosition = rememberSubtitlePositionSettings(
+            viewModel.subtitlePosition,
+            AndroidSubtitlePresentation.Television,
+            state.effectiveSubtitleAppearance.fontSize,
+            TV_TITLE_SAFE_FRACTION,
+        ),
         onResetSubtitleStyle = viewModel::resetSubtitleStyle,
         onSubtitleDeviceOverrideEnabledChanged = viewModel::setSubtitleDeviceOverrideEnabled,
         onSubtitleMatchesDeviceChanged = viewModel::onSubtitleMatchesDeviceChanged,
@@ -2504,9 +2510,7 @@ private fun TvSettingsSubtitlePreview(
                 Brush.linearGradient(
                     colors = listOf(Color(0xFF3E4452), Color(0xFF14161D), Color(0xFF0A0B0F)),
                 ),
-            )
-            // The placement keeps the side margins, as in the player.
-            .padding(vertical = 8.dp),
+            ),
     ) {
         Box(
             modifier = Modifier

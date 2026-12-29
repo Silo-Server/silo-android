@@ -10,6 +10,7 @@ import androidx.media3.common.util.UnstableApi
 import kotlin.math.ceil
 import kotlin.math.abs
 import org.siloserver.silo.model.settings.SubtitlePlacement
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -22,103 +23,116 @@ private const val CENTRE_SNAP = 2
 
 private const val FRAME_ASPECT_RATIO = 16f / 9f
 
-/** The top of a block [stackHeight] tall at [height] (0 lowest, 100 highest) between [top] and [bottom]. */
-internal fun freeStackTop(height: Int, stackHeight: Float, top: Float, bottom: Float): Float {
-    val travel = max(0f, bottom - top - stackHeight)
-    return top + (1f - height / 100f) * travel
+/** The top of a block [stackHeight] tall at [height]: 0 is the lowest place in [paneHeight], 100 the highest. */
+internal fun freeStackTop(height: Int, stackHeight: Float, paneHeight: Float): Float =
+    (1f - height / 100f) * max(0f, paneHeight - stackHeight)
+
+/**
+ * Where [preset] puts the top of text [stackHeight] tall in a player
+ * [playerHeight] tall. The captions' canvas starts at [canvasTop]: the
+ * picture, without the [titleSafe] part of it at each edge.
+ */
+internal fun presetTop(
+    preset: SubtitlePositionPreset,
+    stackHeight: Float,
+    playerHeight: Float,
+    canvasTop: Float,
+    canvasHeight: Float,
+    titleSafe: Float,
+): Float = when (preset) {
+    SubtitlePositionPreset.Bottom -> playerHeight * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION) - stackHeight
+    SubtitlePositionPreset.LowerThird ->
+        canvasTop + canvasHeight * (1f - subtitleBottomPaddingFraction(preset, titleSafe)) - stackHeight
+    SubtitlePositionPreset.Top -> canvasTop + canvasHeight * SUBTITLE_TOP_LINE_FRACTION
+}
+
+/**
+ * The height [preset] has a line of [textSizePx] at in a player that fills a
+ * screen [width] by [height], with a 16:9 film in it.
+ */
+@UnstableApi
+internal fun presetHeightOnScreen(preset: SubtitlePositionPreset, width: Int, height: Int, textSizePx: Float, titleSafe: Float): Int {
+    val line = SubtitleCueCanvas(width, height, textSizePx, typeface = null).lineHeight * height
+    val picture = min(height.toFloat(), width / FRAME_ASPECT_RATIO)
+    val top = presetTop(
+        preset,
+        line,
+        height.toFloat(),
+        canvasTop = (height - picture) / 2f + picture * titleSafe,
+        canvasHeight = picture * (1f - 2f * titleSafe),
+        titleSafe,
+    )
+    return FreeSubtitlePane.of(width.toFloat(), height.toFloat()).heightAt(top, line)
 }
 
 /** The widest a line may be when shifted by [x], as a fraction of the frame's width. */
 internal fun freeLineWidth(x: Int): Float = 2f * (50f - abs(x) - SIDE_MARGIN_PERCENT) / 100f
 
 /**
- * What moved text can use, in pixels of the player view.
+ * What moved text can use, in pixels of the player.
  *
- * [left], [top], [right] and [bottom] are the frame its place is measured in:
- * the largest centred 16:9 rectangle in the player, whatever the shape of the
- * film, so one saved place looks alike on every screen. The part of it outside
- * the safe area is left out. The `safe` edges are the whole safe area.
+ * Up and down that is all of the player's [height], also under a camera or in
+ * a TV's edges: a viewer who moves the text decides how near the edge it gets.
+ * Sideways it is [left] to [right]: the largest centred 16:9 rectangle in the
+ * player, without what is outside [safeLeft] and [safeRight].
  *
  * [controlsTop] and [controlsBottom] are the edges of controls on screen now:
  * text keeps clear of them while they show, wherever the viewer put it.
  */
 data class FreeSubtitlePane(
     val left: Float,
-    val top: Float,
     val right: Float,
-    val bottom: Float,
+    val height: Float,
     val safeLeft: Float = left,
-    val safeTop: Float = top,
     val safeRight: Float = right,
-    val safeBottom: Float = bottom,
-    val controlsTop: Float = safeBottom,
-    val controlsBottom: Float = safeTop,
+    val controlsTop: Float = height,
+    val controlsBottom: Float = 0f,
 ) {
     val width: Float get() = right - left
 
-    /** The frame, grown up and down as far as a block [stackHeight] tall needs and the safe area allows. */
-    fun roomFor(stackHeight: Float): FreeSubtitlePane {
-        if (stackHeight <= bottom - top) return this
-        val roomTop = ((top + bottom - stackHeight) / 2f).coerceAtMost(safeBottom - stackHeight).coerceAtLeast(safeTop)
-        return copy(top = roomTop, bottom = (roomTop + stackHeight).coerceAtMost(safeBottom))
-    }
-
     /** Whether a block [stackHeight] tall can go up or down at all. */
-    fun hasTravel(stackHeight: Float): Boolean = bottom - top - stackHeight > 0f
+    fun hasTravel(stackHeight: Float): Boolean = height > stackHeight
 
     /** The top of a block [stackHeight] tall at height [y]. */
-    fun topAt(y: Int, stackHeight: Float): Float =
-        roomFor(stackHeight).let { freeStackTop(y, stackHeight, it.top, it.bottom) }
+    fun topAt(y: Int, stackHeight: Float): Float = freeStackTop(y, stackHeight, height)
 
     /**
      * The height of a block [stackHeight] tall whose top is at [stackTop]. The
-     * reverse of [topAt], but below 0 or above 100 for one outside the frame.
+     * reverse of [topAt], but below 0 or above 100 for one that sticks out.
      */
     fun heightAt(stackTop: Float, stackHeight: Float): Int =
-        if (hasTravel(stackHeight)) ((1f - (stackTop - top) / (bottom - top - stackHeight)) * 100f).roundToInt() else 0
+        if (hasTravel(stackHeight)) ((1f - stackTop / (height - stackHeight)) * 100f).roundToInt() else 0
 
     /** Where a block that belongs at [wantedTop] goes while controls are up. */
     fun clearOfControls(wantedTop: Float, stackHeight: Float): Float {
-        val lifted = if (wantedTop + stackHeight > controlsTop && controlsTop < safeBottom) controlsTop - stackHeight else wantedTop
+        val lifted = if (wantedTop + stackHeight > controlsTop && controlsTop < height) controlsTop - stackHeight else wantedTop
         val lowered = if (lifted < controlsBottom && controlsBottom + stackHeight <= controlsTop) controlsBottom else lifted
-        return lowered.coerceAtMost(safeBottom - stackHeight).coerceAtLeast(safeTop)
+        return lowered.coerceAtMost(height - stackHeight).coerceAtLeast(0f)
     }
 
     companion object {
-        /** For a player [width] by [height] whose safe area starts the given distances inside its edges. */
-        fun of(
-            width: Float,
-            height: Float,
-            insetLeft: Float = 0f,
-            insetTop: Float = 0f,
-            insetRight: Float = 0f,
-            insetBottom: Float = 0f,
-        ): FreeSubtitlePane {
+        /** For a player [width] by [height] whose safe area starts the given distances inside its sides. */
+        fun of(width: Float, height: Float, insetLeft: Float = 0f, insetRight: Float = 0f): FreeSubtitlePane {
             val frameWidth = min(width, height * FRAME_ASPECT_RATIO)
-            val frameHeight = min(height, width / FRAME_ASPECT_RATIO)
             val left = (width - frameWidth) / 2f
-            val top = (height - frameHeight) / 2f
             return FreeSubtitlePane(
                 left = max(left, insetLeft),
-                top = max(top, insetTop),
                 right = min(left + frameWidth, width - insetRight),
-                bottom = min(top + frameHeight, height - insetBottom),
+                height = height,
                 safeLeft = insetLeft,
-                safeTop = insetTop,
                 safeRight = width - insetRight,
-                safeBottom = height - insetBottom,
             )
         }
     }
 }
 
 /**
- * How high the text is. [value] is below 0 or above 100 for a preset outside
- * the frame. [canChange] is false for text that fills all there is.
+ * How high the text is. [value] is below 0 or above 100 for a preset that
+ * sticks out of the player. [canChange] is false for text that fills all there is.
  */
 data class SubtitleHeight(val value: Int, val canChange: Boolean = true)
 
-/** Text on screen while it is being moved, in pixels of the player view. */
+/** Text on screen while it is being moved, in pixels of the player. */
 data class SubtitleMoveLayout(
     val text: Rect,
     /** Where the same text sits when nothing is moved. */
@@ -126,10 +140,9 @@ data class SubtitleMoveLayout(
     /** The height the text is at, also when it was never moved; see [FreeSubtitlePane.heightAt]. */
     val height: Int,
     val pane: FreeSubtitlePane,
+    /** The top [height] stands for. [text] can be elsewhere: it keeps clear of controls while they show. */
+    val placedTop: Float = text.top.toFloat(),
 ) {
-    /** What the text can move through. */
-    val room: FreeSubtitlePane get() = pane.roomFor(text.height().toFloat())
-
     /** False for text that fills all there is: it keeps the height it has. */
     val canMoveUpAndDown: Boolean get() = pane.hasTravel(text.height().toFloat())
 
@@ -144,7 +157,7 @@ data class SubtitleMoveLayout(
         // Only a sideways drag snaps, or one straight up would undo a small shift.
         val shifted = from.shiftedTo(if (across != 0 && abs(wanted) <= CENTRE_SNAP) 0 else wanted)
         if (dy == 0f || !pane.hasTravel(textHeight.toFloat())) return shifted
-        return shifted.atHeight(pane.heightAt(text.top + dy, textHeight.toFloat()))
+        return shifted.atHeight(pane.heightAt(placedTop + dy, textHeight.toFloat()))
     }
 }
 
@@ -204,7 +217,7 @@ internal class FreeSubtitleLayout(
         topFor: (stackHeight: Float, primaryTop: Float) -> Float,
     ): FreeSubtitleStack {
         val block = block(primary, secondary, secondaryBelow, x)
-        val top = topFor(block.height, block.primaryTop).coerceAtLeast(pane.safeTop)
+        val top = topFor(block.height, block.primaryTop).coerceAtLeast(0f)
         val canvasHeight = max(playerHeight, ceil(top + block.height).toInt())
         val cues = block.lines.map { line ->
             line.cue.buildUpon()

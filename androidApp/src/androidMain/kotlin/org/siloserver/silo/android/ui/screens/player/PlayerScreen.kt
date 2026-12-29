@@ -2364,10 +2364,20 @@ fun PlayerScreen(
             val activeTabletopPaneLayout = tabletopPaneLayout.takeIf {
                 useTabletopPlayerLayout
             }
+            val videoHeight = activeTabletopPaneLayout?.videoHeightPx
+            // The part of the screen the video has, whatever shape the picture takes in it.
+            val videoPaneModifier = when {
+                fitNextUp && !isInPictureInPictureMode ->
+                    Modifier.fillMaxSize().videoPlayerViewport(nextUpVideoBounds, playerRootBounds)
+                videoHeight != null ->
+                    Modifier.align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(with(density) { videoHeight.toDp() })
+                else -> Modifier.align(Alignment.Center).fillMaxSize()
+            }
             val videoSurfaceModifier = if (fitNextUp && !isInPictureInPictureMode) {
-                Modifier.fillMaxSize().videoPlayerViewport(nextUpVideoBounds, playerRootBounds)
+                videoPaneModifier
             } else {
-                val videoHeight = activeTabletopPaneLayout?.videoHeightPx
                 // The system keeps the picture-in-picture window clear of the
                 // camera, so padding there would only shrink the video.
                 val insets = if (
@@ -2382,10 +2392,7 @@ fun PlayerScreen(
                 // Give the fitted surface loose constraints inside the upper pane.
                 // The controls below the hinge keep their own size and insets.
                 val pane = if (videoHeight != null) {
-                    Modifier.align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(with(density) { videoHeight.toDp() })
-                        .wrapContentSize()
+                    videoPaneModifier.wrapContentSize()
                 } else {
                     Modifier.align(Alignment.Center)
                 }
@@ -2439,15 +2446,21 @@ fun PlayerScreen(
                                 }
                             },
                     )
+                    // The surface can be smaller than the pane; moved subtitles reach the pane's edges.
+                    AndroidView(
+                        factory = { ctx -> FrameLayout(ctx).also { subtitleManager.movedTextHost = it } },
+                        onRelease = { if (subtitleManager.movedTextHost === it) subtitleManager.movedTextHost = null },
+                        modifier = videoPaneModifier,
+                    )
                 }
             }
 
             if (!isInPictureInPictureMode) {
                 Box(videoSurfaceModifier) {
                     videoBackend?.let { SubtitleFontsNotice(it, bottomReach) }
-                    if (movingSubtitles) {
-                        subtitleManager.moveLayout.collectAsState().value?.let { SubtitleMoveOutlines(it) }
-                    }
+                }
+                if (movingSubtitles) {
+                    subtitleManager.moveLayout.collectAsState().value?.let { SubtitleMoveOutlines(it, videoPaneModifier) }
                 }
             }
 

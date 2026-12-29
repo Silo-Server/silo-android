@@ -17,23 +17,23 @@ data class SubtitlePlacement(
     val position: SubtitlePositionPreset = SubtitlePositionPreset.Bottom,
     /** Sideways shift of the text's centre in percent of the frame's width, positive to the right. */
     val x: Int? = null,
-    /** Height in the frame from 0 (lowest) to 100 (highest). Null: [position] decides. */
+    /** Height from 0, the bottom edge of the screen, to 100, the top edge. Null: [position] decides. */
     val y: Int? = null,
 ) {
     val isMoved: Boolean
         get() = y != null || (x ?: 0) != 0
 
     /**
-     * [y], or about where [position] puts one line while nothing is measured.
-     * [titleSafe] is the part of the picture a TV keeps free at each edge. The
-     * lower presets keep their distance to the edge of the picture itself.
+     * [y], or where [position] puts text [stackHeight] tall, about one line
+     * unless it was measured. Like [titleSafe], the part a TV's presets keep
+     * free at each edge, it is a part of the picture's height.
      */
-    fun shownHeight(titleSafe: Float = 0f): Int {
-        fun above(edge: Float) = ((edge - titleSafe) / (1f - 2f * titleSafe - LINE_HEIGHT) * 100f).roundToInt()
+    fun shownHeight(titleSafe: Float = 0f, stackHeight: Float = LINE_HEIGHT): Int {
+        fun above(edge: Float) = (edge / (1f - stackHeight) * 100f).roundToInt()
         return y ?: when (position) {
             SubtitlePositionPreset.Bottom -> above(0.06f)
             SubtitlePositionPreset.LowerThird -> above(0.18f)
-            SubtitlePositionPreset.Top -> 99
+            SubtitlePositionPreset.Top -> above(1f - stackHeight - titleSafe - 0.01f * (1f - 2f * titleSafe))
         }
     }
 
@@ -45,9 +45,9 @@ data class SubtitlePlacement(
 
     /**
      * Moved by [right] and [up] steps. The first step up or down starts from
-     * [measuredHeight], where the text is now. A preset can be outside the
-     * frame, below 0 or above 100: then a step towards the frame goes to its
-     * nearest end, and one away from it does nothing. A sideways step leaves
+     * [measuredHeight], where the text is now. A preset can put tall text past
+     * an edge, below 0 or above 100: then a step back goes to that edge, and
+     * one further out does nothing. A sideways step leaves
      * the height alone.
      */
     fun movedBy(right: Int, up: Int, measuredHeight: Int = shownHeight()): SubtitlePlacement {

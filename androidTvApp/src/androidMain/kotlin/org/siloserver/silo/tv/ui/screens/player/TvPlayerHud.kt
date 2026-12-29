@@ -2614,8 +2614,7 @@ private fun HudSubtitlePreview(
             .onGloballyPositioned { window?.report(it) }
             .clip(RoundedCornerShape(HudPreviewCorner))
             // A light veil keeps the sample legible over a bright frame.
-            .background(Color.Black.copy(alpha = 0.14f))
-            .padding(vertical = 7.dp),
+            .background(Color.Black.copy(alpha = 0.14f)),
     ) {
         val boxed = safe.backgroundStyle == SubtitleBackgroundStylePreset.Box
         Box(
