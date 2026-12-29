@@ -149,7 +149,7 @@ data class SubtitleMoveLayout(
     val text: Rect,
     /** Where the same text sits when nothing is moved. */
     val usualPlace: Rect,
-    /** The height the text is at, also when it was never moved; see [FreeSubtitlePane.heightAt]. */
+    /** The height the text is at, or for text that was never moved, the height a move starts from; see [FreeSubtitlePane.heightAt]. */
     val height: Int,
     val pane: FreeSubtitlePane,
     /** The top [height] stands for. [text] can be elsewhere: it keeps clear of controls while they show. */
