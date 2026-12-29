@@ -1,2 +1,14 @@
 HSPLorg/siloserver/silo/**;->**(**)**
 Lorg/siloserver/silo/**;
+HPLandroidx/collection/**;->**(**)**
+HPLandroidx/compose/**;->**(**)**
+HPLandroidx/lifecycle/**;->**(**)**
+HPLandroidx/navigation/**;->**(**)**
+HPLandroidx/tv/**;->**(**)**
+HPLcoil3/**;->**(**)**
+HPLio/ktor/**;->**(**)**
+HPLkotlin/**;->**(**)**
+HPLkotlinx/**;->**(**)**
+HPLokhttp3/**;->**(**)**
+HPLokio/**;->**(**)**
+HPLorg/koin/**;->**(**)**
