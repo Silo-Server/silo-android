@@ -1765,6 +1765,8 @@ private class SubtitleVideoRectSync(
         if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) reforwardLastCues()
     }
 
+    private fun freeHost(playerView: PlayerView): FrameLayout = movedTextHost ?: playerView
+
     /** The layer moved text is drawn in, once there was any. */
     var freeLayer: SubtitleView? = null
         private set
@@ -2112,7 +2114,7 @@ private class SubtitleVideoRectSync(
             // As the caption canvas orders them: the earliest is lowest.
             else -> primary.orEmpty().asReversed()
         }
-        val host = movedTextHost ?: playerView
+        val host = freeHost(playerView)
         val height = host.height
         val idle = !placement.isMoved && sample == null
         if (idle || (first.isEmpty() && secondary.isEmpty()) || host.width <= 0 || height <= 0) {
@@ -2172,7 +2174,7 @@ private class SubtitleVideoRectSync(
         private val secondary: List<Cue>,
         private val preset: SubtitlePositionPreset,
     ) {
-        private val host = movedTextHost ?: playerView
+        private val host = freeHost(playerView)
         private val playerHeight = playerView.height
         // Everything is placed in the host, which can reach past the player view.
         private val playerLeft = playerView.locationInWindow().x - host.locationInWindow().x
@@ -2268,7 +2270,7 @@ private class SubtitleVideoRectSync(
             visibility = subtitleView.visibility
             alpha = subtitleView.alpha
             // In the player view: above the picture and its captions, below everything else.
-            (movedTextHost ?: playerView).let { it.addView(this, it.indexOfChild(contentFrameRef.get()) + 1) }
+            freeHost(playerView).let { it.addView(this, it.indexOfChild(contentFrameRef.get()) + 1) }
             freeLayer = this
         }
 

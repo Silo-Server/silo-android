@@ -211,7 +211,7 @@ fun SubtitlePositionEffects(
 
 /** What a player's move mode shows: [layout] is null while no text is laid out. */
 class SubtitleMoveView(val layout: SubtitleMoveLayout?, val placement: SubtitlePlacement) {
-    /** The text is in the lower half of the picture, so the bar goes in the upper one. */
+    /** The text is in the lower half of the player, so the bar goes in the upper one. */
     val textIsLow: Boolean = layout?.let { it.text.exactCenterY() > it.pane.height / 2f } ?: true
 
     val label: String
