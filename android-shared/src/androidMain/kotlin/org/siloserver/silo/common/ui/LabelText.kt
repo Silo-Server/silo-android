@@ -135,7 +135,8 @@ private class LabelTextNode(private var spec: LabelTextElement) :
         }
     }
 
-    private fun intrinsics(): ParagraphIntrinsics = intrinsics ?: ParagraphIntrinsics(
+    // A font that finished loading, such as the one for emoji, makes the old measurements wrong.
+    private fun intrinsics(): ParagraphIntrinsics = intrinsics?.takeUnless { it.hasStaleResolvedFonts } ?: ParagraphIntrinsics(
         text = spec.text,
         style = resolveDefaults(spec.style, requireLayoutDirection()),
         annotations = emptyList(),
@@ -156,7 +157,8 @@ private class LabelTextNode(private var spec: LabelTextElement) :
     }
 
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
-        val shown = paragraph?.takeIf { laidOutFor == constraints } ?: paragraphIn(constraints).also {
+        val isCurrent = laidOutFor == constraints && intrinsics?.hasStaleResolvedFonts == false
+        val shown = paragraph?.takeIf { isCurrent } ?: paragraphIn(constraints).also {
             paragraph = it
             laidOutFor = constraints
             size = constraints.constrain(IntSize(it.width.toPx(), it.height.toPx()))

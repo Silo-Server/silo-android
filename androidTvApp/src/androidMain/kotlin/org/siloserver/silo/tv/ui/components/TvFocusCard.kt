@@ -368,6 +368,8 @@ private class TvCardInputNode(
     private var ownTweens: TvTweens? = null
 
     override fun onFocusEvent(focusState: FocusState) {
+        // Compose may report the same focus again, such as when the card changes. That mustn't end a press.
+        if (focus.isFocused == focusState.isFocused) return
         focus.isFocused = focusState.isFocused
         focus.isPressed = false
         lift(if (focusState.isFocused) FocusMillis else UnfocusMillis)

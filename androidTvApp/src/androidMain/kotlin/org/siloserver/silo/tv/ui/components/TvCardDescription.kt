@@ -48,7 +48,9 @@ internal fun cardDescription(
             variant = if (wide) CardOverlayVariant.Wide else CardOverlayVariant.Poster,
             resources = resources,
         )
-        contentDescription = (listOf(title) + badges + extras).filterNot { it.isNullOrBlank() }.joinToString(", ")
+        // The caption in [title] often ends with the year, which can be a badge too.
+        val caption = title.split(", ")
+        contentDescription = (listOf(title) + (badges - caption) + extras).filterNot { it.isNullOrBlank() }.joinToString(", ")
         // As WatchProgressBar says it, which draws nothing at 0. As a range it
         // would have the whole card announced as a progress bar.
         if (progress != null && progress > 0f) {
