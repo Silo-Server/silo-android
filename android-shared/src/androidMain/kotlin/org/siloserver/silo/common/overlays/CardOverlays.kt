@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.overlays
 
+import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -30,7 +31,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
+import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cards.LocalCardPresentation
+import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.WatchProgressBarDefaults
 import org.siloserver.silo.overlays.CardOverlayPrefs
 import org.siloserver.silo.overlays.CardWatchStatus
@@ -164,6 +168,31 @@ fun CardOverlays(
             }
         } else {
             Box(modifier.fillMaxSize()) { Layer(0.dp, 0.dp) }
+        }
+    }
+}
+
+/**
+ * What [CardOverlays] says for these values, in the order it is drawn, for a
+ * card that describes itself as one element. [resources] is the screen's own,
+ * from [org.siloserver.silo.common.i18n.localizedResources].
+ */
+fun cardOverlayLabels(
+    data: OverlayData?,
+    prefs: CardOverlayPrefs,
+    watchStatus: CardWatchStatus?,
+    variant: CardOverlayVariant,
+    resources: Resources,
+): List<String> = buildList {
+    when (val status = effectiveWatchStatusForVariant(watchStatus, variant)) {
+        null, CardWatchStatus.None -> Unit
+        CardWatchStatus.Watched -> add(resources.getString(CommonR.string.shell_card_watched))
+        is CardWatchStatus.EpisodesLeft -> add(LocaleFormat.integer(status.count))
+    }
+    if (data != null) {
+        val badges = ResolvedOverlays.resolve(data, prefs, OverlayPresets.resolved(prefs)) { null }
+        for (place in listOf(badges.topLeft, badges.leftRail, badges.rightRail, badges.bottomLeft, badges.bottomRight)) {
+            place.mapTo(this) { it.label.text(resources) }
         }
     }
 }

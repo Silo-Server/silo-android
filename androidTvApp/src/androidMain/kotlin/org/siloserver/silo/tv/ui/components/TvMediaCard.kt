@@ -38,6 +38,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -125,6 +126,7 @@ fun TvMediaCard(
     val cardFocus = siloCardDefaults(shape = cardShape, outlined = highlighted)
 
     var menuExpanded by remember(contentKey) { mutableStateOf(false) }
+    val metadata = caption ?: year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }
 
     Column(
         modifier = if (fillWidth) {
@@ -190,14 +192,25 @@ fun TvMediaCard(
                         .size(width, height)
                 },
             ) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        // The caption sits outside the focusable card, so name it here
+                        // too: two episodes of one series share a title.
+                        .describesCard(
+                            title = metadata?.let { "$title, $it" } ?: title,
+                            overlay = overlay,
+                            userState = userState,
+                            wide = effectiveAspectRatio > 1f,
+                            badge,
+                            cornerLabel,
+                        ),
+                ) {
                     SpoilerImage(
                         hidden = hideArtwork,
                         url = posterUrl,
                         thumbhash = posterThumbhash,
-                        // The caption sits outside the focusable card, so name it here
-                        // too: two episodes of one series share a title.
-                        contentDescription = caption?.let { "$title, $it" } ?: title,
+                        contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                         defaultArtwork = DefaultArtworkKind.forItemType(mediaType),
@@ -259,37 +272,38 @@ fun TvMediaCard(
 
         Spacer(modifier = Modifier.height(11.dp))
 
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall.copy(
-                fontSize = 15.5.sp,
-                lineHeight = 18.5.sp,
-            ),
-            color = if (isFocused) {
-                Color.White
-            } else {
-                Color.White.copy(alpha = 0.78f)
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        val metadata = caption ?: year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }
-        if (metadata != null) {
+        // The card above already says both lines.
+        Column(modifier = Modifier.clearAndSetSemantics {}) {
             Text(
-                text = metadata,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 14.sp,
-                    lineHeight = 18.sp,
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 15.5.sp,
+                    lineHeight = 18.5.sp,
                 ),
-                color = Color.White.copy(alpha = 0.70f),
-                maxLines = if (caption != null) captionMaxLines else Int.MAX_VALUE,
+                color = if (isFocused) {
+                    Color.White
+                } else {
+                    Color.White.copy(alpha = 0.78f)
+                },
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
             )
-        }
 
+            if (metadata != null) {
+                Text(
+                    text = metadata,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                    ),
+                    color = Color.White.copy(alpha = 0.70f),
+                    maxLines = if (caption != null) captionMaxLines else Int.MAX_VALUE,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
     }
 }
 
