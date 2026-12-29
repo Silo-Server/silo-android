@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import org.siloserver.silo.common.ui.LocalDescribedAsWhole
 
 /** Bar heights for the two apps' cards. */
 object WatchProgressBarDefaults {
@@ -71,7 +72,7 @@ fun BoxScope.WatchProgressBar(
             .padding(start = 10.dp, end = 10.dp, bottom = bottomInset)
             .fillMaxWidth()
             .height(height)
-            .progressSemantics(clamped)
+            .then(if (LocalDescribedAsWhole.current) Modifier else Modifier.progressSemantics(clamped))
             .drawWithCache {
                 // Built once per size, not on every draw of a scrolling rail.
                 val radius = size.height / 2f

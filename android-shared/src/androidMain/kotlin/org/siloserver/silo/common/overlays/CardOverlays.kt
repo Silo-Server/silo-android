@@ -1,7 +1,6 @@
 package org.siloserver.silo.common.overlays
 
 import android.content.res.Resources
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.Placeable
@@ -36,6 +36,7 @@ import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.WatchProgressBarDefaults
+import org.siloserver.silo.common.ui.plainBackground
 import org.siloserver.silo.overlays.CardOverlayPrefs
 import org.siloserver.silo.overlays.CardWatchStatus
 import org.siloserver.silo.overlays.EDGE_GAP
@@ -43,6 +44,7 @@ import org.siloserver.silo.overlays.EDGE_INSET
 import org.siloserver.silo.overlays.MAX_BADGES_PER_CORNER
 import org.siloserver.silo.overlays.MAX_BADGES_PER_RAIL
 import org.siloserver.silo.overlays.OverlayData
+import org.siloserver.silo.overlays.OverlayDef
 import org.siloserver.silo.overlays.OverlayLayout
 import org.siloserver.silo.overlays.OverlayPosition
 import org.siloserver.silo.overlays.OverlayPreset
@@ -256,14 +258,23 @@ internal class ResolvedOverlays(
             leftRail.isEmpty() && rightRail.isEmpty()
 
     companion object {
+        // Every card on screen shares one profile's prefs, and sorting out which
+        // badges those enable took longer than resolving a card's own.
+        private var lastEnabled: Pair<CardOverlayPrefs, Map<OverlayPosition, List<OverlayDef>>>? = null
+
+        private fun enabledDefs(prefs: CardOverlayPrefs): Map<OverlayPosition, List<OverlayDef>> =
+            lastEnabled?.takeIf { it.first === prefs }?.second
+                ?: OverlayPosition.entries.associateWith { OverlayRegistry.enabled(it, prefs) }.also { lastEnabled = prefs to it }
+
         fun resolve(
             data: OverlayData,
             prefs: CardOverlayPrefs,
             preset: OverlayPreset,
             imageUrl: (String) -> String?,
         ): ResolvedOverlays {
+            val enabled = enabledDefs(prefs)
             fun at(position: OverlayPosition, limit: Int): List<ResolvedBadge> {
-                val defs = OverlayRegistry.enabled(position, prefs)
+                val defs = enabled.getValue(position)
                 if (defs.isEmpty()) return emptyList()
                 val out = ArrayList<ResolvedBadge>(min(defs.size, limit))
                 for (def in defs) {
@@ -593,7 +604,7 @@ private fun BandStrip(
         content = {
             marks.forEachIndexed { index, badge ->
                 key(badge.id) {
-                    if (index > 0) Box(Modifier.background(BandDividerColor))
+                    if (index > 0) Box(Modifier.plainBackground(BandDividerColor, RectangleShape))
                     OverlayBadge(badge, metrics)
                 }
             }

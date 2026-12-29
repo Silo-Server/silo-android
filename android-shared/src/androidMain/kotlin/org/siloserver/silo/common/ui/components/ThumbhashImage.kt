@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -39,7 +40,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
+import coil3.compose.CrossfadePainter
 import coil3.compose.asPainter
+import coil3.compose.rememberAsyncImagePainter
+import coil3.compose.rememberConstraintsSizeResolver
 import coil3.imageLoader
 import coil3.memory.MemoryCache
 import coil3.decode.DataSource
@@ -51,7 +55,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.images.ArtworkRetryPolicy
+import org.siloserver.silo.common.ui.LocalDescribedAsWhole
+import org.siloserver.silo.common.ui.PlainImage
+import org.siloserver.silo.common.ui.plainClipToBounds
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 private val DefaultPlaceholderColor = Color(0xFF1A1D27)
 
@@ -228,12 +238,11 @@ fun ThumbhashImage(
         if (isFirstFailure) onError?.invoke()
     }
 
-    val model = remember(url, decodeSizePx, crossfadeMillis, cacheKey) {
+    val model = remember(url, decodeSizePx, cacheKey) {
         ImageRequest.Builder(context)
             .data(url)
-            .apply {
-                if (crossfadeMillis > 0) crossfade(crossfadeMillis) else crossfade(false)
-            }
+            // Faded in here instead; see [fadingSinceNow].
+            .crossfade(false)
             .apply { decodeSizePx?.let { size(it) } }
             .apply {
                 cacheKey?.let {
@@ -251,15 +260,13 @@ fun ThumbhashImage(
         }
         // Coil doesn't load an equal request again, so a retry is a new image.
         key(retry.attempt) {
-        AsyncImage(
+        ArtworkImage(
             model = model,
             contentDescription = contentDescription,
             contentScale = contentScale,
             alignment = alignment,
             placeholder = placeholder,
-            // A failed load (offline, expired URL) keeps the blur-up rather
-            // than dropping to an empty box.
-            error = placeholder,
+            fadeMillis = crossfadeMillis,
             colorFilter = colorFilter,
             onSuccess = {
                 retry.onSuccess()
@@ -276,18 +283,12 @@ fun ThumbhashImage(
         return
     }
 
-    // This branch performs its own reveal — a cover underneath, and a draw gate
-    // that opens once. Coil must NOT also crossfade, because the gate means the
-    // image has never been drawn when the fade begins, so the fade runs from
-    // whatever the request's placeholder is. With no thumbhash to stand in
-    // (hero backdrops and title logos frequently have none) that is
-    // transparent: the artwork appeared, then dissolved up from the page
-    // behind it over the crossfade. Instead the image fades in over the cover,
-    // which stays drawn until the fade completes.
-    val gatedModel = remember(model) {
-        model.newBuilder().crossfade(false).build()
-    }
-
+    // This branch performs its own reveal: a cover underneath, and a draw gate
+    // that opens once. The image must NOT also fade in by itself. With no
+    // thumbhash to stand in (hero backdrops and title logos frequently have
+    // none) it would dissolve up from the page behind it. Instead it fades in
+    // over the cover, which stays drawn until the fade completes.
+    //
     // Keep request/decode/cache work moving during a fling, but do not ask the
     // renderer to import a newly completed hardware bitmap until the feed is
     // idle. drawWithContent is important here: merely covering the AsyncImage
@@ -344,15 +345,15 @@ fun ThumbhashImage(
         }
 
         key(retry.attempt) {
-        AsyncImage(
-            model = gatedModel,
+        ArtworkImage(
+            model = model,
             contentDescription = contentDescription,
             contentScale = contentScale,
             alignment = alignment,
             // Matches the cover above, so the swap at the gate is pixel-identical
             // when a thumbhash exists.
             placeholder = placeholder,
-            error = placeholder,
+            fadeMillis = 0,
             colorFilter = colorFilter,
             onSuccess = { state ->
                 retry.onSuccess()
@@ -386,6 +387,96 @@ fun ThumbhashImage(
         )
         }
     }
+}
+
+/**
+ * [AsyncImage], except inside something that describes itself as a whole
+ * ([LocalDescribedAsWhole]): there the picture is only drawn, where Coil's own
+ * would still be an element to accessibility services.
+ */
+@Composable
+private fun ArtworkImage(
+    model: ImageRequest,
+    contentDescription: String?,
+    contentScale: ContentScale,
+    alignment: Alignment,
+    /** Also stands in after a failed load (offline, expired URL), so the blur-up never gives way to an empty box. */
+    placeholder: Painter?,
+    /** How long an image that had to be waited for takes to fade in, or 0. */
+    fadeMillis: Int,
+    colorFilter: ColorFilter?,
+    onSuccess: (AsyncImagePainter.State.Success) -> Unit,
+    onError: (AsyncImagePainter.State.Error) -> Unit,
+    modifier: Modifier,
+) {
+    val look = { state: AsyncImagePainter.State ->
+        when (state) {
+            is AsyncImagePainter.State.Empty -> state
+            is AsyncImagePainter.State.Loading -> state.copy(painter = placeholder ?: state.painter)
+            is AsyncImagePainter.State.Error -> state.copy(painter = placeholder ?: state.painter)
+            is AsyncImagePainter.State.Success ->
+                if (fadeMillis <= 0 || state.result.dataSource == DataSource.MEMORY_CACHE) {
+                    state
+                } else {
+                    state.copy(painter = state.painter.fadingSinceNow(placeholder, contentScale, fadeMillis))
+                }
+        }
+    }
+    val onState = { state: AsyncImagePainter.State ->
+        when (state) {
+            is AsyncImagePainter.State.Success -> onSuccess(state)
+            is AsyncImagePainter.State.Error -> onError(state)
+            else -> Unit
+        }
+    }
+    if (!LocalDescribedAsWhole.current) {
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            alignment = alignment,
+            transform = look,
+            onState = onState,
+            colorFilter = colorFilter,
+            modifier = modifier,
+        )
+        return
+    }
+    val size = rememberConstraintsSizeResolver()
+    val sized = remember(model, size) {
+        if (model.defined.sizeResolver == null) model.newBuilder().size(size).build() else model
+    }
+    val painter = rememberAsyncImagePainter(
+        model = sized,
+        transform = look,
+        onState = onState,
+        contentScale = contentScale,
+    )
+    PlainImage(
+        painter = painter,
+        modifier = modifier.then(size).plainClipToBounds(),
+        alignment = alignment,
+        contentScale = contentScale,
+        colorFilter = colorFilter,
+    )
+}
+
+/**
+ * This image fading in over [placeholder] from the moment it loaded. Coil's own
+ * fade starts when the image is first drawn: artwork that loaded ahead of being
+ * scrolled to then faded in as it arrived, a whole row of it at once.
+ */
+private fun Painter.fadingSinceNow(placeholder: Painter?, contentScale: ContentScale, millis: Int): Painter {
+    val loadedAt: TimeMark = TimeSource.Monotonic.markNow()
+    return CrossfadePainter(
+        start = placeholder,
+        end = this,
+        contentScale = contentScale,
+        duration = millis.milliseconds,
+        timeSource = object : TimeSource {
+            override fun markNow() = loadedAt
+        },
+    )
 }
 
 /** One image URL's failures while it is on screen, and the attempt being shown. */

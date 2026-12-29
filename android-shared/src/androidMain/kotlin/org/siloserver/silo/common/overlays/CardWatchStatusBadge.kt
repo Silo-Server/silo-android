@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
@@ -40,6 +39,8 @@ import androidx.compose.ui.text.style.TextMotion
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
+import org.siloserver.silo.common.ui.LabelText
+import org.siloserver.silo.common.ui.LocalDescribedAsWhole
 import org.siloserver.silo.overlays.CardWatchStatus
 
 object CardWatchedCheckColors {
@@ -95,7 +96,7 @@ private fun WatchedCheck(modifier: Modifier) {
     val description = stringResource(CommonR.string.shell_card_watched)
     Spacer(
         modifier = modifier
-            .semantics { contentDescription = description }
+            .then(if (LocalDescribedAsWhole.current) Modifier else Modifier.semantics { contentDescription = description })
             .drawWithCache {
                 val diameter = size.width
                 val border = density
@@ -156,7 +157,7 @@ private fun EpisodesLeftCount(count: Int, metrics: WatchStatusMetrics, modifier:
             .padding(horizontal = metrics.fontSize * metrics.countPaddingEm),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(
+        LabelText(
             text = text,
             style = TextStyle(
                 color = Color.White,
@@ -176,14 +177,13 @@ private fun EpisodesLeftCount(count: Int, metrics: WatchStatusMetrics, modifier:
 
 /** The `shadow-sm` layers around a rounded box, outside the box only, as CSS draws them. */
 private fun CacheDrawScope.statusShadow(radius: Float): BoxShadowImage? {
-    val outline = Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(radius))) }
-    return BoxShadowImage.of(
-        outline,
-        size,
-        listOf(
-            BoxShadow(ShadowColor, dx = 0f, dy = density, radius = cssBlurToShadowRadius(3f * density)),
-            // The second layer's -1px spread is left out.
-            BoxShadow(ShadowColor, dx = 0f, dy = density, radius = cssBlurToShadowRadius(2f * density)),
-        ),
+    val shadows = listOf(
+        BoxShadow(ShadowColor, dx = 0f, dy = density, radius = cssBlurToShadowRadius(3f * density)),
+        // The second layer's -1px spread is left out.
+        BoxShadow(ShadowColor, dx = 0f, dy = density, radius = cssBlurToShadowRadius(2f * density)),
     )
+    return BoxShadowImage.shared(Triple(size, radius, shadows)) {
+        val outline = Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(radius))) }
+        BoxShadowImage.of(outline, size, shadows)
+    }
 }
