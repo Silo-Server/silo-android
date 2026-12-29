@@ -51,6 +51,7 @@ import org.siloserver.silo.playback.resolveSubtitleTrackOrdinal
 import org.siloserver.silo.playback.subtitleTrackFingerprint
 import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.apiv2.CatalogSearchCapabilitiesV2
 import org.siloserver.silo.network.isAccessRefusal
 import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionPhase
@@ -80,7 +81,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -471,32 +472,12 @@ internal fun shouldApplyNextUpTrackRestore(
 ): Boolean = currentContentId == requestedContentId &&
     currentSelectedFileId == requestedSelectedFileId
 
-/**
- * How many `GET /favorites/{id}` probes may be in flight at once.
- *
- * A season is commonly 10-25 episodes and every one needs its own probe, so
- * unbounded parallelism put a whole season on the wire in one burst — measured
- * at 150-520 ms each, with the slowest arriving well after the rail had been
- * drawn. A small window keeps the first rows filling promptly without the
- * burst.
- */
-internal const val EPISODE_FAVORITE_PROBE_CONCURRENCY = 6
+/** Older servers need one GET per episode. Keep their existing request window. */
+private const val EPISODE_FAVORITE_PROBE_CONCURRENCY = 6
 
 /** How long a return from the player waits for its stop before reading the server. */
 private const val PLAYBACK_SETTLE_WAIT_MS = 3_000L
 
-/**
- * Whether a revalidation pass answered everything it was asked to.
- *
- * Only ids this season actually shows count: the signal is process-wide, so it
- * routinely names episodes from a season that is not on screen, and waiting for
- * those would mean never catching up.
- *
- * [requested] of null means the signal could not produce a delta, so every
- * visible episode had to answer. A caller that records itself caught up while
- * one of its probes failed leaves that row stale with nothing left to retry it,
- * which is why this is separate from "the reload succeeded".
- */
 /**
  * Cached favourite answers that must be forgotten because they changed
  * elsewhere and are not on screen to be re-probed.
@@ -521,54 +502,6 @@ internal fun staleOffScreenFavorites(
 ): Set<String> = when (requested) {
     null -> cachedIds - visibleIds
     else -> requested.intersect(cachedIds) - visibleIds
-}
-
-internal fun revalidationSatisfied(
-    requested: Set<String>?,
-    visibleIds: List<String>,
-    answered: Set<String>,
-): Boolean {
-    val visible = visibleIds.toSet()
-    val required = requested?.intersect(visible) ?: visible
-    return required.all { it in answered }
-}
-
-/**
- * Resolves the favourite flag for the episodes whose state is not already
- * known, at most [concurrency] probes in flight at once.
- *
- * [onResolved] fires for each episode the moment its own probe answers, so the
- * rail fills as results arrive. Waiting for the whole set would mean one slow
- * probe holding back every answer that already landed — and bounding the
- * requests makes that wait longer, not shorter, because the work is now spread
- * over several waves instead of one burst.
- *
- * Reports only episodes that answered successfully: a failed probe is left out
- * entirely rather than reported as `false`, so a transient error does not stick
- * as a cached "not a favourite" for the rest of the visit. The returned list is
- * every pair that resolved, for callers that want the whole outcome.
- */
-internal suspend fun probeEpisodeFavorites(
-    episodeIds: List<String>,
-    knownIds: Set<String>,
-    concurrency: Int = EPISODE_FAVORITE_PROBE_CONCURRENCY,
-    onResolved: (String, Boolean) -> Unit = { _, _ -> },
-    probe: suspend (String) -> ApiResult<Boolean>,
-): List<Pair<String, Boolean>> {
-    val unknown = episodeIds.filterNot { it in knownIds }
-    if (unknown.isEmpty()) return emptyList()
-    val gate = Semaphore(concurrency)
-    return coroutineScope {
-        unknown.map { id ->
-            async {
-                val favorite = gate.withPermit { probe(id) }
-                (favorite as? ApiResult.Success)?.let { success ->
-                    onResolved(id, success.data)
-                    id to success.data
-                }
-            }
-        }.awaitAll()
-    }.filterNotNull()
 }
 
 /**
@@ -833,6 +766,7 @@ class TvItemDetailViewModel(
 
     /** [afterAccessChange] is passed to [loadDetail]. */
     fun loadAll(afterAccessChange: Boolean = false) {
+        pageCapabilities = null
         viewModelScope.launch {
             runCatching { playerSettingsStore.refreshFromServer() }
         }
@@ -1337,6 +1271,7 @@ class TvItemDetailViewModel(
         // a watched change too.
         loadBoxSet(current)
         // A collection edited elsewhere shows on return.
+        pageCapabilities = null
         loadCollections(current)
         refreshEpisodeRails(current, fresh = afterWatchedChange)
         // Back from the player: the reads above can answer before its stop
@@ -2100,17 +2035,18 @@ class TvItemDetailViewModel(
         }
         pendingCarouselEdge = null
         pendingReturnEpisodeId = null
+        val changedSeason = active != null && active.seasonNumber != state.selectedSeason
         if (active != null) {
             pendingCarouselSeasonJump = null
             _uiState.update { it.copy(carouselJump = null) }
+            if (changedSeason) selectFocusedSeason(active.seasonNumber, active.contentId)
         }
-        if (active != null && active.seasonNumber != state.selectedSeason) selectFocusedSeason(active.seasonNumber)
         activeSeriesEpisodeContentId = active?.contentId
         if (active != null) updateNextUp(active) else refreshNextUp(_uiState.value.episodes)
         if (active != null) {
-            if (active.seasonNumber != state.selectedSeason) publishCarousel()
+            if (changedSeason) publishCarousel()
             prefetchCarouselNeighbors()
-            viewModelScope.launch { refreshEpisodeFavoriteStates(listOf(active)) }
+            if (!changedSeason) viewModelScope.launch { refreshEpisodeFavoriteStates(listOf(active)) }
         }
     }
 
@@ -2137,19 +2073,25 @@ class TvItemDetailViewModel(
     }
 
     /** Makes the loaded [seasonNumber] the selected season without reloading it. */
-    private fun selectFocusedSeason(seasonNumber: Int) {
+    private fun selectFocusedSeason(seasonNumber: Int, focusedId: String? = null) {
         seasonSelectionGeneration += 1
         episodeLoadRequestGeneration += 1
         episodeLoadJob?.cancel()
         loadedSeason = seasonNumber
         episodeListGeneration += 1
+        val episodes = episodeWindow.get(seasonNumber).orEmpty()
         _uiState.update {
             it.copy(
                 selectedSeason = seasonNumber,
-                episodes = episodeWindow.get(seasonNumber).orEmpty(),
+                episodes = episodes,
                 episodesLoading = false,
                 failedSeason = null,
             )
+        }
+        // Moving along the rail skips loadEpisodes. Batch the newly visible
+        // season here, but keep older servers on just the focused card.
+        episodeLoadJob = viewModelScope.launch {
+            refreshEpisodeFavoriteStates(episodes, legacyIds = setOfNotNull(focusedId))
         }
     }
 
@@ -2553,87 +2495,115 @@ class TvItemDetailViewModel(
         }
     }
 
+    // A series loads collections and episode favorites in parallel. Both ask
+    // the same capability document, once per page load and viewer.
+    private var pageCapabilities: Pair<Long, Deferred<ApiResult<CatalogSearchCapabilitiesV2>>>? = null
+
+    private val ApiResult<*>.missingDiscovery: Boolean
+        get() = this is ApiResult.Error && (code == 404 || code == 405 || code == 501)
+
+    private suspend fun detailCapabilities(): ApiResult<CatalogSearchCapabilitiesV2> {
+        val generation = identityTransitions.generation.value
+        val request = pageCapabilities?.takeIf { it.first == generation }?.second
+            ?: viewModelScope.async { catalogRepository.searchCapabilities() }.also {
+                pageCapabilities = generation to it
+            }
+        var reusable = false
+        try {
+            val result = request.await()
+            reusable = result is ApiResult.Success || result.missingDiscovery
+            return result
+        } finally {
+            // A failed or abandoned read, even one made for collections alone,
+            // must not prevent a later season from checking again.
+            if (!reusable && pageCapabilities?.second === request) pageCapabilities = null
+        }
+    }
+
+    // Focusing a card while its season is loading must not start a second read.
+    private val pendingEpisodeFavorites = mutableSetOf<Pair<Long, String>>()
+
     /**
-     * Fills in the favourite flag for episodes whose state this screen does not
-     * already know.
-     *
-     * There is no favourite field on an episode payload, so each one has to be
-     * asked for individually — `GET /favorites/{id}`, answering 404 for "not a
-     * favourite". Two things made that expensive enough to see in the field:
-     * every episode was asked on every season load even when the answer was
-     * already on screen, and all of them were asked at once. One series on a
-     * tester's Fire TV produced 116 such 404s at 150-520 ms each.
-     *
-     * So: ask only about episodes with no answer yet, and ask a few at a time.
-     * The map accumulates for the life of this view model, which is one visit
-     * to one item — leaving the screen and coming back still re-reads, so a
-     * favourite toggled on another device is picked up on the next visit
-     * rather than being cached indefinitely.
-     */
-    /**
-     * @param revalidate ids to re-ask about even though an answer is already
-     * held, because they were toggled on a screen further down. This view model
-     * is retained across that trip, so its answer for them is stale but
-     * present. Deliberately a targeted SET rather than a blanket flag:
-     * ON_RESUME also fires for returning from playback and for foregrounding
-     * the app, and re-probing a whole season on each of those would restore the
-     * request volume this window exists to prevent.
-     *
-     * Existing entries stay until a fresh answer replaces them — clearing first
-     * would render every episode as "not a favourite" for the length of a round
-     * trip, and permanently so for any probe that fails.
+     * Re-read changed entries in place so a failed refresh keeps the last
+     * known answer. A null delta means the change list expired. [legacyIds]
+     * limits individual GETs when focus moves into a prefetched season.
      */
     private suspend fun refreshEpisodeFavoriteStates(
         episodes: List<EpisodeListItem>,
         revalidate: Set<String>? = emptySet(),
+        legacyIds: Set<String>? = null,
     ): Boolean {
-        // An empty season leaves the accumulated answers alone: rendering is
-        // keyed by the visible episode ids, so nothing stale can show, and
-        // clearing would make returning to a populated season re-probe it.
-        val episodeIds = episodes.map { it.contentId }
-        val visibleIds = episodeIds.toSet()
-
-        // Apply the change list to entries this screen holds but is not showing,
-        // before deciding anything else. Recording those as handled without
-        // acting on them is how a stale answer survives a season switch.
-        val stale = staleOffScreenFavorites(
-            requested = revalidate,
-            cachedIds = _uiState.value.episodeFavoriteStates.keys,
-            visibleIds = visibleIds,
-        )
+        val visible = episodes.mapTo(linkedSetOf()) { it.contentId }
+        val cached = _uiState.value.episodeFavoriteStates.keys
+        val stale = staleOffScreenFavorites(revalidate, cached, visible)
         if (stale.isNotEmpty()) {
             _uiState.update { it.copy(episodeFavoriteStates = it.episodeFavoriteStates - stale) }
         }
 
-        // Now safe: the only changes left to account for are visible ones, and
-        // an empty season has none.
-        if (episodes.isEmpty()) return true
         val generation = episodeListGeneration
-        // A null delta means the signal could not tell us what changed, so
-        // nothing is treated as already known.
-        val knownIds =
-            if (revalidate == null) emptySet() else _uiState.value.episodeFavoriteStates.keys - revalidate
-        val membershipGeneration = personalDataRepository.memberships.generation.value
-        val resolved = probeEpisodeFavorites(
-            episodeIds = episodeIds,
-            knownIds = knownIds,
-            onResolved = { id, favorite ->
-                // Publish per answer rather than per batch. Guarded by the
-                // generation the probes were started for, so a season the
-                // viewer has already left cannot write into the one on screen.
-                if (episodeListGeneration == generation && personalDataRepository.memberships.generation.value == membershipGeneration) {
-                    _uiState.update {
-                        it.copy(episodeFavoriteStates = it.episodeFavoriteStates + (id to favorite))
+        val request = episodeLoadRequestGeneration
+        val viewer = personalDataRepository.memberships.generation.value
+        fun current() = episodeListGeneration == generation && episodeLoadRequestGeneration == request &&
+            personalDataRepository.memberships.generation.value == viewer
+
+        val required = revalidate?.intersect(visible) ?: visible
+        val candidates = visible.filter { id ->
+            id.isNotBlank() && (id !in cached || id in required) && (generation to id) !in pendingEpisodeFavorites
+        }
+        if (candidates.isEmpty()) return required.isEmpty()
+
+        val capabilities = detailCapabilities()
+        if (!current()) return false
+        val batch = when {
+            capabilities is ApiResult.Success -> with(capabilities.data) {
+                state == "available" && allowed != false && itemsBatch
+            }
+            capabilities.missingDiscovery -> false
+            // A failed discovery or batch must not turn into a season of GETs.
+            else -> return false
+        }
+        val unknown = candidates.filter { id ->
+            (batch || legacyIds == null || id in legacyIds) && pendingEpisodeFavorites.add(generation to id)
+        }
+        if (unknown.isEmpty()) return required.isEmpty()
+
+        val answered = mutableSetOf<String>()
+        try {
+            probeEpisodeFavorites(unknown, batch, ::current) { flags ->
+                if (current()) {
+                    _uiState.update { it.copy(episodeFavoriteStates = it.episodeFavoriteStates + flags) }
+                    answered.addAll(flags.keys)
+                }
+            }
+        } finally {
+            unknown.forEach { pendingEpisodeFavorites.remove(generation to it) }
+        }
+        // Only advance the return-refresh cursor for answers this rail applied.
+        return current() && answered.containsAll(required)
+    }
+
+    private suspend fun probeEpisodeFavorites(
+        ids: List<String>,
+        batch: Boolean,
+        stillCurrent: () -> Boolean,
+        onResolved: (Map<String, Boolean>) -> Unit,
+    ) {
+        if (batch) {
+            personalDataRepository.memberships.readFavorites(ids, stillCurrent, onResolved)
+            return
+        }
+        val gate = Semaphore(EPISODE_FAVORITE_PROBE_CONCURRENCY)
+        coroutineScope {
+            ids.forEach { id ->
+                launch {
+                    gate.withPermit {
+                        if (!stillCurrent()) return@withPermit
+                        val answer = personalDataRepository.isFavorite(id)
+                        if (answer is ApiResult.Success) onResolved(mapOf(id to answer.data))
                     }
                 }
-            },
-        ) { personalDataRepository.isFavorite(it) }
-
-        return revalidationSatisfied(
-            requested = revalidate,
-            visibleIds = episodeIds,
-            answered = resolved.mapTo(mutableSetOf()) { it.first },
-        )
+            }
+        }
     }
 
     fun onSetEpisodeWatched(episodeContentId: String, watched: Boolean) {
@@ -3430,6 +3400,7 @@ class TvItemDetailViewModel(
 
     /** The title joined or left a collection from the More menu. */
     fun refreshCollections() {
+        pageCapabilities = null
         _uiState.value.detail?.let(::loadCollections)
     }
 
@@ -3443,7 +3414,7 @@ class TvItemDetailViewModel(
         // Whether this read still belongs to the page on screen.
         fun isCurrent() = run == collectionsGeneration && _uiState.value.detail?.contentId == detail.contentId
         collectionsJob = viewModelScope.launch {
-            val result = org.siloserver.silo.viewmodel.loadItemCollectionsRow(catalogRepository, detail, libraryId)
+            val result = org.siloserver.silo.viewmodel.loadItemCollectionsRow(catalogRepository, detail, libraryId, ::detailCapabilities)
             if (!isCurrent()) return@launch
             if (result !is ApiResult.Success) return@launch
             val loaded = result.data
@@ -3508,7 +3479,7 @@ class TvItemDetailViewModel(
             }
         }
         viewModelScope.launch {
-            identityTransitions.transitions.collect { transition ->
+            identityTransitions.transitions.collectLatest { transition ->
                 if (transition.phase == IdentityTransitionPhase.WILL_CHANGE) {
                     releaseInvalidatedPersonalMutations(transition.generation)
                     pendingNextUpSelectionHandoff = null
