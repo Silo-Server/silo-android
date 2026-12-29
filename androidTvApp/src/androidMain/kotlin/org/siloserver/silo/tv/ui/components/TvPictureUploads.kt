@@ -37,7 +37,9 @@ internal fun KeepPictureUploadsOpen() {
 private suspend fun keepUploading(): Unit = withContext(Dispatchers.Default) {
     val pixel = createBitmap(1, 1)
     while (true) {
-        pixel.copy(Bitmap.Config.HARDWARE, false)?.recycle()
+        // None means this device can't, so there is nothing to keep open.
+        val uploaded = pixel.copy(Bitmap.Config.HARDWARE, false) ?: return@withContext
+        uploaded.recycle()
         delay(UploadIntervalMillis)
     }
 }
