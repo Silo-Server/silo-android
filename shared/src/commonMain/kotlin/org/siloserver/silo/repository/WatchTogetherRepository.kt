@@ -98,7 +98,10 @@ data class WatchTogetherConnectionState(
     val epoch: Long = 0L,
     val writable: Boolean = false,
     val disconnectedAtMs: Long? = null,
-)
+) {
+    /** Whether a room socket has opened during this stay; [epoch] counts them. */
+    val everConnected: Boolean get() = epoch > 0L
+}
 
 /** Immutable, atomically-published authority for one room + physical socket. */
 class RoomTransportAuthorization internal constructor(
