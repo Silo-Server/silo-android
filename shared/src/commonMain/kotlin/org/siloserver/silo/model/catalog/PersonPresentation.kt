@@ -4,6 +4,7 @@ import org.siloserver.silo.common.i18n.SharedPlural
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.util.IsoDate
+import org.siloserver.silo.util.firstInitial
 
 data class PersonWorksFilter(
     val key: String,
@@ -48,7 +49,7 @@ fun personInitials(name: String): String {
         .split(Regex("\\s+"))
         .filter { it.isNotBlank() }
         .take(2)
-        .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+        .mapNotNull { it.firstInitial() }
         .joinToString("")
     return initials.ifBlank { "?" }
 }
