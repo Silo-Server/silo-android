@@ -341,7 +341,7 @@ class CatalogRepository(
      * to the cache, both of which can still hold the state from before a write.
      *
      * [surface] is the screen to size the artwork for. Another than the detail
-     * page always reads the server. The cached copy, which is sized for that
+     * page always reads the server. A cached copy, which is sized for that
      * page, keeps its artwork and takes over what the profile has watched.
      */
     suspend fun getItemDetail(
@@ -355,11 +355,17 @@ class CatalogRepository(
         val requestIdentityGeneration = identityTransitions.generation.value
         val requestLanguageRevision = currentLanguageRevision
         if (surface != ArtworkSurface.DETAIL) {
-            return catalogApi.getItemDetail(contentId, widths = artwork.request(surface)).also { result ->
+            val sized = artwork.sizedRead(surface)
+            val artworkFingerprint = artwork.cacheFingerprint(ArtworkSurface.DETAIL)
+            return catalogApi.getItemDetail(contentId, widths = sized.widths).also { result ->
                 if (result !is ApiResult.Success) return@also
-                writeLocalizedCache(requestIdentityGeneration, requestLanguageRevision) { cacheWriteLease ->
-                    // Spoiler protection reads it from there while the server is out of reach.
-                    catalogCache.updateItemDetail(contentId, cacheWriteLease) { it.copy(userData = result.data.userData) }
+                writeLocalizedCache(requestIdentityGeneration, requestLanguageRevision, artworkFingerprint) { cacheWriteLease ->
+                    if (catalogCache.getCachedItemDetail(contentId) != null) {
+                        // Spoiler protection reads it from there while the server is out of reach.
+                        catalogCache.updateItemDetail(contentId, cacheWriteLease) { it.copy(userData = result.data.userData) }
+                    } else if (sized.cacheable) {
+                        catalogCache.cacheItemDetail(contentId, result.data, cacheWriteLease)
+                    }
                 }
             }
         }

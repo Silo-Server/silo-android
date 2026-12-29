@@ -85,7 +85,7 @@ class CatalogRepositoryDetailCacheTest {
     /** Spoiler protection decides from the cached copy while the server is out of reach. */
     @Test
     fun readForAnotherScreenUpdatesWhatTheCachedCopySaysWasWatched() = runTest {
-        var cached = ItemDetail(
+        var cached: ItemDetail? = ItemDetail(
             contentId = "c1",
             type = "episode",
             title = "A",
@@ -104,8 +104,13 @@ class CatalogRepositoryDetailCacheTest {
         val read = repo(HttpStatusCode.OK, unwatched, cache).getItemDetail("c1", surface = ArtworkSurface.WATCH_PARTY)
 
         assertEquals("screen-size", (read as ApiResult.Success).data.backdropUrl)
-        assertEquals(false, cached.userData?.played)
-        assertEquals("detail-size", cached.backdropUrl)
+        assertEquals(false, cached?.userData?.played)
+        assertEquals("detail-size", cached?.backdropUrl)
+
+        // Without a copy, this one is better than none.
+        cached = null
+        repo(HttpStatusCode.OK, unwatched, cache).getItemDetail("c1", surface = ArtworkSurface.WATCH_PARTY)
+        assertEquals("screen-size", cached?.backdropUrl)
     }
 
     @Test
