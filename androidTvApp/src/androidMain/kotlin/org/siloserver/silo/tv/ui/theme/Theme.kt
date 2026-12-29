@@ -62,6 +62,10 @@ private val SiloTvShapes = Shapes(
 
 private const val TvUiFontScale = 0.86f
 
+/** How much larger the viewer's system font size makes text than the default, for a slot of fixed size around it. */
+@Composable
+internal fun tvTextGrowth(): Float = (LocalDensity.current.fontScale / TvUiFontScale).coerceAtLeast(1f)
+
 /** Missing-artwork marks may grow larger on TV posters than on phone. */
 private val TvDefaultArtworkMarkMaxSize = 64.dp
 

@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import org.siloserver.silo.common.episodegaps.EpisodeGapRail
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
@@ -187,6 +188,7 @@ import org.siloserver.silo.tv.ui.screens.watchparty.tvWatchPartyItem
 import org.siloserver.silo.watchtogether.WatchPartyDestination
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
+import org.siloserver.silo.tv.ui.theme.tvTextGrowth
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
 import org.siloserver.silo.playback.detailPlaybackFileId
 import android.content.res.Resources
@@ -2018,25 +2020,31 @@ private fun TvDetailPlaybackSelectionSummary(
         if (!transitioning) previousValues = resolvedValues
     }
 
+    val growth = tvTextGrowth()
+    // Larger text makes the row wider than the text column above it; the space
+    // beside it is free, up to the edge of the screen.
+    val widthGrowth = growth.coerceAtMost(TV_PLAYBACK_SUMMARY_MAX_WIDTH_GROWTH)
     Row(
-        modifier = Modifier.height(TV_PLAYBACK_SUMMARY_HEIGHT),
+        modifier = Modifier
+            .wrapContentWidth(Alignment.Start, unbounded = true)
+            .height(TV_PLAYBACK_SUMMARY_HEIGHT * growth),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         TvPlaybackSummaryItem(
             label = stringResource(CommonR.string.detail_readout_version),
             value = displayedValues.first,
-            itemWidth = TV_PLAYBACK_VERSION_ITEM_WIDTH,
+            itemWidth = TV_PLAYBACK_VERSION_ITEM_WIDTH * widthGrowth,
         )
         TvPlaybackSummaryItem(
             label = stringResource(CommonR.string.detail_readout_audio),
             value = displayedValues.second,
-            itemWidth = TV_PLAYBACK_AUDIO_ITEM_WIDTH,
+            itemWidth = TV_PLAYBACK_AUDIO_ITEM_WIDTH * widthGrowth,
         )
         TvPlaybackSummaryItem(
             label = stringResource(CommonR.string.detail_readout_subtitles),
             value = displayedValues.third,
-            itemWidth = TV_PLAYBACK_SUBTITLE_ITEM_WIDTH,
+            itemWidth = TV_PLAYBACK_SUBTITLE_ITEM_WIDTH * widthGrowth,
         )
     }
 }
@@ -2109,6 +2117,7 @@ private val TV_PLAYBACK_SUMMARY_HEIGHT = 22.dp
 private val TV_PLAYBACK_VERSION_ITEM_WIDTH = 156.5.dp
 private val TV_PLAYBACK_AUDIO_ITEM_WIDTH = 182.dp
 private val TV_PLAYBACK_SUBTITLE_ITEM_WIDTH = 169.dp
+private const val TV_PLAYBACK_SUMMARY_MAX_WIDTH_GROWTH = 1.6f
 
 /** The first three cast names, for the series "Starring …" credit. */
 internal fun seriesStarringNames(detail: ItemDetail): String? {
@@ -2460,7 +2469,7 @@ private fun HeroActionRow(
                             detail.type != "series" -> Modifier
                             EpisodeLabel.labelsByAirDate(detail.episodeLabels) -> Modifier.widthIn(min = 170.dp)
                             nextUp?.let(EpisodeRange::isMultiEpisode) == true -> Modifier.widthIn(min = 170.dp)
-                            else -> Modifier.width(170.dp)
+                            else -> Modifier.width(170.dp * tvTextGrowth())
                         }.rememberHeroAction(focus, focus.play),
                         focusRequester = focus.play,
                     )

@@ -53,6 +53,7 @@ import org.siloserver.silo.tv.ui.components.bidiIsolated
 import org.siloserver.silo.tv.ui.components.hasRightToLeftScript
 import org.siloserver.silo.tv.ui.theme.fromLayoutStart
 import org.siloserver.silo.tv.ui.theme.mirrored
+import org.siloserver.silo.tv.ui.theme.tvTextGrowth
 
 /**
  * Approved tvOS detail hero, mapped onto Android TV's half-scale layout
@@ -280,7 +281,7 @@ private fun EditorialColumn(
             val hasMetadata = factsLine.isNotEmpty() || !ratingChip.isNullOrBlank() || !advisoryAgeChip.isNullOrBlank() || metadataSourceTokens.isNotEmpty()
             if (compactSeries || hasMetadata) {
                 Box(
-                    modifier = Modifier.height(SERIES_METADATA_SLOT_HEIGHT).clipToBounds(),
+                    modifier = Modifier.height(SERIES_METADATA_SLOT_HEIGHT * tvTextGrowth()).clipToBounds(),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (hasMetadata) {
@@ -358,7 +359,7 @@ private fun EditorialColumn(
                 Box(
                     modifier = Modifier
                         // The link is a focus stop, so it takes a tab's height.
-                        .height(if (partOfLink != null) SERIES_PART_OF_SLOT_HEIGHT else SERIES_CREDIT_SLOT_HEIGHT)
+                        .height((if (partOfLink != null) SERIES_PART_OF_SLOT_HEIGHT else SERIES_CREDIT_SLOT_HEIGHT) * tvTextGrowth())
                         .then(if (partOfLink != null) Modifier else Modifier.clipToBounds()),
                     contentAlignment = Alignment.CenterStart,
                 ) {
