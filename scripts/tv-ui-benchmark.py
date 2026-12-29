@@ -41,12 +41,13 @@ host. What a viewer gets, "late" and the percentiles, only a real TV box can
 show.
 
 Frame time is from the frame's planned start to its completion, as `gfxinfo`
-counts it. "late" is the share over 16.7 ms (one 60 Hz frame), worked out from
-the histogram, so it means the same on every Android version. "janky" is
-Android's own figure, whose rule changed in Android 12.
+counts it. "late" is the share that took 17 ms or more, longer than one frame
+at 60 Hz. It comes from the histogram, which counts whole milliseconds. "janky"
+is Android's own figure, whose rule changed in Android 12.
 """
 
 import argparse
+import glob
 import json
 import os
 import re
@@ -195,6 +196,7 @@ def cpu_times(device, package):
     ticks = int(device.shell("getconf CLK_TCK").strip())
     totals = {"main": 0, "render": 0, "other": 0}
     whole = 0
+    has_main = False
     for line in device.shell(f"cat /proc/{pid}/stat /proc/{pid}/task/*/stat", check=False).splitlines():
         match = re.match(r"(\d+) \((.*)\) (.*)", line)
         if not match:
@@ -206,8 +208,11 @@ def cpu_times(device, package):
             whole = used
         elif thread == pid:
             totals["main"] = used
+            has_main = True
         elif name == "RenderThread":
             totals["render"] = used
+    if not has_main:
+        raise BenchmarkError(f"the processor time of {package} could not be read")
     totals["other"] = whole - totals["main"] - totals["render"]
     return totals
 
@@ -365,17 +370,40 @@ def installed_build(device, package):
 
 def compile_with_profile(device, package):
     """Compile as a device does once it has been idle, so a new install isn't timed while interpreted."""
-    device.shell(
+    answer = device.shell(
         f"am broadcast -a androidx.profileinstaller.action.INSTALL_PROFILE "
         f"{package}/androidx.profileinstaller.ProfileInstallReceiver",
     )
+    # 1 is saved, 2 is saved before. Without a profile the next command says "Success" and compiles nothing.
+    if not re.search(r"result=[12]\b", answer):
+        raise BenchmarkError(f"{package} has no baseline profile to compile, or could not save it: {answer.strip()}")
     output = device.shell(f"cmd package compile -f -m speed-profile {package}", timeout=300)
     if "Success" not in output:
         raise BenchmarkError(f"compiling {package}: {output.strip()}")
 
 
+def check_package(apk, package):
+    """Stops before an APK of another app is installed, where the Android SDK is there to ask."""
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    tools = sorted(glob.glob(f"{sdk}/build-tools/*/aapt2")) if sdk else []
+    if not tools:
+        return
+    result = subprocess.run([tools[-1], "dump", "packagename", apk], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    found = result.stdout.strip()
+    if result.returncode != 0 or found != package:
+        raise BenchmarkError(f"{apk} is {found or 'no APK'}, not {package}; name the app to time with --package")
+
+
+def updated_at(device, package):
+    match = re.search(r"lastUpdateTime=(.+)", device.shell(f"dumpsys package {package}"))
+    return match.group(1).strip() if match else None
+
+
 def install(device, apk, package):
+    before = updated_at(device, package)
     device.adb("install", "-r", "-d", "-t", apk, timeout=300)
+    if updated_at(device, package) == before:
+        raise BenchmarkError(f"{apk} was installed as another app than {package}; name the app to time with --package")
     # The profile installer answers only once the app has run after an install.
     launch(device, package)
     time.sleep(3)
@@ -418,7 +446,14 @@ def rows_of(result):
 
 
 def print_report(results):
-    for what, name in (("model", "devices"), ("accessibility", "accessibility services")):
+    settings = (
+        ("model", "devices"),
+        ("accessibility", "accessibility services"),
+        ("size", "screen sizes"),
+        ("refresh_hz", "refresh rates"),
+        ("animator_scale", "animation speeds"),
+    )
+    for what, name in settings:
         if len({result["device"][what] for result in results}) > 1:
             print(f"These results come from different {name}, so they can't be compared.\n")
     for result in results:
@@ -471,6 +506,8 @@ def verdict(base, change):
             return "worse"
         return "no clear difference"
 
+    if any(part["steps_left"] != 1 for side in (base, change) for run in side["runs"] for part in run.values()):
+        return "presses were dropped or moved twice, so the builds didn't do the same work; run it again"
     if min(len(base["runs"]), len(change["runs"])) < 2:
         return "one run each can't tell a difference from noise; use --runs 3 or more"
     a, b = dict(rows_of(base))["warm/all"], dict(rows_of(change))["warm/all"]
@@ -509,6 +546,8 @@ def command_run(args, device):
 
 
 def command_compare(args, device):
+    for apk in args.apks:
+        check_package(apk, args.package)
     description = device.describe()
     builds = [
         {"label": os.path.splitext(os.path.basename(apk))[0], "device": description, "runs": []} for apk in args.apks
