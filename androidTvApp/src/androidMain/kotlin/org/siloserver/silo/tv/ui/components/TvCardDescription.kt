@@ -21,8 +21,7 @@ import org.siloserver.silo.overlays.OverlayData
  * reader but a launcher, such as Projectivy, and the rebuilding took half of the
  * main thread's time while moving through Home on a Shield. It grows with the
  * number of elements, so a card must not add one for every badge and line.
- * TalkBack says the same as before, since it reads a focused card's contents
- * together.
+ * TalkBack loses nothing, since it reads a focused card's contents together.
  *
  * It belongs inside the focusable card, whose own click and focus it would clear.
  */

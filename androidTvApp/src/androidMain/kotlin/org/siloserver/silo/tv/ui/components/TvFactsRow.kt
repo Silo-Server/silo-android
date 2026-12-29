@@ -132,6 +132,19 @@ internal fun TvFactsRow(
     }
 }
 
+/** This token as plain text; null for one whose own element says more than its text, such as the viewer's rating. */
+@Composable
+internal fun TvHeroFactToken.spokenText(): String? = when (this) {
+    is TvHeroFactToken.TextToken -> value
+    is TvHeroFactToken.NumberToken -> value.format(currentNumberLocale())
+    is TvHeroFactToken.ResToken -> resolved()
+    is TvHeroFactToken.UiTextToken -> text.text()
+    is TvHeroFactToken.ExternalRating -> "${rating.name} ${rating.display}"
+    is TvHeroFactToken.Rating -> value
+    is TvHeroFactToken.Chip -> value
+    is TvHeroFactToken.OwnRating, is TvHeroFactToken.EpisodeCount -> null
+}
+
 /** The catalog string with its arguments, in the app language. */
 @Composable
 internal fun TvHeroFactToken.ResToken.resolved(): String {
