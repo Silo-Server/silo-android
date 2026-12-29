@@ -637,6 +637,29 @@ class FreeSubtitlePlacementTest {
     }
 
     @Test
+    fun `text that would fill the player once it is moved offers no step up or down`() {
+        // In a wide film a line fits this window; as wide as moved text it wraps into more than there is room for.
+        val sentence = "A line of dialogue wide enough to wrap as soon as it is moved up or down by a single step, wherever it was shown before"
+        fontSize = SubtitleFontSizePreset.XXLarge
+        val filling = (1..30).map { count -> text(List(count) { sentence }.joinToString("\n")) }.filter { line ->
+            manager.moveSample = "Sample"
+            onScreen(2400, 1080, SubtitlePlacement(), line, aspectRatio = 2.39f)
+            val drawn = manager.moveLayout.value!!
+            show(SubtitlePlacement(y = 40), line)
+            val moved = manager.moveLayout.value!!
+            drawn.pane.hasTravel(drawn.text.height().toFloat()) && !moved.canMoveUpAndDown
+        }
+        assertTrue(filling.isNotEmpty())
+        for (line in filling) {
+            show(SubtitlePlacement(), line)
+            val start = manager.moveLayout.value!!
+            assertFalse(start.canMoveUpAndDown)
+            assertFalse(manager.heightOf(SubtitlePlacement(), view).canChange)
+            assertEquals(SubtitlePlacement(), start.dragged(SubtitlePlacement(), 0f, -200f))
+        }
+    }
+
+    @Test
     fun `text below the picture starts from there, one step at a time`() {
         for (second in listOf(false, true)) {
             if (second) manager.secondaryTrack = ClockedCueTrack(listOf(TimedCue(0L, Long.MAX_VALUE, text("Zweite Zeile"))))

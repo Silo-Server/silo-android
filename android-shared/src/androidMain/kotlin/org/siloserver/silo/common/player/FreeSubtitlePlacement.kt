@@ -154,10 +154,9 @@ data class SubtitleMoveLayout(
     val pane: FreeSubtitlePane,
     /** The top [height] stands for. [text] can be elsewhere: it keeps clear of controls while they show. */
     val placedTop: Float = text.top.toFloat(),
+    /** False for text that fills all there is, or would once it is moved: it keeps the height it has. */
+    val canMoveUpAndDown: Boolean = pane.hasTravel(text.height().toFloat()),
 ) {
-    /** False for text that fills all there is: it keeps the height it has. */
-    val canMoveUpAndDown: Boolean get() = pane.hasTravel(text.height().toFloat())
-
     /**
      * Where dragging the text by ([dx], [dy]) pixels puts it, when the drag
      * began at this layout and [from]. [textHeight] is how tall the text is
@@ -168,7 +167,7 @@ data class SubtitleMoveLayout(
         val wanted = (from.x ?: 0) + across
         // Only a sideways drag snaps, or one straight up would undo a small shift.
         val shifted = from.shiftedTo(if (across != 0 && abs(wanted) <= CENTRE_SNAP) 0 else wanted)
-        if (dy == 0f || !pane.hasTravel(textHeight.toFloat())) return shifted
+        if (dy == 0f || (!from.isMoved && !canMoveUpAndDown) || !pane.hasTravel(textHeight.toFloat())) return shifted
         return shifted.atHeight(pane.heightAt(placedTop + dy, textHeight.toFloat()))
     }
 }

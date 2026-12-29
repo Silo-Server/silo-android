@@ -2156,13 +2156,15 @@ private class SubtitleVideoRectSync(
         freeLayer.setCues(if (drawnByCanvas) emptyList() else stack.cues)
         measuresFreeCues = true
         if (sample != null) {
+            val height = text.heightOf(placement)
             onMoveLayout(
                 SubtitleMoveLayout(
                     text = stack.bounds,
                     usualPlace = text.layOut(null, text::presetTop).bounds,
-                    height = placement.y ?: text.presetHeight(placement.x ?: 0),
+                    height = height.value,
                     pane = pane,
                     placedTop = placedTop,
+                    canMoveUpAndDown = height.canChange,
                 ),
             )
         }
@@ -2219,15 +2221,15 @@ private class SubtitleVideoRectSync(
         }
 
         /**
-         * The height a move to [x] starts from: where [preset] puts the text
+         * The height [placement] has, or a move from it starts from: where [preset] puts the text
          * once its lines are as wide as a move makes them; see [FreeSubtitlePane.heightAt].
          */
-        fun presetHeight(x: Int): Int {
-            var result = 0
-            layOut(x) { blockHeight, primaryTop ->
-                presetTop(blockHeight, primaryTop).also { result = pane.heightAt(it, blockHeight) }
+        fun heightOf(placement: SubtitlePlacement): SubtitleHeight {
+            var fromPreset = 0
+            val stack = layOut(placement.x ?: 0) { blockHeight, primaryTop ->
+                presetTop(blockHeight, primaryTop).also { fromPreset = pane.heightAt(it, blockHeight) }
             }
-            return result
+            return SubtitleHeight(placement.y ?: fromPreset, canChange = pane.hasTravel(stack.height))
         }
     }
 
@@ -2238,10 +2240,7 @@ private class SubtitleVideoRectSync(
         if (playerView.width <= 0 || playerView.height <= 0) return null
         val secondary = if (primaryIsUnseen(playerView)) emptyList() else stackedSecondaryCues()
         val primary = if (plainCues.isEmpty() && secondary.isEmpty()) listOf(unplacedCue("X")) else plainCues.asReversed()
-        val text = FreeText(playerView, subtitleView, primary, secondary, placement.position)
-        val x = placement.x ?: 0
-        val stackHeight = text.layOut(x, text::presetTop).height
-        return SubtitleHeight(placement.y ?: text.presetHeight(x), canChange = text.pane.hasTravel(stackHeight))
+        return FreeText(playerView, subtitleView, primary, secondary, placement.position).heightOf(placement)
     }
 
     /** [menuEdge] is where a menu docked on the right begins. */
