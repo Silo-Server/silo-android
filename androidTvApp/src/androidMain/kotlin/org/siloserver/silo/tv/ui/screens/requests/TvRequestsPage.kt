@@ -88,6 +88,7 @@ import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvFocusMarquee
 import org.siloserver.silo.tv.ui.components.TvHeroFactToken
 import org.siloserver.silo.tv.ui.components.TvMarqueeContent
+import org.siloserver.silo.tv.ui.components.TvMarqueeCopy
 import org.siloserver.silo.tv.ui.components.TvPosterCoverAspect
 import org.siloserver.silo.tv.ui.components.TvRootHeroBackdrop
 import org.siloserver.silo.tv.ui.components.TvSectionHeader
@@ -454,9 +455,9 @@ private fun TvRequestsFeed(
             val trailingPadding = (bandHeight - TvSkylineRowBandBottomInset).coerceAtLeast(0.dp)
             val previews = remember(rows) { mutableMapOf<String, TvRequestPreview>() }
 
-            TvRootHeroBackdrop(content = preview?.content, modifier = Modifier.fillMaxSize())
+            TvRootHeroBackdrop(content = { preview?.content }, modifier = Modifier.fillMaxSize())
             TvFocusMarquee(
-                content = preview?.content,
+                copy = { preview?.content?.let { TvMarqueeCopy(it) } },
                 startPadding = TvSkyline.safeAreaX,
                 topPadding = TvSkyline.barTopInset + TvSkyline.barHeight,
                 bottomPadding = bandHeight + TvSkylineMarqueeBottomGap,

@@ -7,6 +7,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -160,18 +161,22 @@ internal fun rememberTvColorTween(easing: Easing, target: () -> Color, millis: (
 }
 
 private class TvColorFade(initial: Color) {
-    private var from = initial
-    var to = initial
+    // Observed: a change that takes no time leaves the progress as it was.
+    private var from by mutableStateOf(initial)
+    var to by mutableStateOf(initial)
         private set
     val progress = TvTween(1f)
 
     // A colour this large and dim is costly to draw and changes little from one
     // frame to the next, so what reads it is drawn again only at every step.
-    private val step by derivedStateOf { (progress.value * ColorSteps).toInt() }
-    val current: () -> Color = { lerp(from, to, step.toFloat() / ColorSteps) }
+    private val shown by derivedStateOf {
+        val step = (progress.value * ColorSteps).toInt()
+        lerp(from, to, step.toFloat() / ColorSteps)
+    }
+    val current: () -> Color = { shown }
 
     fun head(target: Color) {
-        from = current()
+        from = shown
         to = target
         progress.restart()
     }

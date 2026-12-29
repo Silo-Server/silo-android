@@ -83,7 +83,9 @@ import org.siloserver.silo.tv.ui.theme.TvArtworkDimens
 import org.siloserver.silo.tv.ui.theme.TvSkyline
 import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
 import org.siloserver.silo.tv.ui.util.isAudiobookMediaType
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -92,6 +94,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.diagnostics.DiagnosticsListLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
@@ -321,10 +324,10 @@ fun TvSkylineSectionFeed(
     // rest used to avoid noisy visual enrichment requests during fast D-pad
     // travel. The cache-first repository calls make revisits local-only.
     LaunchedEffect(rows, fetchDetail) {
-        snapshotFlow { priorityPrefetchRequest() }.collectLatest { request ->
-            if (request == null) return@collectLatest
+        followInBackground({ priorityPrefetchRequest() }) { request ->
+            if (request == null) return@followInBackground
             val target = request.target
-            if (target.detailContentId.isBlank()) return@collectLatest
+            if (target.detailContentId.isBlank()) return@followInBackground
 
             suspend fun warmDetail(contentId: String) {
                 if (contentId.isBlank() || !marquee.beginEnrichmentRequest(contentId)) return
@@ -334,7 +337,8 @@ fun TvSkylineSectionFeed(
                     // Watching episode also warms its Series target, but Series
                     // copy must never replace episode copy in the Home marquee.
                     if (contentId == request.sourceContentId) {
-                        marquee.applyEnrichment(contentId, TvMarqueeEnrichment.from(detail))
+                        val enrichment = TvMarqueeEnrichment.from(detail)
+                        withContext(Dispatchers.Main) { marquee.applyEnrichment(contentId, enrichment) }
                     }
                 } finally {
                     marquee.finishEnrichmentRequest(contentId)
@@ -477,6 +481,8 @@ fun TvSkylineSectionFeed(
     // this feed, while each row's LazyRow still handles horizontal card scroll.
     // [returnItemId] is the card's return identity (see tvReturnItemIds); a
     // collection card previews [item] as a stand-in built from its poster.
+    // The item each row was last on, by row id: where Up or Down leads next.
+    val leftOn = remember { ConcurrentHashMap<String, String>() }
     val onItemFocused: (SectionItem, String, ResolvedSection, Int, Int) -> Unit =
         { item, returnItemId, section, rowIndex, itemIndex ->
         // Spent once a card has focus. The first row acts on it whenever it is
@@ -489,6 +495,7 @@ fun TvSkylineSectionFeed(
         focusedItemIndex = itemIndex
         focusedContentId = item.contentId
         focusedReturnItemId = returnItemId
+        leftOn[section.id] = item.contentId
         // Continuously mirror the browse position into the saveable return
         // slot and keep the restore armed. Any round trip that disposes this
         // feed — Settings, Search, an outer detail page — then recreates it on
@@ -560,33 +567,42 @@ fun TvSkylineSectionFeed(
             ?.let { row -> focusedContentId?.let { contentId -> "${row.id}#$contentId" } },
         settledMarqueeId = marquee.content?.id,
     )
-    LaunchedEffect(rows, fetchDetail, prefetchLogos, heroPreload) {
-        snapshotFlow { settledFocus() }.collectLatest { focus ->
-            if (focus == null) return@collectLatest
-            val row = rows.getOrNull(focus.rowIndex) ?: return@collectLatest
+    val textWarmer = rememberTvMarqueeTextWarmer()
+    LaunchedEffect(rows, fetchDetail, prefetchLogos, heroPreload, textWarmer) {
+        var lastRowIndex = -1
+        followInBackground({ settledFocus() }) { focus ->
+            if (focus == null) return@followInBackground
+            val row = rows.getOrNull(focus.rowIndex) ?: return@followInBackground
+            // Someone passing through a row may never turn into it. The card
+            // after the next is worth loading once they have.
+            val radius = if (focus.rowIndex == lastRowIndex) HeroFocusPrefetchRadius else 1
+            lastRowIndex = focus.rowIndex
             // A row of collections warms its cards' backdrops through their
             // stand-ins; their detail fetch is a no-op (see fetchDetail).
             val window = settledPrefetchItems(
                 items = row.tvMarqueeItems(),
                 rawFocusedContentId = focus.contentId,
                 settledContentId = focus.contentId,
-                radius = HeroFocusPrefetchRadius,
-            )
-            if (window.isEmpty()) return@collectLatest
+                radius = radius,
+            ) + listOf(focus.rowIndex + 1, focus.rowIndex - 1).mapNotNull { next ->
+                rows.getOrNull(next)?.let { it.entryItem(leftOn[it.id]) }
+            }
+            if (window.isEmpty()) return@followInBackground
             val loader = SingletonImageLoader.get(context)
 
             coroutineScope {
                 window.map { item ->
                     async {
                         coroutineScope {
-                            val seriesBackdrop = item.seriesHeroBackdrop()
+                            val backdropUrl = (item.seriesHeroBackdrop()?.url ?: item.backdropUrl)?.takeIf { it.isNotBlank() }
                             val artwork = buildList {
-                                (seriesBackdrop?.url ?: item.backdropUrl)?.takeIf { it.isNotBlank() }?.let { url ->
+                                backdropUrl?.let { url ->
                                     add(
                                         ImageRequest.Builder(context)
                                             .data(url)
                                             .size(heroPreload.backdropWidth, heroPreload.backdropHeight)
                                             .scale(Scale.FILL)
+                                            .samplesAccent(url)
                                             .build(),
                                     )
                                 }
@@ -610,24 +626,30 @@ fun TvSkylineSectionFeed(
                                     val detail = runCatching { fetchDetail(contentId) }.getOrNull()
                                         ?: return@async
                                     val enrichment = TvMarqueeEnrichment.from(detail)
-                                    marquee.applyEnrichment(contentId, enrichment)
-                                    // The hero keeps a card's own series backdrop.
-                                    enrichment.backdropUrl?.takeIf { seriesBackdrop == null && it.isNotBlank() }?.let { url ->
+                                    textWarmer.warm(enrichment)
+                                    withContext(Dispatchers.Main) { marquee.applyEnrichment(contentId, enrichment) }
+                                    enrichment.backdropUrl?.takeIf { item.heroTakesDetailBackdrop() && it.isNotBlank() }?.let { url ->
                                         runCatching {
                                             loader.execute(
                                                 ImageRequest.Builder(context)
                                                     .data(url)
                                                     .size(heroPreload.backdropWidth, heroPreload.backdropHeight)
                                                     .scale(Scale.FILL)
+                                                    .samplesAccent(url)
                                                     .build(),
                                             )
                                         }
+                                        ambientAccent(context, url)
                                     }
                                 } finally {
                                     marquee.finishEnrichmentRequest(contentId)
                                 }
                             }
+                            textWarmer.warm(item, showsLogo = prefetchLogos && !item.logoUrl.isNullOrBlank())
                             artworkJobs.awaitAll()
+                            // Mostly noted by now, so the page takes on the
+                            // art's colour along with the art.
+                            backdropUrl?.let { ambientAccent(context, it) }
                             detailJob.await()
                         }
                     }
@@ -652,7 +674,7 @@ fun TvSkylineSectionFeed(
                     .data(cover.url)
                     .size(width, height)
                     .scale(Scale.FILL)
-                        .build(),
+                    .build(),
             )
             if (result is SuccessResult) marquee.markCoverLoaded(cover.url)
         }
@@ -1230,23 +1252,44 @@ private fun SkylineHero(
     bandHeight: Dp,
     verticalOffset: Dp,
 ) {
-    // Base content changes drive matching 240 ms backdrop and copy
-    // crossfades. Detail enrichment stays independent, mirroring tvOS:
-    // its line fades into reserved space and episode art may upgrade,
-    // but neither event replays/reflows the whole marquee.
+    // Base content changes drive matching backdrop and copy crossfades. Detail
+    // enrichment stays independent, mirroring tvOS: its line fades into
+    // reserved space and episode art may upgrade, but neither event
+    // replays/reflows the whole marquee.
     TvRootHeroBackdrop(
-        content = marquee.backdropContent,
+        content = { marquee.backdropContent },
         modifier = Modifier.fillMaxSize(),
+        upNext = { marquee.upNextBackdrop },
+    )
+    SkylineHeroCopy(marquee, rows, onTranslated, bandHeight, verticalOffset)
+}
+
+/** The hero's text. Apart from the backdrop, which would be composed again with it. */
+@Composable
+private fun SkylineHeroCopy(
+    marquee: TvFocusMarqueeState,
+    rows: List<ResolvedSection>,
+    onTranslated: () -> Unit,
+    bandHeight: Dp,
+    verticalOffset: Dp,
+) {
+    // The copy follows the backdrop by a frame. Both start out invisible, and
+    // building them together takes longer than one frame lasts.
+    var copy by remember(marquee) { mutableStateOf(marquee.content to marquee.enrichment) }
+    LaunchedEffect(marquee) {
+        snapshotFlow { marquee.content to marquee.enrichment }.collect { next ->
+            if (copy.first != null && next.first?.id != copy.first?.id) withFrameNanos {}
+            copy = marquee.content to marquee.enrichment
+        }
+    }
+    val translated = rememberTvMarqueeTranslation(
+        item = { copy.first?.source },
+        autoTranslate = { isFeaturedMarqueeContent(copy.first, rows) },
+        onTranslated = onTranslated,
     )
     TvFocusMarquee(
-        content = marquee.content,
-        detailLine = marquee.enrichment?.detailLine,
-        airDate = marquee.enrichment?.airDate,
-        translation = rememberTvMarqueeTranslation(
-            item = marquee.content?.source,
-            autoTranslate = isFeaturedMarqueeContent(marquee.content, rows),
-            onTranslated = onTranslated,
-        ),
+        copy = { copy.first?.let { it.copyWith(copy.second, translated(it.source)) } },
+        upNext = { marquee.upNext?.let { it.copyWith(marquee.upNextEnrichment, it.source.asSent()) } },
         startPadding = TvSkyline.safeAreaX,
         // Keep the marquee out of the top-menu-bar zone: the block is
         // bottom-anchored and grows upward, and the raised typography
@@ -1258,6 +1301,9 @@ private fun SkylineHero(
             .offset(y = verticalOffset),
     )
 }
+
+private fun TvMarqueeContent.copyWith(enrichment: TvMarqueeEnrichment?, translation: TvMarqueeTranslation) =
+    TvMarqueeCopy(this, detailLine = enrichment?.detailLine, airDate = enrichment?.airDate, translation = translation)
 
 fun ResolvedSection.isTvProgressRow(): Boolean {
     val type = sectionType.lowercase()
