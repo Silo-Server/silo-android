@@ -360,10 +360,9 @@ class CatalogRepository(
             return catalogApi.getItemDetail(contentId, widths = sized.widths).also { result ->
                 if (result !is ApiResult.Success) return@also
                 writeLocalizedCache(requestIdentityGeneration, requestLanguageRevision, artworkFingerprint) { cacheWriteLease ->
-                    if (catalogCache.getCachedItemDetail(contentId) != null) {
-                        // Spoiler protection reads it from there while the server is out of reach.
-                        catalogCache.updateItemDetail(contentId, cacheWriteLease) { it.copy(userData = result.data.userData) }
-                    } else if (sized.cacheable) {
+                    // Spoiler protection reads it from there while the server is out of reach.
+                    catalogCache.updateItemDetail(contentId, cacheWriteLease) { it.copy(userData = result.data.userData) }
+                    if (sized.cacheable && catalogCache.getCachedItemDetail(contentId) == null) {
                         catalogCache.cacheItemDetail(contentId, result.data, cacheWriteLease)
                     }
                 }
