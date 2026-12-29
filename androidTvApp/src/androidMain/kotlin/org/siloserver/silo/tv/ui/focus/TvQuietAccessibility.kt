@@ -215,22 +215,29 @@ private fun View.onlyWindowWatchersAreListening(): Boolean {
     // With nothing on, Compose does none of this work to begin with.
     if (!manager.isEnabled || manager.isTouchExplorationEnabled) return false
     val services = manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-    return services.isNotEmpty() && services.all { watchesWindowsOnly(it.eventTypes, it.feedbackType) }
+    return services.isNotEmpty() && services.all { service ->
+        val filtersKeys = service.capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_REQUEST_FILTER_KEY_EVENTS != 0
+        watchesWindowsOnly(service.eventTypes, service.feedbackType, filtersKeys)
+    }
 }
 
 /**
  * Whether a service asking for [eventTypes] and answering with [feedbackType]
- * can do without the screen's content. One that asks for focus or clicks may be
- * a launcher, such as Projectivy, so it counts unless it answers the viewer.
+ * can do without the screen's content. One that also asks where focus is and
+ * what is clicked may do something with it, such as filling in a password. A
+ * launcher or a button mapper, such as Projectivy, [filtersKeys] as well, and
+ * only wants to know that something happened.
  */
-internal fun watchesWindowsOnly(eventTypes: Int, feedbackType: Int): Boolean =
-    eventTypes and WindowEvents.inv() == 0 && feedbackType and TellsTheViewer == 0
+internal fun watchesWindowsOnly(eventTypes: Int, feedbackType: Int, filtersKeys: Boolean): Boolean {
+    val harmless = if (filtersKeys) WindowEvents or FocusEvents else WindowEvents
+    return eventTypes and harmless.inv() == 0 && feedbackType and TellsTheViewer == 0
+}
 
 private const val WindowEvents = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
     AccessibilityEvent.TYPE_WINDOWS_CHANGED or
-    AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED or
-    AccessibilityEvent.TYPE_VIEW_FOCUSED or
-    AccessibilityEvent.TYPE_VIEW_CLICKED
+    AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED
+
+private const val FocusEvents = AccessibilityEvent.TYPE_VIEW_FOCUSED or AccessibilityEvent.TYPE_VIEW_CLICKED
 
 private const val TellsTheViewer = AccessibilityServiceInfo.FEEDBACK_SPOKEN or
     AccessibilityServiceInfo.FEEDBACK_BRAILLE or
