@@ -29,10 +29,12 @@ import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.node.requireLayoutDirection
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalLocaleList
 import androidx.compose.ui.text.Paragraph
 import androidx.compose.ui.text.ParagraphIntrinsics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.resolveDefaults
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -67,7 +69,10 @@ fun LabelText(
     maxLines: Int = Int.MAX_VALUE,
 ) {
     if (LocalDescribedAsWhole.current && style.brush == null) {
-        Spacer(modifier.then(LabelTextElement(text, style, color, overflow, softWrap, maxLines, LocalFontFamilyResolver.current)))
+        val element = LabelTextElement(
+            text, style, color, overflow, softWrap, maxLines, LocalFontFamilyResolver.current, LocalLocaleList.current,
+        )
+        Spacer(modifier.then(element))
     } else {
         BasicText(
             text = text,
@@ -89,6 +94,8 @@ private data class LabelTextElement(
     val softWrap: Boolean,
     val maxLines: Int,
     val fonts: FontFamily.Resolver,
+    /** Some characters are drawn differently from one language to the next. */
+    val locales: LocaleList,
 ) : ModifierNodeElement<LabelTextNode>() {
     override fun create() = LabelTextNode(this)
 
@@ -117,7 +124,8 @@ private class LabelTextNode(private var spec: LabelTextElement) :
         val old = spec
         spec = new
         val sameLayout = old.text == new.text && old.style.hasSameLayoutAffectingAttributes(new.style) &&
-            old.overflow == new.overflow && old.softWrap == new.softWrap && old.maxLines == new.maxLines && old.fonts == new.fonts
+            old.overflow == new.overflow && old.softWrap == new.softWrap && old.maxLines == new.maxLines &&
+            old.fonts == new.fonts && old.locales == new.locales
         if (sameLayout) invalidateDraw() else layOutAgain()
     }
 
@@ -138,7 +146,10 @@ private class LabelTextNode(private var spec: LabelTextElement) :
     // A font that finished loading, such as the one for emoji, makes the old measurements wrong.
     private fun intrinsics(): ParagraphIntrinsics = intrinsics?.takeUnless { it.hasStaleResolvedFonts } ?: ParagraphIntrinsics(
         text = spec.text,
-        style = resolveDefaults(spec.style, requireLayoutDirection()),
+        style = resolveDefaults(
+            if (spec.style.localeList == null) spec.style.copy(localeList = spec.locales) else spec.style,
+            requireLayoutDirection(),
+        ),
         annotations = emptyList(),
         density = requireDensity(),
         fontFamilyResolver = spec.fonts,
