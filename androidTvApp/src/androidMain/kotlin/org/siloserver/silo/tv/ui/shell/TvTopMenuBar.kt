@@ -116,6 +116,9 @@ object TvTopMenuLayout {
     /** Top bar row height — see [TvSkyline.barHeight]. */
     val barHeight: Dp = TvSkyline.barHeight
 
+    /** Where the row of tabs ends. */
+    val barBottom: Dp = barTopInset + barHeight
+
     /** Horizontal chrome inset — see [TvSkyline.safeAreaX]. */
     val leadingInset: Dp = TvSkyline.safeAreaX
     val trailingInset: Dp = TvSkyline.safeAreaX
