@@ -211,7 +211,8 @@ internal fun TvWatchPartyRoomView(
     val backdropUrl = staged?.backdropUrl ?: staged?.posterUrl ?: leader?.posterUrl
     val backdropIsPoster = staged?.backdropUrl == null
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
-    val backdropHidden = if (staged != null && (staged.backdropUrl != null || staged.posterUrl != null)) {
+    val showsStaged = staged != null && (staged.backdropUrl != null || staged.posterUrl != null)
+    val backdropHidden = if (showsStaged) {
         staged.spoilers.hidesBackdrop(spoilerPrefs, staged.backdropUrl)
     } else {
         leader?.let { WatchPartySpoilers.of(it).hidesPoster(spoilerPrefs) } ?: false
@@ -236,6 +237,7 @@ internal fun TvWatchPartyRoomView(
             thumbhash = if (backdropIsPoster) staged?.posterThumbhash else staged?.backdropThumbhash,
             isPoster = backdropIsPoster,
             hidden = backdropHidden,
+            contentId = if (showsStaged) room.selectedContentId else leader?.contentId,
         )
         Column(
             modifier = Modifier
