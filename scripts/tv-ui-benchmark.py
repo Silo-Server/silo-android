@@ -65,6 +65,7 @@ PARTS = {
     "rows": (DOWN, 4, UP, 0.8),
 }
 PASSES = ("cold", "warm")
+SHADERS_SAVED_SECONDS = 5
 SETTLE_SECONDS = 1.0
 PRELUDE_GAP_SECONDS = 1.5
 ATTEMPTS = 4
@@ -306,7 +307,7 @@ def press(device, package, keys, gap):
         raise BenchmarkError(f"the presses could not be sent: {output.strip()}")
 
 
-def one_run(device, package, first_screen_seconds, prelude, chosen):
+def one_run(device, package, first_screen_seconds, prelude, chosen, passes=PASSES):
     launch(device, package)
     time.sleep(first_screen_seconds)
     if prelude:
@@ -316,7 +317,7 @@ def one_run(device, package, first_screen_seconds, prelude, chosen):
     parts = {}
     start = settled_screen(device)
     time.sleep(SETTLE_SECONDS)
-    for name in PASSES:
+    for name in passes:
         for part in chosen:
             out, presses, back, gap = PARTS[part]
             device.shell(f"dumpsys gfxinfo {package} reset > /dev/null")
@@ -342,11 +343,11 @@ def one_run(device, package, first_screen_seconds, prelude, chosen):
     return parts
 
 
-def checked_run(device, args):
+def checked_run(device, args, passes=PASSES):
     """A run, made again if it went astray, so one slip doesn't cost a long comparison."""
     for attempt in range(ATTEMPTS):
         try:
-            return one_run(device, args.package, args.first_screen, args.prelude, args.part or list(PARTS))
+            return one_run(device, args.package, args.first_screen, args.prelude, args.part or list(PARTS), passes)
         except BenchmarkError as error:
             if attempt == ATTEMPTS - 1:
                 raise
@@ -520,6 +521,9 @@ def command_compare(args, device):
             print(f"Round {number + 1} of {args.runs}: {build['label']}", file=sys.stderr)
             install(device, args.apks[index], args.package)
             build["app"] = installed_build(device, args.package)
+            # The first pass after an install builds every shader the app draws with. Later starts load them.
+            checked_run(device, args, PASSES[:1])
+            time.sleep(SHADERS_SAVED_SECONDS)
             build["runs"].append(checked_run(device, args))
     print(f"{description}\n")
     print_report(builds)
