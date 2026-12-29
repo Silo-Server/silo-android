@@ -259,6 +259,20 @@ class SiloPlayerFactory(
     /** Whether the mounted subtitle is waiting for the fonts attached to its video. */
     val loadingSubtitleFonts: Flow<Boolean> = subtitleFonts.loading
 
+    private val _subtitleRendererLabel = MutableStateFlow(libassBridge.activeSubtitleRendererLabel)
+
+    /** Live subtitle renderer name for the playback stats HUD (e.g. `libass (frame-synced)` or `Media3Text`). */
+    val subtitleRendererLabel: StateFlow<String> = _subtitleRendererLabel
+
+    init {
+        libassBridge.setSubtitleRendererListener { label ->
+            _subtitleRendererLabel.value = label
+        }
+        subtitleOffsetHolder.addListener {
+            libassBridge.notifySubtitleOffsetChanged()
+        }
+    }
+
     /** Reads a second subtitle track the way the player reads a sidecar it mounts. */
     val secondarySubtitleLoader = SecondarySubtitleLoader(sidecarDataSourceFactory) { row ->
         val url = resolveSubtitleUrl(serverUrl, row.fileUrl.orEmpty())

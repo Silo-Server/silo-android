@@ -57,6 +57,10 @@ interface VideoPlaybackBackend {
     val loadingSubtitleFonts: kotlinx.coroutines.flow.Flow<Boolean>
         get() = kotlinx.coroutines.flow.flowOf(false)
 
+    /** Live subtitle renderer name for the stats HUD (`libass`, `Media3Text`, etc.). */
+    val subtitleRendererLabel: kotlinx.coroutines.flow.Flow<String>
+        get() = kotlinx.coroutines.flow.flowOf(capabilities.subtitleRendering.name)
+
     fun selectSubtitle(track: VideoPlayerTrackEntry?): Boolean
 
     fun selectMountedSubtitle(

@@ -30,14 +30,18 @@ class SubtitleOffsetHolder {
     }
 
     fun setOffsetMs(ms: Int) {
-        userOffsetUs.set(ms.toLong() * 1_000L)
-        listeners.forEach { it() }
+        val nextUs = ms.toLong() * 1_000L
+        if (userOffsetUs.getAndSet(nextUs) != nextUs) {
+            listeners.forEach { it() }
+        }
     }
 
     fun setTimelineOffsetSeconds(seconds: Double) {
         val finiteSeconds = seconds.takeIf { it.isFinite() } ?: 0.0
-        timelineOffsetUs.set((finiteSeconds * 1_000_000.0).toLong())
-        listeners.forEach { it() }
+        val nextUs = (finiteSeconds * 1_000_000.0).toLong()
+        if (timelineOffsetUs.getAndSet(nextUs) != nextUs) {
+            listeners.forEach { it() }
+        }
     }
 
     /** Combined parser adjustment: user sync minus the source/player timeline delta. */

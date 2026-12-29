@@ -2913,9 +2913,16 @@ class TvPlayerViewModel(
                     backendKind = capabilities.backendKind.name,
                     backendDisplayName = capabilities.displayName,
                     backendRoute = capabilities.route.displayName,
-                    subtitleRendering = capabilities.subtitleRendering.name,
+                    subtitleRendering = state.stats.subtitleRendering ?: capabilities.subtitleRendering.name,
                 ),
             )
+        }
+    }
+
+    fun onSubtitleRendering(label: String) {
+        _uiState.update { state ->
+            if (state.stats.subtitleRendering == label) state
+            else state.copy(stats = state.stats.copy(subtitleRendering = label))
         }
     }
 

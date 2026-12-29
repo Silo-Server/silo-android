@@ -650,6 +650,9 @@ fun TvPlayerScreen(
     LaunchedEffect(videoBackend) {
         videoBackend?.connectionPath?.collect(viewModel::onConnectionPath)
     }
+    LaunchedEffect(videoBackend) {
+        videoBackend?.subtitleRendererLabel?.collect(viewModel::onSubtitleRendering)
+    }
     // The decoder's output range, for subtitle brightness. A reading from a
     // mount other than the backend's current one counts as unknown. It is
     // keyed by the nonce actually mounted: between a new plan and its mount,
@@ -2680,8 +2683,18 @@ fun TvPlayerScreen(
     val hideCues = state.hudOpen
     LaunchedEffect(playerViewRef, cueReachPx, hideCues) {
         val subtitleView = playerViewRef?.subtitleView ?: return@LaunchedEffect
-        subtitleView.visibility = if (hideCues) android.view.View.INVISIBLE else android.view.View.VISIBLE
+        subtitleManager.setCuesHiddenForHud(subtitleView, hideCues)
         liftSubtitlesClearOfControls(subtitleManager, subtitleView, cueReachPx)
+    }
+    DisposableEffect(subtitleManager, playerViewRef) {
+        val subtitleView = playerViewRef?.subtitleView
+        onDispose {
+            if (subtitleView != null) {
+                subtitleManager.setCuesHiddenForHud(subtitleView, hidden = false)
+            } else {
+                subtitleManager.clearHudHidden()
+            }
+        }
     }
     // The subtitle manager resizes and moves the canvas on its own (video
     // size, aspect, letterbox), and attaches a new ASS overlay for a new

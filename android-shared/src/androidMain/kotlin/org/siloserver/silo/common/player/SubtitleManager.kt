@@ -141,6 +141,51 @@ class SubtitleManager(
             videoRectSyncs.values.forEach { it.coveringTrack = value }
         }
 
+    /**
+     * Informs the libass overlay when the player enters or leaves phone
+     * Picture-in-Picture so speculative lookahead pauses while minimized.
+     */
+    fun setInPictureInPicture(active: Boolean) {
+        libassBridge?.setPictureInPictureActive(active)
+    }
+
+    /**
+     * Hides or restores subtitles while a full-screen player HUD/menu is open.
+     *
+     * When the frame-synced libass `SurfaceView` overlay is active, clears its
+     * GL surface via [LibassBridge.setHudHidden] and toggles only the non-libass
+     * cue children of [subtitleView], avoiding SurfaceFlinger surface destruction
+     * and GL thread restarts every time a TV menu opens or closes.
+     */
+    fun setCuesHiddenForHud(subtitleView: SubtitleView, hidden: Boolean) {
+        val bridge = libassBridge
+        if (bridge == null || !bridge.isFrameSyncedOverlayActive) {
+            bridge?.setHudHidden(hidden)
+            for (index in 0 until subtitleView.childCount) {
+                val child = subtitleView.getChildAt(index)
+                if (child !is android.view.SurfaceView && bridge?.isLibassOverlayView(child) != true) {
+                    child.visibility = View.VISIBLE
+                }
+            }
+            subtitleView.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+            return
+        }
+        subtitleView.visibility = View.VISIBLE
+        bridge.setHudHidden(hidden)
+        val childVisibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        for (index in 0 until subtitleView.childCount) {
+            val child = subtitleView.getChildAt(index)
+            if (child !is android.view.SurfaceView && !bridge.isLibassOverlayView(child)) {
+                child.visibility = childVisibility
+            }
+        }
+    }
+
+    /** Clears HUD-hidden state on the bridge even if the host view was already detached. */
+    fun clearHudHidden() {
+        libassBridge?.setHudHidden(false)
+    }
+
     /** Drawn from the player's clock beside whatever the first subtitle is; see [placeSecondaryCue]. */
     var secondaryTrack: ClockedCueTrack? = null
         set(value) {
@@ -405,12 +450,20 @@ class SubtitleManager(
         rightPx: Int = subtitleView.paddingRight,
         topPx: Int = 0,
     ) {
-        if (subtitleView.paddingBottom != liftPx || subtitleView.paddingRight != rightPx || coveredTopPx != topPx) {
+        val paddingChanged =
+            subtitleView.paddingBottom != liftPx ||
+                subtitleView.paddingRight != rightPx ||
+                coveredTopPx != topPx
+        if (paddingChanged) {
             coveredTopPx = topPx
             subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, rightPx, liftPx)
-            videoRectSyncs.values.forEach { it.onCanvasPadded(subtitleView) }
         }
-        libassBridge?.fitOverlayAboveHostPadding(subtitleView)
+        val overlayParamsChanged = libassBridge?.fitOverlayAboveHostPadding(subtitleView) == true
+        val overlayMismatch = libassBridge?.overlayLayoutMatches(subtitleView) == false
+        val needsRelayout = paddingChanged || overlayParamsChanged || overlayMismatch
+        if (needsRelayout) {
+            videoRectSyncs.values.forEach { it.onCanvasPadded(subtitleView, forceRelayout = true) }
+        }
     }
 
     /**
@@ -420,6 +473,9 @@ class SubtitleManager(
      */
     fun syncSubtitleVideoBounds(playerView: PlayerView) {
         playerView.subtitleView?.let { libassBridge?.attachTo(it) }
+        libassBridge?.overlayStatsSummary?.let { summary ->
+            SubDiag.log("libass overlay stats: $summary")
+        }
         val existing = videoRectSyncs[playerView]
         val sync = if (existing?.isDisposed == true || existing == null) {
             SubtitleVideoRectSync(
@@ -1764,6 +1820,7 @@ private class SubtitleVideoRectSync(
             player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) &&
             (player.videoSize.width <= 0 || player.videoSize.height <= 0)
         subtitleView.alpha = if (awaitingSize) 0f else 1f
+        libassBridge?.setAwaitingVideoSizeHidden(awaitingSize)
     }
 
     fun updateAndReconcileAfterLayout() {
@@ -1912,8 +1969,30 @@ private class SubtitleVideoRectSync(
         }
     }
 
-    fun onCanvasPadded(subtitleView: SubtitleView) {
-        if (playerViewRef.get()?.subtitleView === subtitleView) placeSecondaryCuesAgain()
+    fun onCanvasPadded(subtitleView: SubtitleView, forceRelayout: Boolean = false) {
+        if (playerViewRef.get()?.subtitleView !== subtitleView) return
+        placeSecondaryCuesAgain()
+        if (!forceRelayout || isDisposed) return
+        val requested = requestedCanvas
+        if (requested != null) {
+            placeSubtitleCanvas(
+                subtitleView = subtitleView,
+                width = requested.width,
+                height = requested.height,
+                leftMargin = requested.leftMargin,
+                topMargin = requested.topMargin,
+                force = true,
+            )
+        } else if (subtitleView.width > 0 && subtitleView.height > 0) {
+            placeSubtitleCanvas(
+                subtitleView = subtitleView,
+                width = subtitleView.width,
+                height = subtitleView.height,
+                leftMargin = subtitleView.left,
+                topMargin = subtitleView.top,
+                force = true,
+            )
+        }
     }
 
     /** The second subtitle is placed by measuring the first on the canvas, so another canvas size moves it. */
@@ -1983,7 +2062,8 @@ private class SubtitleVideoRectSync(
                     playerBottomInParentSpace > parentHeight
                 )
         ) {
-            val overlayMoved = libassBridge?.fillHost() == true
+            val overlayMoved = libassBridge?.fillHost() == true ||
+                libassBridge?.overlayLayoutMatches(subtitleView) == false
             applyLayoutParams(
                 subtitleView = subtitleView,
                 width = FrameLayout.LayoutParams.MATCH_PARENT,
@@ -2054,12 +2134,12 @@ private class SubtitleVideoRectSync(
         // one ancestor in the way.
         setContentFrameClipping(clipped = rect.top + rect.height <= parentHeight && !overlayOverflows)
         setCanvasClipping(subtitleView, clipped = !overlayOverflows)
-        val overlayMoved = if (overlayRect == null) {
+        val overlayMoved = (if (overlayRect == null) {
             libassBridge?.fillHost() == true
         } else {
             // The bridge scales this frame above the TV controls on layout.
             libassBridge.placeOverlay(overlayRect.left, overlayRect.top, overlayRect.width, overlayRect.height)
-        }
+        }) || libassBridge?.overlayLayoutMatches(subtitleView) == false
         applyLayoutParams(
             subtitleView = subtitleView,
             width = rect.width,
@@ -2293,17 +2373,28 @@ private class SubtitleVideoRectSync(
                 pendingCanvasPlacement = false
                 val forced = pendingCanvasPlacementForced
                 pendingCanvasPlacementForced = false
+                val latest = requestedCanvas
+                val targetWidth = latest?.width ?: width
+                val targetHeight = latest?.height ?: height
+                val targetLeft = latest?.leftMargin ?: leftMargin
+                val targetTop = latest?.topMargin ?: topMargin
+                val overlayMismatch = (subtitleView as? SubtitleView)
+                    ?.let { libassBridge?.overlayLayoutMatches(it) == false } == true
                 if (
                     !isDisposed &&
                     subtitleView.isAttachedToWindow &&
-                    (forced || !subtitleLayoutMatches(subtitleView, width, height, leftMargin, topMargin))
+                    (
+                        forced ||
+                            overlayMismatch ||
+                            !subtitleLayoutMatches(subtitleView, targetWidth, targetHeight, targetLeft, targetTop)
+                        )
                 ) {
                     measureAndLayoutSubtitleCanvas(
                         subtitleView,
-                        width,
-                        height,
-                        leftMargin,
-                        topMargin,
+                        targetWidth,
+                        targetHeight,
+                        targetLeft,
+                        targetTop,
                     )
                 }
             }
@@ -2381,6 +2472,7 @@ private class SubtitleVideoRectSync(
         val playerView = (view as? PlayerView) ?: playerViewRef.get()
         setContentFrameClipping(clipped = true)
         playerView?.subtitleView?.alpha = 1f
+        libassBridge?.setAwaitingVideoSizeHidden(false)
         isDisposed = true
         reconciliationGeneration++
         clearPendingPostLayoutUpdate()

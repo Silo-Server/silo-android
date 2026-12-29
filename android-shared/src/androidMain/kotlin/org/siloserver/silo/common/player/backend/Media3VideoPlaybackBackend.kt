@@ -47,6 +47,9 @@ class Media3VideoPlaybackBackend(
     override val loadingSubtitleFonts: kotlinx.coroutines.flow.Flow<Boolean>
         get() = playerFactory.loadingSubtitleFonts
 
+    override val subtitleRendererLabel: kotlinx.coroutines.flow.Flow<String>
+        get() = playerFactory.subtitleRendererLabel
+
     override fun mount(
         spec: VideoPlayerMediaSpec,
         startPositionMs: Long,

@@ -372,6 +372,12 @@ fun PlayerScreen(
     val audioCapabilityManager: AudioCapabilityManager = koinInject()
     val capabilityDetector: PlaybackCapabilityDetector = koinInject()
     val subtitleManager: SubtitleManager = koinInject()
+    LaunchedEffect(subtitleManager, isInPictureInPictureMode) {
+        subtitleManager.setInPictureInPicture(isInPictureInPictureMode)
+    }
+    DisposableEffect(subtitleManager) {
+        onDispose { subtitleManager.setInPictureInPicture(false) }
+    }
     // Bind the playback display before anything plans: the ViewModel's
     // initializer starts loading as soon as it exists, so the binding has to
     // happen during composition, not in a later effect.
@@ -888,6 +894,9 @@ fun PlayerScreen(
     // The stats' Connection path row follows each mount and the Local route.
     LaunchedEffect(videoBackend) {
         videoBackend?.connectionPath?.collect(viewModel::onConnectionPath)
+    }
+    LaunchedEffect(videoBackend) {
+        videoBackend?.subtitleRendererLabel?.collect(viewModel::onSubtitleRendering)
     }
 
     val latestVideoBackend by rememberUpdatedState(videoBackend)

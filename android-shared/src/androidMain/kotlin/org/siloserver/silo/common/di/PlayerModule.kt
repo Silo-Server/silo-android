@@ -2,6 +2,8 @@
 
 package org.siloserver.silo.common.di
 
+import android.app.ActivityManager
+import android.content.Context
 import android.os.Build
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -14,8 +16,10 @@ import org.siloserver.silo.common.player.PlaybackNetworkMonitor
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.buildPlayerOkHttpClient
 import org.siloserver.silo.common.player.buildPlayerRefreshOkHttpClient
+import org.siloserver.silo.common.player.resolvePlaybackBufferDeviceProfile
 import org.siloserver.silo.common.player.withSidecarSubtitleTimeouts
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
+import org.siloserver.silo.libass.AssOverlayRenderConfig
 import org.siloserver.silo.libass.LibassBridge
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
@@ -106,5 +110,25 @@ val playerModule = module {
 
     single { SubtitleOffsetHolder() }
 
-    single { LibassBridge(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) }
+    single {
+        val context = androidContext()
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val totalRamBytes = activityManager?.let { manager ->
+            runCatching {
+                ActivityManager.MemoryInfo().also(manager::getMemoryInfo).totalMem
+            }.getOrDefault(0L)
+        } ?: 0L
+        val profile = resolvePlaybackBufferDeviceProfile(
+            runtimeMaxMemoryBytes = Runtime.getRuntime().maxMemory(),
+            memoryClassMb = activityManager?.memoryClass ?: 0,
+            isLowRamDevice = activityManager?.isLowRamDevice == true,
+            totalRamBytes = totalRamBytes,
+        )
+        val renderConfig = AssOverlayRenderConfig.forDevice(
+            profile.isLowRamDevice,
+            profile.totalRamBytes,
+            profile.heapLimitMb,
+        )
+        LibassBridge(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q, renderConfig)
+    }
 }

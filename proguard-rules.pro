@@ -64,6 +64,11 @@
     androidx.media3.common.util.ParsableByteArray subtitleSample;
 }
 -keep class io.github.peerless2012.ass.media.extractor.AssMatroskaExtractor { *; }
+# LibassBridge snapshots unselected MKV tracks from AssHandler.availableTracks
+# before AssHandler.onMediaItemTransition() clears the map without releasing them.
+-keepclassmembers class io.github.peerless2012.ass.media.AssHandler {
+    java.util.Map availableTracks;
+}
 
 # --- BouncyCastle (TLS-PSK LAN companion pairing) -----------------------------
 # Providers and algorithms are looked up by name through the JCA SPI; a stripped
