@@ -71,6 +71,11 @@ class TvArtworkLayout(
                 photo = TvArtworkDimens.CastPhotoSize.value,
             )
             ArtworkSurface.WATCH_PARTY -> ArtworkWidths.ofDp(density, backdrop = TvArtworkDimens.WatchPartyBackdropWidth.value)
+            ArtworkSurface.WATCH_PARTY_HOME -> ArtworkWidths.ofDp(
+                density,
+                poster = RowDimens.DensePosterWidth.value * cardScale,
+                backdrop = TvArtworkDimens.WatchPartyBackdropWidth.value,
+            )
             ArtworkSurface.EPISODES -> ArtworkWidths.ofDp(density, still = RowDimens.BackdropWidth.value * cardScale)
             ArtworkSurface.SEASON_EPISODES ->
                 ArtworkWidths.ofDp(density, still = TvArtworkDimens.SeasonEpisodeStillWidth.value * cardScale)

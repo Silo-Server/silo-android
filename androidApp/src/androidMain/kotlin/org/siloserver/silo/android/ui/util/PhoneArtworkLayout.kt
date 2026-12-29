@@ -60,7 +60,7 @@ class PhoneArtworkLayout(
         val cards = CardWidths.forWindow(window, windowHeight)
         return when (surface) {
             // MediaCard posters, and BackdropCard for Continue Watching and Next Up.
-            ArtworkSurface.HOME, ArtworkSurface.DISCOVER ->
+            ArtworkSurface.HOME, ArtworkSurface.DISCOVER, ArtworkSurface.WATCH_PARTY_HOME ->
                 Slots(poster = cards.poster * cardScale, backdrop = cards.still * cardScale)
             ArtworkSurface.SIMILAR -> Slots(poster = cards.poster * cardScale)
             ArtworkSurface.DETAIL, ArtworkSurface.WATCH_PARTY -> detail(window)
