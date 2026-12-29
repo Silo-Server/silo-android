@@ -87,6 +87,10 @@ class SectionRepository(
         return getHomeSections(owner)
     }
 
+    /** Home's rows with artwork sized for the Watch Party picker. Home never joins this read. */
+    suspend fun getWatchPartyHomeSections(owner: org.siloserver.silo.network.AuthScopeSnapshot): ApiResult<SectionsResponse> =
+        sectionApi.getHomeSections(owner, artwork.request(ArtworkSurface.WATCH_PARTY_HOME))
+
     /** Home's rows without their cards; see [org.siloserver.silo.network.apiv2.HomeSectionsV2Api.layout]. */
     suspend fun getHomeLayout(owner: org.siloserver.silo.network.AuthScopeSnapshot) = sectionApi.getHomeLayout(owner)
 

@@ -52,6 +52,7 @@ import androidx.tv.material3.MaterialTheme
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.size.Precision
 import coil3.size.Scale
 import org.siloserver.silo.common.settings.LocalShowTitleArt
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -540,7 +541,8 @@ fun TvSkylineSectionFeed(
         with(density) {
             // Backdrops load at FILL, as the hero's Crop request does. A FIT
             // decode comes back too small for its memory-cache lookup, and
-            // the backdrop is decoded again.
+            // the backdrop is decoded again. Art a little smaller than this is
+            // loaded INEXACT, as it is: the GPU enlarges it for nothing.
             HeroPreloadSizes(
                 backdropWidth = TvArtworkDimens.HeroArtWidth.roundToPx(),
                 backdropHeight = TvArtworkDimens.HeroArtHeight.roundToPx(),
@@ -586,6 +588,7 @@ fun TvSkylineSectionFeed(
                                         ImageRequest.Builder(context)
                                             .data(url)
                                             .size(heroPreload.backdropWidth, heroPreload.backdropHeight)
+                                            .precision(Precision.INEXACT)
                                             .scale(Scale.FILL)
                                             .build(),
                                     )
@@ -596,6 +599,7 @@ fun TvSkylineSectionFeed(
                                         ImageRequest.Builder(context)
                                             .data(url)
                                             .size(heroPreload.logoWidth, heroPreload.logoHeight)
+                                            .precision(Precision.INEXACT)
                                             .build(),
                                     )
                                 }
@@ -618,6 +622,7 @@ fun TvSkylineSectionFeed(
                                                 ImageRequest.Builder(context)
                                                     .data(url)
                                                     .size(heroPreload.backdropWidth, heroPreload.backdropHeight)
+                                                    .precision(Precision.INEXACT)
                                                     .scale(Scale.FILL)
                                                     .build(),
                                             )
@@ -651,6 +656,7 @@ fun TvSkylineSectionFeed(
                 ImageRequest.Builder(context)
                     .data(cover.url)
                     .size(width, height)
+                    .precision(Precision.INEXACT)
                     .scale(Scale.FILL)
                         .build(),
             )

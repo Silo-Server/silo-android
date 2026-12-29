@@ -45,7 +45,7 @@ suspend fun WatchPartyPickerViewModel.loadHomeShelves(
         catalog.browse(mediaType = type, sort = "added_at", order = "desc", limit = RECENT_TITLES)
             .getOrNull()?.items.orEmpty().filter { it.type == type }
     coroutineScope {
-        val home = async { sections.getHomeSections(owner).getOrNull()?.sections.orEmpty() }
+        val home = async { sections.getWatchPartyHomeSections(owner).getOrNull()?.sections.orEmpty() }
         val movies = async { recent("movie") }
         val series = async { recent("series") }
         val homeSections = home.await()
