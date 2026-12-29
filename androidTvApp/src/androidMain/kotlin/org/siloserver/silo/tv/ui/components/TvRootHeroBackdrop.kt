@@ -104,6 +104,7 @@ fun TvRootHeroBackdrop(
     )
 
     val isVisible by remember { derivedStateOf { latestContent() != null } }
+    val hasFramedCover by remember { derivedStateOf { latestContent()?.coverAspect != null } }
     val hasTintOnlyWash = !isVisible && hasAccent
     val hasEmptyWash = !isVisible && !hasAccent && emptyWashColor != null
     val leadingWashAlpha = when {
@@ -174,7 +175,7 @@ fun TvRootHeroBackdrop(
 
         // Older TVs lack shader dithering. Keep their grain below the framed
         // cover so it only breaks up bands in the surrounding wash.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P && (hasTintOnlyWash || hasEmptyWash || latestContent()?.coverAspect != null)) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P && (hasTintOnlyWash || hasEmptyWash || hasFramedCover)) {
             DitheredWashOverlay(
                 alpha = if (hasEmptyWash) EmptyWashDitherAlpha else TintOnlyDitherAlpha,
                 modifier = Modifier.fillMaxSize(),

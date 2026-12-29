@@ -306,7 +306,11 @@ private class TvCrossfadeSlots<T>(first: T) {
     fun fadeTo(shown: TvCrossfadeSlot<T>, tweens: TvTweens, millis: Int) {
         slots.toList().forEach { slot ->
             val alpha = if (slot === shown) 1f else 0f
-            if (slot.alpha.target == alpha) return@forEach
+            if (slot.alpha.target == alpha) {
+                // It was replaced before it began to show.
+                if (slot !== shown && slot.alpha.value == 0f) remove(slot)
+                return@forEach
+            }
             tweens.move(slot.alpha, alpha, millis, TvMarqueeEasing) { if (slot !== shown) remove(slot) }
         }
     }
