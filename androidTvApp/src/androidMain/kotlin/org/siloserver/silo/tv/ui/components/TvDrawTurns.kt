@@ -24,7 +24,8 @@ import kotlinx.coroutines.launch
  * Lets the cards of a new row draw a few per frame. A card's first drawing
  * records its artwork, badges and texts, and a whole row of them at once takes
  * longer than a frame. The row is off screen or at its very edge by then, so
- * the last cards are there before there is anything to see.
+ * the last cards are there before there is anything to see. A row that a jump
+ * puts in the middle of the screen draws at once.
  */
 @Stable
 internal class TvDrawTurns(private val page: LazyListState, private val scope: CoroutineScope) {
@@ -35,7 +36,7 @@ internal class TvDrawTurns(private val page: LazyListState, private val scope: C
     fun take(card: TvDrawTurnNode): Boolean {
         // Read without watching, or every card would draw again when the page stops.
         val isScrolling = Snapshot.withoutReadObservation { page.isScrollInProgress }
-        if (!isScrolling && card.isOnScreen()) return true
+        if (if (isScrolling) card.isInPlainSight() else card.isOnScreen()) return true
         if (taken == 0 && waiting.isEmpty()) scope.launch { startNextFrame() }
         if (taken < if (isScrolling) CardsPerFrame else CardsPerFrameAhead) {
             taken++
@@ -99,6 +100,13 @@ internal class TvDrawTurnNode(var turns: TvDrawTurns) : Modifier.Node(), DrawMod
     }
 
     fun isOnScreen(): Boolean = !requireLayoutCoordinates().boundsInRoot().isEmpty
+
+    /** At least half of its height is on screen. */
+    fun isInPlainSight(): Boolean {
+        val card = requireLayoutCoordinates()
+        val seen = card.boundsInRoot()
+        return !seen.isEmpty && seen.height * 2 >= card.size.height
+    }
 
     /** Compose drops a card's drawing when its row leaves the page, even where it keeps the card. */
     override fun onUnplaced() {

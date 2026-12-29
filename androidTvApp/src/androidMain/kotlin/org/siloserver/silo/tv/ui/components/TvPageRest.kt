@@ -99,6 +99,8 @@ internal class TvPageRest(
     suspend fun prepareNextRows() {
         snapshotFlow { if (hasFocus && hasArrived) nextRows() else null }.collectLatest { next ->
             if (next == null) return@collectLatest
+            // Moving on cuts this short, so moves in quick succession may have left rows behind.
+            if ((kept.keys - next).size > MostRowsLeftBehind) release(kept.keys - next)
             val new = next - kept.keys
             if (new.isNotEmpty()) {
                 nextRowsReady = false
@@ -107,12 +109,14 @@ internal class TvPageRest(
                 turns.finish()
             }
             val old = kept.keys - next
-            if (old.isNotEmpty()) {
-                nextRowsReady = false
-                betweenFrames { old.forEach { kept.remove(it)?.release() } }
-            }
+            if (old.isNotEmpty()) release(old)
             nextRowsReady = true
         }
+    }
+
+    private suspend fun release(old: Set<PinnableContainer>) {
+        nextRowsReady = false
+        betweenFrames { old.forEach { kept.remove(it)?.release() } }
     }
 
     /** Lays the page out with [change] right away. Left to the next frame, it would make that one late. */
@@ -131,6 +135,9 @@ internal class TvPageRest(
         return (onScreen.first().index - 1..onScreen.last().index + 1).mapNotNullTo(mutableSetOf()) { rows[it] }
     }
 }
+
+/** One move leaves one row behind. */
+private const val MostRowsLeftBehind = 2
 
 /** What placing one row takes on a slow device. */
 private const val PlaceRowMillis = 7L

@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.focus
 
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.os.SystemClock
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -24,9 +25,11 @@ import androidx.compose.ui.node.invalidateSemantics
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Stops describing the screen to accessibility services while the remote moves
@@ -72,6 +75,7 @@ private class QuietAccessibilityNode :
         get() = QuietAccessibilityKey
 
     private var rest: Job? = null
+    private var askedAtMillis = 0L
 
     override val shouldClearDescendantSemantics: Boolean
         get() = quiet
@@ -91,14 +95,29 @@ private class QuietAccessibilityNode :
     }
 
     private fun onMove() {
-        // Asked once per run of moves, so a service turned on meanwhile is noticed at the next one.
         if (!quiet) {
+            askedAtMillis = SystemClock.uptimeMillis()
             if (!currentValueOf(LocalView).onlyWindowWatchersAreListening()) return
             setQuiet(true)
+        } else {
+            askAgain()
         }
         rest?.cancel()
         rest = coroutineScope.launch {
             delay(RestMillis)
+            setQuiet(false)
+        }
+    }
+
+    /** Notices a screen reader turned on while the remote keeps moving. The system answers off the main thread. */
+    private fun askAgain() {
+        val now = SystemClock.uptimeMillis()
+        if (now - askedAtMillis < AskAgainMillis) return
+        askedAtMillis = now
+        val view = currentValueOf(LocalView)
+        coroutineScope.launch {
+            if (withContext(Dispatchers.Default) { view.onlyWindowWatchersAreListening() } || !quiet) return@launch
+            rest?.cancel()
             setQuiet(false)
         }
     }
@@ -199,7 +218,11 @@ private fun View.onlyWindowWatchersAreListening(): Boolean {
     return services.isNotEmpty() && services.all { watchesWindowsOnly(it.eventTypes, it.feedbackType) }
 }
 
-/** Whether a service asking for [eventTypes] and answering with [feedbackType] can do without the screen's content. */
+/**
+ * Whether a service asking for [eventTypes] and answering with [feedbackType]
+ * can do without the screen's content. One that asks for focus or clicks may be
+ * a launcher, such as Projectivy, so it counts unless it answers the viewer.
+ */
 internal fun watchesWindowsOnly(eventTypes: Int, feedbackType: Int): Boolean =
     eventTypes and WindowEvents.inv() == 0 && feedbackType and TellsTheViewer == 0
 
@@ -212,9 +235,13 @@ private const val WindowEvents = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
 private const val TellsTheViewer = AccessibilityServiceInfo.FEEDBACK_SPOKEN or
     AccessibilityServiceInfo.FEEDBACK_BRAILLE or
     AccessibilityServiceInfo.FEEDBACK_AUDIBLE or
+    AccessibilityServiceInfo.FEEDBACK_HAPTIC or
     AccessibilityServiceInfo.FEEDBACK_VISUAL
 
 private val MoveKeys = setOf(Key.DirectionLeft, Key.DirectionRight, Key.DirectionUp, Key.DirectionDown)
+
+/** How often a long run of moves asks which services are on. */
+private const val AskAgainMillis = 2_000L
 
 /** Longer than the pause between two moves while browsing, so the description comes back to a still screen. */
 private const val RestMillis = 1_500L
