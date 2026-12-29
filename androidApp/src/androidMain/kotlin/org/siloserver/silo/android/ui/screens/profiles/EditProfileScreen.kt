@@ -79,6 +79,7 @@ fun EditProfileScreen(
     }
     val allowancesState by allowances.uiState.collectAsState()
     val formScroll = rememberScrollState()
+    val errors = rememberProfileFormErrors(formScroll)
 
     // Load the profile data once.
     LaunchedEffect(profileId) {
@@ -196,6 +197,8 @@ fun EditProfileScreen(
                     value = state.name,
                     onValueChange = viewModel::onNameChanged,
                     label = stringResource(CommonR.string.profiles_form_name),
+                    modifier = errors.nameField,
+                    error = state.nameError?.text(),
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
@@ -284,7 +287,10 @@ fun EditProfileScreen(
 
                 SiloButton(
                     text = stringResource(CommonR.string.profiles_edit_save),
-                    onClick = viewModel::onSaveClick,
+                    onClick = {
+                        viewModel.onSaveClick()
+                        errors.reveal(viewModel.uiState.value.nameError, viewModel.uiState.value.error)
+                    },
                     isLoading = state.isSaving,
                     enabled = !state.isReadingPhoto,
                 )
