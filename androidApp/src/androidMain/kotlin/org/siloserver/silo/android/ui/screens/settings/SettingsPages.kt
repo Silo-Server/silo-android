@@ -674,6 +674,7 @@ private fun SettingsSubtitlesHost(
         PinnedSubtitlePreview(
             appearance = state.effectiveSubtitleAppearance,
             placement = position.controls.placement,
+            presetInPlayer = position.presetHeight,
             brightness = previewBrightness,
             previewRange = previewRange,
             onPreviewRangeChanged = { previewRange = it },

@@ -24,8 +24,20 @@ private const val CENTRE_SNAP = 2
 private const val FRAME_ASPECT_RATIO = 16f / 9f
 
 /** The top of a block [stackHeight] tall at [height]: 0 is the lowest place in [paneHeight], 100 the highest. */
-internal fun freeStackTop(height: Int, stackHeight: Float, paneHeight: Float): Float =
+internal fun freeStackTop(height: Float, stackHeight: Float, paneHeight: Float): Float =
     (1f - height / 100f) * max(0f, paneHeight - stackHeight)
+
+/**
+ * Where a settings preview draws text moved to [height]. Its shape and text
+ * size aren't the player's, so a preset is at [presetInPlayer] there and at
+ * [presetInPreview] here. Heights below and above it are spread evenly, so a
+ * first step starts from the preset and both edges stay edges.
+ */
+internal fun heightInPreview(height: Int, presetInPlayer: Int, presetInPreview: Int): Float = when {
+    presetInPlayer !in 1..99 || presetInPreview !in 1..99 -> height.toFloat()
+    height <= presetInPlayer -> height * presetInPreview / presetInPlayer.toFloat()
+    else -> 100f - (100 - height) * (100 - presetInPreview) / (100 - presetInPlayer).toFloat()
+}
 
 /**
  * Where [preset] puts the top of text [stackHeight] tall in a player
@@ -94,7 +106,7 @@ data class FreeSubtitlePane(
     fun hasTravel(stackHeight: Float): Boolean = height > stackHeight
 
     /** The top of a block [stackHeight] tall at height [y]. */
-    fun topAt(y: Int, stackHeight: Float): Float = freeStackTop(y, stackHeight, height)
+    fun topAt(y: Int, stackHeight: Float): Float = freeStackTop(y.toFloat(), stackHeight, height)
 
     /**
      * The height of a block [stackHeight] tall whose top is at [stackTop]. The

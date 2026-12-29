@@ -1,6 +1,8 @@
 package org.siloserver.silo.android.ui.screens.settings
 
 import android.app.Application
+import android.view.View.MeasureSpec
+import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
@@ -14,15 +16,35 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.siloserver.silo.common.player.AndroidSubtitlePresentation
+import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.SubtitlePlacementPreview
+import org.siloserver.silo.common.player.SubtitlePositionSettings
+import org.siloserver.silo.common.player.rememberSubtitlePositionSettings
+import org.siloserver.silo.common.settings.OwnedSubtitlePlacement
+import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
+import org.siloserver.silo.common.settings.UnsavedSettings
+import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import java.lang.reflect.Proxy
+import kotlin.math.abs
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -58,5 +80,93 @@ class SubtitlePlacementPreviewTest {
         // As tall as the preview: there is nowhere to go.
         sampleHeight = 100.dp
         assertSample(SubtitlePlacement(), 0.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h914dp-port-420dpi")
+    fun `a step in Settings on an upright phone`() = assertStepsFromEachPreset()
+
+    @Test
+    @Config(qualifiers = "w914dp-h411dp-land-420dpi")
+    fun `a step in Settings on a phone held sideways`() = assertStepsFromEachPreset()
+
+    @Test
+    @Config(qualifiers = "w800dp-h1280dp-port-xhdpi")
+    fun `a step in Settings on an upright tablet`() = assertStepsFromEachPreset()
+
+    @Test
+    @Config(qualifiers = "w841dp-h701dp-420dpi")
+    fun `a step in Settings on an unfolded phone`() = assertStepsFromEachPreset()
+
+    /**
+     * It is stored one step from where a player held sideways has the preset,
+     * and the preview goes the way it was asked for without a jump.
+     */
+    private fun assertStepsFromEachPreset() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val editor = SubtitlePositionEditor(FakeStore(), scope)
+        lateinit var position: SubtitlePositionSettings
+        composeRule.setContent {
+            position = rememberSubtitlePositionSettings(editor, AndroidSubtitlePresentation.Phone, SubtitleAppearance.DEFAULT.fontSize)
+            SubtitlePlacementPreview(position.controls.placement, Modifier.size(300.dp, 108.dp), presetInPlayer = position.presetHeight) {
+                Box(Modifier.size(80.dp, 28.dp).testTag("sample"))
+            }
+        }
+        fun top() = composeRule.onNodeWithTag("sample").getUnclippedBoundsInRoot().top.value
+        for (preset in SubtitlePositionPreset.entries) for (up in listOf(1, -1)) {
+            composeRule.runOnIdle { editor.usePreset(preset) }
+            val before = composeRule.runOnIdle { position.controls }.shownHeight
+            val inPlayer = heightInSidewaysPlayer(preset)
+            assertTrue(abs(before - inPlayer) <= 1, "$preset: $before, in the player $inPlayer")
+            val topBefore = top()
+            composeRule.runOnIdle { position.controls.step(up = up) }
+            assertEquals(before + up, composeRule.runOnIdle { editor.placement.value }.y)
+            // One step of the preview is 0.8 dp, and less of it is left on the short side of a preset.
+            val raised = (topBefore - top()) * up
+            assertTrue(raised in 0f..1.6f, "$preset by $up: $raised dp")
+            composeRule.runOnIdle { position.controls.step(up = up * 4) }
+            assertTrue((topBefore - top()) * up > 0.3f, "$preset by ${up * 5}")
+        }
+        scope.cancel()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun heightInSidewaysPlayer(preset: SubtitlePositionPreset): Int = composeRule.runOnIdle {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val screen = context.resources.displayMetrics
+        val width = maxOf(screen.widthPixels, screen.heightPixels)
+        val height = minOf(screen.widthPixels, screen.heightPixels)
+        val view = PlayerView(context).apply { useController = false }
+        view.findViewById<AspectRatioFrameLayout>(androidx.media3.ui.R.id.exo_content_frame).setAspectRatio(16f / 9f)
+        val manager = SubtitleManager()
+        repeat(2) {
+            view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            view.layout(0, 0, width, height)
+            manager.applyAppearance(view, SubtitleAppearance(position = preset), 100)
+            manager.syncSubtitleVideoBounds(view)
+        }
+        manager.heightOf(SubtitlePlacement(preset), view).value
+    }
+
+    private class FakeStore : PlayerSettingsStore by unused {
+        override val subtitlePlacementFlow = MutableStateFlow(OwnedSubtitlePlacement("me", SubtitlePlacement()))
+        override val subtitlePlaceSupportedFlow = MutableStateFlow(true)
+        override val unsavedSettingsFlow = MutableStateFlow(UnsavedSettings())
+
+        override suspend fun moveSubtitles(owner: String, placement: SubtitlePlacement): Boolean = show(placement)
+
+        override suspend fun pickSubtitlePreset(owner: String, preset: SubtitlePositionPreset, keepMove: Boolean): Boolean =
+            show(SubtitlePlacement(preset))
+
+        private fun show(placement: SubtitlePlacement): Boolean {
+            subtitlePlacementFlow.value = OwnedSubtitlePlacement("me", placement)
+            return true
+        }
+    }
+
+    private companion object {
+        val unused = Proxy.newProxyInstance(
+            PlayerSettingsStore::class.java.classLoader, arrayOf(PlayerSettingsStore::class.java),
+        ) { _, method, _ -> error("not expected here: ${method.name}") } as PlayerSettingsStore
     }
 }

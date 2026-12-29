@@ -94,6 +94,15 @@ class FreeSubtitlePlacementTest {
     }
 
     @Test
+    fun `a settings preview draws a move from where it has the preset itself`() {
+        val moves = listOf(0, 40, 80, 81, 90, 100)
+        assertEquals(listOf(0f, 45f, 90f, 90.5f, 95f, 100f), moves.map { heightInPreview(it, presetInPlayer = 80, presetInPreview = 90) })
+        for ((player, preview) in listOf(0 to 90, 100 to 90, 80 to 0, 80 to 100, -3 to 90, 80 to 104)) {
+            assertEquals(moves.map { it.toFloat() }, moves.map { heightInPreview(it, player, preview) }, "$player $preview")
+        }
+    }
+
+    @Test
     fun `text that fills its room keeps the height it has when it is dragged`() {
         for (height in listOf(844, 900)) {
             val block = Rect(45, 0, 345, height)
@@ -442,9 +451,9 @@ class FreeSubtitlePlacementTest {
     }
 
     @Test
-    fun `a move in Settings starts where the player on this screen draws the preset`() {
-        // Upright phone, unfolded phone, upright and sideways tablet, sideways phone.
-        for ((width, height) in listOf(900 to 1950, 1000 to 960, 1200 to 1600, 1600 to 1200, 1600 to 720)) {
+    fun `a move in Settings starts where a player held sideways draws the preset`() {
+        // Unfolded phone, tablets, phone.
+        for ((width, height) in listOf(1000 to 960, 1600 to 1200, 1600 to 1000, 1600 to 720)) {
             val textSize = androidSubtitleTextSize(AndroidSubtitlePresentation.Phone, SubtitleAppearance.DEFAULT.fontSize, width, height)
                 .px(view.resources.displayMetrics)
             for (preset in SubtitlePositionPreset.entries) {

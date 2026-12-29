@@ -67,6 +67,7 @@ import org.siloserver.silo.model.settings.pointSize
 fun PinnedSubtitlePreview(
     appearance: SubtitleAppearance,
     placement: SubtitlePlacement,
+    presetInPlayer: Int,
     brightness: Int,
     previewRange: SubtitleDynamicRange,
     onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
@@ -132,6 +133,7 @@ fun PinnedSubtitlePreview(
             // Room to show the height; more of it for larger text.
             SubtitlePlacementPreview(
                 placement = placement,
+                presetInPlayer = presetInPlayer,
                 modifier = Modifier.fillMaxWidth().height((108 * LocalDensity.current.fontScale).dp),
             ) {
                 Box(

@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.player
 
+import android.graphics.Point
+import android.view.WindowManager
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,10 +21,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.settings.SubtitlePositionEditor
@@ -32,6 +36,8 @@ import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** What a menu shows about the subtitle position, and does with it. */
@@ -106,12 +112,20 @@ fun rememberSubtitlePositionControls(
     return subtitlePositionControls(editor, placement, height, fixedPlace, onMoveOnPicture, heightOf)
 }
 
-/** What a settings page shows about the subtitle position. [failure] is what went wrong with the last change. */
-class SubtitlePositionSettings(val controls: SubtitlePositionControls, val failure: SubtitlePositionFailure?)
+/**
+ * What a settings page shows about the subtitle position. [failure] is what
+ * went wrong with the last change, [presetHeight] where the player has the preset.
+ */
+class SubtitlePositionSettings(
+    val controls: SubtitlePositionControls,
+    val failure: SubtitlePositionFailure?,
+    val presetHeight: Int,
+)
 
 /**
  * The position on a settings page, where no subtitle is on screen: a move
- * starts where the preset has text of [fontSize] in a player on this screen.
+ * starts where the preset has text of [fontSize] in a player on this screen
+ * held sideways, the way films play, however it is held now.
  * Saves a move still waiting when the page closes. [titleSafe] as in
  * [SubtitlePlacement.shownHeight].
  */
@@ -132,15 +146,29 @@ fun rememberSubtitlePositionSettings(
     }
     val placement by editor.placement.collectAsState()
     val failure by editor.failure.collectAsState()
-    val screen = LocalWindowInfo.current.containerSize
+    val screen = sidewaysScreenSize()
     val metrics = LocalResources.current.displayMetrics
     val presetHeight = remember(placement.position, screen, presentation, fontSize, titleSafe, metrics) {
         val textSizePx = androidSubtitleTextSize(presentation, fontSize, screen.width, screen.height).px(metrics)
         presetHeightOnScreen(placement.position, screen.width, screen.height, textSizePx, titleSafe)
     }
     return SubtitlePositionSettings(
-        subtitlePositionControls(editor, placement, SubtitleHeight(placement.y ?: presetHeight)), failure,
+        subtitlePositionControls(editor, placement, SubtitleHeight(placement.y ?: presetHeight)), failure, presetHeight,
     )
+}
+
+/** The whole screen, also when the app has only a part of it. */
+@Composable
+private fun sidewaysScreenSize(): IntSize {
+    val context = LocalContext.current
+    // Another one after unfolding.
+    val configuration = LocalConfiguration.current
+    return remember(context, configuration) {
+        val size = Point()
+        @Suppress("DEPRECATION") // What replaces it needs Android 11.
+        context.getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(size)
+        IntSize(max(size.x, size.y), min(size.x, size.y))
+    }
 }
 
 @Composable
@@ -315,13 +343,15 @@ private fun DrawScope.outline(rect: android.graphics.Rect, color: Color, stroke:
  * Puts [content], a preview of the subtitle text, where [placement] puts
  * subtitles in the player. Needs a bounded size, which stands for the whole
  * player: at height 0 the text is at its bottom edge. [titleSafe] as in
- * [SubtitlePlacement.shownHeight].
+ * [SubtitlePlacement.shownHeight]. With [presetInPlayer], the height the
+ * player has the preset at, a moved text is drawn as [heightInPreview] says.
  */
 @Composable
 fun SubtitlePlacementPreview(
     placement: SubtitlePlacement,
     modifier: Modifier = Modifier,
     titleSafe: Float = 0f,
+    presetInPlayer: Int? = null,
     content: @Composable () -> Unit,
 ) {
     Layout(content, modifier) { measurables, constraints ->
@@ -333,8 +363,14 @@ fun SubtitlePlacementPreview(
         }
         // A sample that fills the preview says nothing about a line in the player.
         val sample = text.maxOf { it.height }.takeIf { it < height }?.let { it / height.toFloat() }
-        val shown = (sample?.let { placement.shownHeight(titleSafe, it) } ?: placement.shownHeight(titleSafe))
-            .coerceIn(SubtitlePlacement.Y_RANGE)
+        fun shown(place: SubtitlePlacement) =
+            (sample?.let { place.shownHeight(titleSafe, it) } ?: place.shownHeight(titleSafe)).coerceIn(SubtitlePlacement.Y_RANGE)
+        val moved = placement.y
+        val shown = if (moved == null || presetInPlayer == null) {
+            shown(placement).toFloat()
+        } else {
+            heightInPreview(moved, presetInPlayer, shown(placement.unmoved()))
+        }
         layout(width, height) {
             text.forEach {
                 it.place(
