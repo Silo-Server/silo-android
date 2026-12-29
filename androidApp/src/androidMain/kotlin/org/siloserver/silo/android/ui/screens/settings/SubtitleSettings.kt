@@ -58,6 +58,9 @@ import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.settings.pointSize
 
+/** What the preview's presets keep free above and below. Moved text goes to the edges. */
+private val PreviewPresetMargin = 6.dp
+
 /**
  * Sticky live Subtitle preview pinned at the top of the Subtitles screen,
  * featuring `SDR | HDR | Dolby Vision` dynamic-range chips and a live luminance
@@ -134,7 +137,9 @@ fun PinnedSubtitlePreview(
             SubtitlePlacementPreview(
                 placement = placement,
                 presetInPlayer = presetInPlayer,
-                modifier = Modifier.fillMaxWidth().height((108 * LocalDensity.current.fontScale).dp),
+                presetMargin = PreviewPresetMargin,
+                modifier = Modifier.fillMaxWidth()
+                    .height((96 * LocalDensity.current.fontScale).dp + PreviewPresetMargin * 2),
             ) {
                 Box(
                     modifier = Modifier

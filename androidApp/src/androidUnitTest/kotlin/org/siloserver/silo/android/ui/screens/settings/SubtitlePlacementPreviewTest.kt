@@ -5,6 +5,7 @@ import android.view.View.MeasureSpec
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -29,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.AndroidSubtitlePresentation
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.SubtitlePlacementPreview
@@ -39,6 +42,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.common.settings.UnsavedSettings
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import java.lang.reflect.Proxy
@@ -82,6 +86,36 @@ class SubtitlePlacementPreviewTest {
         assertSample(SubtitlePlacement(), 0.dp)
     }
 
+    /** The preview on the phone's settings page, for a player that has the preset at [presetInPlayer]. */
+    @Composable
+    private fun PagePreview(placement: SubtitlePlacement, presetInPlayer: Int) = PinnedSubtitlePreview(
+        SubtitleAppearance.DEFAULT, placement, presetInPlayer, brightness = 100,
+        previewRange = SubtitleDynamicRange.Sdr, onPreviewRangeChanged = {}, showRangeChips = false,
+    )
+
+    private fun pageSampleTop(): Float {
+        val text = ApplicationProvider.getApplicationContext<Application>().getString(CommonR.string.settings_subtitles_preview)
+        return composeRule.onNodeWithText(text).getUnclippedBoundsInRoot().top.value
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h914dp-port-420dpi")
+    fun `presets keep their distance to the edges a moved text reaches`() {
+        composeRule.setContent { PagePreview(placement, presetInPlayer = 50) }
+        fun top(shown: SubtitlePlacement): Float {
+            placement = shown
+            composeRule.waitForIdle()
+            return pageSampleTop()
+        }
+        val highest = top(SubtitlePlacement(y = 100))
+        val room = top(SubtitlePlacement(y = 0)) - highest
+        for ((preset, height) in listOf(
+            SubtitlePositionPreset.Bottom to 0.07f, SubtitlePositionPreset.LowerThird to 0.2f, SubtitlePositionPreset.Top to 0.99f,
+        )) {
+            assertEquals(6f + (1f - height) * (room - 12f), top(SubtitlePlacement(preset)) - highest, 0.5f, "$preset")
+        }
+    }
+
     @Test
     @Config(qualifiers = "w411dp-h914dp-port-420dpi")
     fun `a step in Settings on an upright phone`() = assertStepsFromEachPreset()
@@ -108,24 +142,22 @@ class SubtitlePlacementPreviewTest {
         lateinit var position: SubtitlePositionSettings
         composeRule.setContent {
             position = rememberSubtitlePositionSettings(editor, AndroidSubtitlePresentation.Phone, SubtitleAppearance.DEFAULT.fontSize)
-            SubtitlePlacementPreview(position.controls.placement, Modifier.size(300.dp, 108.dp), presetInPlayer = position.presetHeight) {
-                Box(Modifier.size(80.dp, 28.dp).testTag("sample"))
-            }
+            PagePreview(position.controls.placement, position.presetHeight)
         }
-        fun top() = composeRule.onNodeWithTag("sample").getUnclippedBoundsInRoot().top.value
         for (preset in SubtitlePositionPreset.entries) for (up in listOf(1, -1)) {
             composeRule.runOnIdle { editor.usePreset(preset) }
             val before = composeRule.runOnIdle { position.controls }.shownHeight
             val inPlayer = heightInSidewaysPlayer(preset)
             assertTrue(abs(before - inPlayer) <= 1, "$preset: $before, in the player $inPlayer")
-            val topBefore = top()
+            val topBefore = pageSampleTop()
             composeRule.runOnIdle { position.controls.step(up = up) }
             assertEquals(before + up, composeRule.runOnIdle { editor.placement.value }.y)
-            // One step of the preview is 0.8 dp, and less of it is left on the short side of a preset.
-            val raised = (topBefore - top()) * up
-            assertTrue(raised in 0f..1.6f, "$preset by $up: $raised dp")
+            // One step of the preview is 0.8 dp, more or less on the short side of a preset, and drawn on whole pixels.
+            // At the edge a step also crosses what the preset kept free.
+            val raised = (topBefore - pageSampleTop()) * up
+            assertTrue(raised in 0f..if (before + up in 1..99) 2.1f else 7.5f, "$preset by $up: $raised dp")
             composeRule.runOnIdle { position.controls.step(up = up * 4) }
-            assertTrue((topBefore - top()) * up > 0.3f, "$preset by ${up * 5}")
+            assertTrue((topBefore - pageSampleTop()) * up > 0.3f, "$preset by ${up * 5}")
         }
         scope.cancel()
     }

@@ -97,8 +97,8 @@ class FreeSubtitlePlacementTest {
     @Test
     fun `a settings preview draws a move from where it has the preset itself`() {
         val moves = listOf(0, 40, 80, 81, 90, 100)
-        assertEquals(listOf(0f, 45f, 90f, 90.5f, 95f, 100f), moves.map { heightInPreview(it, presetInPlayer = 80, presetInPreview = 90) })
-        for ((player, preview) in listOf(0 to 90, 100 to 90, 80 to 0, 80 to 100, -3 to 90, 80 to 104)) {
+        assertEquals(listOf(0f, 45f, 90f, 90.5f, 95f, 100f), moves.map { heightInPreview(it, presetInPlayer = 80, presetInPreview = 90f) })
+        for ((player, preview) in listOf(0 to 90f, 100 to 90f, 80 to 0f, 80 to 100f, -3 to 90f, 80 to 104f)) {
             assertEquals(moves.map { it.toFloat() }, moves.map { heightInPreview(it, player, preview) }, "$player $preview")
         }
     }

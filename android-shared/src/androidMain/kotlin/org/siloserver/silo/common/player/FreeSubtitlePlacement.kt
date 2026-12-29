@@ -33,10 +33,10 @@ internal fun freeStackTop(height: Float, stackHeight: Float, paneHeight: Float):
  * [presetInPreview] here. Heights below and above it are spread evenly, so a
  * first step starts from the preset and both edges stay edges.
  */
-internal fun heightInPreview(height: Int, presetInPlayer: Int, presetInPreview: Int): Float = when {
-    presetInPlayer !in 1..99 || presetInPreview !in 1..99 -> height.toFloat()
-    height <= presetInPlayer -> height * presetInPreview / presetInPlayer.toFloat()
-    else -> 100f - (100 - height) * (100 - presetInPreview) / (100 - presetInPlayer).toFloat()
+internal fun heightInPreview(height: Int, presetInPlayer: Int, presetInPreview: Float): Float = when {
+    presetInPlayer !in 1..99 || presetInPreview <= 0f || presetInPreview >= 100f -> height.toFloat()
+    height <= presetInPlayer -> height * presetInPreview / presetInPlayer
+    else -> 100f - (100 - height) * (100 - presetInPreview) / (100 - presetInPlayer)
 }
 
 /**

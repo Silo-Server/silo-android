@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R
@@ -345,6 +346,8 @@ private fun DrawScope.outline(rect: android.graphics.Rect, color: Color, stroke:
  * player: at height 0 the text is at its bottom edge. [titleSafe] as in
  * [SubtitlePlacement.shownHeight]. With [presetInPlayer], the height the
  * player has the preset at, a moved text is drawn as [heightInPreview] says.
+ * A preview too short for the player's distances gives [presetMargin]: its
+ * presets keep that far from the edges and count the text as one line.
  */
 @Composable
 fun SubtitlePlacementPreview(
@@ -352,6 +355,7 @@ fun SubtitlePlacementPreview(
     modifier: Modifier = Modifier,
     titleSafe: Float = 0f,
     presetInPlayer: Int? = null,
+    presetMargin: Dp? = null,
     content: @Composable () -> Unit,
 ) {
     Layout(content, modifier) { measurables, constraints ->
@@ -361,15 +365,23 @@ fun SubtitlePlacementPreview(
         val text = measurables.map {
             it.measure(Constraints(maxWidth = (freeLineWidth(x) * width).roundToInt(), maxHeight = height))
         }
-        // A sample that fills the preview says nothing about a line in the player.
-        val sample = text.maxOf { it.height }.takeIf { it < height }?.let { it / height.toFloat() }
-        fun shown(place: SubtitlePlacement) =
-            (sample?.let { place.shownHeight(titleSafe, it) } ?: place.shownHeight(titleSafe)).coerceIn(SubtitlePlacement.Y_RANGE)
+        val textHeight = text.maxOf { it.height }
+        val room = (height - textHeight).toFloat()
+        val unmoved = placement.unmoved()
+        val preset = when {
+            // A sample that fills the preview says nothing about a line in the player.
+            room <= 0f -> unmoved.shownHeight(titleSafe).toFloat()
+            presetMargin == null -> unmoved.shownHeight(titleSafe, textHeight / height.toFloat()).toFloat()
+            else -> {
+                val margin = presetMargin.toPx()
+                (margin + unmoved.shownHeight(titleSafe) / 100f * (room - 2 * margin)) / room * 100f
+            }
+        }.coerceIn(0f, 100f)
         val moved = placement.y
-        val shown = if (moved == null || presetInPlayer == null) {
-            shown(placement).toFloat()
-        } else {
-            heightInPreview(moved, presetInPlayer, shown(placement.unmoved()))
+        val shown = when {
+            moved == null -> preset
+            presetInPlayer == null -> moved.toFloat()
+            else -> heightInPreview(moved, presetInPlayer, preset)
         }
         layout(width, height) {
             text.forEach {
