@@ -9001,6 +9001,8 @@ class TvPlayerViewModel(
             )
             if (!ownsRequest()) return@launch liveSubtitles.ended()
             activeAiJobId = null
+            // The server may give this job's allowance back while the dialog is open.
+            if (outcome !is SubtitlesRepository.SubtitleJobOutcome.Completed) refreshAiQuota()
             when (outcome) {
                 is SubtitlesRepository.SubtitleJobOutcome.Completed -> {
                     val merged = selectFinishedAiSubtitle(outcome.resultSubtitleId)

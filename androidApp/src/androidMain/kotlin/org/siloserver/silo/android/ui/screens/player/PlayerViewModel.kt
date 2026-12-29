@@ -7472,6 +7472,8 @@ class PlayerViewModel(
                         if (samePlayback()) _subtitleTools.update { it.copy(activeJob = update, activeJobNote = null) }
                     }
                     if (!ownsRequest()) return@launch liveSubtitles.ended()
+                    // The server may give this job's allowance back while the sheet is open.
+                    if (outcome !is SubtitlesRepository.SubtitleJobOutcome.Completed) refreshAiQuota()
                     when (outcome) {
                         is SubtitlesRepository.SubtitleJobOutcome.Completed -> {
                             selectFinishedAiSubtitle(outcome.resultSubtitleId)
