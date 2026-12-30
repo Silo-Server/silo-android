@@ -123,11 +123,14 @@ fun PINEntryOverlay(
             // compact one keeps the keypad whole. Where even that doesn't fit
             // (a long title or message, larger text), the column scrolls.
             val compact = maxHeight < 690.dp
+            val scroll = rememberScrollState()
             Column(
                 Modifier
                     .widthIn(max = 440.dp)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    // An enabled scroll container holds back the press of a quick
+                    // tap, and the key then neither lights up nor vibrates.
+                    .verticalScroll(scroll, enabled = scroll.maxValue > 0)
                     // The weighted spacers share what is left of this height.
                     .heightIn(min = this@BoxWithConstraints.maxHeight),
                 horizontalAlignment = Alignment.CenterHorizontally,

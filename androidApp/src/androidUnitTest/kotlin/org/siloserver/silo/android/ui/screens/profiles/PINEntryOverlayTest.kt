@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.profiles
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
@@ -49,6 +50,25 @@ class PINEntryOverlayTest {
 
     @Test
     fun `the last row of the keypad can be reached on a short screen`() {
+        showOverlay()
+
+        val zero = compose.onNodeWithContentDescription("0")
+        zero.performScrollTo()
+        zero.assertIsDisplayed()
+        assertTrue(zero.getUnclippedBoundsInRoot().bottom <= compose.onRoot().getUnclippedBoundsInRoot().bottom)
+    }
+
+    /** Scrolling delays a key's press, which drops the vibration of a quick tap. */
+    @Test
+    @Config(qualifiers = "w360dp-h800dp")
+    fun `the keypad does not scroll where it fits`() {
+        showOverlay()
+
+        compose.onNodeWithContentDescription("0").assertIsDisplayed()
+        compose.onNode(hasScrollAction()).assertDoesNotExist()
+    }
+
+    private fun showOverlay() {
         compose.setContent {
             PINEntryOverlay(
                 profile = Profile(id = "", name = "Alice"),
@@ -60,10 +80,5 @@ class PINEntryOverlayTest {
                 messageHeight = 60.dp,
             )
         }
-
-        val zero = compose.onNodeWithContentDescription("0")
-        zero.performScrollTo()
-        zero.assertIsDisplayed()
-        assertTrue(zero.getUnclippedBoundsInRoot().bottom <= compose.onRoot().getUnclippedBoundsInRoot().bottom)
     }
 }
