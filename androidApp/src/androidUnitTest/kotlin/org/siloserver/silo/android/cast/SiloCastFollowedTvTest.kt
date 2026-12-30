@@ -533,12 +533,8 @@ class SiloCastFollowedTvTest {
         phone.controller.connect(real.target)
         val text = SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart)
         phone.eventually("the viewer hears of it") { phone.isAt(real) && phone.controller.state.value.let { it.playbackState != null && it.error == text } }
-        repeat(3) { real.reportAgain(); Thread.sleep(100) }
-        assertEquals(text, phone.controller.state.value.error, "it stays while the TV reports")
+        phone.keepsTheErrorOf(real, text)
         assertTrue(real.offers.isEmpty() && real.launches.isEmpty())
-        ShadowSystemClock.advanceBy(Duration.ofSeconds(6))
-        real.reportAgain()
-        phone.eventually("it goes") { phone.controller.state.value.error == null }
     }
 
     @Test fun aRefusedPlaysErrorStaysWhileTheTvReports() {
@@ -547,7 +543,7 @@ class SiloCastFollowedTvTest {
         phone.eventually("the TV says what it plays") { phone.controller.state.value.playbackState != null }
         bedroom.failsWith = "Remote playback handoff failed."
         phone.plays("next")
-        phone.keepsTheErrorOf(bedroom, "Remote playback handoff failed.")
+        phone.keepsTheErrorOf(bedroom, SiloCastText.Verbatim("Remote playback handoff failed."))
 
         phone.plays("next")
         phone.eventually("it is turned down again") { bedroom.offers.size == 2 && phone.controller.state.value.error != null }
@@ -567,7 +563,7 @@ class SiloCastFollowedTvTest {
         phone.plays("next")
         phone.eventually("the TV gets the film") { bedroom.launches == listOf("next") }
         bedroom.complains("This title can't be played.")
-        phone.keepsTheErrorOf(bedroom, "This title can't be played.")
+        phone.keepsTheErrorOf(bedroom, SiloCastText.Verbatim("This title can't be played."))
     }
 
     @Test fun aQueuedPlayDoesNotLeadBackFromTheTvPickedAfterIt() {
@@ -777,8 +773,7 @@ class SiloCastFollowedTvTest {
         }
 
         /** It outlasts the reports of [tv], then goes with one. */
-        fun keepsTheErrorOf(tv: Tv, text: String) {
-            val error = SiloCastText.Verbatim(text)
+        fun keepsTheErrorOf(tv: Tv, error: SiloCastText) {
             eventually("the viewer hears why") { controller.state.value.let { it.launch == null && it.error == error } }
             repeat(3) { tv.reportAgain(); Thread.sleep(100) }
             assertEquals(error, controller.state.value.error, "it stays while the TV reports")

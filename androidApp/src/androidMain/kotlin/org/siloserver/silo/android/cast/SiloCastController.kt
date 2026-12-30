@@ -629,7 +629,7 @@ class SiloCastController(
         if (ended == null) failLaunch(SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart), id)
     }
 
-    /** The TV's next report is at most a moment away, and must not take the [error] with it. */
+    /** Also holds the [error] for a while: the TV's next report is at most a moment away, and would clear it. */
     private fun SiloCastControllerState.playFailed(error: SiloCastText?): SiloCastControllerState {
         errorStaysUntilMs = nowMs() + ERROR_SHOWN_MS
         return copy(launch = null, error = error)
