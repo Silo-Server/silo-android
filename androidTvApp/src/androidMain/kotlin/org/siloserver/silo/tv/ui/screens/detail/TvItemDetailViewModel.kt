@@ -1091,9 +1091,12 @@ class TvItemDetailViewModel(
         // a pick; the series refresh keeps the loaded episode detail, so
         // re-read it.
         if (nextUpPlayed || pickedBefore.isNotEmpty()) refreshNextUpPlaybackDetail()
+        // The season playback started from. The return can move the page on to
+        // the next one, and the refresh below reads only the season it is on.
+        val playedSeason = _uiState.value.selectedSeason
         val seriesReturned = applySeriesPlaybackReturn()
         routePaused = false
-        quietRefresh(afterPlayback = nextUpPlayed || seriesReturned)
+        quietRefresh(afterPlayback = nextUpPlayed || seriesReturned, playedSeason = playedSeason)
         resumeTranslations()
         // A list that settled off screen waits for the season read just
         // started, or runs now when there is none.
@@ -1231,6 +1234,7 @@ class TvItemDetailViewModel(
         afterWatchedChange: Boolean = false,
         showAccessRefusal: Boolean = false,
         afterPlayback: Boolean = false,
+        playedSeason: Int? = null,
     ) {
         // A card seed has nothing to refresh; its full load is still running.
         if (_uiState.value.isProvisional) return
@@ -1353,6 +1357,7 @@ class TvItemDetailViewModel(
                 while (episodeLoadJob?.isActive == true) episodeLoadJob?.join()
                 if (identityTransitions.generation.value == identityGeneration && _uiState.value.detail != null) {
                     refreshEpisodeRails(current, fresh = true)
+                    playedSeason?.let { refreshCarouselSeason(it) }
                 }
             }
         }
@@ -2310,6 +2315,23 @@ class TvItemDetailViewModel(
                 carouselLoads.remove(season)
             }
         }
+    }
+
+    /** Re-reads a season the carousel holds beside the selected one; a failure keeps its rows. */
+    private suspend fun refreshCarouselSeason(season: Int) {
+        val series = _uiState.value.detail?.takeIf { it.type.lowercase() == "series" } ?: return
+        if (season == _uiState.value.selectedSeason || episodeWindow.get(season) == null) return
+        val identityGeneration = identityTransitions.generation.value
+        val descriptionRevision = episodeDescriptionRevisions[season] ?: 0L
+        val result = catalogRepository.getEpisodes(series.contentId, season, libraryId = libraryId, fresh = true, surface = episodeArtwork)
+        if (result !is ApiResult.Success) return
+        val episodes = withLocalProgress(result.data.episodes)
+        // Selected meanwhile, the season has a read of its own.
+        if (identityTransitions.generation.value != identityGeneration || season == _uiState.value.selectedSeason) return
+        val shown = episodeWindow.get(season)?.associateBy { it.contentId } ?: return
+        val translated = descriptionRevision != (episodeDescriptionRevisions[season] ?: 0L)
+        episodeWindow.put(season, episodes.map { row -> shown[row.contentId]?.takeIf { translated }?.let(row::withTranslatedDescription) ?: row })
+        publishCarousel()
     }
 
     private fun loadSeasons(
