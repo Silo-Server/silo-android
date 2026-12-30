@@ -198,6 +198,7 @@ class TvVideoPlaybackStarter(
                 )
             }
             val channel = request.channel
+            val channelResume = request.channelResume()
             val channelVersion = channel?.choose(watchDetail.versions, watchDetail.playbackVariants, preferredQuality)
             if (channel != null && channelVersion == null) {
                 return failure(
@@ -317,7 +318,7 @@ class TvVideoPlaybackStarter(
             // personal resume never applies.
             // A channel starts where the channel is when this request is built.
             val startRequestPosition = room?.positionSeconds
-                ?: request.channelStartPosition()
+                ?: request.channelStartPosition(channelResume)
                 ?: request.resumePositionOverride?.takeIf { request.remoteAttempt != null }
                 ?: rewound(
                 resolvePlaybackStartRequestPosition(
@@ -380,7 +381,7 @@ class TvVideoPlaybackStarter(
                 )
             ) {
                 is ApiResult.Success -> r.data
-                is ApiResult.Error -> if (r.code == 404 && channel?.fallBackToSchedule() == true) return start(request) else return failure(
+                is ApiResult.Error -> if (r.code == 404 && channel?.fallBackToSchedule() == true) return start(request.onScheduledFile(channelResume)) else return failure(
                     request.contentId,
                     // direct_unavailable keeps the English it was answered with for the logs;
                     // the screen shows the Direct-unavailable stop.
@@ -463,16 +464,18 @@ class TvVideoPlaybackStarter(
             val playerStartPos = resolvePlaybackStartPosition(
                 // A reanchored stream may legitimately expose player time 0
                 // for a non-zero source time. Only Start Over's explicit zero
-                // may override that server-defined player coordinate.
+                // may override that server-defined player coordinate. A
+                // channel's zero is a place in it, not a Start Over.
                 overridePosition = request.resumePositionOverride
-                    .takeIf(::isExplicitStartOver),
+                    .takeIf { channel == null && isExplicitStartOver(it) },
                 sessionPosition = serverPlayerStartPos,
                 detailPosition = null,
             )
             val serverSourceStartPos = readyV3.plan.timeline.sourceStartSeconds
                 .takeIf { it.isFinite() && it >= 0.0 }
                 ?: resolved.position.coerceAtLeast(0.0)
-            val sourceStartPos = resolveTvSourceStartPosition(
+            // A channel asked for a moment of the version it chose; the server's answer is in the one that plays.
+            val sourceStartPos = if (channel != null) serverSourceStartPos else resolveTvSourceStartPosition(
                 startRequestPosition = startRequestPosition,
                 serverSourceStartPosition = serverSourceStartPos,
                 playerStartPosition = playerStartPos,

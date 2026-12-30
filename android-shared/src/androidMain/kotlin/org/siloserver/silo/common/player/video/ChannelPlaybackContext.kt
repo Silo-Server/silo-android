@@ -42,6 +42,9 @@ class ChannelPlaybackContext(
     /** [positionSeconds] of the version that plays, as the same moment of the scheduled file. */
     fun onSchedule(positionSeconds: Double): Double = positionSeconds - aheadSeconds
 
+    /** The way back from [onSchedule], in the version that plays by now. */
+    fun offSchedule(positionSeconds: Double): Double = positionSeconds + aheadSeconds
+
     private val aheadSeconds: Double get() = playing?.aheadSeconds ?: 0.0
 
     fun version(fileId: Int): FileVersion? = versions.firstOrNull { it.fileId == fileId }

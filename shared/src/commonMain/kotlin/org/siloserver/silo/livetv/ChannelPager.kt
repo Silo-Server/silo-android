@@ -140,6 +140,9 @@ class ChannelPager<T : ListedChannel<T>>(
 
     /** The channel the viewer was on is no longer in the list: the rows at its place are taken as they are. */
     private var gone: String? = null
+
+    /** The rows, and the viewer's own among them, that [goTo] left for a channel this list may not hold. */
+    private var left: Pair<ListWindow<T>, Int>? = null
     private var active = false
 
     /** The one reader. Whatever it read is dropped once it is not this one any more. */
@@ -155,7 +158,9 @@ class ChannelPager<T : ListedChannel<T>>(
     val screen: IntRange get() = first..last
 
     /** Shows another list, from its top or, with [around], at that channel when the list holds it. */
-    fun open(around: String? = null) {
+    fun open(around: String? = null) = open(around, null)
+
+    private fun open(around: String?, left: Pair<ListWindow<T>, Int>?) {
         stop()
         partialJob?.cancel()
         partial = false
@@ -165,6 +170,7 @@ class ChannelPager<T : ListedChannel<T>>(
         showAt(0)
         refresh = null
         gone = null
+        this.left = left
         seek = around
         failures = 0
         _state.value = ListState(loading = active)
@@ -178,10 +184,20 @@ class ChannelPager<T : ListedChannel<T>>(
         anchor = row
     }
 
-    /** Puts the screen at a channel of this list: at once when its row is held, else as [open] does. */
+    /**
+     * Puts the screen at a channel of this list: at once when its row is held, else as [open] does.
+     * When the list does not hold the channel, the viewer is back at the row they were on.
+     */
     fun goTo(channelId: String) {
-        val row = held?.indexOf(channelId) ?: -1
-        if (row < 0) return open(channelId)
+        val window = held
+        val row = window?.indexOf(channelId) ?: -1
+        if (row >= 0) return standOn(row)
+        // Off screen, one can follow another before the list is read: the row left first still counts.
+        open(channelId, window?.let { it to anchor } ?: left)
+    }
+
+    /** The screen opens again on [row], which is held. */
+    private fun standOn(row: Int) {
         move = ListMove(move.opened + 1, row)
         showAt(row)
         redraw()
@@ -278,8 +294,13 @@ class ChannelPager<T : ListedChannel<T>>(
                 }
                 ask.around != null && answer.isTvNotFound() -> {
                     seek = null
-                    // Opened at a channel the list does not hold: its top is read next.
-                    if (held != null) {
+                    val before = left.also { left = null }
+                    // Opened at a channel the list does not hold: its top is read next, or what the viewer left.
+                    if (before != null) {
+                        held = before.first
+                        owe(Refresh.All)
+                        standOn(before.second)
+                    } else if (held != null) {
                         gone = ask.around
                         owe(Refresh.All)
                     }
@@ -374,6 +395,7 @@ class ChannelPager<T : ListedChannel<T>>(
     private fun take(ask: ListAsk, kind: Refresh?, page: ListPage<T>) {
         val window = held
         seek = null
+        left = null
         if (window == null) {
             // Just opened: the screen goes to the channel asked for, or to the top.
             val row = ask.around?.let { page.indexOf(it) }?.takeIf { it >= 0 } ?: 0

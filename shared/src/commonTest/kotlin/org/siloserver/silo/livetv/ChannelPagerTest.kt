@@ -276,6 +276,21 @@ class ChannelPagerTest {
     }
 
     @Test
+    fun comingBackFromAChannelTheListDoesNotHoldKeepsTheViewersPlace() = lineup { list ->
+        list.pager.look(300, 308, anchor = 304)
+        runCurrent()
+        list.pager.setActive(false)
+        list.pager.goTo("elsewhere")
+        list.pager.goTo("nowhere")
+        list.pager.setActive(true)
+        runCurrent()
+        assertEquals(304, list.window.move.by)
+        assertEquals("ch304", list.shown(304))
+        // The rows are as old as the visit: they are read again.
+        assertNull(list.asks.last().around)
+    }
+
+    @Test
     fun anotherListOnTheSameRowsOfTheScreenIsStillReadForAllOfThem() = lineup { list ->
         // The screen shows rows 0 to 8 before and after, so it has nothing new to say.
         list.pager.open()

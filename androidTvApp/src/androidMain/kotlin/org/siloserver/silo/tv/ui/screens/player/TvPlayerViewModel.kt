@@ -3268,6 +3268,7 @@ class TvPlayerViewModel(
                 authorizedMediaOriginSessionId = ready.plan.authorizedMediaOriginSessionId,
                 selectedFileId = fileId,
                 mediaFileId = fileId,
+                fileVersions = if (isChannelPlayback) listOfNotNull(version) else state.fileVersions,
                 selectedFileResolution = version?.resolution
                     ?: ready.plan.effectiveRecipe.height?.let { "${it}p" },
                 videoQualities = authoritativePlaybackQualityOptions(
@@ -4579,6 +4580,13 @@ class TvPlayerViewModel(
                         val previousFileId = _uiState.value.mediaFileId
                         // The lines belong to the file they were made for.
                         if (effectiveFileId != previousFileId && forgetAiJob()) setPausedWithoutViewerAction(false)
+                        if (channel != null && effectiveFileId != previousFileId) {
+                            // A seek held for this mount is to a moment of the version before it.
+                            pendingNativeSeekAfterMount = pendingNativeSeekAfterMount?.let { channel.placeIn(effectiveFileId, it) }
+                            activeSeekTargetSec = activeSeekTargetSec?.let { channel.placeIn(effectiveFileId, it) }
+                            cancelPendingQuickSkip()
+                            seekPresentationGuard.cancel()
+                        }
                         _uiState.update {
                             it.copy(
                                 error = null,
@@ -4592,6 +4600,7 @@ class TvPlayerViewModel(
                                 authorizedMediaOriginSessionId = decision.plan.authorizedMediaOriginSessionId,
                                 selectedFileId = effectiveFileId,
                                 mediaFileId = effectiveFileId,
+                                fileVersions = if (isChannelPlayback) listOfNotNull(effectiveVersion) else it.fileVersions,
                                 selectedFileResolution = effectiveResolution,
                                 videoQualities = authoritativePlaybackQualityOptions(
                                     available = decision.plan.availableQualities,

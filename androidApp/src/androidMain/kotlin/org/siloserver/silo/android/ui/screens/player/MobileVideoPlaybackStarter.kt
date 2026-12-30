@@ -309,6 +309,7 @@ internal class MobileVideoPlaybackStarter(
                 .first().ifBlank { null }
             val room = request.room
             val channel = request.channel
+            val channelResume = request.channelResume()
             if (request.remoteAttempt != null && watchDetail.versions.none { it.fileId == request.preferredFileId }) {
                 return failure(
                     request.contentId,
@@ -445,7 +446,7 @@ internal class MobileVideoPlaybackStarter(
             // personal resume never applies.
             // A channel starts where the channel is when this request is built.
             val startRequestPosition = room?.positionSeconds
-                ?: request.channelStartPosition()
+                ?: request.channelStartPosition(channelResume)
                 ?: request.resumePositionOverride?.takeIf { request.remoteAttempt != null }
                 ?: rewound(
                 resolvePlaybackStartRequestPosition(
@@ -517,7 +518,7 @@ internal class MobileVideoPlaybackStarter(
                 )
             ) {
                 is ApiResult.Success -> r.data
-                is ApiResult.Error -> if (r.code == 404 && channel?.fallBackToSchedule() == true) return start(request) else return failure(
+                is ApiResult.Error -> if (r.code == 404 && channel?.fallBackToSchedule() == true) return start(request.onScheduledFile(channelResume)) else return failure(
                     request.contentId,
                     // direct_unavailable keeps the English it was answered with for the logs;
                     // the screen shows the Direct-unavailable stop.

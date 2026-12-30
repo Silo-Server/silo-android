@@ -88,6 +88,30 @@ class ChannelPlaybackStartTest {
         assertNull(ChannelPlaybackContext(7) { 0.0 }.choose(versions, emptyList(), null))
     }
 
+    @Test
+    fun aRenewalOnAnotherVersionKeepsTheViewersMomentOfTheProgram() {
+        val scheduled = version(1, 3000.0)
+        fun playingLonger() = ChannelPlaybackContext(1) { 600.0 }.also {
+            it.choose(listOf(scheduled, version(3, 3300.0)), emptyList(), null)
+            it.play(3)
+        }
+
+        // At 800 of a version that is at 900: 100 seconds behind the channel, so at 500 of the scheduled file.
+        val delisted = playingLonger()
+        val renewal = request(delisted, resume = 800.0)
+        val resume = renewal.channelResume()
+        assertEquals(800.0, renewal.channelStartPosition(resume))
+        assertEquals(1, delisted.choose(listOf(scheduled), emptyList(), null)?.fileId)
+        assertEquals(500.0, renewal.channelStartPosition(resume))
+
+        // Still listed, but gone from disk.
+        val missing = playingLonger()
+        val refused = request(missing, resume = 800.0)
+        val before = refused.channelResume()
+        assertTrue(missing.fallBackToSchedule())
+        assertEquals(500.0, refused.onScheduledFile(before).channelStartPosition())
+    }
+
     private fun stop(position: Double, duration: Double, awaitingFirstFrame: Boolean = false, hasError: Boolean = false) =
         channelStop(videoEnded = true, awaitingFirstFrame, hasError, position, duration)
 
