@@ -275,7 +275,7 @@ private val SkipPillOverPeek = TvPlayerMetrics.PeekBottom + 60.dp
 
 /** A shorter jump is a skip, which the viewer takes back with the same button. */
 private const val RETURN_DISTANCE_SEC = 30.0
-private const val RETURN_OFFER_MS = 12_000L
+private const val RETURN_OFFER_MS = 6_000L
 
 /**
  * Manual rate step for a hidden-controls hold-seek. Delegates to
