@@ -211,6 +211,7 @@ internal fun tvPlayerMenuTitleClearance(menu: TvPlayerMenu, detail: TvPlaybackDe
     tvPlayerMenuShowsInfo(menu, detail) -> 0.dp
     menu == TvPlayerMenu.Playback && detail == TvPlaybackDetail.Chapters -> 0.dp
     menu == TvPlayerMenu.Playback -> HudStatsWidth + 16.dp
+    menu == TvPlayerMenu.CatchUp -> TvCompanionReaderWidth + 16.dp
     else -> HudPickerWidth + 16.dp
 }
 
@@ -322,8 +323,11 @@ internal fun TvPlayerHud(
      */
     versionAndSpeedControlsVisible: Boolean = true,
     speedControlsVisible: Boolean = versionAndSpeedControlsVisible,
+    /** The Catch Up reader. It places itself and claims its own focus. */
+    companionReader: @Composable (TvCompanionBack) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val companionBack = remember { TvCompanionBack() }
     // The active picker, shared by every menu. Null = none. It takes the
     // menu's place; the menu stays composed underneath, out of sight and
     // focus, so focus can return to the row that opened it.
@@ -339,8 +343,8 @@ internal fun TvPlayerHud(
     val menuEntryFocus = remember { FocusRequester() }
     var menuEntryFocused by remember { mutableStateOf(false) }
     LaunchedEffect(menu) {
-        // Info is a single panel that claims its own focus.
-        if (menu == TvPlayerMenu.Info) return@LaunchedEffect
+        // Info and the Catch Up reader claim their own focus.
+        if (menu == TvPlayerMenu.Info || menu == TvPlayerMenu.CatchUp) return@LaunchedEffect
         val claimed = requestFocusUntilObserved(
             maxAttempts = TvContentInitialFocusMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
@@ -406,7 +410,7 @@ internal fun TvPlayerHud(
     }
 
     // Every picker names the menu it came from above its title.
-    val menuLabel = stringResource(menu.labelRes)
+    val menuLabel = stringResource(menu.labelRes())
     val presentPicker: (HudPickerPresentation) -> Unit = { picker ->
         activePicker = if (picker.eyebrow == null) picker.copy(eyebrow = menuLabel) else picker
     }
@@ -423,6 +427,7 @@ internal fun TvPlayerHud(
         subtitlePage = HudSubtitlePage.Root
     }
     BackHandler(enabled = activePicker != null) { closePicker() }
+    BackHandler(enabled = companionBack.step != null) { companionBack.step?.invoke() }
 
     val pickerOpen = activePicker != null
     val menuEnabled = !pickerOpen
@@ -449,6 +454,7 @@ internal fun TvPlayerHud(
                             activePicker != null -> activePicker = null
                             subtitlePage != HudSubtitlePage.Root -> subtitlePage = HudSubtitlePage.Root
                             playbackDetail != null -> onPlaybackDetailChange(null)
+                            companionBack.step != null -> companionBack.step?.invoke()
                             else -> {
                                 TvFocusLog.d { "hud key BACK -> onDismiss" }
                                 onDismiss()
@@ -548,6 +554,7 @@ internal fun TvPlayerHud(
                         onPresentPicker = presentPicker,
                     )
                 }
+                TvPlayerMenu.CatchUp -> companionReader(companionBack)
                 TvPlayerMenu.Playback -> {
                     HudMenuPanel(hidden = pickerOpen || playbackDetail != null) {
                         HudPlaybackMenu(
@@ -702,7 +709,7 @@ private val LocalHudPanelWindow = staticCompositionLocalOf<HudPanelWindow?> { nu
  * The glass every HUD panel shares, with a hairline and a shadow outside the
  * clip. The subtitle sample cuts a window in it.
  */
-private fun Modifier.hudPanel(window: HudPanelWindow? = null): Modifier {
+private fun Modifier.hudPanel(window: HudPanelWindow?): Modifier {
     val shape = RoundedCornerShape(HudPanelCorner)
     return outerShadow(shape)
         .clip(shape)
@@ -720,6 +727,9 @@ private fun Modifier.hudPanel(window: HudPanelWindow? = null): Modifier {
         }
         .border(width = 1.dp, color = TvPlayerChrome.GlassStroke, shape = shape)
 }
+
+/** The same glass for a panel with no window in it. */
+internal fun Modifier.hudPanel(): Modifier = hudPanel(window = null)
 
 /** A shadow drawn only around [shape]: under see-through glass it would show as a darker frame. */
 internal fun Modifier.outerShadow(shape: Shape): Modifier = drawWithCache {
@@ -2867,14 +2877,17 @@ private fun HudChevron(tint: Color) {
     )
 }
 
+internal val HudFadeTop = 16.dp
+internal val HudFadeBottom = 36.dp
+
 /**
  * Fades content at whichever edge it can scroll past, instead of cutting a
  * row in half at the panel's edge. Nothing fades when nothing scrolls.
  */
-private fun Modifier.hudFadingEdges(
+internal fun Modifier.hudFadingEdges(
     state: ScrollableState,
-    top: Dp = 16.dp,
-    bottom: Dp = 36.dp,
+    top: Dp = HudFadeTop,
+    bottom: Dp = HudFadeBottom,
 ): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()

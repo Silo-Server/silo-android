@@ -558,6 +558,7 @@ val androidModule = module {
             seriesPlaybackReturns = get(),
             trickplayManifests = get(),
             secondarySubtitleLoader = get<org.siloserver.silo.common.player.SiloPlayerFactory>().secondarySubtitleLoader,
+            companionRepository = get(),
         )
     }
     single { org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturns(get()) }

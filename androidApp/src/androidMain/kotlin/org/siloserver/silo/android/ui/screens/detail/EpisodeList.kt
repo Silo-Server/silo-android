@@ -131,7 +131,12 @@ fun EpisodeList(
                 } else {
                     centeredItemIndex(listState) != selectedIndex
                 }
-                if (needsScroll) listState.animateScrollToItem(selectedIndex)
+                when {
+                    !needsScroll -> Unit
+                    // Composed ahead of its first layout, a rail can wait for an animation that never starts.
+                    listState.layoutInfo.visibleItemsInfo.isEmpty() -> listState.requestScrollToItem(selectedIndex)
+                    else -> listState.animateScrollToItem(selectedIndex)
+                }
             }
         }
 
@@ -226,6 +231,7 @@ private fun EpisodeRailCard(
     cardWidth: Dp,
 ) {
     val menu = remember { CardMenuState() }
+    val catchMeUp = LocalEpisodeCatchMeUp.current(episode)
     val isWatched = episode.userData?.played == true
     val stillShape = RoundedCornerShape(8.dp)
     val spoilers = LocalEpisodeSpoilerPrefs.current
@@ -244,7 +250,7 @@ private fun EpisodeRailCard(
             .width(cardWidth)
             .cardMenuClickable(
                 menu = menu,
-                hasMenu = LocalManagement.current != null || onWatchedChange != null || partyAction != null,
+                hasMenu = LocalManagement.current != null || onWatchedChange != null || partyAction != null || catchMeUp != null,
                 onClick = onSelect,
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -324,6 +330,7 @@ private fun EpisodeRailCard(
                         onWatchedChange?.invoke(!isWatched)
                     },
                 )
+                if (catchMeUp != null) CatchMeUpRow(catchMeUp, menu::dismiss)
                 ManageRow(MetadataTarget(part?.contentId ?: episode.contentId, "episode", title, series = LocalSeries.current)) { menu.dismiss() }
             }
         }

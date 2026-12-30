@@ -583,6 +583,20 @@ class PlaybackSessionLifecycle(
     }
 
     /**
+     * Sends [positionSec] now instead of on the reporter's next tick. True once
+     * the server has accepted it. A failure changes nothing here: the reporter's
+     * own next answer decides what it means for the session.
+     */
+    suspend fun reportAccepted(sessionId: String, positionSec: Double, isPaused: Boolean): Boolean {
+        if (!ownsSession(sessionId) || lastStartParams?.preparingParty == true) return false
+        return sessionManager.reportProgress(sessionId, positionSec, isPaused) is ApiResult.Success
+    }
+
+    /** See [PlaybackSessionManager.attemptId]. */
+    suspend fun attemptId(sessionId: String): String? =
+        if (ownsSession(sessionId)) sessionManager.attemptId(sessionId) else null
+
+    /**
      * Stops the session this caller believes is playing.
      *
      * This lifecycle is a process-scoped singleton, and teardown is deferred

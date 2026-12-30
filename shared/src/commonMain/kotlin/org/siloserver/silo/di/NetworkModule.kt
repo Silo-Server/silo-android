@@ -152,6 +152,22 @@ val networkModule = module {
     single { SubtitleReadsV2Api(get(), get(), get()) }
     single { SubtitleAiCreateV2Api(get(), get(), get()) }
     single { SubtitleSyncV2Api(get(), get(), get()) }
+    single<WatchCompanionApi> {
+        WatchCompanionV2Api(
+            client = get(),
+            tokens = get(),
+            gate = get(),
+            // A recap can cost money, so its request must never be resent by the engine.
+            nonReplayingClient = createSiloClient(
+                tokenManager = get(),
+                deviceMetadataProvider = getOrNull(),
+                diagnosticsObserver = getOrNull(),
+                cleartextOriginConsent = getOrNull(),
+                retryOnConnectionFailure = false,
+                accessChangeSignals = get(),
+            ),
+        )
+    }
     single<SubtitlesApi> { DefaultSubtitlesApi(get(), get(), get(), get()) }
     single<NotificationsApi> { NotificationsV2Api(get(), get(), get()) }
     single<PushRegistrationApi> { DefaultPushRegistrationApi(get(), get(), get()) }

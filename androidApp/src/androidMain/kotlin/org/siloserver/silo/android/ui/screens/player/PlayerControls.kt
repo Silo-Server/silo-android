@@ -1,5 +1,9 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.FormatQuote
+import org.siloserver.silo.common.companion.labelRes
+import org.siloserver.silo.companion.CompanionOffer
 import android.content.Context
 import android.database.ContentObserver
 import android.media.AudioManager
@@ -103,7 +107,7 @@ internal fun captionReach(timeline: Dp, transportCenter: Dp): Dp {
 /**
  * Transport controls over the video, after iOS `MobilePlayerControls`:
  *
- * The times sit over the ends of the seek bar. The three player menus
+ * The times sit over the ends of the seek bar. The player menus
  * stay on the right below it in every orientation.
  *
  * While the seek bar is being scrubbed everything except the bar fades to 12%
@@ -161,6 +165,9 @@ fun PlayerControls(
     onToggleOrientationLock: () -> Unit,
     onOpenTracks: (TrackPicker) -> Unit,
     onOpenSettings: () -> Unit,
+    /** What the Catch Up button opens; [CompanionOffer.None] leaves the button out. */
+    catchUp: CompanionOffer = CompanionOffer.None,
+    onOpenCatchUp: () -> Unit = {},
     onSetPlaybackSpeed: (Double) -> Unit = {},
     onPlayNextEpisode: () -> Unit = {},
     onSetBrightness: (Float) -> Unit = {},
@@ -337,6 +344,8 @@ fun PlayerControls(
                         subtitlesActive = subtitlesActive,
                         onOpenTracks = onOpenTracks,
                         onOpenSettings = onOpenSettings,
+                        catchUp = catchUp,
+                        onOpenCatchUp = onOpenCatchUp,
                         onOpenRooms = onOpenRooms,
                         modifier = Modifier.alpha(chromeAlpha),
                     )
@@ -571,17 +580,21 @@ private fun PlayerActionPillRow(
     subtitlesActive: Boolean,
     onOpenTracks: (TrackPicker) -> Unit,
     onOpenSettings: () -> Unit,
+    catchUp: CompanionOffer,
+    onOpenCatchUp: () -> Unit,
     onOpenRooms: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val rooms = stringResource(CommonR.string.remote_devices_title)
     val audio = stringResource(CommonR.string.player_tracks_audio)
     val subtitles = stringResource(CommonR.string.player_tracks_subtitles)
+    val companion = stringResource(catchUp.labelRes)
     val playback = stringResource(CommonR.string.player_hud_playback)
     val labels = listOfNotNull(
         rooms.takeIf { onOpenRooms != null },
         audio.takeIf { audioLabel != null },
         subtitles.takeIf { subtitleLabel != null },
+        companion.takeIf { catchUp != CompanionOffer.None },
         playback,
     )
     val measure = rememberTextMeasurer()
@@ -635,6 +648,15 @@ private fun PlayerActionPillRow(
                         showIcon = showIcons,
                         showLabel = showLabels,
                         active = subtitlesActive,
+                    )
+                }
+                if (catchUp != CompanionOffer.None) {
+                    PlayerActionPill(
+                        icon = if (catchUp == CompanionOffer.JustSaid) Icons.Rounded.FormatQuote else Icons.Rounded.AutoAwesome,
+                        label = companion,
+                        onClick = onOpenCatchUp,
+                        showIcon = showIcons,
+                        showLabel = showLabels,
                     )
                 }
                 PlayerActionPill(

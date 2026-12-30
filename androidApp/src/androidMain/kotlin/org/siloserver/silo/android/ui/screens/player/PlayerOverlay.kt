@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import androidx.lifecycle.compose.LifecycleStartEffect
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.siloserver.silo.companion.PlayerCompanionState
 import org.siloserver.silo.common.player.playMethodLabel
 import androidx.compose.ui.platform.LocalResources
 import org.siloserver.silo.common.R as CommonR
@@ -90,6 +93,9 @@ import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 /** How long a failed AI subtitle job stays on screen when its sheet was closed. */
 private const val AI_FAILURE_NOTICE_MS = 8_000L
 
+/** Stands in for the companion where the player has none. */
+private val NoCompanion = MutableStateFlow(PlayerCompanionState())
+
 /**
  * Full-screen overlay composable that layers gesture handling, transport controls,
  * and contextual buttons (skip intro, next episode) on top of the video surface.
@@ -171,6 +177,7 @@ fun PlayerOverlay(
     var statsSheetVisible by remember { mutableStateOf(false) }
     var subtitleSearchVisible by remember { mutableStateOf(false) }
     var aiTranslateVisible by remember { mutableStateOf(false) }
+    val companionState by (viewModel.companion?.state ?: NoCompanion).collectAsState()
     var showTotal by rememberSaveable { mutableStateOf(false) }
 
     // All entry points use the effective grant, including marker buttons.
@@ -382,7 +389,15 @@ fun PlayerOverlay(
     val anyMenuOpen = trackPicker != null || (qualitySheetVisible && hasQualityMenu) ||
         (versionSheetVisible && hasVersionMenu) || settingsSheetVisible ||
         subtitleStyleVisible || sleepTimerVisible || chaptersSheetVisible || statsSheetVisible ||
-        subtitleSearchVisible || aiTranslateVisible
+        subtitleSearchVisible || aiTranslateVisible || companionState.open
+    // Next Up and the lock cover the drawer; they end what it was asking for too.
+    LaunchedEffect(state.showUpNext, touchesLocked) {
+        if (state.showUpNext || touchesLocked) viewModel.companion?.close()
+    }
+    LifecycleStartEffect(viewModel) {
+        viewModel.companion?.setBackground(false)
+        onStopOrDispose { viewModel.companion?.setBackground(true) }
+    }
     LaunchedEffect(anyMenuOpen) { viewModel.onMenuOpenChanged(anyMenuOpen) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -669,6 +684,8 @@ fun PlayerOverlay(
                 onToggleOrientationLock = onToggleOrientationLock,
                 onOpenTracks = { trackPicker = it },
                 onOpenSettings = { settingsSheetVisible = true },
+                catchUp = companionState.offer,
+                onOpenCatchUp = { viewModel.companion?.open() },
                 onSetPlaybackSpeed = viewModel::onSetPlaybackSpeed,
                 onPlayNextEpisode = viewModel::playUpNextNow,
                 onSetBrightness = onSetBrightness,
@@ -881,6 +898,20 @@ fun PlayerOverlay(
                     aiTranslateVisible = false
                     trackPicker = TrackPicker.Subtitles
                     viewModel.onTranslateSheetClosed()
+                },
+                tabletopPaneHeight = tabletopPaneHeight,
+            )
+        }
+
+        viewModel.companion?.takeIf { companionState.open }?.let { companion ->
+            CatchUpSheet(
+                state = companionState,
+                companion = companion,
+                canSeek = seekEnabled,
+                onPlayFrom = { seconds ->
+                    gatedSeek(seconds)
+                    // A moment chosen is a moment to watch. In a room or a group everyone's play state stays.
+                    if (!inRoom && !inGroup && viewModel.uiState.value.isPaused) gatedPlayPause()
                 },
                 tabletopPaneHeight = tabletopPaneHeight,
             )

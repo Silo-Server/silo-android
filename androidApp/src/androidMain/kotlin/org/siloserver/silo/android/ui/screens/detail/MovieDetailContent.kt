@@ -116,6 +116,8 @@ fun MovieDetailContent(
     onFindTrailers: () -> Unit = {},
     onCollectionsChanged: () -> Unit = {},
     onDownloadOptions: (() -> Unit)? = null,
+    /** Opens Catch Me Up; null when there is nothing to recap. */
+    onCatchMeUp: (() -> Unit)? = null,
     translation: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -133,7 +135,7 @@ fun MovieDetailContent(
     val hasTrackSelectors = detail.versions.isNotEmpty()
     var mediaInfoExpanded by rememberSaveable(detail.contentId) { mutableStateOf(false) }
     val target = MetadataTarget(detail.contentId, detail.type, detail.title, series = detail.seriesId)
-    val hasOverflow = detail.type == "movie" || onSeriesClick != null || partyAction != null || (LocalManagement.current != null && target.supported)
+    val hasOverflow = detail.type == "movie" || onSeriesClick != null || partyAction != null || onCatchMeUp != null || (LocalManagement.current != null && target.supported)
 
     val resources = localizedResources()
     val mediaInfo = remember(resources, selectedVersion) { mediaInfoOf(resources, selectedVersion) }
@@ -259,6 +261,7 @@ fun MovieDetailContent(
                                 )
                             }
                             if (partyAction != null) DetailPartyActionRow(partyAction, dismiss)
+                            if (onCatchMeUp != null) CatchMeUpRow(onCatchMeUp, dismiss)
                             if (detail.type == "movie") {
                                 TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss, onDownloadOptions)
                             }

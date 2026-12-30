@@ -827,6 +827,11 @@ class SequencedPlayback(
         captured to entry.installationId
     }
 
+    /** The playback attempt behind a live [sessionId], which a Watch Companion request names. */
+    suspend fun attemptId(sessionId: String): String? = mutex.withLock {
+        load().find { it.sessionId == sessionId && !it.terminal && it.stop == null && it.attemptId in adopted }?.attemptId
+    }
+
     /**
      * Sends [request] for [sessionId]. [context] says whether the user asked
      * for it and which `media_transport` the plan the player is on carries;

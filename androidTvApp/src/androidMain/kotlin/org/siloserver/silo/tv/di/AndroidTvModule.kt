@@ -770,6 +770,7 @@ val androidTvModule = module {
             identityTransitions = get(),
             serverRegistry = get(),
             secondarySubtitleLoader = get<org.siloserver.silo.common.player.SiloPlayerFactory>().secondarySubtitleLoader,
+            companionRepository = get(),
         )
     }
 
