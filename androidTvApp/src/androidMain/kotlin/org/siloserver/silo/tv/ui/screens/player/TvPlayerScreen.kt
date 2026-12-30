@@ -77,6 +77,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
@@ -251,8 +253,8 @@ private const val CONTROLS_AUTO_HIDE_MS = 5_000L
 // (gobackward.10 / goforward.30). A server with the profile-wide
 // player.video_skip_* settings replaces them (see resolvedSkip*Ms below).
 internal val LEGACY_TV_VIDEO_SEEK_INTERVALS = SeekIntervalPair(backSeconds = 10, forwardSeconds = 30)
-// How long the transient skip indicator stays up after the last D-pad skip.
-private const val SKIP_FEEDBACK_HIDE_MS = 1_200L
+// How long the timeline shows by itself after the last skip over the picture.
+private const val TIMELINE_PEEK_MS = 3_000L
 private const val CLEAN_SEEK_HOLD_THRESHOLD_MS = 300L
 private const val CLEAN_QUICK_SKIP_CAPTURE_MS = 200L
 /** How long after a pill answered Back in the key bridge the BackHandler still treats it as that press. */
@@ -260,20 +262,17 @@ private const val PILL_BACK_PRESS_WINDOW_MS = 1_000L
 /** The same, for a press the bridge has not yet seen released: a long hold, bounded. */
 private const val PILL_BACK_PRESS_HELD_MS = 10_000L
 
-private sealed interface TvIdleOverlayFocusTarget {
-    data object Scrubber : TvIdleOverlayFocusTarget
+private val SelectKeys = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)
 
-    /** The play/pause button. */
-    data object Transport : TvIdleOverlayFocusTarget
+/** How high the skip pills and Return to stand over the bare picture. */
+private val SkipPillRest = 56.dp
 
-    /** A named transport control, such as the menu button a closing menu returns to. */
-    data class Button(val target: TvTransportTarget) : TvIdleOverlayFocusTarget
-}
+/** The same while the timeline shows by itself. */
+private val SkipPillOverPeek = TvPlayerMetrics.PeekBottom + 60.dp
 
-private data class TvIdleOverlayFocusRequest(
-    val target: TvIdleOverlayFocusTarget = TvIdleOverlayFocusTarget.Transport,
-    val nonce: Int = 0,
-)
+/** A shorter jump is a skip, which the viewer takes back with the same button. */
+private const val RETURN_DISTANCE_SEC = 30.0
+private const val RETURN_OFFER_MS = 12_000L
 
 /**
  * Manual rate step for a hidden-controls hold-seek. Delegates to
@@ -541,8 +540,10 @@ fun TvPlayerScreen(
     // the HUD is closed, so focus can return to the menu's button.
     var hudMenu by remember { mutableStateOf(TvPlayerMenu.Info) }
     var playbackDetail by remember { mutableStateOf<TvPlaybackDetail?>(null) }
-    // Whether a transport button has focus; Down there has nothing below it.
-    var transportRowHasFocus by remember { mutableStateOf(false) }
+    // The timeline takes Down itself; everywhere else in the controls Down is theirs.
+    var timelineHasFocus by remember { mutableStateOf(false) }
+    val shelfState = remember { TvShelfState() }
+    val menuAnchors = remember { mutableStateMapOf<TvPlayerMenu, Int>() }
     var subtitleFocusedStableId by remember { mutableStateOf<String?>(null) }
     // Captured PlayerView reference so subtitleManager.applyAppearance can hit
     // the inflated subtitleView after the AndroidView factory runs. Mirrors
@@ -577,15 +578,22 @@ fun TvPlayerScreen(
     var quickSkipCaptureGeneration by remember { mutableStateOf(0L) }
     var quickSkipCaptureActive by remember { mutableStateOf(false) }
     var quickSkipCaptureJob by remember { mutableStateOf<Job?>(null) }
-    // Hidden-controls D-pad skip feedback: a transient chip + progress line so
-    // the seek isn't invisible. Kept OUTSIDE showControls on purpose — showing
-    // the transport would flip Left/Right from discrete skips into scrubber
-    // nudges mid-sequence (dpadHorizontalSeek gates on !showControls).
-    var skipSeekFeedback by remember { mutableStateOf<SkipSeekFeedback?>(null) }
-    LaunchedEffect(skipSeekFeedback?.nonce) {
-        if (skipSeekFeedback != null) {
-            kotlinx.coroutines.delay(SKIP_FEEDBACK_HIDE_MS)
-            skipSeekFeedback = null
+    // After a skip over the picture the timeline shows by itself for a moment.
+    // Kept OUTSIDE showControls on purpose: with the controls up, Left/Right
+    // would move focus instead of skipping on.
+    var timelinePeek by remember { mutableIntStateOf(0) }
+    LaunchedEffect(timelinePeek) {
+        if (timelinePeek != 0) {
+            delay(TIMELINE_PEEK_MS)
+            timelinePeek = 0
+        }
+    }
+    // Where the viewer was before a long jump, offered for a few seconds.
+    var returnPoint by remember(state.contentId) { mutableStateOf<Double?>(null) }
+    LaunchedEffect(returnPoint) {
+        if (returnPoint != null) {
+            delay(RETURN_OFFER_MS)
+            returnPoint = null
         }
     }
     val startupStallDetector = remember { PlaybackStartupStallDetector() }
@@ -930,10 +938,11 @@ fun TvPlayerScreen(
         if (!state.showControls) lastTransportTarget = TvTransportTarget.PlayPause
     }
 
-    fun requestIdleOverlayFocus(target: TvIdleOverlayFocusTarget) {
+    fun requestIdleOverlayFocus(target: TvIdleOverlayFocusTarget, pressedAt: Long = -1L) {
         idleOverlayFocusRequest = TvIdleOverlayFocusRequest(
             target = target,
             nonce = idleOverlayFocusRequest.nonce + 1,
+            pressedAt = pressedAt,
         )
     }
 
@@ -992,7 +1001,13 @@ fun TvPlayerScreen(
         val current = viewModel.uiState.value
         if (!current.showControls || current.showNextUp) return@LaunchedEffect
         val target = tvTransportTargetAfterMenu(menu = hudMenu, menus = latestPlayerMenus)
-        requestIdleOverlayFocus(target?.let { TvIdleOverlayFocusTarget.Button(it) } ?: TvIdleOverlayFocusTarget.Scrubber)
+        requestIdleOverlayFocus(
+            when {
+                hudMenu == TvPlayerMenu.Info -> TvIdleOverlayFocusTarget.Row(TvShelfRow.Info)
+                target != null -> TvIdleOverlayFocusTarget.Button(target)
+                else -> TvIdleOverlayFocusTarget.Pause
+            },
+        )
     }
 
     fun handleIntroPromptSelect(): Boolean {
@@ -1012,10 +1027,10 @@ fun TvPlayerScreen(
             if (!devices.transport(viewModel.uiState.value.sessionId, "seek", soloTarget)) viewModel.seekImmediate(soloTarget)
         }
         // The pill unmounts with the intro state, taking its focus with it, so
-        // aim at the scrubber (where Down from the pill goes). Only with the
-        // controls up: otherwise the overlay owning the scrubber isn't composed.
+        // aim at Pause. Only with the controls up: otherwise the overlay owning
+        // it isn't composed.
         if (playerState.showControls) {
-            requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
+            requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
         }
         return true
     }
@@ -1039,7 +1054,7 @@ fun TvPlayerScreen(
     }
 
     // A pill takes its focus with it when it hides. Aim where the intro
-    // pill's dismissal does: the scrubber with the controls up, otherwise the
+    // pill's dismissal does: Pause with the controls up, otherwise the
     // player root, which must own focus while the overlay is hidden.
     suspend fun refocusAfterPillHides() {
         // Under an error screen, its first button stands in for the root.
@@ -1047,7 +1062,7 @@ fun TvPlayerScreen(
         // request to the root would then land on a button picked by geometry.
         fun errorShown() = viewModel.uiState.value.error != null
         if (viewModel.uiState.value.showControls && !errorShown()) {
-            requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
+            requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
         } else {
             requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
@@ -1108,7 +1123,7 @@ fun TvPlayerScreen(
             val target = viewModel.onSelectSegmentPrompt() ?: return false
             if (!devices.transport(viewModel.uiState.value.sessionId, "seek", target)) viewModel.seekImmediate(target)
         }
-        if (current.showControls) requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
+        if (current.showControls) requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
         return true
     }
 
@@ -1156,29 +1171,58 @@ fun TvPlayerScreen(
         val group = if (watchParty == null) devices.routeGroupCommand(playerState.sessionId, "seek", requested) else null
         if (group == false || (watchParty != null && !watchParty.seek(requested))) return true
         val solo = watchParty == null && group == null
-        val targetSec = if (solo) viewModel.onSkipBy(deltaSec) else requested
+        if (solo) viewModel.onSkipBy(deltaSec)
         if (revealControls) {
             if (!playerState.showControls) {
                 requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
             }
             viewModel.setControlsVisible(true)
         }
-        // Solo skips accumulate locally. A room or group accepts each press
-        // against its latest target, even before the live player catches up.
-        val burstDeltaSec = viewModel.quickSkipBurstOriginSec
-            ?.takeIf { solo }
-            ?.let { targetSec - it }
-            ?: (targetSec - origin)
-        skipSeekFeedback = SkipSeekFeedback(
-            deltaSeconds = burstDeltaSec.roundToInt(),
-            targetSec = targetSec,
-            durationSec = duration.coerceAtLeast(0.0),
-            nonce = (skipSeekFeedback?.nonce ?: 0) + 1,
-        )
+        if (!viewModel.uiState.value.showControls) timelinePeek++
         if (captureQuickSkipBurst && watchParty == null) {
             armQuickSkipCapture()
         }
         return true
+    }
+
+    fun offerReturn(fromSec: Double, toSec: Double) {
+        if (watchParty == null && kotlin.math.abs(fromSec - toSec) > RETURN_DISTANCE_SEC) returnPoint = fromSec
+    }
+    fun goToReturnPoint() {
+        val target = returnPoint ?: return
+        returnPoint = null
+        if (!devices.transport(viewModel.uiState.value.sessionId, "seek", target)) viewModel.seekImmediate(target)
+    }
+
+    // Lands the place picked on the timeline.
+    fun commitTimelineScrub() {
+        val fromSec = viewModel.uiState.value.position
+        val targetSec = viewModel.commitScrub()
+        if (watchParty != null) {
+            if (watchParty.canSeek()) watchParty.seek(targetSec)
+        } else {
+            offerReturn(fromSec, targetSec)
+            // seekImmediate pre-writes position so a scrub committed into the
+            // credits region isn't mistaken for natural playback crossing the
+            // Up Next point.
+            if (!devices.transport(viewModel.uiState.value.sessionId, "seek", targetSec)) viewModel.seekImmediate(targetSec)
+        }
+        viewModel.setControlsVisible(true)
+    }
+
+    fun selectChapter(index: Int) {
+        val targetSec = viewModel.onSeekToChapter(index) ?: return
+        val fromSec = viewModel.uiState.value.position
+        viewModel.setControlsVisible(false)
+        if (watchParty != null) {
+            // A chapter jump is a room seek: the host's is sent; anyone
+            // else's is refused with a notice.
+            watchParty.seek(targetSec)
+        } else {
+            offerReturn(fromSec, targetSec)
+            if (!devices.transport(viewModel.uiState.value.sessionId, "seek", targetSec)) viewModel.seekImmediate(targetSec)
+        }
+        timelinePeek++
     }
 
     // The scrubber's tap skip, shared with the skip pills.
@@ -1223,7 +1267,7 @@ fun TvPlayerScreen(
             return
         }
 
-        skipSeekFeedback = null
+        timelinePeek = 0
         quickSkipCaptureJob?.cancel()
         quickSkipCaptureJob = null
         quickSkipCaptureActive = false
@@ -1351,8 +1395,7 @@ fun TvPlayerScreen(
         } else {
             if (!devices.transport(viewModel.uiState.value.sessionId, "seek", targetSec)) viewModel.seekImmediate(targetSec)
         }
-        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
-        viewModel.setControlsVisible(true)
+        timelinePeek++
     }
 
     val latestVideoBackend by rememberUpdatedState(videoBackend)
@@ -1431,6 +1474,7 @@ fun TvPlayerScreen(
                 hudOpen = state.hudOpen,
                 partyPanelOpen = showPartyPanel,
                 showControls = state.showControls,
+                rowHasFocus = shelfState.focused != null,
                 awaitingFirstFrame = state.awaitingFirstFrame,
                 inWatchParty = watchParty != null,
                 // As it is at the press, like the rest: the composition can
@@ -1450,6 +1494,7 @@ fun TvPlayerScreen(
             TvPlayerBackStep.KeepWatching -> viewModel.dismissNextUp()
             TvPlayerBackStep.CloseHud -> viewModel.closeHUD()
             TvPlayerBackStep.ClosePartyPanel -> showPartyPanel = false
+            TvPlayerBackStep.LeaveRow -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(lastTransportTarget))
             TvPlayerBackStep.HideControls -> viewModel.setControlsVisible(false)
             TvPlayerBackStep.OpenPartyPanel -> showPartyPanel = true
             TvPlayerBackStep.Leave -> leavePlayerOnTv()
@@ -1465,6 +1510,10 @@ fun TvPlayerScreen(
         // spent: the button that takes focus meanwhile acts on key UP, so OK
         // would pause and Up would go on to the timeline.
         var openingPressDownTime = -1L
+        // The Back press that went down on the controls. The system answers a
+        // Back on a menu before its release gets here, and that release must
+        // not close the controls as well.
+        var controlsBackDownTime = -1L
         val handler: (KeyEvent) -> Boolean = handler@{ event ->
             val playerState = viewModel.uiState.value
             if (openingPressDownTime >= 0) {
@@ -1807,6 +1856,25 @@ fun TvPlayerScreen(
                 }
             }
 
+            // A second press right after the one that opened the controls
+            // comes while the bare picture still has focus, and would be lost.
+            // It goes where it would from Pause.
+            if (playerState.showControls && playerRootHasFocus && !playerState.isScrubbing &&
+                event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+            ) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
+                    KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.FirstRow)
+                    in SelectKeys -> {
+                        viewModel.togglePlayback(devices, watchParty)
+                        viewModel.setControlsVisible(true)
+                    }
+                    else -> return@handler false
+                }
+                openingPressDownTime = event.downTime
+                return@handler true
+            }
+
             // Back with the transport overlay up: hide the
             // overlay HERE, at the key-dispatch bridge, before Compose's
             // focus system can eat the press as a button focus-deselection
@@ -1819,11 +1887,14 @@ fun TvPlayerScreen(
                 !playerState.showNextUp &&
                 !latestShowPartyPanel
             ) {
-                if (event.action == KeyEvent.ACTION_UP) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) controlsBackDownTime = event.downTime
+                if (event.action == KeyEvent.ACTION_UP && event.downTime == controlsBackDownTime) {
                     // While scrubbing, Back cancels the in-flight scrub (drop the
                     // preview, keep playing) rather than hiding the whole overlay.
                     if (playerState.isScrubbing) {
                         viewModel.cancelScrub()
+                    } else if (shelfState.focused != null) {
+                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(lastTransportTarget))
                     } else {
                         viewModel.setControlsVisible(false)
                     }
@@ -1832,30 +1903,39 @@ fun TvPlayerScreen(
             }
 
             when (action) {
-                TvPlayerRemoteKeyAction.PlayPause -> {
+                TvPlayerRemoteKeyAction.PlayPause -> if (playerState.isScrubbing) {
+                    // Play from the place being picked.
+                    commitTimelineScrub()
+                    true
+                } else {
                     viewModel.togglePlayback(devices, watchParty)
                     viewModel.setControlsVisible(true)
-                    requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Transport)
+                    requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
                     true
                 }
-                TvPlayerRemoteKeyAction.FocusTransport -> {
-                    // Down shows the controls, or moves focus from the
-                    // timeline to the transport row. On the row there is
-                    // nothing below, so focus stays where it is.
-                    if (!playerState.showControls || !transportRowHasFocus) {
-                        // Back from the timeline is the button last used; the
-                        // controls themselves always open on Pause.
-                        val target = if (playerState.showControls) lastTransportTarget else TvTransportTarget.PlayPause
-                        if (!playerState.showControls) openingPressDownTime = event.downTime
+                TvPlayerRemoteKeyAction.FocusTransport -> when {
+                    // Down shows the controls, always on Pause.
+                    !playerState.showControls -> {
+                        openingPressDownTime = event.downTime
                         viewModel.setControlsVisible(true)
-                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(target))
+                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
+                        true
                     }
-                    true
+                    // Down from the timeline goes to the button last used. While
+                    // a place is being picked there is nowhere to go.
+                    timelineHasFocus -> {
+                        if (!playerState.isScrubbing) {
+                            requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(lastTransportTarget), event.downTime)
+                        }
+                        true
+                    }
+                    // The buttons and the rows move focus themselves.
+                    else -> false
                 }
                 TvPlayerRemoteKeyAction.SkipBack ->
-                    performRelativeSeek(-resolvedSkipBackMs(), latestRoomSnapshot, revealControls = true)
+                    performRelativeSeek(-resolvedSkipBackMs(), latestRoomSnapshot, revealControls = playerState.showControls)
                 TvPlayerRemoteKeyAction.SkipForward ->
-                    performRelativeSeek(resolvedSkipForwardMs(), latestRoomSnapshot, revealControls = true)
+                    performRelativeSeek(resolvedSkipForwardMs(), latestRoomSnapshot, revealControls = playerState.showControls)
                 TvPlayerRemoteKeyAction.OpenPlaybackMenu -> {
                     openPlayerMenu(TvPlayerMenu.Playback)
                     true
@@ -1871,8 +1951,12 @@ fun TvPlayerScreen(
                         !playerState.showControls
                     ) {
                         openingPressDownTime = event.downTime
-                        viewModel.setControlsVisible(true)
-                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Transport)
+                        if (returnPoint != null && event.keyCode in SelectKeys) {
+                            goToReturnPoint()
+                        } else {
+                            viewModel.setControlsVisible(true)
+                            requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
+                        }
                         true
                     } else {
                         false
@@ -2725,24 +2809,43 @@ fun TvPlayerScreen(
     // peeks past the menu's edge.
     val subtitleDensity = androidx.compose.ui.platform.LocalDensity.current
     val controlsCoverCues = channel == null && state.showControls && !state.hudOpen && !state.showNextUp
-    val cueReachPx = if (controlsCoverCues) with(subtitleDensity) { 216.dp.roundToPx() } else 0
+    val cueReach = when {
+        controlsCoverCues && shelfState.focused != null -> TvPlayerMetrics.DockHeight + TvPlayerMetrics.ShelfRise
+        controlsCoverCues -> TvPlayerMetrics.DockHeight
+        timelinePeek != 0 && !state.hudOpen && !state.showNextUp -> TvPlayerMetrics.PeekBottom + 60.dp
+        else -> 0.dp
+    }
+    val cueReachPx = with(subtitleDensity) { cueReach.roundToPx() }
     val latestCueReachPx by rememberUpdatedState(cueReachPx)
     val hideCues = state.hudOpen
     LaunchedEffect(playerViewRef, cueReachPx, hideCues) {
         val subtitleView = playerViewRef?.subtitleView ?: return@LaunchedEffect
         subtitleView.visibility = if (hideCues) android.view.View.INVISIBLE else android.view.View.VISIBLE
-        liftSubtitlesClearOfControls(subtitleManager, subtitleView, cueReachPx)
+        liftSubtitlesClearOfControls(subtitleManager, subtitleView, cueReachPx, sessionPlayer?.currentCues?.cues.orEmpty())
     }
     // The subtitle manager resizes and moves the canvas on its own (video
     // size, aspect, letterbox), and attaches a new ASS overlay for a new
     // player, so re-lift after each layout too.
-    DisposableEffect(playerViewRef) {
+    DisposableEffect(playerViewRef, sessionPlayer) {
         val subtitleView = playerViewRef?.subtitleView ?: return@DisposableEffect onDispose { }
         val listener = android.view.View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            subtitleView.post { liftSubtitlesClearOfControls(subtitleManager, subtitleView, latestCueReachPx) }
+            subtitleView.post {
+                liftSubtitlesClearOfControls(
+                    subtitleManager, subtitleView, latestCueReachPx, sessionPlayer?.currentCues?.cues.orEmpty(),
+                )
+            }
+        }
+        // Each picture of text says for itself how far it has to move.
+        val cueListener = object : Player.Listener {
+            override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) =
+                liftSubtitlesClearOfControls(subtitleManager, subtitleView, latestCueReachPx, cueGroup.cues)
         }
         subtitleView.addOnLayoutChangeListener(listener)
-        onDispose { subtitleView.removeOnLayoutChangeListener(listener) }
+        sessionPlayer?.addListener(cueListener)
+        onDispose {
+            subtitleView.removeOnLayoutChangeListener(listener)
+            sessionPlayer?.removeListener(cueListener)
+        }
     }
 
     // The video branch of the player's `when` below — the only state in which
@@ -2961,6 +3064,19 @@ fun TvPlayerScreen(
 
                 if (!isInPictureInPictureMode && !hideCues) videoBackend?.let { SubtitleFontsNotice(it, cueReachPx) }
 
+                val timelineSource = remember(viewModel, roomPendingSeekSeconds, state.chapters, state.markerTimeline) {
+                    TvTimelineSource(
+                        clock = viewModel.playbackClock,
+                        pendingSeekSec = roomPendingSeekSeconds,
+                        bufferedAheadSec = {
+                            val media = mediaController
+                            ((media?.bufferedPosition ?: 0L) - (media?.currentPosition ?: 0L)).coerceAtLeast(0L) / 1000.0
+                        },
+                        chapters = state.chapters,
+                        markers = state.markerTimeline,
+                    )
+                }
+
                 // The first load shows only the spinner; the controls arrive
                 // with the item's first frame. A player menu opens above the
                 // timeline, so the controls stay under it, out of focus; only
@@ -2972,87 +3088,122 @@ fun TvPlayerScreen(
                     // member may drive: a guest who can't seek gets a disabled
                     // scrubber + skip; play/pause only under guest_play_pause.
                     // (canSeekInRoom / canPlayPauseInRoom are computed above.)
-                    val bufferedAheadSec = (
-                        (mediaController?.bufferedPosition ?: 0L) -
-                            (mediaController?.currentPosition ?: 0L)
-                    ).coerceAtLeast(0L) / 1000.0
                     if (watchParty == null && !state.hudOpen && state.sessionId != null) {
                         RemoteControls(
                             devices, state.sessionId, Modifier.align(Alignment.TopEnd).padding(24.dp),
                         )
                     }
-                    TvPlayerClockScope(viewModel, roomPendingSeekSeconds) { clock ->
                     TvPlayerIdleOverlay(
-                        title = state.title,
-                        eyebrow = tvPlayerEyebrow(state),
+                        title = state.seriesTitle?.takeIf { it.isNotBlank() } ?: state.title,
+                        subtitle = tvPlayerSubtitle(state),
+                        timeline = timelineSource,
+                        shelf = TvShelfContent(
+                            chapters = if (canSeekInRoom) state.chapters else emptyList(),
+                            chapterStill = viewModel::chapterThumbnail,
+                            onSelectChapter = ::selectChapter,
+                            upcoming = if (watchParty == null) state.upcomingEpisodes else emptyList(),
+                            onPlayUpcoming = { episode ->
+                                viewModel.setControlsVisible(false)
+                                if (episode.contentId == state.nextEpisode?.contentId) {
+                                    viewModel.playNextEpisodeNow()
+                                } else {
+                                    viewModel.onOnDeckItemChosen()
+                                    exitPlayer(true) { latestOnPlayOnDeckItem(episode.contentId, "episode") }
+                                }
+                            },
+                            onDeck = if (watchParty == null) state.onDeckItems else emptyList(),
+                            onPlayOnDeck = { item ->
+                                viewModel.onOnDeckItemChosen()
+                                exitPlayer(true) { latestOnPlayOnDeckItem(item.contentId, item.type) }
+                            },
+                            overview = state.overview,
+                            facts = tvPlayingFacts(
+                                stats = state.stats,
+                                playbackPlan = state.playbackPlan,
+                                audioLabel = tvPlayingAudioLabel(state),
+                                subtitleLabel = subtitlePresentation.rows.firstOrNull { it.checked }
+                                    ?.let { tvSubtitleRowParts(it.label).title }
+                                    ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
+                            ),
+                            onOpenInfo = { openPlayerMenu(TvPlayerMenu.Info) },
+                        ),
+                        shelfState = shelfState,
+                        playbackSpeed = if (watchParty != null) 1.0 else playbackSpeed,
                         menus = playerMenus,
                         openMenu = hudMenu.takeIf { state.hudOpen },
-                        playbackDetail = playbackDetail,
                         onOpenMenu = { menu -> openPlayerMenu(menu) },
-                        onTransportFocusChanged = { focused -> transportRowHasFocus = focused },
-                        onTransportTargetFocused = { target -> lastTransportTarget = target },
-                        positionSec = clock.position,
-                        durationSec = clock.duration,
+                        onMenuPlaced = { menu, x -> if (menuAnchors[menu] != x) menuAnchors[menu] = x },
+                        onTimelineFocusChanged = { focused -> timelineHasFocus = focused },
+                        onButtonFocused = { target -> lastTransportTarget = target },
+                        lastButton = lastTransportTarget,
                         isPaused = state.isPaused,
                         isScrubbing = state.isScrubbing,
                         scrubPreviewSec = state.scrubPreviewSec,
                         scrubThumbnail = trickplayThumbnail,
-                        bufferedAheadSec = bufferedAheadSec,
-                        chapters = state.chapters,
-                        markers = state.markerTimeline,
-                        // In a room, skip/scrub/seek are routed through the
-                        // controller (transport_request → server → broadcast
-                        // command → engine applies the seek locally). Solo
-                        // playback seeks the MediaController directly.
-                        transportEnabled = canSeekInRoom,
-                        // A local hold (audio focus, sleep timer) is the
-                        // viewer's own to clear, whatever the room policy.
-                        playPauseEnabled = canPlayPauseInRoom || viewModel.isRoomHeld,
-                        skipBackSeconds = seekIntervals.backSeconds,
-                        skipForwardSeconds = seekIntervals.forwardSeconds,
-                        canToggleAfterCommit = watchParty == null,
-                        playbackSpeed = if (watchParty != null) 1.0 else playbackSpeed,
+                        onPlayPause = {
+                            // A local hold (audio focus, sleep timer) is the
+                            // viewer's own to clear, whatever the room policy.
+                            if (canPlayPauseInRoom || viewModel.isRoomHeld) {
+                                viewModel.togglePlayback(devices, watchParty)
+                                viewModel.setControlsVisible(true)
+                            }
+                        },
                         onSkipBack = { overlaySkip(-1) },
                         onSkipForward = { overlaySkip(1) },
                         onBeginScrub = {
                             // In a room the scrub starts from a pending seek's
                             // target, where the overlay already shows the playhead.
-                            viewModel.beginScrub(
-                                watchParty?.playback?.relativeSeekOrigin(viewModel.uiState.value.position),
-                            )
+                            if (canSeekInRoom) {
+                                viewModel.beginScrub(
+                                    watchParty?.playback?.relativeSeekOrigin(viewModel.uiState.value.position),
+                                )
+                            }
                         },
                         onUpdateScrub = { sec -> viewModel.updateScrubPreview(sec) },
-                        onCommitScrub = {
-                            val targetSec = viewModel.commitScrub()
-                            if (!canSeekInRoom) return@TvPlayerIdleOverlay
-                            if (watchParty != null) {
-                                watchParty.seek(targetSec)
-                            } else {
-                                // seekImmediate pre-writes position so a scrub
-                                // committed into the credits region isn't mistaken
-                                // for natural playback crossing the Up Next point.
-                                if (!devices.transport(viewModel.uiState.value.sessionId, "seek", targetSec)) viewModel.seekImmediate(targetSec)
-                            }
-                            viewModel.setControlsVisible(true)
-                        },
+                        onCommitScrub = ::commitTimelineScrub,
                         onCancelScrub = { viewModel.cancelScrub() },
                         focusRequest = idleOverlayFocusRequest,
-                        onPlayPause = {
-                            viewModel.togglePlayback(devices, watchParty)
-                            viewModel.setControlsVisible(true)
-                        },
-                        // Only offered when there is something to advance to;
-                        // the view model owns that predicate so the manual
-                        // control and the automatic trigger cannot disagree.
-                        onUpNext = if (viewModel.canShowNextUpNow()) {
+                        // Only an episode has a next one to name; the view model
+                        // owns that predicate so the button and the automatic
+                        // trigger cannot disagree.
+                        onNextEpisode = if (viewModel.canShowNextUpNow() && state.nextEpisode?.isEpisode == true) {
                             { viewModel.onUserRequestedNextUp() }
                         } else {
                             null
                         },
-                        onClose = {
-                            if (watchParty != null) showPartyPanel = true else leavePlayerOnTv()
-                        },
+                        returnLabel = returnPoint
+                            ?.takeUnless { visibleIntroSkipState.isVisible || visibleSegmentSkipState.isVisible }
+                            ?.let { stringResource(CommonR.string.player_returnTo, formatScrubberTime(it)) },
+                        onReturn = ::goToReturnPoint,
+                        onHide = { viewModel.setControlsVisible(false) },
+                        cornerTaken = watchParty != null || devices.state.collectAsState().value.isGrouped(state.sessionId),
+                        skipBackSeconds = seekIntervals.backSeconds,
+                        skipForwardSeconds = seekIntervals.forwardSeconds,
+                        pausesToPick = watchParty == null,
                     )
+                }
+
+                if (!isInPictureInPictureMode && !state.showControls && cleanSeekRate == 0 &&
+                    !state.showNextUp && !state.awaitingFirstFrame
+                ) {
+                    if (timelinePeek != 0) TvPlayerTimelinePeek(timelineSource)
+                    if (state.isPaused) TvPausedLabel()
+                    val point = returnPoint
+                    if (point != null && !visibleIntroSkipState.isVisible && !visibleSegmentSkipState.isVisible) {
+                        // OK takes it, through the remote bridge.
+                        TvReturnButton(
+                            label = stringResource(CommonR.string.player_returnTo, formatScrubberTime(point)),
+                            focus = remember { TvTransportFocus() },
+                            enabled = false,
+                            isLit = true,
+                            onClick = ::goToReturnPoint,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(
+                                    end = TvPlayerChrome.SideInset,
+                                    bottom = if (timelinePeek != 0) SkipPillOverPeek else SkipPillRest,
+                                ),
+                        )
                     }
                 }
 
@@ -3065,6 +3216,7 @@ fun TvPlayerScreen(
                         TvPlayerClockScope(viewModel, roomPendingSeekSeconds) { clock ->
                         TvPlayerHud(
                             menu = hudMenu,
+                            menuAnchor = with(LocalDensity.current) { (menuAnchors[hudMenu] ?: 0).toDp() },
                             playbackDetail = playbackDetail,
                             onPlaybackDetailChange = { playbackDetail = it },
                             title = state.title,
@@ -3184,22 +3336,6 @@ fun TvPlayerScreen(
                             onDolbyVisionEnabledChanged = viewModel::onSetDolbyVisionEnabled,
                             dolbyVisionSwitchInFlight = dolbyVisionSwitchInFlight,
                             chapters = state.chapters,
-                            onSelectChapter = { idx ->
-                                viewModel.onSeekToChapter(idx)?.let { sec ->
-                                    if (watchParty != null) {
-                                        // A chapter jump is a room seek: the
-                                        // host's is sent; anyone else's is
-                                        // refused with a notice.
-                                        watchParty.seek(sec)
-                                    } else {
-                                        // Solo: seekImmediate pre-writes position so a
-                                        // chapter jump into credits isn't mistaken for
-                                        // natural playback crossing the Up Next point.
-                                        if (!devices.transport(viewModel.uiState.value.sessionId, "seek", sec)) viewModel.seekImmediate(sec)
-                                    }
-                                }
-                            },
-                            chapterThumbnail = viewModel::chapterThumbnail,
                             onDismiss = { viewModel.closeHUD() },
                         )
                         }
@@ -3223,49 +3359,6 @@ fun TvPlayerScreen(
                                     thumbnail = trickplayThumbnail,
                                 )
                             }
-                        }
-                    }
-                }
-
-                // Transient skip feedback, for both the hidden-controls D-pad
-                // skip and the transport/remote skip that reveals the overlay.
-                // Suppressed while the HUD or Up Next own the screen (they
-                // provide their own position feedback) and in PiP.
-                //
-                // ONE render site across both cases on purpose: a reveal-path
-                // skip sets the chip and flips showControls in the same handler,
-                // and splitting these would tear down one AnimatedVisibility and
-                // fade in another mid-transition.
-                if (!isInPictureInPictureMode && cleanSeekRate == 0 &&
-                    !state.hudOpen && !state.showNextUp
-                ) {
-                    // Controls hidden: align the transient line with the REAL
-                    // scrubber track inside the idle overlay, which stacks
-                    // (bottom-up): 26dp inset + 44dp transport + 16dp gap +
-                    // 18dp clock row + 8dp gap = 112dp to the 28dp bar box, whose
-                    // track is centred in it — ~126dp — less half the chip's own
-                    // 4dp track.
-                    //
-                    // Controls visible: the live scrubber already reports
-                    // position, so the chip drops its own track and rises above
-                    // the title block (~207dp). Centred, so it clears the
-                    // left-aligned title at any title width.
-                    // Horizontal 48dp matches the track width in both cases.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(
-                                start = TvPlayerChrome.SideInset,
-                                end = TvPlayerChrome.SideInset,
-                                bottom = if (state.showControls) 226.dp else 124.dp,
-                            ),
-                        contentAlignment = Alignment.BottomCenter,
-                    ) {
-                        LeftToRight {
-                            TvSkipSeekIndicator(
-                                feedback = skipSeekFeedback,
-                                showTrack = !state.showControls,
-                            )
                         }
                     }
                 }
@@ -3354,8 +3447,8 @@ fun TvPlayerScreen(
             roomActive = watchParty != null,
             showControls = state.showControls,
             hudOpen = state.hudOpen,
-            hudShowsInfo = state.hudOpen && tvPlayerMenuShowsInfo(hudMenu, playbackDetail),
-            hudMenuClearance = if (state.hudOpen) tvPlayerMenuTitleClearance(hudMenu, playbackDetail) else 0.dp,
+            rowsOpen = shelfState.focused != null,
+            timelinePeeks = timelinePeek != 0,
             showNextUp = state.showNextUp,
             nextEpisode = state.nextEpisode,
             nextUpLookup = state.nextUpLookup,
@@ -3380,12 +3473,9 @@ fun TvPlayerScreen(
             introSkipCountdownRun = introSkipCountdownRun,
             introSkipTimerRunning = introSkipTimerRunning,
             introSkipTotalSeconds = viewModel.introSkipTotalSeconds,
-            // The scrubber commits its seek on focus loss, so the prompt must
-            // not take focus out from under an active scrub. Nor from the quick
-            // subtitle picker: it draws in this window, so the pills still
-            // compose while it is open, and a pill that appeared focused then
-            // would take the picker's OK.
-            introBannerMayTakeFocus = !state.isScrubbing && cleanSeekRate == 0,
+            // The controls always open on Pause, and no prompt takes that focus
+            // away. Over the picture, OK answers it through the remote bridge.
+            introBannerMayTakeFocus = false,
             videoActive = videoActive,
             // The session request, the player's own buffering, and an outage
             // the player can't see all wait the same way. An error screen
@@ -3780,295 +3870,39 @@ private fun TvSiloCastPlayerRegistration(
     }
 }
 
-/**
- * Idle controls overlay — bottom-anchored gradient scrim with title + time +
- * progress bar above the transport cluster. Mirrors the tvOS idle overlay
- * pattern (spec §4.1) without yet wiring the full interactive scrubber, which
- * needs an ExoPlayer-backed scrub state machine that's a separate concern.
- */
+/** The line under the title: "S1 E4 · The Old Church · 48m" for an episode, "2026 · 2h 1m" for a film. */
 @Composable
-private fun TvPlayerIdleOverlay(
-    title: String,
-    // "MOVIE · 2026" or "SEVERANCE · S2:E4" above the title.
-    eyebrow: String?,
-    menus: List<TvPlayerMenu>,
-    /** The menu open over the controls, or null. While set, the controls are out of focus. */
-    openMenu: TvPlayerMenu?,
-    playbackDetail: TvPlaybackDetail?,
-    onOpenMenu: (TvPlayerMenu) -> Unit,
-    onTransportFocusChanged: (Boolean) -> Unit,
-    onTransportTargetFocused: (TvTransportTarget) -> Unit,
-    positionSec: Double,
-    durationSec: Double,
-    isPaused: Boolean,
-    isScrubbing: Boolean,
-    scrubPreviewSec: Double,
-    scrubThumbnail: androidx.compose.ui.graphics.ImageBitmap?,
-    bufferedAheadSec: Double,
-    chapters: List<org.siloserver.silo.model.catalog.VersionChapter>,
-    markers: org.siloserver.silo.domain.player.MarkerTimeline,
-    onPlayPause: () -> Unit,
-    onSkipBack: () -> Unit,
-    onSkipForward: () -> Unit,
-    onBeginScrub: () -> Unit,
-    onUpdateScrub: (Double) -> Unit,
-    onCommitScrub: () -> Unit,
-    onCancelScrub: () -> Unit,
-    focusRequest: TvIdleOverlayFocusRequest,
-    /** Non-null only while a next episode is resolved and not already shown. */
-    onUpNext: (() -> Unit)? = null,
-    onClose: () -> Unit,
-    // Watch Together transport authority. Solo playback leaves both true.
-    // A guest who can't seek gets a no-op scrubber/skip; a guest who can't
-    // play/pause (host_only policy) gets a no-op play/pause.
-    transportEnabled: Boolean = true,
-    playPauseEnabled: Boolean = true,
-    /** Resolved video intervals behind [onSkipBack]/[onSkipForward]. */
-    skipBackSeconds: Int = LEGACY_TV_VIDEO_SEEK_INTERVALS.backSeconds,
-    skipForwardSeconds: Int = LEGACY_TV_VIDEO_SEEK_INTERVALS.forwardSeconds,
-    /**
-     * Whether Center may toggle playback after committing a scrub.
-     *
-     * False in a Watch Together room. There, the commit and the play/pause are
-     * two independently launched room requests, and the play/pause carries the
-     * live position rather than the committed one — so it can land after the
-     * seek and pull every participant back to where the scrub started. Solo
-     * playback applies both locally and in order, so it keeps the behaviour.
-     */
-    canToggleAfterCommit: Boolean = true,
-    playbackSpeed: Double = 1.0,
-) {
-    val scrubberFocus = remember { FocusRequester() }
-    val transportFocus = remember { TvTransportFocus() }
-    val playPauseFocus = transportFocus.requester(TvTransportTarget.PlayPause)
-    var idleOverlayHasFocus by remember { mutableStateOf(false) }
-    val menuOpen = openMenu != null
-    val latestMenuOpen by rememberUpdatedState(menuOpen)
-    // Observed per ROW, not for the overlay as a whole. `idleOverlayHasFocus` is
-    // hasFocus on the overlay's root, so it is already true whenever ANY control
-    // holds focus — including the scrubber. Using it as the arrival test made
-    // every request from inside the overlay a no-op: D-pad Down on the scrub bar
-    // asks for the transport, the retry loop sees "already focused" and never
-    // requests, and focus stays on the bar. That is why reaching the controls
-    // needed a Back (which hides the overlay, clearing the flag) before Down.
-    var scrubberHasFocus by remember { mutableStateOf(false) }
-    var transportHasFocus by remember { mutableStateOf(false) }
-    var focusedTarget by remember { mutableStateOf<TvTransportTarget?>(null) }
-    // The row leaves with the overlay; its focus must not outlive it.
-    val latestOnTransportFocusChanged by rememberUpdatedState(onTransportFocusChanged)
-    DisposableEffect(Unit) {
-        onDispose { latestOnTransportFocusChanged(false) }
-    }
-    LaunchedEffect(focusRequest.nonce) {
-        // A menu owns focus while it is open; the request that comes with its
-        // closing names where focus goes next.
-        if (latestMenuOpen) return@LaunchedEffect
-        val target = focusRequest.target
-        val overlayTarget = when (target) {
-            TvIdleOverlayFocusTarget.Scrubber -> scrubberFocus
-            TvIdleOverlayFocusTarget.Transport -> playPauseFocus
-            is TvIdleOverlayFocusTarget.Button -> transportFocus.requester(target.target)
-        }
-        requestFocusUntilObserved(
-            maxAttempts = TvContentInitialFocusMaxAttempts,
-            awaitAttempt = { withFrameNanos { } },
-            requestFocus = overlayTarget::requestFocus,
-            isFocused = {
-                when (target) {
-                    TvIdleOverlayFocusTarget.Scrubber -> scrubberHasFocus
-                    TvIdleOverlayFocusTarget.Transport -> focusedTarget == TvTransportTarget.PlayPause
-                    is TvIdleOverlayFocusTarget.Button -> focusedTarget == target.target
-                }
-            },
-        )
-    }
-    // Info covers the top of the screen and stands in for the controls; the
-    // other menus leave them in view under the menu. Chapters takes the
-    // title's place; the other menus keep the title clear of their panel.
-    val showsInfo = openMenu != null && tvPlayerMenuShowsInfo(openMenu, playbackDetail)
-    val overlayAlpha by animateFloatAsState(if (showsInfo) 0f else 1f, animationSpec = tween(160), label = "idleOverlayAlpha")
-    val hidesTitle = openMenu == TvPlayerMenu.Playback && playbackDetail == TvPlaybackDetail.Chapters
-    val titleMenuClearance = openMenu?.let { tvPlayerMenuTitleClearance(it, playbackDetail) } ?: 0.dp
-
-    Box(
-        modifier = Modifier
-            .onFocusChanged { idleOverlayHasFocus = it.hasFocus }
-            .fillMaxSize()
-            .graphicsLayer { alpha = overlayAlpha }
-            .onPreviewKeyEvent { event ->
-                when (
-                    tvPlayerIdleOverlayRemoteKeyAction(
-                        keyCode = event.nativeKeyEvent.keyCode,
-                        action = event.nativeKeyEvent.action,
-                        repeatCount = event.nativeKeyEvent.repeatCount,
-                        metaState = event.nativeKeyEvent.metaState,
-                    )
-                ) {
-                    TvPlayerRemoteKeyAction.PlayPause -> {
-                        onPlayPause()
-                        true
-                    }
-                    TvPlayerRemoteKeyAction.FocusTransport -> {
-                        // Normally the activity's key bridge takes Down first;
-                        // this is the same rule for a press that reaches here.
-                        if (!transportHasFocus) {
-                            playPauseFocus.claimFocusOrReport(
-                                target = "player_transport",
-                                action = "remote_focus_transport",
-                            )
-                        }
-                        true
-                    }
-                    TvPlayerRemoteKeyAction.SkipBack -> {
-                        onSkipBack()
-                        true
-                    }
-                    TvPlayerRemoteKeyAction.SkipForward -> {
-                        onSkipForward()
-                        true
-                    }
-                    TvPlayerRemoteKeyAction.OpenPlaybackMenu -> {
-                        onOpenMenu(TvPlayerMenu.Playback)
-                        true
-                    }
-                    // The activity-level remote key bridge acts on Stop before
-                    // Compose sees it; consume any copy that gets here.
-                    TvPlayerRemoteKeyAction.Stop,
-                    TvPlayerRemoteKeyAction.ConsumeOnly,
-                    -> true
-                    null -> false
-                }
-            },
-    ) {
-        // A light shade behind the controls, so a paused picture stays visible.
-        // Taller than tvOS's: the text here is larger and reaches higher.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(240.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        0.00f to Color.Transparent,
-                        0.45f to Color.Black.copy(alpha = 0.42f),
-                        1.00f to Color.Black.copy(alpha = 0.66f),
-                    ),
-                ),
-        )
-
-        // Bottom-up: 26dp inset, 44dp transport, 16dp, scrubber (28dp bar
-        // + 8dp + clock row), 16dp, then the eyebrow and title. The skip
-        // indicator and the subtitle lift below are placed from these numbers.
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .padding(
-                    start = TvPlayerChrome.SideInset,
-                    end = TvPlayerChrome.SideInset,
-                    bottom = TvPlayerChrome.BottomInset,
-                ),
-        ) {
-            if (title.isNotBlank()) {
-                // Laid out even when hidden, so the timeline does not move.
-                Column(
-                    modifier = Modifier
-                        .absolutePadding(right = titleMenuClearance)
-                        .graphicsLayer { alpha = if (hidesTitle) 0f else 1f },
-                ) {
-                    if (!eyebrow.isNullOrBlank()) {
-                        androidx.tv.material3.Text(
-                            text = eyebrow.uppercase(),
-                            style = TvPlayerType.Eyebrow.copy(shadow = TvPlayerChrome.TextShadow),
-                            maxLines = 1,
-                        )
-                    }
-                    androidx.tv.material3.Text(
-                        text = title,
-                        style = TvPlayerType.Title.copy(shadow = TvPlayerChrome.TextShadow),
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
-                    )
-                }
-            }
-
-            // Interactive scrubber — capsule track with chapter ticks, interval
-            // skip, hold-to-auto-seek, and Select to commit. tvOS spec §4.1.
-            LeftToRight {
-                TvPlayerScrubber(
-                    modifier = Modifier.onFocusChanged { scrubberHasFocus = it.hasFocus },
-                    focusEnabled = !menuOpen,
-                    positionSec = positionSec,
-                    durationSec = durationSec,
-                    bufferedAheadSec = bufferedAheadSec,
-                    isScrubbing = isScrubbing,
-                    scrubPreviewSec = scrubPreviewSec,
-                    previewThumbnail = scrubThumbnail,
-                    chapters = chapters.map {
-                        ChapterInfo(
-                            timeSec = it.startSeconds,
-                            title = it.title.ifBlank { null },
-                        )
-                    },
-                    markers = markers,
-                    cancelOnBlur = false,
-                    skipBackSeconds = skipBackSeconds,
-                    skipForwardSeconds = skipForwardSeconds,
-                    onSkipBack = onSkipBack,
-                    onSkipForward = onSkipForward,
-                    onBeginScrub = onBeginScrub,
-                    onUpdateScrub = onUpdateScrub,
-                    onCommitScrub = onCommitScrub,
-                    onCancelScrub = onCancelScrub,
-                    onRequestFocus = scrubberFocus,
-                    onPlayPause = onPlayPause,
-                    canToggleAfterCommit = canToggleAfterCommit,
-                    playbackSpeed = playbackSpeed,
-                    onMoveDownToTransport = {
-                        playPauseFocus.claimFocusOrReport(
-                            target = "player_transport",
-                            action = "scrubber_move_down",
-                        )
-                    },
-                    onExitWhenIdle = onClose,
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                TvPlayerTransportCluster(
-                    modifier = Modifier.onFocusChanged { state ->
-                        transportHasFocus = state.hasFocus
-                        onTransportFocusChanged(state.hasFocus)
-                        if (!state.hasFocus) focusedTarget = null
-                    },
-                    isPlaying = !isPaused,
-                    skipBackSeconds = skipBackSeconds,
-                    skipForwardSeconds = skipForwardSeconds,
-                    onSkipBack = onSkipBack,
-                    onPlayPause = onPlayPause,
-                    onSkipForward = onSkipForward,
-                    menus = menus,
-                    openMenu = openMenu,
-                    onOpenMenu = onOpenMenu,
-                    onUpNext = onUpNext,
-                    onClose = onClose,
-                    focus = transportFocus,
-                    onFocusedTarget = { target ->
-                        focusedTarget = target
-                        onTransportTargetFocused(target)
-                    },
-                    onMoveUpToScrubber = {
-                        scrubberFocus.claimFocusOrReport(
-                            target = "player_scrubber",
-                            action = "transport_move_up",
-                        )
-                    },
-                )
+private fun tvPlayerSubtitle(state: TvPlayerViewModel.UiState): String? {
+    val runtime = (state.serverDuration.takeIf { it > 0 } ?: state.duration).div(60).toInt()
+        .takeIf { it > 0 }?.let { hoursMinutesLabel(it) }
+    val parts = if (state.seriesTitle.isNullOrBlank()) {
+        listOf(state.year?.let { LocaleFormat.integer(it, currentNumberLocale()) }, runtime)
+    } else {
+        val code = state.seasonNumber?.let { season ->
+            state.episodeNumber?.let {
+                EpisodeLabel.text(season, it, state.episodeLabels, state.episodeAirDate, EpisodeCodeStyle.Spaced).text()
             }
         }
-
+        listOf(code, state.title, runtime)
     }
+    return parts.filterNot { it.isNullOrBlank() }.joinToString(" · ").ifBlank { null }
+}
+
+/** The playing audio track, by the name the Audio menu gives it. */
+@Composable
+private fun tvPlayingAudioLabel(state: TvPlayerViewModel.UiState): String? {
+    val formatting = org.siloserver.silo.tv.ui.screens.detail.TvPlaybackFormatting
+    val version = state.fileVersions.firstOrNull { it.fileId == (state.selectedFileId ?: state.mediaFileId) }
+        ?: state.fileVersions.firstOrNull()
+    return formatting.audioSummaryForOrdinal(
+        version = version,
+        ordinal = formatting.effectiveAudioOrdinal(
+            tracks = version?.audioTracks.orEmpty(),
+            planOrdinal = state.desiredAudioOrdinal ?: state.playbackPlan?.selectedTracks?.audioIndex,
+            version = version,
+        ),
+        text = org.siloserver.silo.tv.ui.screens.detail.rememberTvPlaybackText(),
+    )
 }
 
 /**
@@ -5136,10 +4970,10 @@ private fun TvPlayerOverlays(
     roomActive: Boolean,
     showControls: Boolean,
     hudOpen: Boolean,
-    /** Info is open at the top of the screen. */
-    hudShowsInfo: Boolean = false,
-    /** How far an open menu reaches in from the right, its side in every language. */
-    hudMenuClearance: Dp = 0.dp,
+    /** A row under the buttons has focus, so the controls stand higher. */
+    rowsOpen: Boolean = false,
+    /** The timeline shows by itself after a skip. */
+    timelinePeeks: Boolean = false,
     showNextUp: Boolean,
     nextEpisode: NextEpisodeState?,
     nextUpLookup: TvNextUpLookup,
@@ -5206,7 +5040,8 @@ private fun TvPlayerOverlays(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 32.dp, start = 32.dp),
+                    // Under what the controls say at the top.
+                    .padding(top = if (showControls && !hudOpen) 112.dp else 32.dp, start = TvPlayerChrome.SideInset),
                 contentAlignment = Alignment.TopStart,
             ) {
                 TvPlayerNoticeOverlay(
@@ -5314,7 +5149,8 @@ private fun TvPlayerOverlays(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 64.dp, end = 80.dp),
+                    // Under the clock while the controls show.
+                    .padding(top = if (showControls) (if (roomActive) 140.dp else 86.dp) else 72.dp, end = TvPlayerChrome.SideInset),
                 contentAlignment = Alignment.TopEnd,
             ) {
                 Row(
@@ -5382,14 +5218,20 @@ private fun TvPlayerOverlays(
                 // Sits above the transport cluster while controls are up and
                 // drops toward the corner when they hide.
                 val introSkipBottomInset by animateDpAsState(
-                    targetValue = if (showControls) 200.dp else 56.dp,
-                    animationSpec = tween(durationMillis = 220),
+                    targetValue = when {
+                        !showControls && timelinePeeks -> SkipPillOverPeek
+                        !showControls -> SkipPillRest
+                        // Centered on the buttons, which are lower than the pill.
+                        rowsOpen -> TvPlayerMetrics.ButtonsBottom + TvPlayerMetrics.ShelfRise - 7.dp
+                        else -> TvPlayerMetrics.ButtonsBottom - 7.dp
+                    },
+                    animationSpec = tween(durationMillis = TvPlayerMetrics.OPEN_MS),
                     label = "introSkipBottomInset",
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(bottom = introSkipBottomInset, end = 32.dp),
+                        .padding(bottom = introSkipBottomInset, end = TvPlayerChrome.SideInset),
                     contentAlignment = Alignment.BottomEnd,
                 ) {
                     TvIntroAutoSkipBanner(
@@ -5460,7 +5302,8 @@ private fun TvPlayerOverlays(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .absolutePadding(top = if (hudShowsInfo) 290.dp else 0.dp, right = hudMenuClearance),
+                    // The timeline crosses the middle of the screen while a row is open.
+                    .padding(bottom = if (rowsOpen && showControls) 130.dp else 0.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 TvPlayerLoadingSpinner()
@@ -5523,7 +5366,7 @@ private fun tvStartFailureText(failure: TvNextUpStartFailure, shuffling: Boolean
 
 /** An On Deck card's second line: "S2·E5 — Title" for an episode, else the year. */
 @Composable
-private fun tvOnDeckSubtitle(item: TvOnDeckItem): String? {
+internal fun tvOnDeckSubtitle(item: TvOnDeckItem): String? {
     val season = item.seasonNumber
     val episode = item.episodeNumber
     if (season == null || episode == null) return item.year?.let { LocaleFormat.integer(it, currentNumberLocale()) } ?: item.subtitle
@@ -5532,24 +5375,47 @@ private fun tvOnDeckSubtitle(item: TvOnDeckItem): String? {
 }
 
 /**
- * Lifts text cues so they sit at least [reachPx] above the bottom of the
- * screen, clear of the controls; 0 clears the lift. ASS shrinks to fit
- * above them (see [SubtitleManager.liftTextCues]).
+ * Lifts the subtitles so they sit at least [reachPx] above the bottom of the
+ * screen, clear of the controls; 0 clears the lift. ASS shrinks to fit above
+ * them (see [SubtitleManager.liftTextCues]). Pictures of text move up whole,
+ * as far as they must: padding would squash them.
  */
 private fun liftSubtitlesClearOfControls(
     subtitleManager: SubtitleManager,
     subtitleView: androidx.media3.ui.SubtitleView,
     reachPx: Int,
+    cues: List<androidx.media3.common.text.Cue>,
 ) {
-    val liftPx = if (reachPx > 0) {
+    val coveredPx = if (reachPx > 0) {
+        // The layout's place, without the shift below.
         val location = IntArray(2)
         subtitleView.getLocationInWindow(location)
-        val belowView = subtitleView.rootView.height - (location[1] + subtitleView.height)
-        (reachPx - belowView).coerceIn(0, subtitleView.height / 2)
+        val bottom = location[1] - subtitleView.translationY.roundToInt() + subtitleView.height
+        // The open rows reach past the middle of the screen.
+        (reachPx - (subtitleView.rootView.height - bottom)).coerceIn(0, subtitleView.height * 3 / 4)
     } else {
         0
     }
-    subtitleManager.liftTextCues(subtitleView, liftPx)
+    val pictures = cues.filter { it.bitmap != null }
+    subtitleManager.liftTextCues(subtitleView, if (pictures.isEmpty()) coveredPx else 0)
+    subtitleView.translationY = -pictureLift(pictures, subtitleView.height, coveredPx)
+}
+
+/** How far pictures of text in the lower half go up to clear the lowest [coveredPx]. All of them move alike. */
+private fun pictureLift(pictures: List<androidx.media3.common.text.Cue>, heightPx: Int, coveredPx: Int): Float {
+    if (coveredPx == 0) return 0f
+    val spans = pictures.mapNotNull { cue ->
+        val size = cue.bitmapHeight.takeIf { it != androidx.media3.common.text.Cue.DIMEN_UNSET } ?: return@mapNotNull null
+        val line = cue.line.takeIf { it != androidx.media3.common.text.Cue.DIMEN_UNSET } ?: return@mapNotNull null
+        val top = when (cue.lineAnchor) {
+            androidx.media3.common.text.Cue.ANCHOR_TYPE_END -> line - size
+            androidx.media3.common.text.Cue.ANCHOR_TYPE_MIDDLE -> line - size / 2
+            else -> line
+        }
+        top to top + size
+    }
+    val lowest = spans.filter { (top, bottom) -> top + bottom > 1f }.maxOfOrNull { it.second } ?: return 0f
+    return (lowest * heightPx - (heightPx - coveredPx)).coerceAtLeast(0f)
 }
 
 /** The playing audio track's language: the title's own track, which a transcode's stream may not name. */
