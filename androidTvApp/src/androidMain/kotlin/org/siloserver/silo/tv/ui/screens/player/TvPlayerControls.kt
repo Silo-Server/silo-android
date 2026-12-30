@@ -317,7 +317,7 @@ internal fun TvPlayerIdleOverlay(
             TvPlayerClock(
                 timeline = timeline,
                 playbackSpeed = playbackSpeed,
-                modifier = Modifier.padding(top = if (cornerTaken) 54.dp else 0.dp),
+                modifier = Modifier.padding(top = if (cornerTaken) 68.dp else 0.dp),
             )
         }
 
