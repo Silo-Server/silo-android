@@ -13,16 +13,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
-import org.siloserver.silo.cast.SiloCastFeature
 import org.siloserver.silo.cast.SiloCastHandoffCancel
 import org.siloserver.silo.cast.SiloCastHandoffOffer
 import org.siloserver.silo.cast.SiloCastHello
 import org.siloserver.silo.cast.SiloCastMessage
 import org.siloserver.silo.cast.SiloCastPeerRole
-import org.siloserver.silo.common.cast.SiloCastFrame
-import org.siloserver.silo.common.cast.SiloCastFrameBuffer
 import org.siloserver.silo.common.cast.SiloCastNsdAdvertiser
 import org.siloserver.silo.common.lan.SiloCastTls
+import org.siloserver.silo.common.lan.asConnection
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
@@ -78,34 +76,20 @@ class TvSiloCastHandoffFailureTest {
 
     private fun cancelFor(serverName: String): SiloCastHandoffCancel {
         receiver.start()
-        val tls = SiloCastTls.connect(Socket("127.0.0.1", listeningPort()).apply { soTimeout = 15_000 })
+        val connection = SiloCastTls.connect(Socket("127.0.0.1", listeningPort()).apply { soTimeout = 15_000 }).asConnection()
         try {
-            fun say(message: SiloCastMessage) {
-                tls.output.write(SiloCastFrame.encode(json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray()))
-                tls.output.flush()
-            }
-            say(
-                SiloCastMessage.Hello(
-                    SiloCastHello(SiloCastPeerRole.Phone, "Phone", "phone", AndroidServerRegistry.idFor(URL), serverName, listOf(2), features = SiloCastFeature.phoneFeatures),
-                ),
-            )
-            say(
-                SiloCastMessage.HandoffOffer(
-                    SiloCastHandoffOffer("request", AndroidServerRegistry.idFor(URL), URL, serverName, profileId = "profile-1"),
-                ),
-            )
-            val buffer = SiloCastFrameBuffer()
-            val chunk = ByteArray(8_192)
+            fun say(message: SiloCastMessage) =
+                connection.writeFrame(json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray())
+            val serverId = AndroidServerRegistry.idFor(URL)
+            say(SiloCastMessage.Hello(SiloCastHello(SiloCastPeerRole.Phone, "Phone", "phone", serverId, serverName, listOf(2))))
+            say(SiloCastMessage.HandoffOffer(SiloCastHandoffOffer("request", serverId, URL, serverName, profileId = "profile-1")))
             while (true) {
-                val read = tls.input.read(chunk)
-                check(read >= 0) { "The TV hung up." }
-                for (frame in buffer.append(chunk.copyOf(read))) {
-                    val message = SiloCastMessage.decodeOrNull(json, frame.decodeToString())
-                    if (message is SiloCastMessage.HandoffCancel) return message.handoffCancel
-                }
+                val frame = checkNotNull(connection.readFrame()) { "The TV hung up." }
+                val message = SiloCastMessage.decodeOrNull(json, frame.decodeToString())
+                if (message is SiloCastMessage.HandoffCancel) return message.handoffCancel
             }
         } finally {
-            tls.close()
+            connection.close()
         }
     }
 

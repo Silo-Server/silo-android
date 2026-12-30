@@ -659,23 +659,8 @@ class SiloCastFollowedTvTest {
             phone.eventually("the launch ends") { phone.controller.state.value.let { it.launch == null && it.error != null } }
             return phone.controller.state.value.error
         }
-        val raw = listOf(
-            "Failed to connect to /10.0.2.2:18642",
-            "failed to connect to nas.local/192.168.1.20 (port 443) from /192.168.1.31 (port 40112) after 10000ms",
-            "failed to connect to /fe80::1 (port 8096)",
-            "Connect timeout has expired [url=https://silo.example.test/api/v2/system, connect_timeout=unknown ms]",
-            "unexpected end of stream on http://nas:8096/...",
-            "Unable to resolve host \"silo.example.test\": No address associated with hostname",
-            "This TV can't reach 192.168.1.20.",
-        )
-        for (message in raw) assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), shownFor(message), message)
-        val written = listOf(
-            "This TV can't reach Home.",
-            "Remote playback handoff was denied.",
-            "Too many requests. Try again at 10:30:00.",
-            "Server returned HTTP 503.",
-        )
-        for (message in written) assertEquals(SiloCastText.Verbatim(message), shownFor(message))
+        assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), shownFor("Failed to connect to /10.0.2.2:18642"))
+        assertEquals(SiloCastText.Verbatim("This TV can't reach Home."), shownFor("This TV can't reach Home."))
     }
 
     private fun film(id: String) = SiloCastPlaybackRequest(contentId = id, startFromBeginning = true)

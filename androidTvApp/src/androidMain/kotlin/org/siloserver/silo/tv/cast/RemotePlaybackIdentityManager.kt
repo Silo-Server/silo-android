@@ -17,6 +17,7 @@ import org.siloserver.silo.cast.SiloCastHandoffOffer
 import org.siloserver.silo.cast.SiloCastHandoffReady
 import org.siloserver.silo.cast.SiloCastProtocol
 import org.siloserver.silo.model.server.ServerEntry
+import org.siloserver.silo.model.server.hostFromUrl
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -26,7 +27,7 @@ import org.siloserver.silo.network.api.DeviceLoginApi
 import org.siloserver.silo.network.api.ServerIdentityProbe
 
 /**
- * A handoff that failed for a reason written for the person holding the phone.
+ * A handoff that failed for a reason this app or the server wrote for people.
  * [message] goes to the phone as it is. Any other exception's message may name
  * the server's address, so it stays on this TV.
  */
@@ -401,10 +402,9 @@ class RemotePlaybackIdentityManager(
         is ApiResult.NetworkError -> if (exception is IOException) failHandoff(unreachable(offer), exception) else throw exception
     }
 
-    /** Names the phone's server, unless the only name the phone has for it is its address. */
+    /** Names the phone's server, unless its name is only the address [ServerEntry.displayName] falls back to. */
     private fun unreachable(offer: SiloCastHandoffOffer): String {
-        val url = normalizedUrl(offer.serverURL)
-        val name = offer.serverName?.takeIf { it.isNotBlank() && it != url && it != url.substringAfter("://").substringBefore('/') }
+        val name = offer.serverName?.takeIf { it.isNotBlank() && it != offer.serverURL && it != hostFromUrl(offer.serverURL) }
         return "This TV can't reach ${name ?: "the phone's server"}."
     }
 

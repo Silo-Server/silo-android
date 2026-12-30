@@ -1812,8 +1812,12 @@ class SiloCastController(
                     val error = SiloCastHandoffRefusal(
                         reason = cancel.reason,
                         nowPlaying = cancel.nowPlaying,
-                        text = cancel.message?.let {
-                            if (cancel.reason == SiloCastHandoffCancelReason.HandoffFailed) handoffFailureText(it) else SiloCastText.Verbatim(it)
+                        text = cancel.message?.let { message ->
+                            if (cancel.reason == SiloCastHandoffCancelReason.HandoffFailed) {
+                                handoffFailureText(message)
+                            } else {
+                                SiloCastText.Verbatim(message)
+                            }
                         } ?: SiloCastText.Res(CommonR.string.cast_remote_error_setupCancelled),
                     )
                     it.handoffChallenge.completeExceptionally(error)

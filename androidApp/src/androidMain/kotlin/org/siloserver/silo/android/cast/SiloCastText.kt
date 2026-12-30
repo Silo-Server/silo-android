@@ -78,9 +78,9 @@ internal fun Throwable.castText(@StringRes fallback: Int): SiloCastText =
     castTextOrNull() ?: SiloCastText.Res(fallback)
 
 /**
- * What to show for a failed handoff's [message]. TVs before this check sent a
- * network error as it was, server address included; that reads as the catalog's
- * network error. Every other text was written for people and is kept.
+ * What to show for a failed handoff's [message]. An older TV sends a network
+ * error's own message, server address included; that shows as the catalog's
+ * network error. Any other text is shown as sent.
  */
 internal fun handoffFailureText(message: String): SiloCastText =
     if (NETWORK_ADDRESS.containsMatchIn(message)) SiloCastText.Res(CommonR.string.catalog_error_network) else SiloCastText.Verbatim(message)
