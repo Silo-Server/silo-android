@@ -21,7 +21,7 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -54,8 +55,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
@@ -120,7 +119,8 @@ internal class TvShelfContent(
     val onDeck: List<TvOnDeckItem>,
     val onPlayOnDeck: (TvOnDeckItem) -> Unit,
     val overview: String?,
-    val facts: List<Pair<String, String>>,
+    /** Read where the Info card is drawn: playback stats change all the time, and mostly nobody looks. */
+    val facts: @Composable () -> List<Pair<String, String>>,
     val onOpenInfo: () -> Unit,
 ) {
     val rows: List<TvShelfRow> = buildList {
@@ -137,6 +137,12 @@ internal class TvShelfContent(
  */
 @Composable
 internal fun TvPlayerIdleOverlay(
+    /**
+     * False while the controls are hidden. They stay built, out of sight,
+     * focus and TalkBack's way, and follow nothing, so opening them costs a
+     * fraction of building them.
+     */
+    visible: Boolean,
     title: String,
     /** "S1 E4 · The Old Church · 48m" under the title. */
     subtitle: String?,
@@ -152,7 +158,7 @@ internal fun TvPlayerIdleOverlay(
     onTimelineFocusChanged: (Boolean) -> Unit,
     onButtonFocused: (TvTransportTarget) -> Unit,
     /** The button Down from the timeline, Up from the rows and Back return to. */
-    lastButton: TvTransportTarget,
+    lastButton: () -> TvTransportTarget,
     isPaused: Boolean,
     isScrubbing: Boolean,
     scrubPreviewSec: Double,
@@ -184,12 +190,12 @@ internal fun TvPlayerIdleOverlay(
     var timelineHasFocus by remember { mutableStateOf(false) }
     var focusedButton by remember { mutableStateOf<TvTransportTarget?>(null) }
     val latestOnTimelineFocusChanged by rememberUpdatedState(onTimelineFocusChanged)
-    DisposableEffect(Unit) {
-        onDispose {
-            latestOnTimelineFocusChanged(false)
-            shelfState.reset()
-        }
+    fun left() {
+        latestOnTimelineFocusChanged(false)
+        shelfState.reset()
     }
+    LaunchedEffect(visible) { if (!visible) left() }
+    DisposableEffect(Unit) { onDispose(::left) }
 
     fun entryOf(row: TvShelfRow): Int = when (row) {
         TvShelfRow.Chapters -> chapterIndexAt(shelf.chapters, timeline.clock.value.position)
@@ -229,7 +235,7 @@ internal fun TvPlayerIdleOverlay(
 
     fun focusLastButton(pressedAt: Long) {
         buttonFocus.arrivedBy = pressedAt
-        buttonFocus.requester(lastButton).claimFocusOrReport(target = "player_transport", action = "back_to_buttons")
+        buttonFocus.requester(lastButton()).claimFocusOrReport(target = "player_transport", action = "back_to_buttons")
     }
 
     val isShelfOpen = shelfState.focused != null || openMenu == TvPlayerMenu.Info
@@ -243,9 +249,15 @@ internal fun TvPlayerIdleOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            // Hidden, they are measured but stand nowhere, so nothing that
+            // changes in them draws a frame.
+            .layout { measurable, constraints ->
+                val controls = measurable.measure(constraints)
+                layout(controls.width, controls.height) { if (visible) controls.place(0, 0) }
+            }
             // Info stands in for the controls.
             .graphicsLayer { alpha = if (openMenu == TvPlayerMenu.Info) 0f else 1f }
-            .then(if (menuOpen) Modifier.clearAndSetSemantics {} else Modifier)
+            .then(if (menuOpen || !visible) Modifier.clearAndSetSemantics {} else Modifier)
             .drawBehind {
                 // Only as tall as they darken: less to blend over the video.
                 val open = rise.value
@@ -316,6 +328,7 @@ internal fun TvPlayerIdleOverlay(
             }
             TvPlayerClock(
                 timeline = timeline,
+                active = visible,
                 playbackSpeed = playbackSpeed,
                 modifier = Modifier.padding(top = if (cornerTaken) 68.dp else 0.dp),
             )
@@ -331,11 +344,12 @@ internal fun TvPlayerIdleOverlay(
                 LeftToRight {
                     TvPlayerTimeline(
                         source = timeline,
+                        active = visible,
                         isScrubbing = isScrubbing,
                         scrubPreviewSec = scrubPreviewSec,
                         scrubThumbnail = scrubThumbnail,
                         focus = timelineFocus,
-                        focusEnabled = !menuOpen,
+                        focusEnabled = visible && !menuOpen,
                         isPaused = isPaused,
                         pausesToPick = pausesToPick,
                         onPlayPause = onPlayPause,
@@ -368,7 +382,7 @@ internal fun TvPlayerIdleOverlay(
                         openMenu = openMenu,
                         onOpenMenu = onOpenMenu,
                         onNextEpisode = onNextEpisode,
-                        enabled = !menuOpen && !isScrubbing,
+                        enabled = visible && !menuOpen && !isScrubbing,
                         focus = buttonFocus,
                         onMoveUp = { timelineFocus.claimFocusOrReport(target = "player_scrubber", action = "buttons_move_up") },
                         onMoveDown = { shelf.rows.firstOrNull()?.let { shelfState.enter(it, entryOf(it)) } },
@@ -390,13 +404,14 @@ internal fun TvPlayerIdleOverlay(
                     shelf = shelf,
                     state = shelfState,
                     clock = timeline.clock,
-                    enabled = !menuOpen && !isScrubbing,
+                    active = visible,
+                    enabled = visible && !menuOpen && !isScrubbing,
                     entry = ::entryOf,
                     onLeave = ::focusLastButton,
                     modifier = Modifier.graphicsLayer { alpha = if (menuOpen || isScrubbing) 0f else 1f },
                 )
             }
-            if (returnLabel != null && !isScrubbing) {
+            if (visible && returnLabel != null && !isScrubbing) {
                 TvReturnButton(
                     label = returnLabel,
                     focus = buttonFocus,
@@ -473,7 +488,7 @@ internal fun BoxScope.TvPlayerTimelinePeek(source: TvTimelineSource) {
             .clearAndSetSemantics {},
     ) {
         LeftToRight {
-            TvPlayerTimeline(source = source, isScrubbing = false, focus = focus, focusEnabled = false, isPaused = false)
+            TvPlayerTimeline(source = source, active = true, isScrubbing = false, focus = focus, focusEnabled = false, isPaused = false)
         }
     }
 }
@@ -481,6 +496,8 @@ internal fun BoxScope.TvPlayerTimelinePeek(source: TvTimelineSource) {
 @Composable
 private fun TvPlayerTimeline(
     source: TvTimelineSource,
+    /** Whether it follows the clock. */
+    active: Boolean,
     isScrubbing: Boolean,
     focus: FocusRequester,
     focusEnabled: Boolean,
@@ -503,11 +520,7 @@ private fun TvPlayerTimeline(
 ) {
     // The player ticks several times a second and the times shown change once,
     // so the bar is drawn once: a pixel is longer than a second anyway.
-    val clock by remember(source.clock) {
-        source.clock.map { it }.distinctUntilChanged { old, new ->
-            old.position.toLong() == new.position.toLong() && old.duration == new.duration
-        }
-    }.collectAsState(remember(source.clock) { source.clock.value })
+    val clock by followed(source.clock, active) { it.position.toLong() to it.duration }
     val position = source.pendingSeekSec ?: clock.position
     val shown = if (isScrubbing) scrubPreviewSec else position
     val ticks = remember(source.chapters) {
@@ -543,6 +556,16 @@ private fun TvPlayerTimeline(
     )
 }
 
+/** [flow]'s value while [active], and only when what [shown] takes from it changes. */
+@Composable
+private fun <T, K> followed(flow: StateFlow<T>, active: Boolean, shown: (T) -> K): State<T> {
+    val state = remember(flow) { mutableStateOf(flow.value) }
+    LaunchedEffect(flow, active) {
+        if (active) flow.collect { if (shown(it) != shown(state.value)) state.value = it }
+    }
+    return state
+}
+
 internal fun chapterIndexAt(chapters: List<VersionChapter>, positionSec: Double): Int =
     chapters.indexOfLast { it.startSeconds <= positionSec }.coerceAtLeast(0)
 
@@ -556,7 +579,7 @@ internal fun tvChapterTitle(chapter: VersionChapter): String = chapter.title.ifB
  * they are drawn by the minute.
  */
 @Composable
-private fun TvPlayerClock(timeline: TvTimelineSource, playbackSpeed: Double, modifier: Modifier = Modifier) {
+private fun TvPlayerClock(timeline: TvTimelineSource, active: Boolean, playbackSpeed: Double, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val locale = currentFormatLocale()
@@ -566,8 +589,8 @@ private fun TvPlayerClock(timeline: TvTimelineSource, playbackSpeed: Double, mod
         )
         android.text.format.DateFormat.getTimeFormat(localized)
     }
-    val minutes by produceState(minutesOf(timeline, playbackSpeed), timeline.clock, playbackSpeed) {
-        while (true) {
+    val minutes by produceState(minutesOf(timeline, playbackSpeed), timeline.clock, playbackSpeed, active) {
+        while (active) {
             value = minutesOf(timeline, playbackSpeed)
             delay(CLOCK_CHECK_MS)
         }
@@ -605,14 +628,14 @@ private fun TvPlayerShelfRows(
     shelf: TvShelfContent,
     state: TvShelfState,
     clock: StateFlow<PlaybackClock>,
+    active: Boolean,
     enabled: Boolean,
     entry: (TvShelfRow) -> Int,
     onLeave: (pressedAt: Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val currentChapter by remember(shelf.chapters, clock) {
-        clock.map { chapterIndexAt(shelf.chapters, it.position) }.distinctUntilChanged()
-    }.collectAsState(remember(shelf.chapters, clock) { chapterIndexAt(shelf.chapters, clock.value.position) })
+    val playing by followed(clock, active) { chapterIndexAt(shelf.chapters, it.position) }
+    val currentChapter = chapterIndexAt(shelf.chapters, playing.position)
     // Without a single picture, a row of empty frames says less than the names.
     val hasPictures by produceState(shelf.chapters.any { it.thumbnailUrl != null }, shelf.chapters) {
         value = shelf.chapters.any { it.thumbnailUrl != null } ||
@@ -662,7 +685,7 @@ private fun TvPlayerShelfRows(
             }
             TvShelfRow.Info -> TvPlayerInfoCard(
                 overview = shelf.overview,
-                facts = shelf.facts,
+                facts = shelf.facts(),
                 onClick = shelf.onOpenInfo,
                 focus = focus,
                 // The text lines up with the row's title; the wash reaches out past it.
