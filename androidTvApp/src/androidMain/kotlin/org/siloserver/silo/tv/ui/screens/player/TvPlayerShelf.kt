@@ -118,6 +118,18 @@ internal class TvShelfState {
 
     internal data class Request(val row: TvShelfRow, val index: Int, val nonce: Int)
 
+    /**
+     * The row in view: the one with focus, or the one focus is on its way to.
+     * A menu that opened from a row takes focus from it, and that row must
+     * still be there to come back to.
+     */
+    internal val current: TvShelfRow? get() = focused ?: request?.row
+
+    /** Focus is back on the buttons or the timeline: the rows start from the first again. */
+    internal fun onLeft() {
+        request = null
+    }
+
     /** Focuses [row] at the card it was left from, the first time at [entry]. */
     fun enter(row: TvShelfRow, entry: Int) {
         request = Request(row, left[row] ?: entry, (request?.nonce ?: 0) + 1)
@@ -155,8 +167,7 @@ internal fun TvPlayerShelf(
     /** One card; [focus] belongs on its focusable. */
     card: @Composable (row: TvShelfRow, index: Int, focus: Modifier) -> Unit,
 ) {
-    val focusedIndex = rows.indexOf(state.focused)
-    val shownIndex = focusedIndex.coerceAtLeast(0)
+    val shownIndex = rows.indexOf(state.current).coerceAtLeast(0)
     val scrolled by animateFloatAsState(
         targetValue = shownIndex.toFloat(),
         animationSpec = tween(TvPlayerMetrics.OPEN_MS, easing = FastOutSlowInEasing),

@@ -366,6 +366,7 @@ internal fun TvPlayerIdleOverlay(
                         modifier = Modifier
                             .padding(horizontal = TvPlayerChrome.SideInset)
                             .onFocusChanged {
+                                if (it.hasFocus) shelfState.onLeft()
                                 if (timelineHasFocus != it.hasFocus) {
                                     timelineHasFocus = it.hasFocus
                                     onTimelineFocusChanged(it.hasFocus)
@@ -387,6 +388,7 @@ internal fun TvPlayerIdleOverlay(
                         onMoveUp = { timelineFocus.claimFocusOrReport(target = "player_scrubber", action = "buttons_move_up") },
                         onMoveDown = { shelf.rows.firstOrNull()?.let { shelfState.enter(it, entryOf(it)) } },
                         onFocusedTarget = { target ->
+                            shelfState.onLeft()
                             focusedButton = target
                             onButtonFocused(target)
                         },
@@ -425,6 +427,7 @@ internal fun TvPlayerIdleOverlay(
                     onMoveUp = { timelineFocus.claimFocusOrReport(target = "player_scrubber", action = "corner_move_up") },
                     onMoveDown = { shelf.rows.firstOrNull()?.let { shelfState.enter(it, entryOf(it)) } },
                     onFocusedTarget = {
+                        shelfState.onLeft()
                         focusedButton = it
                     },
                     modifier = Modifier
