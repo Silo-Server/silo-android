@@ -63,8 +63,11 @@ class LiveVerticalPress(
     private var held = false
     private var timer: Job? = null
 
-    /** Whether the event belongs to such a press, and must go no further. */
-    fun handle(key: Int, action: Int, repeats: Int, canceled: Boolean = false): Boolean {
+    /**
+     * Whether the event belongs to such a press, and must go no further. [heldMs] is how long the key was
+     * down by the system's own clock: a busy main thread can see the release before the timer here has run.
+     */
+    fun handle(key: Int, action: Int, repeats: Int, canceled: Boolean = false, heldMs: Long = 0): Boolean {
         if (key != KeyEvent.KEYCODE_DPAD_UP && key != KeyEvent.KEYCODE_DPAD_DOWN) return false
         if (action == KeyEvent.ACTION_DOWN && repeats == 0) {
             drop()
@@ -86,9 +89,9 @@ class LiveVerticalPress(
         }
         if (pressed != key) return false
         if (action == KeyEvent.ACTION_UP) {
-            val tapped = !held && !canceled && isActive()
+            val counts = !held && !canceled && isActive()
             drop()
-            if (tapped) onTap(key)
+            if (counts) if (heldMs >= HOLD_MS) onHold() else onTap(key)
         }
         return true
     }

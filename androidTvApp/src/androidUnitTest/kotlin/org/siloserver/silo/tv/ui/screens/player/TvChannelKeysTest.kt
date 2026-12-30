@@ -52,6 +52,12 @@ class TvChannelKeysTest {
             assertTrue(press.handle(key, KeyEvent.ACTION_UP, 0))
             assertEquals(listOf("hold"), heard)
             assertFalse(press.handle(key, KeyEvent.ACTION_UP, 0), "The next press is the list's own")
+
+            // On a busy device the release can come before the timer has run.
+            heard.clear()
+            press.handle(key, KeyEvent.ACTION_DOWN, 0)
+            press.handle(key, KeyEvent.ACTION_UP, 0, heldMs = LiveVerticalPress.HOLD_MS + 100)
+            assertEquals(listOf("hold"), heard)
         }
     }
 

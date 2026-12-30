@@ -347,6 +347,20 @@ internal fun BoxScope.TvChannelControls(
             val at = buttons.indexOf((landing?.place as? Place.Button)?.target).coerceAtLeast(0)
             land(Place.Button(buttons[(at + if (right != rtl) 1 else -1).coerceIn(buttons.indices)]))
         }
+        link.onEarlySelect = {
+            when (val target = (landing?.place as? Place.Button)?.target) {
+                TvTransportTarget.Channels -> {
+                    lastPlace = Place.Button(target)
+                    actions.openList(null)
+                    true
+                }
+                is TvTransportTarget.Menu -> {
+                    openMenu(target.menu)
+                    true
+                }
+                else -> false
+            }
+        }
         link.onListOpens = { returnPlace = lastPlace }
         link.modal = visible && (menu != null || panel != null)
         link.picking = visible && picking
@@ -368,6 +382,7 @@ internal fun BoxScope.TvChannelControls(
             link.onBack = null
             link.hasFocus = null
             link.onEarlySideways = null
+            link.onEarlySelect = null
             link.onListOpens = null
             link.modal = false
             link.picking = false

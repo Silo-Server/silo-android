@@ -449,7 +449,8 @@ fun LiveViewerLayout(
         // The rest of the press that opened them is no second one.
         if (key.downTime == openingPress[0] || link.hasFocus?.invoke() != false) return false
         when (key.keyCode) {
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> toggle()
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+                if (link.onEarlySelect?.invoke() != true) toggle()
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT ->
                 link.onEarlySideways?.invoke(key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)
             else -> return false
@@ -464,7 +465,8 @@ fun LiveViewerLayout(
             remember(transport) {
                 fun(key: KeyEvent) =
                     DisplayModeSwitchGuard.shouldIgnorePauseKey(key, playWhenReady = !playback().paused) ||
-                        vertical.handle(key.keyCode, key.action, key.repeatCount, key.isCanceled) || early(key) || transport(key)
+                        vertical.handle(key.keyCode, key.action, key.repeatCount, key.isCanceled, key.eventTime - key.downTime) ||
+                            early(key) || transport(key)
             },
         )
         DisposableEffect(transport) {

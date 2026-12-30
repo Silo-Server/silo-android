@@ -38,6 +38,9 @@ class LiveControlsLink {
     /** Left or Right came that early, and counts from where focus is about to land. */
     var onEarlySideways: ((right: Boolean) -> Unit)? = null
 
+    /** OK came that early: it presses the button focus is about to land on. False when that is Pause. */
+    var onEarlySelect: (() -> Boolean)? = null
+
     /** Up or Down was tapped while the controls show. */
     var onVertical: ((up: Boolean) -> Unit)? = null
 
