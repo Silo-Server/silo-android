@@ -78,7 +78,7 @@ import org.siloserver.silo.viewmodel.GuideUiState
 import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
 
 /**
- * The landing view of Live TV: a card for every channel with what it shows
+ * On Now: a card for every channel with what it shows
  * now. Cards widen with the system text size. Only the cards on
  * screen are composed, so only their artwork is fetched.
  */

@@ -5,7 +5,6 @@ import android.os.Build
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityManager
 import androidx.annotation.StringRes
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,10 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
@@ -46,12 +43,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.zIndex
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.delay
 import org.siloserver.silo.common.R
@@ -62,7 +57,6 @@ import org.siloserver.silo.common.pip.SiloPictureInPictureSurface
 import org.siloserver.silo.common.player.DisplayModeSwitchGuard
 import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
 import org.siloserver.silo.livetv.ChannelPhase
-import org.siloserver.silo.livetv.GuideView
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.livetv.OnNowProgram
 import org.siloserver.silo.model.livetv.ProgramMark
@@ -79,11 +73,6 @@ val LocalLiveControlsReachPx = compositionLocalOf { 0 }
 enum class ChannelCaptionPane { Standard, Inline, BesideChannels }
 val LocalChannelCaptionPane = compositionLocalOf { ChannelCaptionPane.Standard }
 
-private val TvPreviewTop = 68.dp
-private val TvPreviewWidth = 164.dp
-private val TvPreviewHeight = 92.dp
-private val TvPreviewInset = 35.dp
-private val TvCloseSpace = 54.dp
 
 private val ControlsShade = Brush.verticalGradient(0f to Color.Transparent, .34f to Color(0xD6000000), 1f to Color(0xF5000000))
 
@@ -285,6 +274,7 @@ fun LiveViewerLayout(
     scheduledVideo: @Composable (LiveTvFormat) -> Unit,
     bindTransport: @Composable ((KeyEvent) -> Boolean) -> Unit = {},
     onClosePlayer: () -> Unit = viewer::close,
+    onOpenGuide: () -> Unit = { viewer.showGuide(guide) },
     pictureInPicture: LivePictureInPicture? = null,
 ) {
     val state by guide.state.collectAsState()
@@ -359,6 +349,7 @@ fun LiveViewerLayout(
     }
     // The media session can deliver several presses between frames. Read playback state at dispatch.
     val closePlayer by rememberUpdatedState(onClosePlayer)
+    val openGuide by rememberUpdatedState(onOpenGuide)
     fun playback() = if (live) stream.state.value else viewer.scheduledStatus
     val transport = remember(viewer, stream, guide, station?.id) {
         fun(key: KeyEvent): Boolean {
@@ -366,9 +357,9 @@ fun LiveViewerLayout(
             val current = playback()
             when (liveTransportAction(key.keyCode, key.action, key.repeatCount, current.paused)) {
                 LiveTransportAction.Stop -> closePlayer()
-                LiveTransportAction.Guide -> if (!viewer.docked) {
+                LiveTransportAction.Guide -> {
                     tracks = false
-                    viewer.showGuide(guide)
+                    openGuide()
                 }
                 LiveTransportAction.Toggle -> if (!current.failed && !current.recovering) toggle()
                 LiveTransportAction.Consume -> Unit
@@ -502,11 +493,11 @@ fun LiveViewerLayout(
         val top = if (inline) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() else 0.dp
         val keyboard = if (inline) WindowInsets.ime.asPaddingValues().calculateBottomPadding() else 0.dp
         val height = minOf(maxWidth * 9 / 16, (maxHeight - top - keyboard).coerceAtLeast(0.dp) * .45f)
-        val dockHeight = if (tv) TvPreviewHeight else 72.dp
+        val dockHeight = 72.dp
         val bottom = if (tv) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         if (showListing) {
             val safeListing = if (tv) Modifier else Modifier.navigationBarsPadding()
-            Box(Modifier.fillMaxSize().then(safeListing).padding(bottom = if (dock && !tv) dockHeight else 0.dp)) {
+            Box(Modifier.fillMaxSize().then(safeListing).padding(bottom = if (dock) dockHeight else 0.dp)) {
                 holder.SaveableStateProvider("guide") { listing(::watch) }
             }
         }
@@ -555,19 +546,8 @@ fun LiveViewerLayout(
             else -> stringResource(R.string.tv_player_live)
         }
         val dockTitle = message?.let { stringResource(it.title) } ?: title.orEmpty()
-        // SurfaceView can resize before its new position reaches the compositor.
-        // Paint the guide over the old full-size surface first, covering its old
-        // origin until the smaller preview can be placed beside the controls.
-        var previewReady by remember(dock) { mutableStateOf(false) }
-        if (tv && dock) LaunchedEffect(Unit) {
-            withFrameNanos { }
-            previewReady = true
-        }
         val screen = when {
             inWindow -> Modifier.fillMaxSize()
-            dock && tv && !previewReady -> Modifier.fillMaxSize().zIndex(-1f)
-            dock && tv -> Modifier.align(Alignment.TopEnd).padding(end = TvPreviewInset + TvCloseSpace, top = TvPreviewTop)
-                .size(TvPreviewWidth, TvPreviewHeight)
             dock -> Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = bottom + 6.dp).size(104.dp, 60.dp)
             inline -> Modifier.padding(top = top).fillMaxWidth().height(height)
             else -> Modifier.align(AbsoluteAlignment.CenterLeft).width(maxWidth - sheetWidth).fillMaxHeight()
@@ -659,29 +639,20 @@ fun LiveViewerLayout(
         }
         if (inWindow) return@BoxWithConstraints
         if (dock) {
-            if (tv) {
-                TvDock(
-                    station, dockTitle, program.takeUnless { trouble }, next, format, now,
-                    showDetails = state.view == GuideView.OnNow && !state.notAvailable,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(top = TvPreviewTop, end = TvPreviewInset),
-                    onRestore = viewer::restore, onClose = onClosePlayer,
-                )
-            } else {
-                Row(
-                    Modifier.align(Alignment.BottomStart).padding(bottom = bottom).fillMaxWidth().height(dockHeight),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val expand = stringResource(R.string.downloads_entry_expand) + ", " + channelName
-                    Row(Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Button, onClickLabel = expand, onClick = viewer::restore)
-                        .padding(start = 128.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            LiveText(channelName, color = Color.LightGray, size = 12)
-                            LiveText(dockTitle, bold = true)
-                        }
+            Row(
+                Modifier.align(Alignment.BottomStart).padding(bottom = bottom).fillMaxWidth().height(dockHeight),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val expand = stringResource(R.string.downloads_entry_expand) + ", " + channelName
+                Row(Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Button, onClickLabel = expand, onClick = viewer::restore)
+                    .padding(start = 128.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        LiveText(channelName, color = Color.LightGray, size = 12)
+                        LiveText(dockTitle, bold = true)
                     }
-                    if (!trouble) PauseAction(status, false, onToggle = ::toggle)
-                    LiveAction(stringResource(R.string.player_transport_close), icon = Icons.Rounded.Close, onClick = onClosePlayer)
                 }
+                if (!trouble) PauseAction(status, false, onToggle = ::toggle)
+                LiveAction(stringResource(R.string.player_transport_close), icon = Icons.Rounded.Close, onClick = onClosePlayer)
             }
             // Back belongs to the listing, which may have a search to close before the player returns.
             return@BoxWithConstraints
@@ -690,6 +661,7 @@ fun LiveViewerLayout(
             when {
                 viewer.drawer -> closeDrawer()
                 !tv && viewer.expanded -> viewer.expanded = false
+                tv -> closePlayer()
                 else -> viewer.minimize(guide)
             }
         }
@@ -765,9 +737,8 @@ fun LiveViewerLayout(
                             LiveAction(
                                 stringResource(R.string.tv_view_fullGuide), labelWidth,
                                 icon = Icons.Rounded.TableChart, tv = tv, showLabel = showGuideLabel,
-                            ) {
-                                viewer.showGuide(guide)
-                            }
+                                onClick = onOpenGuide,
+                            )
                             if (!inline) LiveAction(
                                 stringResource(R.string.tv_player_channels),
                                 Modifier.focusRequester(channelsFocus).then(labelWidth),
@@ -839,68 +810,6 @@ internal fun Modifier.controlsArea(inline: Boolean, pictureEnd: Dp): Modifier =
 private fun StationProgress(station: TvChannel, program: OnNowProgram, now: Long) {
     Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp).background(Color.DarkGray)) {
         Box(Modifier.fillMaxWidth(program.progress(now)).fillMaxHeight().background(LiveTvChannelColors.accent(station)))
-    }
-}
-
-/** Keep the preview tied to the playing station as the guide's focus and filters move. */
-@Composable
-private fun TvDock(
-    station: TvChannel,
-    title: String,
-    program: OnNowProgram?,
-    next: OnNowProgram?,
-    format: LiveTvFormat,
-    now: Long,
-    showDetails: Boolean,
-    modifier: Modifier,
-    onRestore: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val channel = LiveTvFormat.channelName(station)
-    val expand = stringResource(R.string.downloads_entry_expand)
-    Column(modifier.width(TvPreviewWidth + TvCloseSpace), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            var focused by remember { mutableStateOf(false) }
-            Box(
-                Modifier.size(TvPreviewWidth, TvPreviewHeight)
-                    .onFocusChanged { focused = it.isFocused }
-                    .border(3.dp, if (focused) Color.White else Color.Transparent, RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button, onClickLabel = expand, onClick = onRestore)
-                    .semantics { contentDescription = "$channel, $title" },
-            ) {
-                Row(
-                    Modifier.padding(6.dp).fillMaxWidth().clearAndSetSemantics { },
-                    horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val badge = Modifier.background(Color(0xDF000000), RoundedCornerShape(12.dp))
-                    LiveText(channel, Modifier.weight(1f, fill = false).then(badge).padding(horizontal = 6.dp, vertical = 2.dp),
-                        size = 12, bold = true)
-                    Image(Icons.Rounded.Fullscreen, null, badge.size(21.dp).padding(2.dp), colorFilter = ColorFilter.tint(Color.White))
-                }
-            }
-            LiveAction(stringResource(R.string.player_transport_close), icon = Icons.Rounded.Close, tv = true, onClick = onClose)
-        }
-        LiveText(title, size = if (showDetails) 18 else 14, bold = true)
-        if (showDetails && program != null) {
-            val range = format.timeRange(program.startMs, program.endMs)
-            BasicText(
-                if (format.showsZoneLine) "$range · ${format.zoneName()}" else range,
-                style = TextStyle(Color.LightGray, 14.sp), maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
-            StationProgress(station, program, now)
-            val facts = format.programFacts(program)
-            if (facts.isNotBlank()) LiveText(facts, color = Color.LightGray, size = 14)
-            val overview = program.summary?.overview?.takeIf(String::isNotBlank) ?: program.program.description
-            if (!overview.isNullOrBlank()) BasicText(
-                overview, style = TextStyle(Color.LightGray, 14.sp, lineHeight = 18.sp),
-                maxLines = 4, overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (showDetails && next != null) BasicText(
-            stringResource(R.string.tv_player_next, format.upNext(next)),
-            style = TextStyle(Color.White, 14.sp, lineHeight = 18.sp),
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

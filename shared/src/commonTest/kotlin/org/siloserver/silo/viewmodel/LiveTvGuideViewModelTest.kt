@@ -252,19 +252,19 @@ class LiveTvGuideViewModelTest {
     // -- The two views --
 
     @Test
-    fun aDeviceThatRemembersNothingLandsOnOnNowAndTheChoiceIsRemembered() = guide(remembered = null) { rig ->
-        assertEquals(GuideView.OnNow, rig.state.view)
-        assertEquals(1, rig.api.count("on-now"))
-        // The grid is not read behind the cards.
-        assertEquals(0, rig.queries.size)
-
-        rig.viewModel.setView(GuideView.FullGuide)
-        runCurrent()
-
-        assertEquals(GuideView.FullGuide, rig.remembered)
-        assertEquals(1, rig.queries.size)
+    fun aDeviceThatRemembersNothingLandsOnTheFullGuideAndTheChoiceIsRemembered() = guide(remembered = null) { rig ->
+        assertEquals(GuideView.FullGuide, rig.state.view)
         // The grid asks for artwork with its programs.
         assertEquals(true, rig.queries.single().includeSummary)
+        // The cards are not read behind the grid.
+        assertEquals(0, rig.api.count("on-now"))
+
+        rig.viewModel.setView(GuideView.OnNow)
+        runCurrent()
+
+        assertEquals(GuideView.OnNow, rig.remembered)
+        assertEquals(1, rig.api.count("on-now"))
+        assertEquals(1, rig.queries.size)
     }
 
     @Test
@@ -274,7 +274,7 @@ class LiveTvGuideViewModelTest {
     }
 
     @Test
-    fun onNowIsReadForTheFilterAndAChannelWithNothingOnKeepsItsPlace() = guide(remembered = null) { rig ->
+    fun onNowIsReadForTheFilterAndAChannelWithNothingOnKeepsItsPlace() = guide(remembered = GuideView.OnNow) { rig ->
         val asked = mutableListOf<Pair<String?, Boolean>>()
         rig.api.onNowAnswer = { query ->
             asked += query.collectionId to query.favoritesOnly
@@ -291,7 +291,7 @@ class LiveTvGuideViewModelTest {
     }
 
     @Test
-    fun aScheduleEventReadsOnNowAgainAndSoDoesAnEventAtTheSameRevisionRightAfterAnOwnFavorite() = guide(remembered = null) { rig ->
+    fun aScheduleEventReadsOnNowAgainAndSoDoesAnEventAtTheSameRevisionRightAfterAnOwnFavorite() = guide(remembered = GuideView.OnNow) { rig ->
         rig.api.onNowAnswer = { ApiResult.Success(onNowPage(listOf(onNowItem("1", "p1")), revision = rig.api.revision)) }
         rig.changed()
         runCurrent()
@@ -314,7 +314,7 @@ class LiveTvGuideViewModelTest {
     @Test
     fun onlyTheCardsOnScreenAreReadAgainAndOnlyWhenOneOfTheirProgramsEnds() {
         val asked = mutableListOf<TvOnNowQuery>()
-        guide(remembered = null, server = { rig ->
+        guide(remembered = GuideView.OnNow, server = { rig ->
             rig.api.onNowAnswer = { query ->
                 asked += query
                 val now = rig.clock()
@@ -464,7 +464,7 @@ class LiveTvGuideViewModelTest {
     }
 
     @Test
-    fun anOnNowAnswerFromBeforeTheTapDoesNotTurnTheStarBack() = guide(remembered = null, server = ::starServer) { rig ->
+    fun anOnNowAnswerFromBeforeTheTapDoesNotTurnTheStarBack() = guide(remembered = GuideView.OnNow, server = ::starServer) { rig ->
         val seen = mutableListOf<Boolean>()
         backgroundScope.launch { rig.viewModel.state.collect { state -> state.onNow?.items?.firstOrNull { it.channel.id == "2" }?.let { seen += it.channel.favorite } } }
         // A refresh is on the wire, worked out before the tap.
@@ -488,7 +488,7 @@ class LiveTvGuideViewModelTest {
     }
 
     @Test
-    fun twoStarsTappedInARowAreWrittenInOrderAndNeitherBounces() = guide(remembered = null, server = ::starServer) { rig ->
+    fun twoStarsTappedInARowAreWrittenInOrderAndNeitherBounces() = guide(remembered = GuideView.OnNow, server = ::starServer) { rig ->
         val seen = mutableListOf<Pair<Boolean, Boolean>>()
         backgroundScope.launch { rig.viewModel.state.collect { state -> state.onNow?.takeIf { it.items.size == 2 }?.let { seen += it.items[0].channel.favorite to it.items[1].channel.favorite } } }
         val firstWrite = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -515,7 +515,7 @@ class LiveTvGuideViewModelTest {
     }
 
     @Test
-    fun aRefusedFavoriteGoesBackToWhatTheServerHasAndSaysSo() = guide(remembered = null, server = ::starServer) { rig ->
+    fun aRefusedFavoriteGoesBackToWhatTheServerHasAndSaysSo() = guide(remembered = GuideView.OnNow, server = ::starServer) { rig ->
         rig.api.favoriteAnswer = ApiResult.Error(500, "internal", "failed")
 
         rig.viewModel.toggleFavorite(rig.state.onNow!!.items[0].channel)
@@ -629,7 +629,7 @@ class LiveTvGuideViewModelTest {
     }
 
     @Test
-    fun aFavoriteWriteReadsOnNowOnce() = guide(remembered = null, server = ::starServer) { rig ->
+    fun aFavoriteWriteReadsOnNowOnce() = guide(remembered = GuideView.OnNow, server = ::starServer) { rig ->
         val before = rig.api.count("on-now")
         // On Now answers before the four list requests do.
         val lists = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -646,7 +646,7 @@ class LiveTvGuideViewModelTest {
     // -- Opening --
 
     @Test
-    fun openingLiveTvReadsTheViewOnceAndOnlyAReturnReadsAgain() = guide(remembered = null) { rig ->
+    fun openingLiveTvReadsTheViewOnceAndOnlyAReturnReadsAgain() = guide(remembered = GuideView.OnNow) { rig ->
         // What the screen reports when it first reaches "resumed".
         rig.viewModel.resumed()
         runCurrent()
@@ -659,7 +659,7 @@ class LiveTvGuideViewModelTest {
     }
 
     @Test
-    fun theCardsOfTheFilterBeforeAreNotShownUnderTheNewOne() = guide(remembered = null, server = ::starServer) { rig ->
+    fun theCardsOfTheFilterBeforeAreNotShownUnderTheNewOne() = guide(remembered = GuideView.OnNow, server = ::starServer) { rig ->
         assertEquals(2, rig.state.onNow!!.items.size)
         rig.api.onNowGate = kotlinx.coroutines.CompletableDeferred()
 
@@ -674,7 +674,7 @@ class LiveTvGuideViewModelTest {
     @Test
     fun anAnswerForTheFilterBeforeNeverStandsUnderTheNewOne() {
         val asked = mutableListOf<TvOnNowQuery>()
-        guide(remembered = null, server = { rig ->
+        guide(remembered = GuideView.OnNow, server = { rig ->
             rig.api.onNowAnswer = { query ->
                 asked += query
                 // Every channel's program ends at the next five minutes, so the cards are out of date after a while away.

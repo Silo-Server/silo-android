@@ -351,6 +351,17 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         launchView?.let { guide.showView(it) }
     }
 
+    /**
+     * Leaves the picture for the guide, which opens on the channel: in [view], or as it was. A TV has no
+     * small player, so this ends the channel, with [close] where more than the viewer has to let go of it.
+     */
+    fun leave(guide: LiveTvGuideViewModel, view: GuideView? = null, close: () -> Unit = ::close) {
+        val station = channel ?: return
+        close()
+        view?.let { guide.showView(it) }
+        guide.goTo(station.id)
+    }
+
     fun restore() {
         docked = false
         returnToPlayer = false

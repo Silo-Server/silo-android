@@ -30,7 +30,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.runtime.Composable
@@ -206,7 +205,6 @@ internal fun TvGuideGrid(
     /** Holds the remote's focus while it is in the grid. */
     claim: TvFocusClaim,
     nowFocus: TvFocusClaim,
-    playingId: String?,
     nowMs: Long,
     format: LiveTvFormat,
     /** The rows and the time on screen, and the row the remote is on. */
@@ -370,7 +368,7 @@ internal fun TvGuideGrid(
                             return@Row
                         }
                         ChannelHeader(
-                            shown.channel, format, playing = shown.channel.id == playingId, focused = here && focus.onChannel,
+                            shown.channel, format, focused = here && focus.onChannel,
                             onWatch = { onWatch(shown.channel) },
                             modifier = Modifier.width(channelWidth),
                         )
@@ -516,12 +514,11 @@ private fun LoadingRow(focused: Boolean, channelWidth: Dp) {
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun ChannelHeader(
-    channel: TvChannel, format: LiveTvFormat, playing: Boolean, focused: Boolean, onWatch: () -> Unit, modifier: Modifier,
+    channel: TvChannel, format: LiveTvFormat, focused: Boolean, onWatch: () -> Unit, modifier: Modifier,
 ) {
-    val live = stringResource(CommonR.string.tv_player_live)
     val unplayable = stringResource(CommonR.string.tv_live_unplayable)
     val spoken = listOfNotNull(
-        format.channelSpoken(channel), live.takeIf { playing }, unplayable.takeIf { channel.cannotPlay },
+        format.channelSpoken(channel), unplayable.takeIf { channel.cannotPlay },
     ).joinToString(", ")
     val color = if (focused) FocusedContent else SiloOnSurface
     Row(
@@ -551,7 +548,6 @@ private fun ChannelHeader(
                 maxLines = if (above == null) 2 else 1, overflow = TextOverflow.Ellipsis,
             )
         }
-        if (playing) Icon(Icons.Rounded.GraphicEq, null, Modifier.size(16.dp), tint = color)
         if (channel.favorite) Icon(Icons.Rounded.Star, null, Modifier.size(14.dp), tint = if (focused) Color(0xFF885400) else Color(0xFFFBBF24))
     }
 }

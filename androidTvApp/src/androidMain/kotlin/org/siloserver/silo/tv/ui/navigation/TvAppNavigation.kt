@@ -1040,7 +1040,7 @@ fun TvAppNavigation(
             livePlayback,
         ) { prompt, entry, viewer ->
             val route = entry.destination.route
-            // A docked player still owns playback. Closing it rechecks the prompt without a route change.
+            // A channel plays without a route of its own. Closing it rechecks the prompt.
             val watching = viewer != null && route == TvRoute.LiveTv.route
             prompt to route.takeUnless { watching }
         }

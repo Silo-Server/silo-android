@@ -120,6 +120,7 @@ internal fun ScheduledPicture(
     viewModel: LiveTvChannelViewModel,
     format: LiveTvFormat,
     display: ChannelDisplayMode,
+    onExit: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
     val stores: TvChannelPlayerStores = viewModel()
@@ -137,7 +138,7 @@ internal fun ScheduledPicture(
     TvChannelPlayerSlot(
         stores, play?.mountKey,
         waiting = { ScheduledChannelWaiting(viewer, viewModel, release = {}) },
-    ) { owner -> if (play != null) TvChannelPlayer(play, owner, viewModel, viewer, format, display) }
+    ) { owner -> if (play != null) TvChannelPlayer(play, owner, viewModel, viewer, format, display, onExit) }
 }
 
 @Composable
@@ -148,6 +149,7 @@ private fun TvChannelPlayer(
     viewer: LiveViewer,
     format: LiveTvFormat,
     display: ChannelDisplayMode,
+    onExit: () -> Unit,
 ) {
     val session = viewModel.session
     val state by viewModel.state.collectAsState()
@@ -244,7 +246,7 @@ private fun TvChannelPlayer(
         }
         TvPlayerScreen(
             contentId = play.contentId,
-            onExit = viewer::close,
+            onExit = onExit,
             onReturnToWatchPartyLobby = { },
             preferredFileId = play.fileId,
             versionChosen = true,
@@ -255,7 +257,7 @@ private fun TvChannelPlayer(
 }
 
 // Only the scheduled player registers with SiloCast. A phone Stop, session
-// failure or lifecycle teardown uses close() directly and keeps the phone.
+// failure or lifecycle teardown closes without this and keeps the phone.
 internal fun LiveViewer.closeOnTv(returnControl: () -> Unit) {
     val station = channel ?: return
     if (station.mode != "live") returnControl()
@@ -322,21 +324,21 @@ fun LiveTvDestination(
         scheduled = scheduled,
         owner = LocalLifecycleOwner.current,
         onExit = onExit,
-        onClosePlayer = closeOnTv,
+        onClosePlayer = { viewer.leave(guide, close = closeOnTv) },
+        onOpenGuide = { viewer.leave(guide, GuideView.FullGuide, closeOnTv) },
         backHandler = { enabled, action -> BackHandler(enabled, action) },
         listing = { watch ->
             TvLiveTvGuideScreen(
                 guide,
-                onBack = { closeOnTv(); onExit() },
+                onBack = onExit,
                 onWatchChannel = watch,
-                onOpenInLibrary = { closeOnTv(); onOpenInLibrary(it) },
-                viewer = viewer,
+                onOpenInLibrary = onOpenInLibrary,
                 liveNavigation = liveNavigation,
                 liveTvAvailable = liveTvAvailable,
-                onNavigate = { closeOnTv(); onNavigate(it) },
+                onNavigate = onNavigate,
             )
         },
-        scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format, display) },
+        scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format, display, onExit = { viewer.leave(guide) }) },
         bindTransport = { dispatch ->
             DisposableEffect(dispatch) {
                 TvPlayerRemoteKeyBridge.install(dispatch, inWatchParty = false)

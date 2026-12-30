@@ -317,7 +317,7 @@ private fun TvHomeContent(
                 val entry = live.onNow.items.first { LIVE_HOME_PREFIX + it.channel.id == item.contentId }
                 val format = rememberLiveTvFormat(zone, live.onNow.utcOffsets)
                 TvOnNowCard(
-                    entry = entry, playing = false, format = format,
+                    entry = entry, format = format,
                     nowMs = clock + live.onNow.clockOffsetMs,
                     modifier = modifier.width(196.dp),
                     onWatch = {

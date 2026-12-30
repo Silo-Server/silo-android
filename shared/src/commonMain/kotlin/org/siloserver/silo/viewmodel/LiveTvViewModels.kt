@@ -78,8 +78,8 @@ sealed interface GuideNotice {
 }
 
 data class GuideUiState(
-    /** Which of the two guide views is on screen; On Now unless this device remembers otherwise. */
-    val view: GuideView = GuideView.OnNow,
+    /** Which of the two guide views is on screen; the Full Guide unless this device remembers otherwise. */
+    val view: GuideView = GuideView.FullGuide,
     /** What is on the channels around the viewer; null until read. */
     val onNow: ListWindow<OnNowEntry>? = null,
     val onNowLoading: Boolean = false,
@@ -137,7 +137,7 @@ class LiveTvGuideViewModel(
     /** The width artwork is asked for, for cards, cell thumbnails and the hero alike, so each image is fetched once. */
     private val backdropWidth: Int = 640,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(GuideUiState(view = viewPreference.read() ?: GuideView.OnNow))
+    private val _state = MutableStateFlow(GuideUiState(view = viewPreference.read() ?: GuideView.FullGuide))
     val state: StateFlow<GuideUiState> = _state.asStateFlow()
 
     private var detailJob: Job? = null

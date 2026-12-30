@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.runtime.Composable
@@ -100,7 +99,7 @@ internal fun rememberTvOnNowFocus(): TvOnNowFocus {
 }
 
 /**
- * The landing view of Live TV on a TV: large cards, four across, each a
+ * On Now on a TV: large cards, four across, each a
  * channel with what it shows now. Select watches the channel; holding Select
  * (or Menu) opens the details, where the favorite toggle lives.
  *
@@ -113,7 +112,6 @@ internal fun rememberTvOnNowFocus(): TvOnNowFocus {
 @Composable
 internal fun TvOnNowGrid(
     cards: ListWindow<OnNowEntry>,
-    playingId: String?,
     nowMs: Long,
     format: LiveTvFormat,
     /** Held by the screen with [focused], so the cards and focus are where they were after a look at the Full Guide. */
@@ -139,7 +137,7 @@ internal fun TvOnNowGrid(
             .distinctUntilChanged()
             .collect { (shown, at) -> onLook(shown.first, shown.last, if (at in shown) at else shown.first) }
     }
-    LaunchedEffect(cards.total, cards.move, focused.follow, focusEpoch, playingId) {
+    LaunchedEffect(cards.total, cards.move, focused.follow, focusEpoch) {
         val held = claims.values.any { it.focused }
         if (cards.total == 0 || (if (held) !focused.follow else !wantsFocus())) {
             // The remote is elsewhere: the next card it goes to is where it is.
@@ -160,12 +158,11 @@ internal fun TvOnNowGrid(
     }
 
     val largeText = LocalDensity.current.fontScale > 1.2f
-    val fullColumns = if (largeText) ON_NOW_COLUMNS - 1 else ON_NOW_COLUMNS
-    val columns = if (playingId == null) fullColumns else fullColumns - 1
+    val columns = if (largeText) ON_NOW_COLUMNS - 1 else ON_NOW_COLUMNS
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
-        modifier = Modifier.fillMaxSize().padding(end = if (playingId != null) 230.dp else 0.dp),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp, start = 4.dp, end = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -179,7 +176,6 @@ internal fun TvOnNowGrid(
             }
             TvOnNowCard(
                 entry = entry,
-                playing = entry != null && entry.channel.id == playingId,
                 nowMs = nowMs,
                 format = format,
                 expanded = largeText,
@@ -211,7 +207,6 @@ internal fun TvOnNowGrid(
 internal fun TvOnNowCard(
     /** Null while the card is being read. */
     entry: OnNowEntry?,
-    playing: Boolean,
     nowMs: Long,
     format: LiveTvFormat,
     modifier: Modifier,
@@ -283,7 +278,7 @@ internal fun TvOnNowCard(
                     .size(23.dp).clip(CircleShape).background(Color(0xCF000000)).padding(3.dp), tint = Color(0xFFFFCA44))
 
                 if (now != null || entry.noListing) {
-                    Icon(if (playing) Icons.Rounded.Fullscreen else Icons.Rounded.PlayArrow, null, Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                    Icon(Icons.Rounded.PlayArrow, null, Modifier.align(Alignment.BottomEnd).padding(8.dp)
                         .size(24.dp).clip(CircleShape).background(Color(0xB8000000)).padding(3.dp), tint = Color.White)
                 }
                 if (now != null) {

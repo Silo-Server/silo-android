@@ -2,7 +2,7 @@ package org.siloserver.silo.livetv
 
 /** The two views of the Live TV guide. */
 enum class GuideView(val key: String) {
-    /** A card for every channel with what it shows now: the landing view. */
+    /** A card for every channel with what it shows now. */
     OnNow("on_now"),
 
     /** The time grid with its hero. */

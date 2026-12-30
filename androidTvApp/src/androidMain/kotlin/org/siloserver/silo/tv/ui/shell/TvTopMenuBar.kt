@@ -554,7 +554,7 @@ fun TvTopMenuBar(
                         // the move-to-content behavior.
                         val panel = panelForFocus(focus)
                         if (focus == null && liveTvActions != null) {
-                            // Trailing actions own Down, including access to a docked preview.
+                            // Trailing actions own Down.
                             return@onPreviewKeyEvent false
                         } else if (focus == TvTopMenuFocus.LiveTv && isLiveTvActive) {
                             onMoveDown()

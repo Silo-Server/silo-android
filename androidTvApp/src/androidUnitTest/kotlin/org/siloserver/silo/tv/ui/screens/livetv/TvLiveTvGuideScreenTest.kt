@@ -115,6 +115,7 @@ import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
 import java.lang.reflect.Proxy
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private const val HALF_HOUR = 30 * 60_000L
@@ -434,25 +435,19 @@ class TvLiveTvGuideScreenTest {
     }
 
     @Test
-    fun backClosesTheSearchBeforeThePlayerReturns() {
-        openPlayer()
-        viewer.showGuide(viewModel!!)
-        settle()
-        rule.onNodeWithText("Search").performSemanticsAction(SemanticsActions.OnClick)
-        settle()
-        rule.onNode(hasSetTextAction()).performTextInput("comet")
-        rule.waitUntil(timeoutMillis = 5_000) {
-            settle()
-            viewModel!!.state.value.search == "comet"
-        }
-
+    fun leavingThePlayerClosesTheChannelAndTheGuideStandsOnIt() {
+        openPlayer("c40")
         goBack()
-        rule.onNode(hasSetTextAction()).assertDoesNotExist()
-        assertEquals("", viewModel!!.state.value.search)
-        assertTrue(viewer.docked)
+        assertNull(viewer.channel)
+        assertOn("Chan40")
 
-        goBack()
-        assertFalse(viewer.docked)
+        rule.runOnIdle { viewer.watch(TvChannel("c90", "Chan90", "90", mode = "scheduled"), viewModel!!.state.value) { it() } }
+        settle()
+        rule.runOnIdle { transport(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_GUIDE)) }
+        settle()
+        assertNull(viewer.channel)
+        assertEquals(GuideView.FullGuide, viewModel!!.state.value.view)
+        assertOn("Chan90")
     }
 
     private lateinit var backPresses: OnBackPressedDispatcher
@@ -471,12 +466,12 @@ class TvLiveTvGuideScreenTest {
     }
 
     /** The TV player on a scheduled channel, whose picture is only a state here. */
-    private fun openPlayer() {
+    private fun openPlayer(id: String = "c1") {
         store.noteClockOffset(serverMs - System.currentTimeMillis())
         viewModel = newViewModel(GuideView.FullGuide)
         val scheduled = LiveTvChannelViewModel(store).also { holder.put("scheduled", it) }
         val stream = LiveStreamPlayer(DefaultHttpDataSource.Factory()).also { holder.put("stream", it) }
-        viewer.watch(TvChannel("c1", "Chan1", "1", mode = "scheduled"), viewModel!!.state.value) { it() }
+        viewer.watch(TvChannel(id, "Chan${id.drop(1)}", id.drop(1), mode = "scheduled"), viewModel!!.state.value) { it() }
         rule.setContent {
             backPresses = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
             LiveViewerLayout(
@@ -484,7 +479,8 @@ class TvLiveTvGuideScreenTest {
                 api = LiveTvV2Api(client, TokenManagerImpl(), ApiV2Gate.Unrestricted),
                 store = store, guide = viewModel!!, scheduled = scheduled, owner = LocalLifecycleOwner.current,
                 requestPlay = { it() }, onExit = {}, backHandler = { enabled, action -> BackHandler(enabled, action) },
-                listing = { watch -> TvLiveTvGuideScreen(viewModel!!, {}, watch, {}, viewer, TvLiveNavigation(), true, {}) },
+                onClosePlayer = { viewer.leave(viewModel!!) }, onOpenGuide = { viewer.leave(viewModel!!, GuideView.FullGuide) },
+                listing = { watch -> TvLiveTvGuideScreen(viewModel!!, {}, watch, {}, TvLiveNavigation(), true, {}) },
                 scheduledVideo = {
                     val status = StreamStatus(loading = false, paused = paused)
                     SideEffect {
@@ -510,7 +506,7 @@ class TvLiveTvGuideScreenTest {
         screen += 1
         if (screen == 1) restoration.setContent {
             CompositionLocalProvider(LocalLayoutDirection provides direction) {
-                key(screen) { TvLiveTvGuideScreen(viewModel!!, {}, { watched += it }, {}, viewer, TvLiveNavigation(), true, {}) }
+                key(screen) { TvLiveTvGuideScreen(viewModel!!, {}, { watched += it }, {}, TvLiveNavigation(), true, {}) }
             }
         }
         settle()

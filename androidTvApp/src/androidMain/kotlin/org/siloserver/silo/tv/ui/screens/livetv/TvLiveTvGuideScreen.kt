@@ -67,7 +67,6 @@ import org.siloserver.silo.common.livetv.LiveSearch
 import org.siloserver.silo.common.livetv.LiveText
 import org.siloserver.silo.common.livetv.LiveTvChannelTile
 import org.siloserver.silo.common.livetv.LiveTvFormat
-import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.common.livetv.MarkedTitle
 import org.siloserver.silo.common.livetv.channelFilters
 import org.siloserver.silo.common.livetv.rememberLiveTvFormat
@@ -107,7 +106,6 @@ fun TvLiveTvGuideScreen(
     onBack: () -> Unit,
     onWatchChannel: (channelId: String) -> Unit,
     onOpenInLibrary: (contentId: String) -> Unit,
-    viewer: LiveViewer,
     liveNavigation: TvLiveNavigation,
     liveTvAvailable: Boolean,
     onNavigate: (TvLiveNavigation.Target) -> Unit,
@@ -184,7 +182,6 @@ fun TvLiveTvGuideScreen(
         when {
             denied -> onBack()
             searching -> cancelSearch()
-            viewer.returnToPlayer -> viewer.restore()
             headerFocused -> onBack()
             else -> headerRequest++
         }
@@ -251,16 +248,9 @@ fun TvLiveTvGuideScreen(
     }
     val focusBlocked = denied || !resumed || choosingMode || filtersOpen || (searching && entry == 0) ||
         state.selection != null || collectionsOpen || undo != null
-    LaunchedEffect(Unit) {
-        if (searching) return@LaunchedEffect
-        // Opened from the player, or for the first time beside one: at the channel playing.
-        if (viewer.returnToPlayer || viewer.docked && state.view == GuideView.OnNow && onNowFocus.index.intValue == 0) {
-            viewer.channel?.id?.let(viewModel::goTo)
-        }
-    }
     // The first rows arrived, or a panel closed, and nothing on the page holds
     // focus: the grid takes it, where the viewer was. A filter keeps its focus.
-    LaunchedEffect(state.guide == null, hasRows, focusBlocked, state.view, viewer.docked) {
+    LaunchedEffect(state.guide == null, hasRows, focusBlocked, state.view) {
         if (state.view == GuideView.FullGuide && state.guide != null && !focusBlocked) {
             delay(50)
             if (!screenHasFocus || focusOwed) enterGrid()
@@ -315,10 +305,10 @@ fun TvLiveTvGuideScreen(
                                 viewModel.setView(view)
                                 entry++
                             }
-                            TvPanelRow(stringResource(CommonR.string.tv_view_onNow), { choose(GuideView.OnNow) },
-                                if (!fullGuide) active.modifier else Modifier, icon = Icons.Rounded.GridView, selected = !fullGuide)
                             TvPanelRow(stringResource(CommonR.string.tv_view_fullGuide), { choose(GuideView.FullGuide) },
                                 if (fullGuide) active.modifier else Modifier, icon = Icons.Rounded.TableChart, selected = fullGuide)
+                            TvPanelRow(stringResource(CommonR.string.tv_view_onNow), { choose(GuideView.OnNow) },
+                                if (!fullGuide) active.modifier else Modifier, icon = Icons.Rounded.GridView, selected = !fullGuide)
                             LaunchedEffect(Unit) { active.claim() }
                         }
                     }
@@ -338,7 +328,7 @@ fun TvLiveTvGuideScreen(
                     val labelScale = LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
                     val option = options.firstOrNull { it.filter == state.filter }
                     val down = Modifier.onPreviewKeyEvent { event ->
-                        if (event.key != Key.DirectionDown || viewer.docked || !hasRows) false else {
+                        if (event.key != Key.DirectionDown || !hasRows) false else {
                             if (event.type == KeyEventType.KeyDown) enterContent()
                             true
                         }
@@ -368,7 +358,7 @@ fun TvLiveTvGuideScreen(
                     guideHero(state.guide?.get(gridFocus.row), gridFocus.place.timeAt(nowMs))
                 }
                 if (searching && !denied) {
-                    Box(searchField.modifier.fillMaxWidth().padding(top = 8.dp, end = if (viewer.docked) 232.dp else 0.dp)) {
+                    Box(searchField.modifier.fillMaxWidth().padding(top = 8.dp)) {
                         LiveSearch(query, {
                             query = it
                             entry = 0
@@ -382,7 +372,7 @@ fun TvLiveTvGuideScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                if (fullGuide) ProgramPreview(hero, format, nowMs, viewer.docked, state.incomplete)
+                if (fullGuide) ProgramPreview(hero, format, nowMs, state.incomplete)
                 fun clearResults() {
                     if (state.search.isNotBlank()) cancelSearch() else viewModel.setFilter(GuideFilter.All)
                 }
@@ -426,7 +416,6 @@ fun TvLiveTvGuideScreen(
                                 }
                                 state.view == GuideView.OnNow && onNow != null -> TvOnNowGrid(
                                     cards = onNow,
-                                    playingId = viewer.channel?.id,
                                     nowMs = nowMs,
                                     format = format,
                                     gridState = onNowGridState,
@@ -456,7 +445,6 @@ fun TvLiveTvGuideScreen(
                                     listState = gridState,
                                     claim = gridClaim,
                                     nowFocus = nowFocus,
-                                    playingId = viewer.channel?.id,
                                     nowMs = nowMs,
                                     format = format,
                                     onLook = viewModel::lookAtGrid,
@@ -536,11 +524,11 @@ fun TvLiveTvGuideScreen(
 }
 
 @Composable
-private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, docked: Boolean, incomplete: Boolean) {
+private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, incomplete: Boolean) {
     // Keep the ruler stationary as the remote moves between gaps and programs.
     val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
     Row(
-        Modifier.fillMaxWidth().height(112.dp * scale).padding(end = if (docked) 228.dp else 0.dp),
+        Modifier.fillMaxWidth().height(112.dp * scale),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -570,10 +558,10 @@ private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, 
                     LiveText(LiveTvFormat.channelName(hero.channel), Modifier.weight(1f, fill = false), color = SiloSecondaryText, size = 14)
                     if (range.isNotEmpty()) LiveText(" · " + range, color = SiloSecondaryText, size = 14)
                 }
-                val zone = if (docked || scale > 1.2f) format.zoneName()
+                val zone = if (scale > 1.2f) format.zoneName()
                     else stringResource(CommonR.string.tv_guide_zoneNamed, format.zoneName())
                 LiveText(zone,
-                    Modifier.widthIn(max = if (docked) 154.dp else 224.dp), color = SiloSecondaryText, size = 14)
+                    Modifier.widthIn(max = 224.dp), color = SiloSecondaryText, size = 14)
             }
             MarkedTitle(program?.mark(onAir = nowMs in cell.startMs until cell.endMs), color = SiloOnSurface, size = 13) { modifier ->
                 Text(format.cellTitle(cell), modifier,
@@ -591,15 +579,13 @@ private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, 
                 color = SiloOnSurface, size = 14,
             )
         }
-        if (!docked) {
-            val art = summary?.backdropUrl?.takeIf(String::isNotBlank) ?: program?.imageUrl
-            Box(Modifier.width(154.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(9.dp))
-                .background(DarkSurfaceElevated), contentAlignment = Alignment.Center) {
-                LiveTvChannelTile(hero.channel, 44.dp)
-                if (!art.isNullOrBlank()) ThumbhashImage(
-                    url = art, thumbhash = summary?.backdropThumbhash, contentDescription = null, modifier = Modifier.fillMaxSize(),
-                )
-            }
+        val art = summary?.backdropUrl?.takeIf(String::isNotBlank) ?: program?.imageUrl
+        Box(Modifier.width(154.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(9.dp))
+            .background(DarkSurfaceElevated), contentAlignment = Alignment.Center) {
+            LiveTvChannelTile(hero.channel, 44.dp)
+            if (!art.isNullOrBlank()) ThumbhashImage(
+                url = art, thumbhash = summary?.backdropThumbhash, contentDescription = null, modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }

@@ -365,6 +365,7 @@ class LiveViewerTest {
     @Test
     fun openingTheGuideWhileTunedRetainsTheStationAndBackRestoresPlayback() = withViewer { viewer, _, _, guide ->
         val station = TvChannel("3", "Cinema", mode = "scheduled")
+        guide.showView(GuideView.OnNow)
         viewer.watch(station, guide.state.value) { it() }
         viewer.drawer = true
         viewer.showGuide(guide)

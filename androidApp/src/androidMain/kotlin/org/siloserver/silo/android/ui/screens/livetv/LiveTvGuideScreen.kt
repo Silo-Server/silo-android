@@ -427,7 +427,7 @@ private fun ViewSwitch(view: GuideView, onChoose: (GuideView) -> Unit) {
             .selectableGroup()
             .semantics { contentDescription = label },
     ) {
-        listOf(GuideView.OnNow to CommonR.string.tv_view_onNow, GuideView.FullGuide to CommonR.string.tv_view_fullGuide).forEach { (choice, text) ->
+        listOf(GuideView.FullGuide to CommonR.string.tv_view_fullGuide, GuideView.OnNow to CommonR.string.tv_view_onNow).forEach { (choice, text) ->
             val selected = view == choice
             // A segment is a touch target of its own: 48 dp tall whatever the text needs.
             Box(
