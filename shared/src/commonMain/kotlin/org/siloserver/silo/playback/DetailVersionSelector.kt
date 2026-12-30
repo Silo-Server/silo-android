@@ -83,6 +83,23 @@ fun detailPlaybackFileId(
     lastFileId: Int?,
 ): Int? = displayed?.fileId?.takeIf { pinned || tracksPicked || it != lastFileId }
 
+/**
+ * [detailPlaybackFileId] for a start from the beginning: unless a version is
+ * [pinned], a later part of a multi-part item gives way to the first one. The
+ * displayed file is the part the viewer stopped in, and a track pick sends it.
+ */
+fun detailStartOverFileId(
+    versions: List<FileVersion>,
+    displayed: FileVersion?,
+    pinned: Boolean,
+    tracksPicked: Boolean,
+    lastFileId: Int?,
+): Int? {
+    val fileId = detailPlaybackFileId(displayed, pinned, tracksPicked, lastFileId)
+    if (pinned || fileId == null || displayed == null) return fileId
+    return firstPlaybackPart(versions, displayed).fileId
+}
+
 /** The last-played edition: [lastEditionKey] when it names one, else the edition of [lastFileId]. */
 private fun lastPlayedEdition(
     editions: List<PlaybackEdition>,

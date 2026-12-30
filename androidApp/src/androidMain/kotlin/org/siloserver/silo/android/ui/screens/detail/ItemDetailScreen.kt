@@ -91,6 +91,7 @@ import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.model.catalog.RatingScore
 import org.siloserver.silo.model.catalog.takesRating
 import org.siloserver.silo.playback.detailPlaybackFileId
+import org.siloserver.silo.playback.detailStartOverFileId
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.model.ebook.chooseEbookVersion
@@ -977,6 +978,13 @@ fun ItemDetailScreen(
                             tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = selectedEpisode?.userData?.lastFileId,
                         )
+                        val selectedEpisodeStartOverFileId = detailStartOverFileId(
+                            versions = selectedEpisodeVersions,
+                            displayed = selectedEpisodeDisplayed,
+                            pinned = state.hasExplicitVersionSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
+                            lastFileId = selectedEpisode?.userData?.lastFileId,
+                        )
                         val selectedEpisodeVersion = selectedEpisodeDetail?.versions
                             ?.getOrNull(selectedEpisodeVersionIndex)
                         val episodeDownloadState = selectedEpisodeDetail?.let { episode ->
@@ -1153,8 +1161,8 @@ fun ItemDetailScreen(
                                     selectedEpisode?.let { ep ->
                                         guardedPlay(
                                             ep.contentId,
-                                            selectedEpisodeFileId,
-                                            state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
+                                            selectedEpisodeStartOverFileId,
+                                            state.hasExplicitVersionSelection && selectedEpisodeStartOverFileId != null,
                                             state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
                                             state.pickedSubtitleIndex,
                                             fromBeginning = true,
@@ -1332,6 +1340,13 @@ fun ItemDetailScreen(
                             tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = detail.userData?.lastFileId,
                         )
+                        val startOverFileId = detailStartOverFileId(
+                            versions = detail.versions,
+                            displayed = selectedVersion,
+                            pinned = state.hasExplicitVersionSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
+                            lastFileId = detail.userData?.lastFileId,
+                        )
                         val downloadState = detailDownloadStateForTitle(
                             contentId = detail.contentId,
                             shownFileId = selectedVersion?.fileId,
@@ -1405,8 +1420,8 @@ fun ItemDetailScreen(
                                 {
                                     guardedPlay(
                                         detail.contentId,
-                                        playbackFileId,
-                                        state.hasExplicitVersionSelection && playbackFileId != null,
+                                        startOverFileId,
+                                        state.hasExplicitVersionSelection && startOverFileId != null,
                                         explicitAudioIndex,
                                         state.pickedSubtitleIndex,
                                         fromBeginning = true,
