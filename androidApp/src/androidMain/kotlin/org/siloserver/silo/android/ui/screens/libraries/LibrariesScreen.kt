@@ -20,7 +20,6 @@ import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.currentFormatLocale
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.detailedErrorText
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -696,7 +695,7 @@ class LibrariesViewModel(
                         isLoadingLibraries = false,
                         libraries = emptyList(),
                         sections = emptyList(),
-                        librariesError = result.detailedErrorText(),
+                        librariesError = result.errorText(),
                     )
                 }
             }
@@ -1075,7 +1074,7 @@ class LibrariesViewModel(
                             it.copy(
                                 isLoadingSections = false,
                                 sections = emptyList(),
-                                sectionsError = result.detailedErrorText(),
+                                sectionsError = result.errorText(),
                             )
                         } else {
                             it
@@ -1188,11 +1187,7 @@ class LibrariesViewModel(
                 is ApiResult.Error, is ApiResult.NetworkError -> {
                     if (!isCatalogRequestCurrent(requestGeneration, requestIdentity)) return@launch
                     if (result.isExpiredCursor) catalogContinuation = null
-                    val message = if (result is ApiResult.NetworkError) {
-                        result.detailedErrorText()
-                    } else {
-                        result.errorText(CommonR.string.library_error_loadCatalog)
-                    }
+                    val message = result.errorText(CommonR.string.library_error_loadCatalog)
                     _uiState.update {
                         if (isCatalogRequestCurrent(requestGeneration, requestIdentity, it)) {
                             it.copy(
@@ -1409,7 +1404,7 @@ class LibrariesViewModel(
                         if (isCollectionsRequestCurrent(requestGeneration, libraryId, it)) {
                             it.copy(
                                 isLoadingCollections = false,
-                                collectionsError = result.detailedErrorText(),
+                                collectionsError = result.errorText(),
                             )
                         } else {
                             it

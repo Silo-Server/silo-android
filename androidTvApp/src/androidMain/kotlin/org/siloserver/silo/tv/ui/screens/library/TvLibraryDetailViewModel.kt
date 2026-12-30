@@ -2,7 +2,6 @@ package org.siloserver.silo.tv.ui.screens.library
 
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.detailedErrorText
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
@@ -776,7 +775,7 @@ class TvLibraryDetailViewModel(
                     _uiState.update {
                         it.copy(
                             recommendedLoading = false,
-                            recommendedError = layoutResult.detailedErrorText(),
+                            recommendedError = layoutResult.errorText(),
                         )
                     }
                     return@launch
@@ -990,11 +989,7 @@ class TvLibraryDetailViewModel(
                 is ApiResult.Error, is ApiResult.NetworkError -> {
                     if (reset) loadedBrowse = false
                     if (result.isExpiredCursor) browseContinuation = null
-                    val message = if (result is ApiResult.NetworkError) {
-                        result.detailedErrorText()
-                    } else {
-                        result.errorText(CommonR.string.library_error_loadLibrary)
-                    }
+                    val message = result.errorText(CommonR.string.library_error_loadLibrary)
                     _uiState.update {
                         it.copy(
                             browseLoading = false,
@@ -1065,11 +1060,7 @@ class TvLibraryDetailViewModel(
                     if (generation != audiobookGroupsGeneration) return@launch
                     if (reset) loadedAudiobookGroupBy = null
                     if (result.isExpiredCursor) audiobookContinuation = null
-                    val message = if (result is ApiResult.NetworkError) {
-                        result.detailedErrorText()
-                    } else {
-                        result.errorText(CommonR.string.library_error_loadAudiobookGroups)
-                    }
+                    val message = result.errorText(CommonR.string.library_error_loadAudiobookGroups)
                     _uiState.update {
                         it.copy(
                             audiobookGroupsLoading = false,
@@ -1117,7 +1108,7 @@ class TvLibraryDetailViewModel(
                     _uiState.update {
                         it.copy(
                             collectionsLoading = false,
-                            collectionsError = result.detailedErrorText(),
+                            collectionsError = result.errorText(),
                         )
                     }
                 }

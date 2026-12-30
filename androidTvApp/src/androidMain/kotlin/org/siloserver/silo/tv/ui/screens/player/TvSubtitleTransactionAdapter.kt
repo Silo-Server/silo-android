@@ -1540,7 +1540,7 @@ internal class TvSubtitleTransactionAdapter(
             is ApiResult.Error -> fail(requested.generation, staged.message)
             is ApiResult.NetworkError -> fail(
                 requested.generation,
-                staged.exception.message ?: TvSubtitleFailure.SelectionFailed.english,
+                TvSubtitleFailure.SelectionFailed.english,
             )
         }
     }
@@ -1742,7 +1742,7 @@ internal class TvSubtitleTransactionAdapter(
                 if (finishAwaitingCommitWithoutPublication()) return
                 finishFailedCommit(
                     generation = requested.generation,
-                    message = committed.exception.message ?: TvSubtitleFailure.SelectionFailed.english,
+                    message = TvSubtitleFailure.SelectionFailed.english,
                 )
             }
         }

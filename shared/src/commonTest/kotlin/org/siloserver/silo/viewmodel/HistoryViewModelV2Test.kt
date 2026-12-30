@@ -8,6 +8,8 @@ import io.ktor.http.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
+import kotlinx.io.IOException
+import org.siloserver.silo.common.i18n.english
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.api.PersonalDataApi
 import org.siloserver.silo.repository.PersonalDataRepository
@@ -51,6 +53,16 @@ class HistoryViewModelV2Test {
             vm.retry(); settled(vm)
             assertEquals(null, cursors.last()); assertNull(vm.uiState.value.error)
             assertTrue(vm.uiState.value.items.isEmpty()); assertTrue(vm.uiState.value.historyWatches.isEmpty())
+        } finally { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin(); client.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun anUnreachableServerIsReportedWithoutItsAddress() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val client = HttpClient(MockEngine { throw IOException("Failed to connect to /203.0.113.7:8080") })
+        val vm = HistoryViewModel(PersonalDataRepository(PersonalDataApi(client)))
+        try {
+            settled(vm)
+            assertEquals("Network error. Check your connection.", vm.uiState.value.error?.english())
         } finally { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin(); client.close(); Dispatchers.resetMain() }
     }
 

@@ -180,6 +180,7 @@ class TvSubtitleTransactionAdapterTest {
         harness.port.failStage(ApiResult.NetworkError(IllegalStateException("offline")))
         runCurrent()
 
+        assertEquals(TvSubtitleFailure.SelectionFailed.english, harness.adapter.snapshot.failureMessage)
         assertEquals(sidecar(3), harness.adapter.snapshot.committedIdentity)
         assertNull(harness.adapter.snapshot.pendingIdentity)
         assertTrue(harness.persistence.persisted.isEmpty())

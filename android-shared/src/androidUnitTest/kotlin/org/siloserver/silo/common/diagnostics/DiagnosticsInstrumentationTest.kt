@@ -1,10 +1,17 @@
 package org.siloserver.silo.common.diagnostics
 
+import io.ktor.client.request.get
+import java.net.ConnectException
+import java.net.ServerSocket
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import org.siloserver.silo.network.TokenManagerImpl
+import org.siloserver.silo.network.createSiloClient
 
 class DiagnosticsInstrumentationTest {
     @AfterTest
@@ -31,6 +38,25 @@ class DiagnosticsInstrumentationTest {
         assertFalse(line.contains("secret"))
         assertTrue(line.contains("duration_ms"))
         assertTrue(line.contains("/api/v1/other"))
+    }
+
+    @Test
+    fun aRequestWithoutAnAnswerIsLoggedWithoutTheServersAddress() = runBlocking {
+        val lines = mutableListOf<String>()
+        SiloLog.installSink { lines += it }
+        val client = createSiloClient(TokenManagerImpl(), diagnosticsObserver = DiagnosticsNetworkLogger)
+        val port = ServerSocket(0).use { it.localPort } // Closed again, so the connection is refused.
+        try {
+            assertFailsWith<ConnectException> { client.get("http://127.0.0.1:$port/api/v1/items/private-item-id") }
+        } finally {
+            client.close()
+        }
+
+        val line = lines.single { it.contains("request failed") }
+        assertTrue(line.contains("ConnectException"))
+        assertTrue(line.contains("/api/v1/items/{id}"))
+        assertFalse(line.contains("127.0.0.1"))
+        assertFalse(line.contains("private-item-id"))
     }
 
     @Test

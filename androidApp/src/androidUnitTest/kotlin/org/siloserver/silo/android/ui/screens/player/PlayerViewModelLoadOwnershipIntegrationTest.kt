@@ -1613,35 +1613,17 @@ class MobileVideoPlaybackStarterCancellationTest {
     fun cancellationAfterAllocationBeforeAdoptionStopsSessionAndPropagates() =
         runTest(dispatcher) {
             val client = starterCatalogClient()
-            val tokenManager = FakeTokenManager()
-            val profileRepository = FakeProfileRepository(client, tokenManager)
-            val manager = RecordingPlaybackSessionManager(client, tokenManager)
-            val context = ApplicationProvider.getApplicationContext<Application>()
+            val manager = RecordingPlaybackSessionManager(client, FakeTokenManager())
             val adoptionEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
             var allocated = false
-            val starter = MobileVideoPlaybackStarter(
-                catalogRepository = CatalogRepository(CatalogApi(client, watchDetail = org.siloserver.silo.network.apiv2.WatchDetailV2Api(client, tokenManager, ApiV2Gate.Unrestricted))),
-                playbackSessionManager = manager,
-                profileRepository = profileRepository,
-                capabilityDetector = PlaybackCapabilityDetector(
-                    context,
-                    AudioCapabilityManager(context),
-                    LibassBridge(false),
-                    SiloClientBuildIdentity(buildNumber = "5", channel = "release"),
-                ),
-                playerSettingsStore = FakePlayerSettingsStore(),
-                sessionLifecycle = PlaybackSessionLifecycle(
-                    manager,
-                    HealthApi(client),
-                    PersonalDataRepository(PersonalDataApi(client)),
-                    backgroundScope,
-                ),
-                reachabilityMonitor = ServerReachabilityMonitor(org.siloserver.silo.network.apiv2.ApiV2Probe(client)::probeFresh, backgroundScope, { null }),
-                sessionAllocator = MobileVideoSessionAllocator {
+            val starter = starter(
+                client,
+                manager,
+                allocator = {
                     allocated = true
                     ApiResult.Success(allocatedReady("allocated-session"))
                 },
-                sessionAdopter = MobileVideoSessionAdopter { _, _ ->
+                adopter = { _, _ ->
                     adoptionEntered.complete(Unit)
                     awaitCancellation()
                 },
@@ -1675,6 +1657,54 @@ class MobileVideoPlaybackStarterCancellationTest {
             assertEquals(listOf("allocated-session"), manager.stoppedSessions)
             assertEquals(listOf(true), manager.stopContextsActive)
         }
+
+    @Test
+    fun aStartTheServerNeverAnswersIsReportedWithoutItsAddress() = runTest(dispatcher) {
+        val client = starterCatalogClient()
+        val timeout = io.ktor.client.plugins.HttpRequestTimeoutException("http://203.0.113.7:8080/api/v2/playback/start", 60_000)
+        val result = starter(
+            client,
+            RecordingPlaybackSessionManager(client, FakeTokenManager()),
+            allocator = { ApiResult.NetworkError(timeout) },
+        ).start(VideoPlaybackStartRequest(contentId = "starter", preferredFileId = 41, roomId = null, resumePositionOverride = null))
+
+        assertTrue(result is VideoPlaybackStartResult.Error)
+        assertEquals(
+            "The server took too long to respond. Try again.",
+            MobilePlayerStartErrors.message(result.message).text(ApplicationProvider.getApplicationContext<Application>()),
+        )
+    }
+
+    private fun TestScope.starter(
+        client: HttpClient,
+        manager: RecordingPlaybackSessionManager,
+        allocator: MobileVideoSessionAllocator,
+        adopter: MobileVideoSessionAdopter = MobileVideoSessionAdopter { _, _ -> },
+    ): MobileVideoPlaybackStarter {
+        val tokenManager = FakeTokenManager()
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        return MobileVideoPlaybackStarter(
+            catalogRepository = CatalogRepository(CatalogApi(client, watchDetail = org.siloserver.silo.network.apiv2.WatchDetailV2Api(client, tokenManager, ApiV2Gate.Unrestricted))),
+            playbackSessionManager = manager,
+            profileRepository = FakeProfileRepository(client, tokenManager),
+            capabilityDetector = PlaybackCapabilityDetector(
+                context,
+                AudioCapabilityManager(context),
+                LibassBridge(false),
+                SiloClientBuildIdentity(buildNumber = "5", channel = "release"),
+            ),
+            playerSettingsStore = FakePlayerSettingsStore(),
+            sessionLifecycle = PlaybackSessionLifecycle(
+                manager,
+                HealthApi(client),
+                PersonalDataRepository(PersonalDataApi(client)),
+                backgroundScope,
+            ),
+            reachabilityMonitor = ServerReachabilityMonitor(org.siloserver.silo.network.apiv2.ApiV2Probe(client)::probeFresh, backgroundScope, { null }),
+            sessionAllocator = allocator,
+            sessionAdopter = adopter,
+        )
+    }
 
     private fun starterCatalogClient(): HttpClient =
         HttpClient(

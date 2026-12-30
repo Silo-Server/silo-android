@@ -165,7 +165,7 @@ class TvVideoPlaybackStarter(
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
-                    TvPlayerErrors.NETWORK_PREFIX + r.exception.message,
+                    TvPlayerErrors.network(r),
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
                 )
@@ -375,7 +375,7 @@ class TvVideoPlaybackStarter(
                     if (r.exception is org.siloserver.silo.common.player.DirectPlanNotOpenedException) {
                         SERVER_TERMINAL_FALLBACK_MESSAGE
                     } else {
-                        TvPlayerErrors.NETWORK_PREFIX + r.exception.message
+                        TvPlayerErrors.network(r)
                     },
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
@@ -569,7 +569,7 @@ class TvVideoPlaybackStarter(
         } catch (e: Exception) {
             discardUnpublishedSession(unpublishedSessionId, lifecycleAdopted)
             Log.e(TAG, "Error loading content", e)
-            failure(request.contentId, TvPlayerErrors.UNEXPECTED_PREFIX + e.message, e, PlaybackDiagnosticsCode.UNEXPECTED)
+            failure(request.contentId, TvPlayerErrors.PLAYBACK_FAILED, e, PlaybackDiagnosticsCode.UNEXPECTED)
         }
     }
 

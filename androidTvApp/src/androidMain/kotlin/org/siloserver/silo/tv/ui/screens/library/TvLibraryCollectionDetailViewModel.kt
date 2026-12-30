@@ -2,7 +2,6 @@ package org.siloserver.silo.tv.ui.screens.library
 
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.detailedErrorText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
@@ -153,7 +152,7 @@ class TvLibraryCollectionDetailViewModel(
                 is ApiResult.NetworkError -> _uiState.update {
                     it.copy(
                         isLoading = false,
-                        error = result.detailedErrorText(),
+                        error = result.errorText(),
                     )
                 }
             }

@@ -2,7 +2,6 @@ package org.siloserver.silo.tv.ui.screens.browse
 
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.detailedErrorText
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -208,7 +207,7 @@ class TvBrowseViewModel(
                     it.copy(
                         loading = false,
                         loadingMore = false,
-                        error = result.detailedErrorText(),
+                        error = result.errorText(),
                     )
                 }
             }
