@@ -5094,7 +5094,7 @@ private fun TvPlayerOverlays(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 32.dp, end = 32.dp),
+                    .padding(top = 32.dp, end = TvPlayerChrome.SideInset),
                 contentAlignment = Alignment.TopEnd,
             ) {
                 TvRoomIndicator(
@@ -5113,7 +5113,7 @@ private fun TvPlayerOverlays(
                 modifier = Modifier
                     .fillMaxSize()
                     // Under the clock while the controls show.
-                    .padding(top = if (showControls) (if (roomActive) 140.dp else 86.dp) else 72.dp, end = TvPlayerChrome.SideInset),
+                    .padding(top = if (showControls) (if (roomActive) 150.dp else 86.dp) else 72.dp, end = TvPlayerChrome.SideInset),
                 contentAlignment = Alignment.TopEnd,
             ) {
                 Row(
