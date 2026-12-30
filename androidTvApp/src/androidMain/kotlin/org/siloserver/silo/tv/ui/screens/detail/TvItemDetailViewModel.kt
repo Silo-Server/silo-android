@@ -2046,7 +2046,7 @@ class TvItemDetailViewModel(
         if (active != null) {
             if (changedSeason) publishCarousel()
             prefetchCarouselNeighbors()
-            if (!changedSeason) viewModelScope.launch { refreshEpisodeFavoriteStates(listOf(active)) }
+            if (!changedSeason) viewModelScope.launch { refreshEpisodeFavoriteStates(listOf(active), focusOnly = true) }
         }
     }
 
@@ -2523,18 +2523,23 @@ class TvItemDetailViewModel(
     // Focusing a card while its season is loading must not start a second read.
     private val pendingEpisodeFavorites = mutableSetOf<Pair<Long, String>>()
 
+    // Discovery or the batch failed. Until a season load tries them again,
+    // each focused card reads its own flag and nothing else.
+    private var favoriteBatchFailed = false
+
     /**
      * Re-read changed entries in place so a failed refresh keeps the last
      * known answer. A null delta means the change list expired. [legacyIds]
-     * limits individual GETs to the focused card when focus moves into a
-     * prefetched season.
+     * limits individual GETs when focus moves into a prefetched season.
+     * [focusOnly] marks a read for the focused card alone.
      */
     private suspend fun refreshEpisodeFavoriteStates(
         episodes: List<EpisodeListItem>,
         revalidate: Set<String>? = emptySet(),
         legacyIds: Set<String>? = null,
+        focusOnly: Boolean = false,
     ): Boolean {
-        val visible = episodes.mapTo(linkedSetOf()) { it.contentId }
+        val visible = episodes.map { it.contentId }.filterTo(linkedSetOf()) { it.isNotBlank() }
         val cached = _uiState.value.episodeFavoriteStates.keys
         val stale = staleOffScreenFavorites(revalidate, cached, visible)
         if (stale.isNotEmpty()) {
@@ -2549,55 +2554,78 @@ class TvItemDetailViewModel(
 
         val required = revalidate?.intersect(visible) ?: visible
         val candidates = visible.filter { id ->
-            id.isNotBlank() && (id !in cached || id in required) && (generation to id) !in pendingEpisodeFavorites
+            (id !in cached || id in required) && (generation to id) !in pendingEpisodeFavorites
         }
         if (candidates.isEmpty()) return required.isEmpty()
+        if (!focusOnly) {
+            favoriteBatchFailed = false
+        } else if (favoriteBatchFailed) {
+            readFocusedFavorite(::current)
+            return false
+        }
 
         val capabilities = detailCapabilities()
-        if (!current()) return false
-        val focused = legacyIds ?: visible.takeIf { it.size == 1 }
+        // Focus can cross many cards while one check is on its way.
+        if (!current() || (focusOnly && activeSeriesEpisodeContentId !in visible)) return false
         val batch = when {
             capabilities is ApiResult.Success -> with(capabilities.data) {
                 state == "available" && allowed != false && itemsBatch
             }
-            capabilities.missingDiscovery || focused != null -> false
+            capabilities.missingDiscovery -> false
             // A failed discovery or batch must not turn into a season of GETs.
-            // Only the focused card, whose menu can open, then reads alone.
-            else -> return false
+            else -> {
+                favoriteBatchFailed = true
+                readFocusedFavorite(::current)
+                return false
+            }
         }
         val unknown = candidates.filter { id ->
-            (batch || focused == null || id in focused) && pendingEpisodeFavorites.add(generation to id)
+            (batch || legacyIds == null || id in legacyIds) && pendingEpisodeFavorites.add(generation to id)
         }
         if (unknown.isEmpty()) return required.isEmpty()
 
         val answered = mutableSetOf<String>()
-        try {
-            val publish = { flags: Map<String, Boolean> ->
+        val served = try {
+            probeEpisodeFavorites(unknown, batch, ::current) { flags ->
                 if (current()) {
                     _uiState.update { it.copy(episodeFavoriteStates = it.episodeFavoriteStates + flags) }
                     answered.addAll(flags.keys)
                 }
             }
-            probeEpisodeFavorites(unknown, batch, ::current, publish)
-            val unread = unknown.filter { focused?.contains(it) == true && it !in answered }
-            if (batch && unread.isNotEmpty()) probeEpisodeFavorites(unread, false, ::current, publish)
         } finally {
             unknown.forEach { pendingEpisodeFavorites.remove(generation to it) }
+        }
+        if (!served && current()) {
+            favoriteBatchFailed = true
+            readFocusedFavorite(::current)
         }
         // Only advance the return-refresh cursor for answers this rail applied.
         return current() && answered.containsAll(required)
     }
 
+    /** The focused card's menu can open, so it must not offer to add what is already a favorite. */
+    private suspend fun readFocusedFavorite(current: () -> Boolean) {
+        val id = activeSeriesEpisodeContentId ?: return
+        val read = episodeListGeneration to id
+        if (id in _uiState.value.episodeFavoriteStates || !pendingEpisodeFavorites.add(read)) return
+        try {
+            val answer = personalDataRepository.isFavorite(id)
+            if (answer is ApiResult.Success && current()) {
+                _uiState.update { it.copy(episodeFavoriteStates = it.episodeFavoriteStates + (id to answer.data)) }
+            }
+        } finally {
+            pendingEpisodeFavorites.remove(read)
+        }
+    }
+
+    /** False when the batch failed. Individual reads that fail stay unanswered. */
     private suspend fun probeEpisodeFavorites(
         ids: List<String>,
         batch: Boolean,
         stillCurrent: () -> Boolean,
         onResolved: (Map<String, Boolean>) -> Unit,
-    ) {
-        if (batch) {
-            personalDataRepository.memberships.readFavorites(ids, stillCurrent, onResolved)
-            return
-        }
+    ): Boolean {
+        if (batch) return personalDataRepository.memberships.readFavorites(ids, stillCurrent, onResolved)
         val gate = Semaphore(EPISODE_FAVORITE_PROBE_CONCURRENCY)
         coroutineScope {
             ids.forEach { id ->
@@ -2610,6 +2638,7 @@ class TvItemDetailViewModel(
                 }
             }
         }
+        return true
     }
 
     fun onSetEpisodeWatched(episodeContentId: String, watched: Boolean) {

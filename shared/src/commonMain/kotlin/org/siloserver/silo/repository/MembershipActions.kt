@@ -136,28 +136,32 @@ class MembershipActions(private val port: MembershipPort?, private val identity:
         return result
     }
 
-    /** One owner and one snapshot of pending choices for the entire read, including later chunks. */
+    /**
+     * One owner and one snapshot of pending choices for the entire read, including later chunks.
+     * True when the server answered every chunk, even if a newer choice won over some flags.
+     */
     suspend fun readFavorites(
         itemIds: List<String>,
         stillCurrent: () -> Boolean,
         onResolved: (Map<String, Boolean>) -> Unit,
-    ) {
-        val activePort = port ?: return
+    ): Boolean {
+        val activePort = port ?: return false
         val witnesses = mutableActions.value
-        val authority = activePort.captureAuthority() ?: return
+        val authority = activePort.captureAuthority() ?: return false
         val owner = authority.scope.identityGeneration
         for (ids in itemIds.chunked(CATALOG_ITEMS_BATCH_LIMIT)) {
             coroutineContext.ensureActive()
-            if (generation.value != owner || !stillCurrent()) return
-            val flags = activePort.readFavorites(authority, ids).getOrNull() ?: return
+            if (generation.value != owner || !stillCurrent()) return false
+            val flags = activePort.readFavorites(authority, ids).getOrNull() ?: return false
             coroutineContext.ensureActive()
-            if (!stillCurrent()) return
+            if (!stillCurrent()) return false
             val accepted = flags.filter { (id, present) ->
                 val key = Key(id, MembershipPort.Kind.FAVORITE)
                 acceptRead(key, witnesses[key], owner, present)
             }
             if (accepted.isNotEmpty()) onResolved(accepted)
         }
+        return true
     }
 
     /** Reconcile every observer's baseline without replacing a newer read, acknowledgement or intent. */

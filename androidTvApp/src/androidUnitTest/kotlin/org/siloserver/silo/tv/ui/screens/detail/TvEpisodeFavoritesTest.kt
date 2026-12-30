@@ -104,20 +104,62 @@ class TvEpisodeFavoritesTest {
     }
 
     // The focused card's menu can open, so it must not offer to add a favorite.
-    @Test fun theFocusedCardReadsItsOwnFlagWhenDiscoveryOrTheBatchFails() = runDetail {
+    @Test fun aFailedDiscoveryLeavesOneReadPerFocusedCard() = focusOnAFailingServer {
         discoveryStatus = HttpStatusCode.ServiceUnavailable
+    }
+
+    @Test fun aFailedBatchLeavesOneReadPerFocusedCard() = focusOnAFailingServer {
+        batchStatus = HttpStatusCode.NotFound
+    }
+
+    private fun focusOnAFailingServer(fail: () -> Unit) = runDetail {
+        fail()
         advanceUntilIdle()
         assertTrue(reads.isEmpty())
+        val asked = discovery + batches.size
+        for (id in listOf("e2", "e3", "e4", "e2")) {
+            vm.onSeriesEpisodeActivated(id)
+            advanceUntilIdle()
+        }
+        assertEquals(listOf("e2", "e3", "e4"), reads)
+        assertEquals(mapOf("e2" to true, "e3" to false, "e4" to false), states)
+        assertEquals(asked, discovery + batches.size)
+        // The next season load tries the batch again.
+        discoveryStatus = HttpStatusCode.OK
+        batchStatus = HttpStatusCode.OK
+        vm.onSeasonSelected(2)
+        advanceUntilIdle()
+        assertEquals(false, states["second"])
+        assertEquals(3, reads.size)
+    }
+
+    @Test fun aChoiceMadeDuringTheBatchIsNotReadAgain() = runDetail {
+        val release = CompletableDeferred<Unit>()
+        answer = { release.await(); cards(it) }
+        advanceUntilIdle()
+        vm.onSeriesEpisodeActivated("e1")
+        vm.onSetEpisodeFavorite("e1", true)
+        advanceUntilIdle()
+        release.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(reads.isEmpty())
+        assertNotEquals(false, states["e1"])
+    }
+
+    @Test fun aCardFocusedWhileTheBatchFailsStillReadsItsFlag() = runDetail {
+        val release = CompletableDeferred<Unit>()
+        batchStatus = HttpStatusCode.ServiceUnavailable
+        answer = { release.await(); cards(it) }
+        advanceUntilIdle()
+        vm.onSeriesEpisodeActivated("e1")
         vm.onSeriesEpisodeActivated("e2")
         advanceUntilIdle()
-        assertEquals(mapOf("e2" to true), states)
-        discoveryStatus = HttpStatusCode.OK
-        batchStatus = HttpStatusCode.NotFound
-        vm.onSeriesEpisodeActivated("e3")
+        assertTrue(reads.isEmpty())
+        release.complete(Unit)
         advanceUntilIdle()
-        assertEquals(mapOf("e2" to true, "e3" to false), states)
-        assertEquals(listOf("e2", "e3"), reads)
-        assertEquals(listOf(listOf("e3")), batches)
+        assertEquals(listOf("e2"), reads)
+        assertEquals(mapOf("e2" to true), states)
+        assertEquals(listOf(ids), batches)
     }
 
     @Test fun olderServersKeepTheSixRequestWindowAndInterpretIndividual404sAsAbsent() = runDetail {
