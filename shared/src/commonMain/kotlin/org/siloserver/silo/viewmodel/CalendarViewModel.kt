@@ -93,6 +93,9 @@ class CalendarViewModel(
     private data class CacheKey(val weekStart: String, val filter: String, val libraryId: Int?, val timezone: String)
 
     private var cacheOwner: AuthScopeSnapshot? = null
+
+    /** The timezone the days on screen were grouped by. */
+    private var daysTimezone: String? = null
     private val cache = HashMap<CacheKey, List<CalendarDay>>()
 
     private fun CalendarUiState.cacheKey(timezone: String) = CacheKey(weekStart, filter, libraryId, timezone)
@@ -153,7 +156,10 @@ class CalendarViewModel(
             val sameOwner = cacheOwner == owner
             if (!sameOwner) { cache.clear(); cacheOwner = owner }
             val cached = cache[state.cacheKey(timezone)]
-            _uiState.update { it.copy(days = if (refresh && sameOwner) it.days else cached.orEmpty(), isLoading = !refresh && cached == null,
+            // A refresh keeps the rows on screen, unless another timezone grouped them.
+            val keepsDays = refresh && sameOwner && daysTimezone == timezone
+            daysTimezone = timezone
+            _uiState.update { it.copy(days = if (keepsDays) it.days else cached.orEmpty(), isLoading = !refresh && cached == null,
                 isRefreshing = refresh, error = null, today = todayProvider()) }
             fetch(generation, state, timezone, owner)
         }

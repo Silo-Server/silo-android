@@ -19,6 +19,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -73,6 +74,24 @@ class CalendarViewModelTest {
 
         assertEquals(listOf<String?>("Europe/Amsterdam", "Asia/Tokyo"), api.timezones)
         assertTrue(vm.uiState.value.days.isEmpty())
+    }
+
+    @Test
+    fun `a failed refresh in another timezone drops the days of the old one`() = runTest(dispatcher) {
+        var timezone = "Asia/Tokyo"
+        val api = FakeCalendarApi(ApiResult.Success(CalendarResponse(listOf(CalendarDay("2026-06-09", listOf(stubItem("old")))))))
+        val vm = viewModel(api) { timezone }
+        vm.onShown()
+        api.result = ApiResult.NetworkError(IllegalStateException("offline"))
+
+        // The same zone keeps its rows.
+        vm.refresh()
+        assertEquals(1, vm.uiState.value.days.size)
+
+        timezone = "Europe/Amsterdam"
+        vm.refresh()
+        assertTrue(vm.uiState.value.days.isEmpty())
+        assertNotNull(vm.uiState.value.error)
     }
 }
 
