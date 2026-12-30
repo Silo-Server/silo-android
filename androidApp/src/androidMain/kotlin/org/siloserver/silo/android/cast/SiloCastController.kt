@@ -577,9 +577,7 @@ class SiloCastController(
                 } else {
                     // The TV turned this handoff down (another device's play
                     // superseded it, a watch party is on); the session stays.
-                    _state.update {
-                        it.copy(isConnecting = false, connectingDeviceId = null, launch = null, error = error.text)
-                    }
+                    _state.update { it.playFailed(error.text).copy(isConnecting = false, connectingDeviceId = null) }
                     _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
                 }
             } catch (error: SiloCastUnpickedTv) {
@@ -600,12 +598,8 @@ class SiloCastController(
             } catch (error: Throwable) {
                 if (isCurrentLaunch(self)) {
                     _state.update {
-                        it.copy(
-                            isConnecting = false,
-                            connectingDeviceId = null,
-                            launch = null,
-                            error = error.castText(CommonR.string.cast_remote_error_unableToCast),
-                        )
+                        it.playFailed(error.castText(CommonR.string.cast_remote_error_unableToCast))
+                            .copy(isConnecting = false, connectingDeviceId = null)
                     }
                     _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
                 }
@@ -635,11 +629,16 @@ class SiloCastController(
         if (ended == null) failLaunch(SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart), id)
     }
 
-    /** For a Play that ended while the Remote is connected. The TV's next report is at most a moment away. */
-    private fun sayItDidNotStart() {
+    /** The TV's next report is at most a moment away, and must not take the [error] with it. */
+    private fun SiloCastControllerState.playFailed(error: SiloCastText?): SiloCastControllerState {
         errorStaysUntilMs = nowMs() + ERROR_SHOWN_MS
+        return copy(launch = null, error = error)
+    }
+
+    /** For a Play that ended while the Remote is connected. */
+    private fun sayItDidNotStart() {
         _state.update {
-            if (it.launch == null) it.copy(error = SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart)) else it
+            if (it.launch == null) it.playFailed(SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart)) else it
         }
         _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
     }
@@ -649,7 +648,7 @@ class SiloCastController(
         _state.update {
             failed = it.launch != null && (id == null || id == it.launch.id)
             if (!failed) return@update it
-            it.copy(launch = null, error = message ?: it.error)
+            it.playFailed(message ?: it.error)
         }
         if (failed) _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
     }
