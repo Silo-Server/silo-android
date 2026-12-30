@@ -257,7 +257,10 @@ internal fun TvPlayerIdleOverlay(
         // Info stands in for the controls.
         replaced = openMenu == TvPlayerMenu.Info,
         modifier = Modifier
-            .shelfEntryKeys(shelfState, enabled = visible && !menuOpen && !isScrubbing)
+            .shelfEntryKeys(shelfState, enabled = visible && !menuOpen && !isScrubbing) { from, down, pressedAt ->
+                val to = shelf.rows.indexOf(from) + if (down) 1 else -1
+                if (to < 0) focusLastButton(pressedAt) else shelf.rows.getOrNull(to)?.let { shelfState.enter(it, entryOf(it)) }
+            }
             .onPreviewKeyEvent { event ->
                 // The activity's key bridge takes these first; the same rules
                 // for a press that reaches here.

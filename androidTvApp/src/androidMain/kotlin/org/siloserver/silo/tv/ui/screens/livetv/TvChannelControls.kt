@@ -305,7 +305,8 @@ internal fun BoxScope.TvChannelControls(
 
     fun enterRow(row: TvShelfRow) = shelfState.enter(row, entryOf(row))
     fun move(up: Boolean) {
-        val row = shelfState.focused
+        // Also the row that focus is still on its way to.
+        val row = shelfState.focused ?: shelfState.current.takeIf { shelfState.isEntering }
         when {
             timelineHasFocus -> if (!up) land(Place.Button(lastButton))
             row != null -> {
@@ -495,7 +496,9 @@ internal fun BoxScope.TvChannelControls(
         rise = { rise.value },
         menuOpen = menu != null || panel != null,
         replaced = menu == TvPlayerMenu.Info,
-        modifier = Modifier.shelfEntryKeys(shelfState, enabled = visible && menu == null && panel == null && !picking),
+        modifier = Modifier.shelfEntryKeys(
+            shelfState, enabled = visible && menu == null && panel == null && !picking,
+        ) { _, down, _ -> move(up = !down) },
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = TvPlayerChrome.SideInset).padding(top = TvPlayerMetrics.Top)) {
             TvChannelHeader(

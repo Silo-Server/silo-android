@@ -169,14 +169,26 @@ internal class TvShelfState {
     }
 }
 
-/** Keeps a quick Left or Right after Down in the row that is being entered, not on the buttons above it. */
+/**
+ * Quick presses after Down belong to the row that is being entered, not to the
+ * buttons above it. [onVertical] goes on from that row.
+ */
 @Composable
-internal fun Modifier.shelfEntryKeys(state: TvShelfState, enabled: Boolean): Modifier {
+internal fun Modifier.shelfEntryKeys(
+    state: TvShelfState,
+    enabled: Boolean,
+    onVertical: (from: TvShelfRow, down: Boolean, pressedAt: Long) -> Unit,
+): Modifier {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     return onPreviewKeyEvent { event ->
-        val sideways = event.key == Key.DirectionLeft || event.key == Key.DirectionRight
-        if (!enabled || !sideways || event.type != KeyEventType.KeyDown || !state.isEntering) return@onPreviewKeyEvent false
-        state.nudge(if ((event.key == Key.DirectionRight) != rtl) 1 else -1)
+        val row = state.request?.row
+        if (!enabled || row == null || event.type != KeyEventType.KeyDown || !state.isEntering) return@onPreviewKeyEvent false
+        when (event.key) {
+            Key.DirectionLeft, Key.DirectionRight -> state.nudge(if ((event.key == Key.DirectionRight) != rtl) 1 else -1)
+            Key.DirectionUp, Key.DirectionDown ->
+                if (event.nativeKeyEvent.repeatCount == 0) onVertical(row, event.key == Key.DirectionDown, event.nativeKeyEvent.downTime)
+            else -> return@onPreviewKeyEvent false
+        }
         true
     }
 }
