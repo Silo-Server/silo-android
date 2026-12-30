@@ -767,7 +767,7 @@ internal fun aiFailureNotice(message: String): String = TvPlayerErrors.AI_SUBTIT
  * model and [TvVideoPlaybackStarter]). State keeps the English, which the
  * logs, the adb debug hook and source tests read; [res] and [prefixed] map it
  * to the catalog when the screen shows it (see `tvPlayerMessageText`). Text
- * from the server or the shared module has no entry and shows as it is.
+ * from the server has no entry and shows as it is.
  */
 /** A catalog string for one exact [message] held in [TvPlayerViewModel.UiState.error]. */
 data class TvPlayerErrorRes(val message: String, @StringRes val res: Int)

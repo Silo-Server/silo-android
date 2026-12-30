@@ -79,7 +79,7 @@ data class ReaderUiState(
     val isSyncing: Boolean = false,
     /** Catalog message for the bottom chrome; resolved in [ReaderShell]. */
     @StringRes val syncError: Int? = null,
-    /** English, or server/exception text; show it with [errorText]. */
+    /** English, or the server's text; show it with [errorText]. */
     val error: String? = null,
 ) {
     /** Catalog id for [error] when the view model wrote it, else null. */

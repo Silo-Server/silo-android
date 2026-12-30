@@ -3257,7 +3257,7 @@ internal enum class TvSubtitleFailure(val english: String, @StringRes val messag
     companion object {
         /**
          * The app-language text for a [TvSubtitleTransactionSnapshot.failureMessage],
-         * or null when the message came from the server or an exception.
+         * or null when the message came from the server.
          */
         @StringRes
         fun messageFor(failureMessage: String): Int? =

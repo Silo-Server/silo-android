@@ -602,8 +602,8 @@ class TvVideoPlaybackStarter(
         directUnavailable: Boolean = false,
         retryable: Boolean = true,
     ): VideoPlaybackStartResult.Error {
-        // Log the throwable here instead of stashing it on the (unread) result —
-        // the message already carries the human-facing detail.
+        // Log the throwable here: the message leaves its detail out, since the
+        // screen shows the message.
         if (cause != null) Log.w(TAG, "Playback start failed: $message", cause)
         return VideoPlaybackStartResult.Error(
             contentId = contentId,

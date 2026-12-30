@@ -159,7 +159,7 @@ private fun ExternalReadingPanel(
 }
 
 /** The error to show: translated when the view model wrote it, else the
- *  server or exception text as is. */
+ *  server's text as is. */
 @Composable
 private fun ReaderUiState.errorText(): String? {
     val error = error ?: return null
