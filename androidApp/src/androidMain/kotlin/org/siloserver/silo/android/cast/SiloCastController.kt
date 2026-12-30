@@ -910,6 +910,8 @@ class SiloCastController(
         // sent to this TV, in between.
         val closing = session
         clearSessionState()
+        // No report from the TV will take it away any more.
+        _state.update { it.copy(error = null) }
         if (closing == null) return
         scope.launch {
             connectionMutex.withLock {
@@ -1980,6 +1982,8 @@ class SiloCastController(
                         if (response.forgetTarget) forgetLastTarget()
                         closeConnection()
                         if (endedForUser) {
+                            // The notice says what happened. No report will take an older error away.
+                            _state.update { if (it.connectedTarget == null) it.copy(error = null) else it }
                             // An older TV's refusal comes as an error just before
                             // its goodbye and says more. A TV hands control back
                             // with no error, so one before `tv_disconnected`

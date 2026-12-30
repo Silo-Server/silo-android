@@ -34,6 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.siloserver.silo.cast.SiloCastCloseReason
 import org.siloserver.silo.cast.SiloCastContextAction
 import org.siloserver.silo.cast.SiloCastError
 import org.siloserver.silo.cast.SiloCastFeature
@@ -566,6 +567,26 @@ class SiloCastFollowedTvTest {
         phone.keepsTheErrorOf(bedroom, SiloCastText.Verbatim("This title can't be played."))
     }
 
+    @Test fun anErrorThatStaysGoesWithTheConnection() {
+        bedroom.failsWith = "Remote playback handoff failed."
+        val phone = Phone()
+        fun failsAPlay() {
+            phone.controller.connect(bedroom.target)
+            phone.eventually("the TV says what it plays") { phone.controller.state.value.playbackState != null }
+            phone.plays("next")
+            phone.eventually("the viewer hears why") { phone.controller.state.value.error != null }
+        }
+        failsAPlay()
+        phone.controller.disconnect()
+        assertNull(phone.controller.state.value.error, "the viewer disconnects")
+        phone.eventually("the TV hears of it") { bedroom.goodbyes == 1 }
+
+        failsAPlay()
+        bedroom.disconnects()
+        phone.eventually("the TV disconnects") { phone.controller.state.value.connectedTarget == null }
+        phone.eventually("the error goes too") { phone.controller.state.value.error == null }
+    }
+
     @Test fun aQueuedPlayDoesNotLeadBackFromTheTvPickedAfterIt() {
         val phone = Phone()
         phone.identityWaits = true
@@ -960,6 +981,8 @@ class SiloCastFollowedTvTest {
         fun reportAgain() = say(SiloCastMessage.State(playing(film, session)))
 
         fun complains(text: String) = say(SiloCastMessage.Error(SiloCastError("launch_failed", text)))
+
+        fun disconnects() = say(SiloCastMessage.Close.withReason(SiloCastCloseReason.TvDisconnected))
 
         private fun say(message: SiloCastMessage) =
             lines.last().write(json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray())
