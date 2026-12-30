@@ -936,15 +936,13 @@ private fun SettingsAccountServerHost(
 ) {
     val state by viewModel.uiState.collectAsState()
     val signInState by signInViewModel.uiState.collectAsState()
-    val host = serverHostForSettings(state.serverUrl)
-    val serverLabel = state.serverName.ifBlank { host ?: stringResource(CommonR.string.settings_overview_notConnected) }
 
     val body: LazyListScope.() -> Unit = {
         item(key = "active-server") {
             SettingsAccountCard(
                 profile = state.activeProfile,
                 user = state.user,
-                serverHost = host,
+                serverLabel = state.serverLabel,
                 onClick = onSwitchProfile,
             )
         }
@@ -952,7 +950,7 @@ private fun SettingsAccountServerHost(
             SettingsSection(title = stringResource(CommonR.string.settings_category_accountServer)) {
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.accounts_title),
-                    value = serverLabel,
+                    value = state.serverLabel ?: stringResource(CommonR.string.settings_overview_notConnected),
                     onClick = onNavigateToServers,
                 )
                 SettingsNavigationRow(
@@ -1292,7 +1290,11 @@ internal fun SettingsPageColumn(
     }
 }
 
-internal fun serverHostForSettings(serverUrl: String): String? {
+/** The active server's name, as on the other screens, else its host. */
+internal val SettingsUiState.serverLabel: String?
+    get() = serverName.ifBlank { serverHostForSettings(serverUrl) }
+
+private fun serverHostForSettings(serverUrl: String): String? {
     if (serverUrl.isBlank()) return null
     return serverUrl
         .substringAfter("://", serverUrl)
