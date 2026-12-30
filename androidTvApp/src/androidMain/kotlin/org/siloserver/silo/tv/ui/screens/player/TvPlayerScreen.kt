@@ -3183,7 +3183,7 @@ fun TvPlayerScreen(
                     )
                 }
 
-                if (!isInPictureInPictureMode && !state.showControls && cleanSeekRate == 0 &&
+                if (!isInPictureInPictureMode && !state.showControls && channel == null && cleanSeekRate == 0 &&
                     !state.showNextUp && !state.awaitingFirstFrame
                 ) {
                     if (timelinePeek != 0) TvPlayerTimelinePeek(timelineSource)
