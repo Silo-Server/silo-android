@@ -76,6 +76,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -532,6 +534,9 @@ fun TvPlayerScreen(
     // The timeline takes Down itself; everywhere else in the controls Down is theirs.
     var timelineHasFocus by remember { mutableStateOf(false) }
     val shelfState = remember { TvShelfState() }
+    // This screen is large, so it must not run again for every card or button
+    // that takes focus: only when the rows open or close.
+    val rowsOpen by remember { derivedStateOf { shelfState.focused != null } }
     val menuAnchors = remember { mutableStateMapOf<TvPlayerMenu, Int>() }
     var subtitleFocusedStableId by remember { mutableStateOf<String?>(null) }
     // Captured PlayerView reference so subtitleManager.applyAppearance can hit
@@ -2787,7 +2792,7 @@ fun TvPlayerScreen(
     val subtitleDensity = androidx.compose.ui.platform.LocalDensity.current
     val controlsCoverCues = state.showControls && !state.hudOpen && !state.showNextUp
     val cueReach = when {
-        controlsCoverCues && shelfState.focused != null -> TvPlayerMetrics.DockHeight + TvPlayerMetrics.ShelfRise
+        controlsCoverCues && rowsOpen -> TvPlayerMetrics.DockHeight + TvPlayerMetrics.ShelfRise
         controlsCoverCues -> TvPlayerMetrics.DockHeight
         timelinePeek != 0 && !state.hudOpen && !state.showNextUp -> TvPlayerMetrics.PeekBottom + 60.dp
         else -> 0.dp
@@ -3051,52 +3056,71 @@ fun TvPlayerScreen(
                 // with the item's first frame. A player menu opens above the
                 // timeline, so the controls stay under it, out of focus; only
                 // Info, at the top of the screen, hides them.
-                if (!isInPictureInPictureMode && state.showControls && cleanSeekRate == 0 &&
+                val controlsShow = !isInPictureInPictureMode && state.showControls && cleanSeekRate == 0 &&
                     !state.showNextUp && !state.awaitingFirstFrame
-                ) {
+                // Built with the first opening and kept, asleep, for the next.
+                var controlsBuilt by remember { mutableStateOf(false) }
+                SideEffect { if (controlsShow) controlsBuilt = true }
+                if (controlsShow && watchParty == null && !state.hudOpen && state.sessionId != null) {
+                    RemoteControls(
+                        devices, state.sessionId, Modifier.align(Alignment.TopEnd).padding(24.dp),
+                    )
+                }
+                if (controlsShow || controlsBuilt) {
                     // In a room, transport authority gates what the local
                     // member may drive: a guest who can't seek gets a disabled
                     // scrubber + skip; play/pause only under guest_play_pause.
                     // (canSeekInRoom / canPlayPauseInRoom are computed above.)
-                    if (watchParty == null && !state.hudOpen && state.sessionId != null) {
-                        RemoteControls(
-                            devices, state.sessionId, Modifier.align(Alignment.TopEnd).padding(24.dp),
+                    val latestState by rememberUpdatedState(state)
+                    val latestSubtitleRows by rememberUpdatedState(subtitlePresentation.rows)
+                    val chooseChapter by rememberUpdatedState { index: Int -> selectChapter(index) }
+                    val playUpcoming by rememberUpdatedState { episode: NextEpisodeState ->
+                        viewModel.setControlsVisible(false)
+                        if (episode.contentId == viewModel.uiState.value.nextEpisode?.contentId) {
+                            viewModel.playNextEpisodeNow()
+                        } else {
+                            viewModel.onOnDeckItemChosen()
+                            exitPlayer(true) { latestOnPlayOnDeckItem(episode.contentId, "episode") }
+                        }
+                    }
+                    val playOnDeck by rememberUpdatedState { item: TvOnDeckItem ->
+                        viewModel.onOnDeckItemChosen()
+                        exitPlayer(true) { latestOnPlayOnDeckItem(item.contentId, item.type) }
+                    }
+                    val openInfo by rememberUpdatedState { openPlayerMenu(TvPlayerMenu.Info) }
+                    val solo = watchParty == null
+                    // One object while its rows are the same, so the rows are left alone.
+                    val shelfContent = remember(
+                        viewModel, solo, canSeekInRoom, state.chapters, state.upcomingEpisodes, state.onDeckItems, state.overview,
+                    ) {
+                        TvShelfContent(
+                            chapters = if (canSeekInRoom) state.chapters else emptyList(),
+                            chapterStill = viewModel::chapterThumbnail,
+                            onSelectChapter = { chooseChapter(it) },
+                            upcoming = if (solo) state.upcomingEpisodes else emptyList(),
+                            onPlayUpcoming = { playUpcoming(it) },
+                            onDeck = if (solo) state.onDeckItems else emptyList(),
+                            onPlayOnDeck = { playOnDeck(it) },
+                            overview = state.overview,
+                            facts = {
+                                tvPlayingFacts(
+                                    stats = latestState.stats,
+                                    playbackPlan = latestState.playbackPlan,
+                                    audioLabel = tvPlayingAudioLabel(latestState),
+                                    subtitleLabel = latestSubtitleRows.firstOrNull { it.checked }
+                                        ?.let { tvSubtitleRowParts(it.label).title }
+                                        ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
+                                )
+                            },
+                            onOpenInfo = { openInfo() },
                         )
                     }
                     TvPlayerIdleOverlay(
+                        visible = controlsShow,
                         title = state.seriesTitle?.takeIf { it.isNotBlank() } ?: state.title,
                         subtitle = tvPlayerSubtitle(state),
                         timeline = timelineSource,
-                        shelf = TvShelfContent(
-                            chapters = if (canSeekInRoom) state.chapters else emptyList(),
-                            chapterStill = viewModel::chapterThumbnail,
-                            onSelectChapter = ::selectChapter,
-                            upcoming = if (watchParty == null) state.upcomingEpisodes else emptyList(),
-                            onPlayUpcoming = { episode ->
-                                viewModel.setControlsVisible(false)
-                                if (episode.contentId == state.nextEpisode?.contentId) {
-                                    viewModel.playNextEpisodeNow()
-                                } else {
-                                    viewModel.onOnDeckItemChosen()
-                                    exitPlayer(true) { latestOnPlayOnDeckItem(episode.contentId, "episode") }
-                                }
-                            },
-                            onDeck = if (watchParty == null) state.onDeckItems else emptyList(),
-                            onPlayOnDeck = { item ->
-                                viewModel.onOnDeckItemChosen()
-                                exitPlayer(true) { latestOnPlayOnDeckItem(item.contentId, item.type) }
-                            },
-                            overview = state.overview,
-                            facts = tvPlayingFacts(
-                                stats = state.stats,
-                                playbackPlan = state.playbackPlan,
-                                audioLabel = tvPlayingAudioLabel(state),
-                                subtitleLabel = subtitlePresentation.rows.firstOrNull { it.checked }
-                                    ?.let { tvSubtitleRowParts(it.label).title }
-                                    ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
-                            ),
-                            onOpenInfo = { openPlayerMenu(TvPlayerMenu.Info) },
-                        ),
+                        shelf = shelfContent,
                         shelfState = shelfState,
                         playbackSpeed = if (watchParty != null) 1.0 else playbackSpeed,
                         menus = playerMenus,
@@ -3105,7 +3129,7 @@ fun TvPlayerScreen(
                         onMenuPlaced = { menu, x -> if (menuAnchors[menu] != x) menuAnchors[menu] = x },
                         onTimelineFocusChanged = { focused -> timelineHasFocus = focused },
                         onButtonFocused = { target -> lastTransportTarget = target },
-                        lastButton = lastTransportTarget,
+                        lastButton = { lastTransportTarget },
                         isPaused = state.isPaused,
                         isScrubbing = state.isScrubbing,
                         scrubPreviewSec = state.scrubPreviewSec,
@@ -3417,7 +3441,7 @@ fun TvPlayerScreen(
             roomActive = watchParty != null,
             showControls = state.showControls,
             hudOpen = state.hudOpen,
-            rowsOpen = shelfState.focused != null,
+            rowsOpen = rowsOpen,
             timelinePeeks = timelinePeek != 0,
             showNextUp = state.showNextUp,
             nextEpisode = state.nextEpisode,
