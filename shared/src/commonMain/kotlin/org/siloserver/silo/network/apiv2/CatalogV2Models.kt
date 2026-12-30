@@ -101,7 +101,8 @@ data class CatalogSearchDiagnosticsV2(
 data class CatalogSearchCapabilitiesV2(
     val revision: String,
     val state: String,
-    val provider: String,
+    /** A server with search unconfigured can omit the provider. */
+    val provider: String = "",
     /** People search accepts `media_scope` and filters credits by viewer access. */
     @SerialName("people_media_scope") val peopleMediaScope: Boolean = false,
     @SerialName("result_window_limit") val resultWindowLimit: Int? = null,
@@ -109,6 +110,8 @@ data class CatalogSearchCapabilitiesV2(
     @SerialName("max_sessions_per_account") val maxSessionsPerAccount: Int? = null,
     /** `listCatalogItemCollections` exists: a title page can show the collections holding it. */
     @SerialName("item_collections") val itemCollections: Boolean = false,
+    @SerialName("items_batch") val itemsBatch: Boolean = false,
+    val allowed: Boolean? = null,
 )
 
 /**
