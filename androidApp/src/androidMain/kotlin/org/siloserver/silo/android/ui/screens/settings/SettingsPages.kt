@@ -1290,7 +1290,7 @@ internal fun SettingsPageColumn(
     }
 }
 
-/** The active server's name, as on the other screens, else its host. */
+/** The active server's display name, or the host of its address when no saved server is active. */
 internal val SettingsUiState.serverLabel: String?
     get() = serverName.ifBlank { serverHostForSettings(serverUrl) }
 

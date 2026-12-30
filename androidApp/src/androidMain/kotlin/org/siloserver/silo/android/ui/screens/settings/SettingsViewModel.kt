@@ -79,8 +79,8 @@ data class SettingsUiState(
     // Account
     val user: User? = null,
     val serverUrl: String = "",
-    // The account card shows the active profile's name and avatar, and the
-    // Server row the server's display name, as the Apple apps do.
+    // The account card shows the active profile's name and avatar, and it and
+    // the Accounts row the server's display name, as the Apple apps do.
     val activeProfile: Profile? = null,
     val serverName: String = "",
     val isLoadingUser: Boolean = false,
