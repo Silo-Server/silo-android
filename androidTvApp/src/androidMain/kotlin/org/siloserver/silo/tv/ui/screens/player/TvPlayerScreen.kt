@@ -597,6 +597,10 @@ fun TvPlayerScreen(
     // Back in a party opens the party panel over the retained player.
     var showPartyPanel by remember { mutableStateOf(false) }
 
+    // Connect a MediaController to the SiloPlaybackService. Async —
+    // downstream effects gate on a non-null controller.
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+
     // Per-session playback control socket (admin remote control). Bound for the
     // lifetime of a sessionId; reconnects on its own and never interrupts
     // playback. Separate from the Watch Party room socket above.
@@ -613,12 +617,17 @@ fun TvPlayerScreen(
             roomTransport = watchParty?.let { party ->
                 { action -> party.onRemoteTransport(action, exit = viewModel::remoteStop) }
             },
+            // The same player volume a Silo Cast remote sets, so both report it.
+            setVolume = { volume ->
+                mediaController?.let { controller ->
+                    siloCastReceiver.recordPlayerVolume(volume.toDouble())
+                    controller.volume = volume
+                    true
+                } ?: false
+            },
         ).start()
     }
 
-    // Connect a MediaController to the SiloPlaybackService. Async —
-    // downstream effects gate on a non-null controller.
-    var mediaController by remember { mutableStateOf<MediaController?>(null) }
     var mountedTransportNonce by remember { mutableStateOf<Long?>(null) }
     // The backend may start collecting seeks before its controller connects.
     // Both must see the same issued targets throughout this player's lifetime.

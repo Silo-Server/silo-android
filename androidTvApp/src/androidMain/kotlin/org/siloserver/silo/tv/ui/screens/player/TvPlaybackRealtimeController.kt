@@ -38,6 +38,8 @@ class TvPlaybackRealtimeController(
      * command was accepted.
      */
     private val roomTransport: ((PlaybackAction) -> Boolean)? = null,
+    /** Sets the active player's volume (0..1); false when no player can take it. */
+    private val setVolume: (Float) -> Boolean = { false },
 ) {
     private companion object {
         const val BACKOFF_START_MS = 2_000L
@@ -92,7 +94,13 @@ class TvPlaybackRealtimeController(
         }
         // A party player with no room route yet must not let transport through.
         val gated = action.isTransport && viewModel.inWatchParty
-        val status = if (action is PlaybackAction.Reject || gated) STATUS_REJECTED else STATUS_COMPLETED
+        // Volume is applied up front so the result reports whether a player took it.
+        val volumeApplied = (action as? PlaybackAction.SetVolume)?.let { setVolume(it.volume) }
+        val status = if (action is PlaybackAction.Reject || gated || volumeApplied == false) {
+            STATUS_REJECTED
+        } else {
+            STATUS_COMPLETED
+        }
         // Result BEFORE applying — a Stop tears the screen down (cancelling this
         // coroutine), so applying first could drop the result.
         client.sendResult(sessionId, cmd.commandId, status)
@@ -111,6 +119,7 @@ class TvPlaybackRealtimeController(
             is PlaybackAction.Stop -> viewModel.remoteStop(action.notice)
             is PlaybackAction.SetAudioTrack -> viewModel.remoteSelectAudio(action.index)
             is PlaybackAction.SetSubtitleTrack -> viewModel.remoteSelectSubtitle(action.index)
+            is PlaybackAction.SetVolume, // applied before the result
             is PlaybackAction.Ignore, is PlaybackAction.Reject -> Unit
         }
     }

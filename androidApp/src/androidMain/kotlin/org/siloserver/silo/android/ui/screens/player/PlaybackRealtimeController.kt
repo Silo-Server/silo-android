@@ -37,6 +37,8 @@ class PlaybackRealtimeController(
      * transport here; it ends only this device's engagement.
      */
     private val roomTransport: ((PlaybackAction) -> Boolean)? = null,
+    /** Sets the active player's volume (0..1); false when no player can take it. */
+    private val setVolume: (Float) -> Boolean = { false },
 ) {
     private companion object {
         const val BACKOFF_START_MS = 2_000L
@@ -82,8 +84,10 @@ class PlaybackRealtimeController(
         // Stop still leaves (see PlayerScreen), ending only this engagement.
         val roomRouted = roomTransport != null && action.isTransport && action !is PlaybackAction.Stop
         val gated = roomTransport == null && action.isTransport && viewModel.remoteTransportSuppressed
+        // Volume is applied up front so the result reports whether a player took it.
+        val volumeApplied = (action as? PlaybackAction.SetVolume)?.let { setVolume(it.volume) }
         val status = when {
-            action is PlaybackAction.Reject || gated -> STATUS_REJECTED
+            action is PlaybackAction.Reject || gated || volumeApplied == false -> STATUS_REJECTED
             roomRouted -> if (requireNotNull(roomTransport)(action)) STATUS_COMPLETED else STATUS_REJECTED
             else -> STATUS_COMPLETED
         }
@@ -105,6 +109,7 @@ class PlaybackRealtimeController(
             is PlaybackAction.Stop -> viewModel.remoteStop(action.notice)
             is PlaybackAction.SetAudioTrack -> viewModel.remoteSelectAudio(action.index)
             is PlaybackAction.SetSubtitleTrack -> viewModel.remoteSelectSubtitle(action.index)
+            is PlaybackAction.SetVolume, // applied before the result
             is PlaybackAction.Ignore, is PlaybackAction.Reject -> Unit
         }
     }

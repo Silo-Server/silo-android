@@ -29,6 +29,8 @@ sealed interface PlaybackAction {
     data class SetAudioTrack(val index: Int) : PlaybackAction
     /** Re-select the subtitle track at this index; -1 disables subtitles. */
     data class SetSubtitleTrack(val index: Int) : PlaybackAction
+    /** Set the player's own output volume, 0 (silent) to 1 (full). */
+    data class SetVolume(val volume: Float) : PlaybackAction
     data object Ignore : PlaybackAction
     data object Reject : PlaybackAction
 }
@@ -102,11 +104,17 @@ fun decidePlaybackAction(command: PlaybackRealtimeEvent.Command): PlaybackAction
             // `subtitle_track_index` (server convention) or `index`; -1 = off.
             (int("subtitle_track_index") ?: int("index"))
                 ?.let { PlaybackAction.SetSubtitleTrack(it) } ?: PlaybackAction.Reject
+        PlaybackCommandNames.SetVolume ->
+            // `volume` (0..1) or a `level` alias; out of range is rejected
+            // rather than clamped to a level the issuer didn't ask for.
+            (double("volume") ?: double("level"))
+                ?.takeIf { it in 0.0..1.0 }
+                ?.let { PlaybackAction.SetVolume(it.toFloat()) } ?: PlaybackAction.Reject
         // Informational broadcasts we accept but take no client action on.
         PlaybackCommandNames.ServerRestarting,
         PlaybackCommandNames.ServerShuttingDown -> PlaybackAction.Ignore
-        // Everything we don't advertise (incl. set_volume, play_media) is
-        // rejected rather than silently no-op'd.
+        // Everything we don't advertise (incl. play_media) is rejected rather
+        // than silently no-op'd.
         else -> PlaybackAction.Reject
     }
 }

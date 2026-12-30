@@ -22,15 +22,16 @@ object PlaybackCommandNames {
 
     /**
      * What this client advertises in hello + actually handles. Only advertise
-     * commands we act on — `set_volume`/`play_media` are NOT advertised (the
-     * dispatcher rejects them) so the server won't issue a command we'd silently
-     * no-op. Track commands ARE advertised: they re-select the audio/subtitle
-     * track by index (per-client, so they're not gated by Watch Together).
+     * commands we act on — `play_media` is NOT advertised (the dispatcher
+     * rejects it) so the server won't issue a command we'd silently no-op.
+     * Track and volume commands ARE advertised: they re-select the
+     * audio/subtitle track by index or set the player's volume (per-client, so
+     * they're not gated by Watch Together).
      */
     val Supported = listOf(
         Pause, Unpause, PlayPause, Seek, Stop, Terminate,
         DisplayMessage, ServerRestarting, ServerShuttingDown,
-        SetAudioTrack, SetSubtitleTrack,
+        SetAudioTrack, SetSubtitleTrack, SetVolume,
     )
 }
 

@@ -764,6 +764,11 @@ fun PlayerScreen(
         viewModel.roomAudioTrackChanges.collect { party.binding.onAudioTrackChanged() }
     }
 
+    // MediaController connection is async — it returns a ListenableFuture that
+    // resolves when the service binds. We hold the controller in a compose
+    // state so downstream effects can re-run once it's ready.
+    var mediaController by remember { mutableStateOf<MediaController?>(null) }
+
     // Per-session playback control socket (admin remote control). Bound for the
     // lifetime of a sessionId; the loop reconnects on its own and never
     // interrupts playback. Separate from the Watch Party socket.
@@ -778,6 +783,12 @@ fun PlayerScreen(
             // In a party, remote transport asks the room like any other input.
             roomTransport = watchParty?.let { party ->
                 { action -> routeRemoteTransportToRoom(action, party, viewModel.uiState.value.isPaused) }
+            },
+            setVolume = { volume ->
+                mediaController?.let { controller ->
+                    controller.volume = volume
+                    true
+                } ?: false
             },
         ).start()
     }
@@ -815,10 +826,6 @@ fun PlayerScreen(
         }
     }
 
-    // MediaController connection is async — it returns a ListenableFuture that
-    // resolves when the service binds. We hold the controller in a compose
-    // state so downstream effects can re-run once it's ready.
-    var mediaController by remember { mutableStateOf<MediaController?>(null) }
     val playWhenReadyReconciliationGate = remember(mediaController, roomId) {
         PlayWhenReadyReconciliationGate()
     }
