@@ -1255,7 +1255,9 @@ class TvSiloCastReceiver(
         // The player or its session stop outlived the teardown limit, or
         // something started playing meanwhile; swapping the identity now would
         // strand that session.
-        check(tornDown && activePlayer == null) { "The TV is still playing. Try again." }
+        if (!tornDown || activePlayer != null) {
+            throw RemotePlaybackHandoffException("The TV is still playing. Try again.")
+        }
     }
 
     /** The handoff refused just before it would stop what plays; see [titleNeedingConsent]. */
