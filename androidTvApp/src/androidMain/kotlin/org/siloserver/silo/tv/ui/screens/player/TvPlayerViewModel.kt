@@ -188,6 +188,7 @@ import org.siloserver.silo.model.playback.videoQualityPreference
 import org.siloserver.silo.model.playback.deliveredAs
 import org.siloserver.silo.model.playback.playsAs
 import org.siloserver.silo.playback.LiveSubtitleCoordinator
+import org.siloserver.silo.playback.PlaybackChapterThumbnail
 import org.siloserver.silo.playback.PlaybackMarkersUpdate
 import org.siloserver.silo.playback.RemoteCommandNotice
 import org.siloserver.silo.playback.PlaybackSubtitleReady
@@ -280,6 +281,9 @@ internal const val TV_SUBTITLE_LOG_TAG = "TvSubtitle"
  * afterwards.
  */
 private const val PLAYBACK_PAUSE_GRACE_MS = 1_500L
+
+/** The addresses of chapter pictures are good for fifteen minutes. */
+private const val CHAPTER_PICTURES_FRESH_MS = 10 * 60_000L
 
 /** Reduced to the fields that can identify the track across index spaces. */
 internal fun PlayerTrackEntry.toMountedAudioTrack(): MountedAudioTrack = MountedAudioTrack(
@@ -5046,6 +5050,9 @@ class TvPlayerViewModel(
         )
     }
 
+    /** The title's time at the mounted player's [playerSeconds]. */
+    fun titlePosition(playerSeconds: Double): Double = _uiState.value.titlePosition(playerSeconds)
+
     /** The title's time at the mounted player's [playerSeconds], never past the length the server gave. */
     private fun UiState.titlePosition(playerSeconds: Double): Double {
         val position = playbackPlan?.timeline?.sourcePositionForPlayer(playerSeconds) ?: playerSeconds
@@ -6566,6 +6573,42 @@ class TvPlayerViewModel(
             val version = detail.versions.firstOrNull { it.fileId == fileId } ?: return@launch
             applyUpdatedMarkers(version.intro, version.credits,
                 version.recap, version.preview, version.markerSegments)
+            chapterPicturesReadAt = SystemClock.elapsedRealtime()
+            adoptChapterPictures(fileId, version.chapters.orEmpty())
+        }
+    }
+
+    /** When the addresses of the chapters' pictures were read. They run out after a quarter of an hour. */
+    private var chapterPicturesReadAt = SystemClock.elapsedRealtime()
+
+    /** A `chapter_thumbnail_ready` event: the server makes these pictures once a title plays. */
+    fun applyChapterThumbnail(ready: PlaybackChapterThumbnail) = adoptChapterPictures(
+        ready.fileId,
+        listOf(VersionChapter(index = ready.chapterIndex, thumbnailUrl = ready.url, thumbnailThumbhash = ready.thumbhash)),
+    )
+
+    /** Before the chapters come on screen. */
+    fun renewChapterPictures() {
+        val state = _uiState.value
+        if (state.chapters.isEmpty() || SystemClock.elapsedRealtime() - chapterPicturesReadAt < CHAPTER_PICTURES_FRESH_MS) return
+        state.sessionId?.let(::reconcileMarkers)
+    }
+
+    /** Only the pictures: chapters that came with the file stay as they are. */
+    private fun adoptChapterPictures(fileId: Int, from: List<VersionChapter>) {
+        val pictures = from.filter { !it.thumbnailUrl.isNullOrBlank() }.associateBy { it.index }
+        if (pictures.isEmpty()) return
+        fun List<VersionChapter>.withPictures() = map { chapter ->
+            pictures[chapter.index]?.let {
+                chapter.copy(thumbnailUrl = it.thumbnailUrl, thumbnailThumbhash = it.thumbnailThumbhash)
+            } ?: chapter
+        }
+        _uiState.update { state ->
+            state.copy(
+                chapters = if (state.mediaFileId == fileId) state.chapters.withPictures() else state.chapters,
+                // A replan takes the chapters from here again.
+                fileVersions = state.fileVersions.map { if (it.fileId == fileId) it.copy(chapters = it.chapters?.withPictures()) else it },
+            )
         }
     }
 

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -126,6 +127,7 @@ private fun Modifier.tapOrHold(onTap: () -> Unit, onHold: () -> Unit, onHeldRele
 @Composable
 internal fun TvChannelCard(
     entry: OnNowEntry,
+    favorite: Boolean,
     watching: Boolean,
     nowMs: Long,
     format: LiveTvFormat,
@@ -142,7 +144,9 @@ internal fun TvChannelCard(
     val ink = if (focused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
     val onAir = entry.now?.takeIf { nowMs in it.startMs until it.endMs }
     val status = if (watching) stringResource(R.string.tv_player_watching) else onAir?.let { format.timeLeft(it.endMs, nowMs) }
-    val spoken = listOfNotNull(format.cardDescription(entry), status).joinToString(", ")
+    val spoken = listOfNotNull(
+        format.cardDescription(entry.withChannel(entry.channel.copy(favorite = favorite))), status,
+    ).joinToString(", ")
     val details = stringResource(R.string.player_info_selectForDetails)
     Column(
         focus
@@ -163,10 +167,17 @@ internal fun TvChannelCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LiveTvChannelTile(entry.channel, 32.dp)
             Column {
-                Text(
-                    entry.channel.name, style = TvPlayerType.ButtonLabel.copy(color = ink),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        entry.channel.name, style = TvPlayerType.ButtonLabel.copy(color = ink),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
+                    // The channel list's own star.
+                    if (favorite) Icon(
+                        Icons.Rounded.Star, contentDescription = null,
+                        tint = if (focused) Color(0xFF885400) else Color(0xFFFFCD57), modifier = Modifier.size(14.dp),
+                    )
+                }
                 entry.channel.number?.takeIf(String::isNotBlank)?.let {
                     Text(it, style = TvPlayerType.Figures.copy(color = ink.copy(alpha = 0.74f)), maxLines = 1)
                 }

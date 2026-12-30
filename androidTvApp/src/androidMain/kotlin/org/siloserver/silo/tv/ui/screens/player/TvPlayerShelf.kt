@@ -147,6 +147,14 @@ internal class TvShelfState {
         request = Request(row, left[row] ?: entry, (request?.nonce ?: 0) + 1)
     }
 
+    /** A row was asked for and has no focus yet. */
+    internal val isEntering: Boolean get() = request != null && focused == null
+
+    /** Left or Right came that early: it counts from the card focus is on its way to. */
+    internal fun nudge(by: Int) {
+        request = request?.let { it.copy(index = (it.index + by).coerceAtLeast(0), nonce = it.nonce + 1) }
+    }
+
     internal fun onCardFocused(row: TvShelfRow, index: Int) {
         focused = row
         left[row] = index
@@ -158,6 +166,18 @@ internal class TvShelfState {
         request = null
         left.clear()
         closings++
+    }
+}
+
+/** Keeps a quick Left or Right after Down in the row that is being entered, not on the buttons above it. */
+@Composable
+internal fun Modifier.shelfEntryKeys(state: TvShelfState, enabled: Boolean): Modifier {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    return onPreviewKeyEvent { event ->
+        val sideways = event.key == Key.DirectionLeft || event.key == Key.DirectionRight
+        if (!enabled || !sideways || event.type != KeyEventType.KeyDown || !state.isEntering) return@onPreviewKeyEvent false
+        state.nudge(if ((event.key == Key.DirectionRight) != rtl) 1 else -1)
+        true
     }
 }
 
@@ -320,6 +340,8 @@ internal fun TvPlayerPictureCard(
     isCurrent: Boolean,
     onClick: () -> Unit,
     focus: Modifier,
+    /** Says which card this is, over its picture. */
+    tag: String? = null,
     picture: @Composable BoxScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -330,7 +352,7 @@ internal fun TvPlayerPictureCard(
             .width(PictureWidth)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .semantics {
-                contentDescription = listOfNotNull(title, badge, caption).joinToString(", ")
+                contentDescription = listOfNotNull(title, badge, tag, caption).joinToString(", ")
                 selected = isCurrent
             },
     ) {
@@ -350,33 +372,41 @@ internal fun TvPlayerPictureCard(
                 .background(Color(0xFF212121)),
         ) {
             picture()
-            if (badge != null) {
-                Text(
-                    text = badge,
-                    style = TvPlayerType.Figures.copy(fontWeight = FontWeight.SemiBold, color = TvPlayerChrome.Paper),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .background(Color.Black.copy(alpha = 0.76f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                )
-            }
+            if (tag != null) PictureLabel(tag, Modifier.align(Alignment.TopStart))
+            if (badge != null) PictureLabel(badge, Modifier.align(Alignment.BottomEnd))
         }
-        Text(
+        TvRollingText(
             text = title,
             style = TvPlayerType.ButtonLabel,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            // The room of the line under it, where there is none.
+            lines = if (caption == null) 2 else 1,
+            rolling = isFocused,
             modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 5.dp).clearAndSetSemantics {},
         )
-        Text(
-            text = caption ?: " ",
-            style = TvPlayerType.RowDetail,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 4.dp).clearAndSetSemantics {},
-        )
+        if (caption != null) {
+            Text(
+                text = caption,
+                style = TvPlayerType.RowDetail,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp).clearAndSetSemantics {},
+            )
+        }
     }
+}
+
+@Composable
+private fun PictureLabel(text: String, modifier: Modifier) {
+    Text(
+        text = text,
+        style = TvPlayerType.Figures.copy(fontWeight = FontWeight.SemiBold, color = TvPlayerChrome.Paper),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .padding(4.dp)
+            .background(Color.Black.copy(alpha = 0.76f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    )
 }
 
 private val PictureWidth = 168.dp
@@ -396,7 +426,7 @@ internal fun TvPlayerTextCard(
     val ink = if (isFocused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
     Column(
         modifier = focus
-            .size(width = 176.dp, height = 78.dp)
+            .size(width = 176.dp, height = 113.dp)
             .background(
                 when {
                     isFocused -> TvPlayerChrome.Paper
@@ -417,11 +447,11 @@ internal fun TvPlayerTextCard(
             Text(text = time, style = TvPlayerType.Figures.copy(color = ink.copy(alpha = 0.74f)), modifier = Modifier.weight(1f))
             if (caption != null) Text(text = caption, style = TvPlayerType.RowDetail.copy(color = ink.copy(alpha = 0.74f)), maxLines = 1)
         }
-        Text(
+        TvRollingText(
             text = title,
             style = TvPlayerType.ButtonLabel.copy(color = ink),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+            lines = 4,
+            rolling = isFocused,
             modifier = Modifier.clearAndSetSemantics {},
         )
     }

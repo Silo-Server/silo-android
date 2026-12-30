@@ -178,6 +178,8 @@ fun TvPlayerScrubber(
     focusEnabled: Boolean = true,
     /** A channel's timeline: how much of it can be reached, and what stands under it. */
     channel: TvChannelBar? = null,
+    /** By itself over the picture, where a bright one would swallow the line and the times. */
+    overPicture: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -483,6 +485,15 @@ fun TvPlayerScrubber(
                     .height(trackHeight)
                     .align(Alignment.Center),
             ) {
+                if (overPicture) {
+                    val edge = 1.5.dp.toPx()
+                    drawRoundRect(
+                        Color.Black.copy(alpha = 0.45f),
+                        topLeft = androidx.compose.ui.geometry.Offset(-edge, -edge),
+                        size = androidx.compose.ui.geometry.Size(size.width + 2 * edge, size.height + 2 * edge),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height),
+                    )
+                }
                 drawTvSegmentedTrack(
                     chapterFractions = chapterFractions,
                     trackColor = Color.White.copy(alpha = trackAlpha),
@@ -591,7 +602,7 @@ fun TvPlayerScrubber(
         }
         }
 
-        val timeStyle = TvPlayerType.Time
+        val timeStyle = if (overPicture) TvPlayerType.Time.copy(shadow = TvPlayerChrome.TextShadow) else TvPlayerType.Time
         Row(
             modifier = Modifier
                 .fillMaxWidth()

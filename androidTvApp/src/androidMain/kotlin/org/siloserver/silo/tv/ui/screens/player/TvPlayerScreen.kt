@@ -194,6 +194,7 @@ import org.siloserver.silo.common.player.SiloPlaybackService
 import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.livetv.LocalLiveControlsReachPx
+import org.siloserver.silo.common.ui.components.rememberNoticeCountdownFill
 import org.siloserver.silo.common.player.SubtitleFontsNotice
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
@@ -595,7 +596,12 @@ fun TvPlayerScreen(
     }
     // Where the viewer was before a long jump, offered for a few seconds.
     var returnPoint by remember(state.contentId) { mutableStateOf<Double?>(null) }
-    LaunchedEffect(returnPoint) {
+    var returnRun by remember { mutableIntStateOf(0) }
+    val returnFill = rememberNoticeCountdownFill(
+        secondsRemaining = if (returnPoint == null) null else (RETURN_OFFER_MS / 1_000).toInt(),
+        totalSeconds = (RETURN_OFFER_MS / 1_000).toInt(), countdownRun = returnRun, timerRunning = true,
+    )
+    LaunchedEffect(returnPoint, returnRun) {
         if (returnPoint != null) {
             delay(RETURN_OFFER_MS)
             returnPoint = null
@@ -1191,7 +1197,9 @@ fun TvPlayerScreen(
     }
 
     fun offerReturn(fromSec: Double, toSec: Double) {
-        if (watchParty == null && kotlin.math.abs(fromSec - toSec) > RETURN_DISTANCE_SEC) returnPoint = fromSec
+        if (watchParty != null || kotlin.math.abs(fromSec - toSec) <= RETURN_DISTANCE_SEC) return
+        returnPoint = fromSec
+        returnRun++
     }
     fun goToReturnPoint() {
         val target = returnPoint ?: return
@@ -3069,13 +3077,14 @@ fun TvPlayerScreen(
 
                 if (!isInPictureInPictureMode && !hideCues) videoBackend?.let { SubtitleFontsNotice(it, cueReachPx) }
 
-                val timelineSource = remember(viewModel, roomPendingSeekSeconds, state.chapters, state.markerTimeline) {
+                val bufferedEnd = remember(state.contentId) { TvBufferedEnd() }
+                val timelineSource = remember(viewModel, bufferedEnd, roomPendingSeekSeconds, state.chapters, state.markerTimeline) {
                     TvTimelineSource(
                         clock = viewModel.playbackClock,
                         pendingSeekSec = roomPendingSeekSeconds,
-                        bufferedAheadSec = {
-                            val media = mediaController
-                            ((media?.bufferedPosition ?: 0L) - (media?.currentPosition ?: 0L)).coerceAtLeast(0L) / 1000.0
+                        bufferedEndSec = { position ->
+                            val loaded = (mediaController?.bufferedPosition ?: 0L).coerceAtLeast(0L) / 1000.0
+                            bufferedEnd.shown(viewModel.titlePosition(loaded), position, SystemClock.elapsedRealtime())
                         },
                         chapters = state.chapters,
                         markers = state.markerTimeline,
@@ -3096,6 +3105,7 @@ fun TvPlayerScreen(
                         devices, state.sessionId, Modifier.align(Alignment.TopEnd).padding(24.dp),
                     )
                 }
+                LaunchedEffect(controlsShow) { if (controlsShow) viewModel.renewChapterPictures() }
                 if (controlsShow || controlsBuilt) {
                     // In a room, transport authority gates what the local
                     // member may drive: a guest who can't seek gets a disabled
@@ -3198,6 +3208,7 @@ fun TvPlayerScreen(
                         returnLabel = returnPoint
                             ?.takeUnless { visibleIntroSkipState.isVisible || visibleSegmentSkipState.isVisible }
                             ?.let { stringResource(CommonR.string.player_returnTo, formatScrubberTime(it)) },
+                        returnProgress = { returnFill.floatValue },
                         onReturn = ::goToReturnPoint,
                         onHide = { viewModel.setControlsVisible(false) },
                         cornerTaken = watchParty != null || devices.state.collectAsState().value.isGrouped(state.sessionId),
@@ -3220,6 +3231,7 @@ fun TvPlayerScreen(
                             focus = remember { TvTransportFocus() },
                             enabled = false,
                             isLit = true,
+                            progress = { returnFill.floatValue },
                             onClick = ::goToReturnPoint,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)

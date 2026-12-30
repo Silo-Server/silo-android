@@ -104,7 +104,8 @@ internal class TvTimelineSource(
     val clock: StateFlow<PlaybackClock>,
     /** An unanswered room seek, shown as the position while it is set. */
     val pendingSeekSec: Double?,
-    val bufferedAheadSec: () -> Double,
+    /** The end of what is loaded, for a viewer at the given position. */
+    val bufferedEndSec: (position: Double) -> Double,
     val chapters: List<VersionChapter>,
     val markers: MarkerTimeline,
 )
@@ -175,6 +176,8 @@ internal fun TvPlayerIdleOverlay(
     onNextEpisode: (() -> Unit)?,
     /** "Return to 18:50" after a long jump, while it is offered. */
     returnLabel: String?,
+    /** How much of its time is over, from 0 to 1. */
+    returnProgress: () -> Float,
     onReturn: () -> Unit,
     onHide: () -> Unit,
     /** The Watch Party or remote capsule holds the corner; the clock stands under it. */
@@ -254,6 +257,7 @@ internal fun TvPlayerIdleOverlay(
         // Info stands in for the controls.
         replaced = openMenu == TvPlayerMenu.Info,
         modifier = Modifier
+            .shelfEntryKeys(shelfState, enabled = visible && !menuOpen && !isScrubbing)
             .onPreviewKeyEvent { event ->
                 // The activity's key bridge takes these first; the same rules
                 // for a press that reaches here.
@@ -367,13 +371,13 @@ internal fun TvPlayerIdleOverlay(
                         onMoveUp = { timelineFocus.claimFocusOrReport(target = "player_scrubber", action = "buttons_move_up") },
                         onMoveDown = { shelf.rows.firstOrNull()?.let { shelfState.enter(it, entryOf(it)) } },
                         onFocusedTarget = { target ->
-                            shelfState.onLeft()
                             focusedButton = target
                             onButtonFocused(target)
                         },
                         onMenuPlaced = onMenuPlaced,
                         modifier = Modifier
-                            .onFocusChanged { if (!it.hasFocus) focusedButton = null }
+                            // Told at once: a button names itself a frame later, when a row may have been entered since.
+                            .onFocusChanged { if (it.hasFocus) shelfState.onLeft() else focusedButton = null }
                             .graphicsLayer { alpha = if (isScrubbing) 0f else 1f },
                     )
                     if (isScrubbing) {
@@ -395,6 +399,7 @@ internal fun TvPlayerIdleOverlay(
             if (visible && returnLabel != null && !isScrubbing) {
                 TvReturnButton(
                     label = returnLabel,
+                    progress = returnProgress,
                     focus = buttonFocus,
                     enabled = !menuOpen,
                     onClick = {
@@ -405,12 +410,10 @@ internal fun TvPlayerIdleOverlay(
                     },
                     onMoveUp = { timelineFocus.claimFocusOrReport(target = "player_scrubber", action = "corner_move_up") },
                     onMoveDown = { shelf.rows.firstOrNull()?.let { shelfState.enter(it, entryOf(it)) } },
-                    onFocusedTarget = {
-                        shelfState.onLeft()
-                        focusedButton = it
-                    },
+                    onFocusedTarget = { focusedButton = it },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
+                        .onFocusChanged { if (it.hasFocus) shelfState.onLeft() }
                         .padding(end = TvPlayerChrome.SideInset, bottom = TvPlayerMetrics.ShelfOpen + TvPlayerMetrics.ShelfSpacing),
                 )
                 // Offered for a few seconds only: focus must not leave with it.
@@ -487,9 +490,12 @@ internal fun TvReturnButton(
     onFocusedTarget: (TvTransportTarget) -> Unit = {},
     isLit: Boolean = false,
     icon: ImageVector = Icons.AutoMirrored.Rounded.Undo,
+    /** Runs while the button is offered, as on the skip pills. Read only where it is drawn. */
+    progress: (() -> Float)? = null,
 ) {
     TvPlayerButton(
         label = label,
+        progress = progress,
         icon = icon,
         target = TvTransportTarget.Corner,
         focus = focus,
@@ -504,6 +510,11 @@ internal fun TvReturnButton(
     )
 }
 
+/** Dark enough behind the line itself for a bright picture, and the room around it. */
+internal fun Modifier.tvPeekShade(): Modifier = background(
+    Brush.verticalGradient(0f to Color.Transparent, 0.42f to Color.Black.copy(alpha = 0.6f), 1f to Color.Black.copy(alpha = 0.75f)),
+).padding(top = 60.dp, bottom = TvPlayerMetrics.PeekBottom)
+
 /** The timeline by itself, after a skip over the picture. */
 @Composable
 internal fun BoxScope.TvPlayerTimelinePeek(source: TvTimelineSource) {
@@ -512,13 +523,12 @@ internal fun BoxScope.TvPlayerTimelinePeek(source: TvTimelineSource) {
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
+            .tvPeekShade()
             .padding(horizontal = TvPlayerChrome.SideInset)
-            .padding(top = 60.dp, bottom = TvPlayerMetrics.PeekBottom)
             .clearAndSetSemantics {},
     ) {
         LeftToRight {
-            TvPlayerTimeline(source = source, active = true, isScrubbing = false, focus = focus, focusEnabled = false, isPaused = false)
+            TvPlayerTimeline(source = source, active = true, isScrubbing = false, focus = focus, focusEnabled = false, isPaused = false, overPicture = true)
         }
     }
 }
@@ -533,6 +543,8 @@ private fun TvPlayerTimeline(
     focusEnabled: Boolean,
     isPaused: Boolean,
     modifier: Modifier = Modifier,
+    /** By itself, without the controls' shade. */
+    overPicture: Boolean = false,
     scrubPreviewSec: Double = 0.0,
     scrubThumbnail: ImageBitmap? = null,
     pausesToPick: Boolean = false,
@@ -561,7 +573,8 @@ private fun TvPlayerTimeline(
         focusEnabled = focusEnabled,
         positionSec = position,
         durationSec = clock.duration,
-        bufferedAheadSec = source.bufferedAheadSec(),
+        bufferedAheadSec = (source.bufferedEndSec(position) - position).coerceAtLeast(0.0),
+        overPicture = overPicture,
         isScrubbing = isScrubbing,
         scrubPreviewSec = scrubPreviewSec,
         previewThumbnail = scrubThumbnail,
@@ -676,10 +689,14 @@ private fun TvPlayerShelfRows(
     val playing by followed(clock, active) { chapterIndexAt(shelf.chapters, it.position) }
     val currentChapter = chapterIndexAt(shelf.chapters, playing.position)
     // Without a single picture, a row of empty frames says less than the names.
-    val hasPictures by produceState(shelf.chapters.any { it.thumbnailUrl != null }, shelf.chapters) {
+    val offersPictures by produceState(shelf.chapters.any { it.thumbnailUrl != null }, shelf.chapters) {
         value = shelf.chapters.any { it.thumbnailUrl != null } ||
             shelf.chapters.firstOrNull()?.let { shelf.chapterStill(it.startSeconds) } != null
     }
+    // The server makes pictures while a title plays. The cards don't change size under the viewer's focus.
+    var hasPictures by remember { mutableStateOf(offersPictures) }
+    val inUse = state.focused != null
+    LaunchedEffect(offersPictures, inUse) { if (!inUse) hasPictures = offersPictures }
     val upNextTitle = stringResource(if (shelf.upcoming.isEmpty()) CommonR.string.upNext_onDeck else CommonR.string.upNext_heading)
     TvPlayerShelf(
         rows = shelf.rows,
@@ -708,13 +725,13 @@ private fun TvPlayerShelfRows(
                 val isCurrent = index == currentChapter
                 val name = tvChapterTitle(chapter)
                 val time = formatScrubberTime(chapter.startSeconds)
-                val caption = tvNowPlayingLabel().takeIf { isCurrent }
+                val playing = tvNowPlayingLabel().takeIf { isCurrent }
                 if (hasPictures) {
-                    TvPlayerPictureCard(name, caption, time, isCurrent, { shelf.onSelectChapter(index) }, focus) {
+                    TvPlayerPictureCard(name, null, time, isCurrent, { shelf.onSelectChapter(index) }, focus, tag = playing) {
                         ChapterPicture(chapter, index + 1, shelf.chapterStill)
                     }
                 } else {
-                    TvPlayerTextCard(name, time, caption, { shelf.onSelectChapter(index) }, focus)
+                    TvPlayerTextCard(name, time, playing, { shelf.onSelectChapter(index) }, focus)
                 }
             }
             TvShelfRow.UpNext -> if (shelf.upcoming.isNotEmpty()) {

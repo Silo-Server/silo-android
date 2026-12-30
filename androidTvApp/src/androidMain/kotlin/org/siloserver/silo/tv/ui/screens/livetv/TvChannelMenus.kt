@@ -145,6 +145,7 @@ internal fun TvChannelMenu(
                                             val aired = chapter.startSeconds <= live
                                             HudPickerOption(
                                                 id = index.toString(), label = names[index],
+                                                labelLines = 4,
                                                 detail = notAired.takeUnless { aired },
                                                 trailing = formatScrubberTime(chapter.startSeconds),
                                                 enabled = aired,

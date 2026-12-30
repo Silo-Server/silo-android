@@ -69,7 +69,9 @@ import org.siloserver.silo.common.livetv.MarkedTitle
 import org.siloserver.silo.common.player.PlaybackStatsSection
 import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.common.player.SleepTimerState
+import org.siloserver.silo.livetv.FavoriteMark
 import org.siloserver.silo.livetv.LiveTvStore
+import org.siloserver.silo.livetv.OnNowEntry
 import org.siloserver.silo.livetv.OnNowProgram
 import org.siloserver.silo.livetv.PlayerRows
 import org.siloserver.silo.model.catalog.VersionChapter
@@ -101,7 +103,9 @@ import org.siloserver.silo.tv.ui.screens.player.VideoFillMode
 import org.siloserver.silo.tv.ui.screens.player.chapterIndexAt
 import org.siloserver.silo.tv.ui.screens.player.fillParentCardWidth
 import org.siloserver.silo.tv.ui.screens.player.formatScrubberTime
+import org.siloserver.silo.tv.ui.screens.player.shelfEntryKeys
 import org.siloserver.silo.tv.ui.screens.player.tvChapterTitle
+import org.siloserver.silo.tv.ui.screens.player.tvPeekShade
 import org.siloserver.silo.tv.ui.theme.LeftToRight
 import org.siloserver.silo.viewmodel.GuideFilter
 
@@ -177,6 +181,7 @@ internal fun BoxScope.TvChannelControls(
     val format = controls.format
     val visible = controls.visible
     val shelfRows by rows.state.collectAsState()
+    val marks by store.favoriteMarks.collectAsState()
     val shelfState = remember { TvShelfState() }
     val timelineFocus = remember { FocusRequester() }
     val buttonFocus = remember { TvTransportFocus() }
@@ -346,6 +351,8 @@ internal fun BoxScope.TvChannelControls(
         link.picking = visible && picking
         link.rowsOpen = visible && rowsOpen
         val reach = when {
+            // Info stands alone, with nothing under it.
+            menu == TvPlayerMenu.Info -> 0.dp
             visible && rowsOpen -> TvPlayerMetrics.DockHeight + TvPlayerMetrics.ShelfRise
             visible -> TvPlayerMetrics.DockHeight
             peeks -> TvPlayerMetrics.PeekBottom + 60.dp
@@ -454,6 +461,7 @@ internal fun BoxScope.TvChannelControls(
             note = note,
             picking = picking && interactive,
             picked = picked,
+            overPicture = !interactive,
             focus = timelineFocus,
             focusEnabled = interactive && visible && menu == null && panel == null,
             skipBackSeconds = skipBackSeconds,
@@ -487,6 +495,7 @@ internal fun BoxScope.TvChannelControls(
         rise = { rise.value },
         menuOpen = menu != null || panel != null,
         replaced = menu == TvPlayerMenu.Info,
+        modifier = Modifier.shelfEntryKeys(shelfState, enabled = visible && menu == null && panel == null && !picking),
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = TvPlayerChrome.SideInset).padding(top = TvPlayerMetrics.Top)) {
             TvChannelHeader(
@@ -515,7 +524,6 @@ internal fun BoxScope.TvChannelControls(
                         onMoveUp = { move(up = true) },
                         onMoveDown = { move(up = false) },
                         onFocusedTarget = {
-                            shelfState.onLeft()
                             focusedButton = it
                             lastButton = it
                             lastPlace = Place.Button(it)
@@ -526,7 +534,7 @@ internal fun BoxScope.TvChannelControls(
                             if (picture.subtitles.first().selected) R.string.tv_player_subtitlesOff else R.string.tv_player_subtitlesOn,
                         ),
                         modifier = Modifier
-                            .onFocusChanged { if (!it.hasFocus) focusedButton = null }
+                            .onFocusChanged { if (it.hasFocus) shelfState.onLeft() else focusedButton = null }
                             .graphicsLayer { alpha = if (picking) 0f else 1f },
                     )
                     if (picking) Text(stringResource(R.string.player_scrubber_hint), style = TvPlayerType.ButtonLabel, maxLines = 1)
@@ -587,7 +595,7 @@ internal fun BoxScope.TvChannelControls(
                     } else {
                         val watching = entry.channel.id == controls.station.id
                         TvChannelCard(
-                            entry = entry, watching = watching, nowMs = controls.now, format = format, focus = noted,
+                            entry = entry, favorite = store.isFavorite(entry, marks), watching = watching, nowMs = controls.now, format = format, focus = noted,
                             lit = panel?.let { it.row == row && it.channelId == entry.channel.id } == true,
                             onSelect = { if (watching) actions.hide() else actions.watch(entry.channel) },
                             onHold = {
@@ -613,12 +621,12 @@ internal fun BoxScope.TvChannelControls(
                     },
                     onMoveUp = { move(up = true) },
                     onMoveDown = { move(up = false) },
-                    onFocusedTarget = {
-                        shelfState.onLeft()
-                        focusedButton = it
-                    },
+                    onFocusedTarget = { focusedButton = it },
                     modifier = Modifier.align(Alignment.BottomEnd)
-                        .onFocusChanged { if (!it.hasFocus && focusedButton == TvTransportTarget.Corner) focusedButton = null }
+                        .onFocusChanged {
+                            if (it.hasFocus) shelfState.onLeft()
+                            else if (focusedButton == TvTransportTarget.Corner) focusedButton = null
+                        }
                         .padding(end = TvPlayerChrome.SideInset, bottom = TvPlayerMetrics.ShelfOpen + TvPlayerMetrics.ShelfSpacing),
                 )
             }
@@ -635,8 +643,7 @@ internal fun BoxScope.TvChannelControls(
     if (peeks) {
         Box(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
-                .padding(top = 60.dp, bottom = TvPlayerMetrics.PeekBottom)
+                .tvPeekShade()
                 // Only a limit is worth saying: TalkBack reads it, not the bar.
                 .semantics { liveRegion = LiveRegionMode.Polite },
         ) { LeftToRight { timeline(false) } }
@@ -685,6 +692,10 @@ internal fun BoxScope.TvChannelControls(
         )
     }
 }
+
+/** As the viewer left it: [marks] know of a change that the entry's answer can't. */
+private fun LiveTvStore.isFavorite(entry: OnNowEntry, marks: Map<String, FavoriteMark>): Boolean =
+    if (entry.channel.id in marks) withFavorites(entry.channel, entry.readStamp).favorite else entry.channel.favorite
 
 private const val NOTE_MS = 3_000L
 
@@ -775,6 +786,7 @@ private fun TvChannelTimeline(
     note: LiveSkipLimit?,
     picking: Boolean,
     picked: Double,
+    overPicture: Boolean,
     focus: FocusRequester,
     focusEnabled: Boolean,
     skipBackSeconds: Int,
@@ -842,6 +854,7 @@ private fun TvChannelTimeline(
         onMoveDownToTransport = { onLeave() },
         onExitWhenIdle = onHide,
         focusEnabled = focusEnabled && span != null,
+        overPicture = overPicture,
         channel = TvChannelBar(
             earliestSec = shownSpan.earliest - stretch.start,
             liveSec = span?.let { it.live - stretch.start },
