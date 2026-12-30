@@ -103,6 +103,23 @@ class TvEpisodeFavoritesTest {
         assertTrue(reads.isEmpty())
     }
 
+    // The focused card's menu can open, so it must not offer to add a favorite.
+    @Test fun theFocusedCardReadsItsOwnFlagWhenDiscoveryOrTheBatchFails() = runDetail {
+        discoveryStatus = HttpStatusCode.ServiceUnavailable
+        advanceUntilIdle()
+        assertTrue(reads.isEmpty())
+        vm.onSeriesEpisodeActivated("e2")
+        advanceUntilIdle()
+        assertEquals(mapOf("e2" to true), states)
+        discoveryStatus = HttpStatusCode.OK
+        batchStatus = HttpStatusCode.NotFound
+        vm.onSeriesEpisodeActivated("e3")
+        advanceUntilIdle()
+        assertEquals(mapOf("e2" to true, "e3" to false), states)
+        assertEquals(listOf("e2", "e3"), reads)
+        assertEquals(listOf(listOf("e3")), batches)
+    }
+
     @Test fun olderServersKeepTheSixRequestWindowAndInterpretIndividual404sAsAbsent() = runDetail {
         advertise = false
         secondIds = listOf("e25", "e26")

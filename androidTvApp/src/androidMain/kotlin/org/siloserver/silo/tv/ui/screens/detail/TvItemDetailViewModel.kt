@@ -2526,7 +2526,8 @@ class TvItemDetailViewModel(
     /**
      * Re-read changed entries in place so a failed refresh keeps the last
      * known answer. A null delta means the change list expired. [legacyIds]
-     * limits individual GETs when focus moves into a prefetched season.
+     * limits individual GETs to the focused card when focus moves into a
+     * prefetched season.
      */
     private suspend fun refreshEpisodeFavoriteStates(
         episodes: List<EpisodeListItem>,
@@ -2554,27 +2555,32 @@ class TvItemDetailViewModel(
 
         val capabilities = detailCapabilities()
         if (!current()) return false
+        val focused = legacyIds ?: visible.takeIf { it.size == 1 }
         val batch = when {
             capabilities is ApiResult.Success -> with(capabilities.data) {
                 state == "available" && allowed != false && itemsBatch
             }
-            capabilities.missingDiscovery -> false
+            capabilities.missingDiscovery || focused != null -> false
             // A failed discovery or batch must not turn into a season of GETs.
+            // Only the focused card, whose menu can open, then reads alone.
             else -> return false
         }
         val unknown = candidates.filter { id ->
-            (batch || legacyIds == null || id in legacyIds) && pendingEpisodeFavorites.add(generation to id)
+            (batch || focused == null || id in focused) && pendingEpisodeFavorites.add(generation to id)
         }
         if (unknown.isEmpty()) return required.isEmpty()
 
         val answered = mutableSetOf<String>()
         try {
-            probeEpisodeFavorites(unknown, batch, ::current) { flags ->
+            val publish = { flags: Map<String, Boolean> ->
                 if (current()) {
                     _uiState.update { it.copy(episodeFavoriteStates = it.episodeFavoriteStates + flags) }
                     answered.addAll(flags.keys)
                 }
             }
+            probeEpisodeFavorites(unknown, batch, ::current, publish)
+            val unread = unknown.filter { focused?.contains(it) == true && it !in answered }
+            if (batch && unread.isNotEmpty()) probeEpisodeFavorites(unread, false, ::current, publish)
         } finally {
             unknown.forEach { pendingEpisodeFavorites.remove(generation to it) }
         }
