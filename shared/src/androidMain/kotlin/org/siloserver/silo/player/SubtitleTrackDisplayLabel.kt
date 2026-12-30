@@ -125,7 +125,7 @@ fun subtitleTrackLabelParts(
     isHearingImpaired: Boolean = false,
 ): SubtitleTrackLabelParts {
     val cleanRaw = rawLabel?.trim().takeUnless { it.isNullOrBlank() }
-    val labelWithoutProvider = cleanRaw?.replace(providerSuffix, "")?.trim()
+    val labelWithoutProvider = cleanRaw?.let(::subtitleLabelWithoutProvider)
     val inferredLanguage = languageCodeFor(language) ?: inferLanguageCode(labelWithoutProvider)
     val languageName = languageDisplayName(inferredLanguage, languageLocale)
     // Server labels name the language in English ("English SDH").
@@ -259,7 +259,7 @@ private fun meaningfulDescriptor(
  * of one, so "Spanish [Latinoamericano] (Forced)" is a title.
  */
 fun isSubtitleReleaseName(title: String): Boolean {
-    val name = title.replace(providerSuffix, "").trim()
+    val name = subtitleLabelWithoutProvider(title)
     return looksLikeReleaseName(title) ||
         looksLikeReleaseName(name) ||
         fileLikeSubtitleExtensions.containsMatchIn(title) ||
