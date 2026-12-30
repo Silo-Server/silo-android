@@ -54,6 +54,7 @@ import org.siloserver.silo.network.apiv2.LiveTvV2Api
 import org.siloserver.silo.network.apiv2.isTvNotFound
 import org.siloserver.silo.util.parseRfc3339ToEpochMillis
 import org.siloserver.silo.util.wallClockMillis
+import org.siloserver.silo.viewmodel.GuideFilter
 import org.siloserver.silo.viewmodel.GuideUiState
 import org.siloserver.silo.viewmodel.LiveTvChannelViewModel
 import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
@@ -75,9 +76,12 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         private set
     var expanded by mutableStateOf(false)
     var drawer by mutableStateOf(false)
-    // Keep the TV directory's scope through a tune, independently of the guide's filters.
-    internal var drawerFilter: ChannelFilter? = null
-    internal var drawerQuery = ""
+    /** What the TV's list was narrowed to. It stays so until the viewer leaves the player. */
+    var listChoice: LiveListChoice? = null
+
+    /** The channel the TV's list opens at, when that is not the one playing. */
+    var listStart: String? = null
+    var listOpener = LiveListOpener.Button
     var returnToPlayer by mutableStateOf(false)
         private set
     var refreshRequest by mutableIntStateOf(0)
@@ -404,8 +408,8 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         liveStopped = false
         away = false
         leftFromWindow = false
-        drawerFilter = null
-        drawerQuery = ""
+        listChoice = null
+        listStart = null
         launchView = null
         docked = false
         returnToPlayer = false
@@ -494,6 +498,12 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         )
     }
 }
+
+/** What opened the TV's channel list. Only the button leaves the shortcut to learn. */
+enum class LiveListOpener { Button, Hold, Card }
+
+/** What the TV's channel list shows: the recent channels, or those [filter] and [search] keep. */
+data class LiveListChoice(val filter: GuideFilter, val search: String? = null, val recent: Boolean = false)
 
 /** Only the destination with a tuned channel can defer a pending profile prompt. */
 @Composable

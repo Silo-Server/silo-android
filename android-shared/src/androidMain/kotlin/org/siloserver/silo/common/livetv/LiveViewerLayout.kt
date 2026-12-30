@@ -290,6 +290,8 @@ fun LiveViewerLayout(
     skipSeconds: () -> Pair<Double, Double> = { 10.0 to 30.0 },
     /** The TV's own controls over a channel that plays. */
     tvControls: @Composable BoxScope.(LiveTvControls) -> Unit = {},
+    /** The TV's own channel list, beside the picture. */
+    tvList: @Composable BoxScope.(LiveTvList) -> Unit = {},
 ) {
     val state by guide.state.collectAsState()
     val station = viewer.channel
@@ -404,10 +406,12 @@ fun LiveViewerLayout(
     }
     fun closeDrawer() {
         viewer.drawer = false
+        viewer.listStart = null
         controls = !(tv && viewer.drawerOverPicture)
         interaction++
     }
-    fun openDrawer(overPicture: Boolean = false) {
+    fun openDrawer(overPicture: Boolean = false, opener: LiveListOpener = LiveListOpener.Button) {
+        viewer.listOpener = opener
         // Back leads to where the viewer was.
         link.onListOpens?.invoke()
         link.open(LiveControlsEntry.WhereLeft)
@@ -434,7 +438,7 @@ fun LiveViewerLayout(
         }
         Unit
     }
-    val onVerticalHold by rememberUpdatedState { if (!link.picking) openDrawer(overPicture = !controlsShow) }
+    val onVerticalHold by rememberUpdatedState { if (!link.picking) openDrawer(overPicture = !controlsShow, LiveListOpener.Hold) }
     val vertical = remember(viewer, scope) {
         LiveVerticalPress(scope, { takesVerticalPress }, { onVerticalTap(it) }, { onVerticalHold() })
     }
@@ -600,7 +604,8 @@ fun LiveViewerLayout(
         val inline = active && portrait && !inWindow
         // A rotation into the inline layout replaces the drawer with the same station list.
         LaunchedEffect(inline) { if (inline) viewer.drawer = false }
-        val sheetWidth = if (active && !inline && !inWindow && viewer.drawer) channelSheetWidth(maxWidth) else 0.dp
+        val sheetWidth = if (!tv && active && !inline && !inWindow && viewer.drawer) channelSheetWidth(maxWidth) else 0.dp
+        val tvListWidth = if (tv && active && viewer.drawer) LiveTvListMetrics.Width else 0.dp
         val showActionLabels = tv || maxWidth >= 680.dp
         val showGuideLabel = showActionLabels || (inline && maxWidth >= 350.dp)
         val showNext = tv || inline || maxHeight >= 500.dp
@@ -678,6 +683,9 @@ fun LiveViewerLayout(
             inWindow -> Modifier.fillMaxSize()
             dock -> Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = bottom + 6.dp).size(104.dp, 60.dp)
             inline -> Modifier.padding(top = top).fillMaxWidth().height(height)
+            tvListWidth > 0.dp -> (maxWidth - tvListWidth).let { width ->
+                Modifier.align(AbsoluteAlignment.TopRight).padding(top = LiveTvListMetrics.PictureTop).size(width, width * 9 / 16)
+            }
             else -> Modifier.align(AbsoluteAlignment.CenterLeft).width(maxWidth - sheetWidth).fillMaxHeight()
                 .then(if (!tv && viewer.drawer) Modifier.imePadding() else Modifier)
         }
@@ -850,7 +858,7 @@ fun LiveViewerLayout(
                         }
                     }
                     if (inline) Box(Modifier.weight(1f)) {
-                        LiveChannels(viewer, store, state.lineup, format, now, false, ::pick, null, backHandler)
+                        LiveChannels(viewer, store, state.lineup, format, now, ::pick, null, backHandler)
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(controlGap)) {
@@ -908,12 +916,10 @@ fun LiveViewerLayout(
                     actions = LiveTvActions(
                         playPause = ::toggle, skip = ::skip, span = ::span, seekTo = ::seekTo, goLive = ::goLive,
                         watch = ::pick,
-                        openList = { scope ->
-                            if (scope != null) {
-                                viewer.drawerFilter = scope
-                                viewer.drawerQuery = ""
-                            }
-                            openDrawer(overPicture = scope != null)
+                        openList = { choice, at ->
+                            if (choice != null) viewer.listChoice = choice
+                            viewer.listStart = at
+                            if (choice == null) openDrawer() else openDrawer(overPicture = true, LiveListOpener.Card)
                         },
                         hide = { controls = false },
                         interact = { interaction++ },
@@ -927,6 +933,7 @@ fun LiveViewerLayout(
             content = panel,
         )
         if (tracks) LiveTrackMenu(viewer, tv, captions.takeIf { live }, transport) { tracks = false }
+        if (tvListWidth > 0.dp) tvList(LiveTvList(station, now, format, ::pick, ::closeDrawer))
         if (sheetWidth > 0.dp) {
             Box(Modifier.fillMaxSize().pointerInput(Unit) {
                 detectTapGestures { closeDrawer() }
@@ -937,7 +944,7 @@ fun LiveViewerLayout(
                     .background(Color(0xFF101116)).pointerInput(Unit) { detectTapGestures { } }
                     .safeDrawingPadding().imePadding(),
             ) {
-                LiveChannels(viewer, store, state.lineup, format, now, tv, ::pick, ::closeDrawer, backHandler)
+                LiveChannels(viewer, store, state.lineup, format, now, ::pick, ::closeDrawer, backHandler)
             }
         }
     }

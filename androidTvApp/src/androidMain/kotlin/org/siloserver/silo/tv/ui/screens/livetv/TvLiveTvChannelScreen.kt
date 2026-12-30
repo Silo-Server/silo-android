@@ -361,7 +361,7 @@ private fun liveStats(stream: LiveStreamPlayer) = produceState(stream.stats(), s
 }.value
 
 /** The rows of channels, for as long as Live TV is open. */
-internal class TvPlayerRows(store: LiveTvStore, recentIds: RecentChannelIds) : ViewModel() {
+internal class TvPlayerRows(store: LiveTvStore, recentIds: RecentChannelIds, val tip: TvListTip) : ViewModel() {
     val rows = PlayerRows(store, recentIds, viewModelScope)
 
     fun watched(channel: TvChannel) {
@@ -475,6 +475,7 @@ fun LiveTvDestination(
                 skipBackSeconds = pair.backSeconds, skipForwardSeconds = pair.forwardSeconds,
             )
         },
+        tvList = { TvChannelList(it, viewer, store, guide, rows.rows, rows.tip) },
         bindTransport = { dispatch ->
             val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             DisposableEffect(dispatch, backDispatcher) {

@@ -61,8 +61,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.R
-import org.siloserver.silo.common.livetv.ChannelFilter
 import org.siloserver.silo.common.livetv.LiveControlsEntry
+import org.siloserver.silo.common.livetv.LiveListChoice
 import org.siloserver.silo.common.livetv.LiveSkipLimit
 import org.siloserver.silo.common.livetv.LiveSpan
 import org.siloserver.silo.common.livetv.LiveTrack
@@ -387,7 +387,7 @@ internal fun BoxScope.TvChannelControls(
             when (val target = (place as? Place.Button)?.target) {
                 TvTransportTarget.Channels -> {
                     lastPlace = Place.Button(target)
-                    actions.openList(null)
+                    actions.openList(null, null)
                     true
                 }
                 is TvTransportTarget.Menu -> {
@@ -595,7 +595,7 @@ internal fun BoxScope.TvChannelControls(
                             lastPlace = Place.Button(it)
                         },
                         onMenuPlaced = { which, x -> menuStarts[which] = x },
-                        onChannels = { actions.openList(null) },
+                        onChannels = { actions.openList(null, null) },
                         subtitlesLabel = if (!togglesSubtitles) null else stringResource(
                             if (picture.subtitles.first().selected) R.string.tv_player_subtitlesOff else R.string.tv_player_subtitlesOn,
                         ),
@@ -648,13 +648,14 @@ internal fun BoxScope.TvChannelControls(
                         neighbours?.scope?.let { scope ->
                             TvAllChannelsCard(scope.name, noted) {
                                 actions.openList(
-                                    ChannelFilter(
-                                        scope.name,
+                                    LiveListChoice(
                                         when (scope) {
                                             is PlayerRows.Scope.Group -> GuideFilter.Group(scope.name)
                                             is PlayerRows.Scope.Collection -> GuideFilter.Collection(scope.id)
                                         },
                                     ),
+                                    // Where the row stopped.
+                                    (if (index == 0 && neighbours.hasEarlier) neighbours.items.first() else neighbours.items.last()).channel.id,
                                 )
                             }
                         }

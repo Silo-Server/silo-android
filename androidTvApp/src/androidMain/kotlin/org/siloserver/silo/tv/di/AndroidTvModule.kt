@@ -755,11 +755,11 @@ val androidTvModule = module {
     }
     viewModel {
         val registry = get<org.siloserver.silo.network.ServerRegistry>()
+        val owner = { registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } } }
         org.siloserver.silo.tv.ui.screens.livetv.TvPlayerRows(
             store = get(),
-            recentIds = org.siloserver.silo.common.livetv.DeviceRecentChannels(androidContext()) {
-                registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } }
-            },
+            recentIds = org.siloserver.silo.common.livetv.DeviceRecentChannels(androidContext(), owner),
+            tip = org.siloserver.silo.tv.ui.screens.livetv.TvListTip(androidContext(), owner),
         )
     }
     single {

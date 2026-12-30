@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import org.siloserver.silo.livetv.OnNowProgram
 import org.siloserver.silo.model.livetv.TvChannel
 
@@ -87,6 +88,26 @@ class LiveTvControls(
     val actions: LiveTvActions,
 )
 
+/** What the TV app's channel list needs from the screen it stands on. */
+class LiveTvList(
+    val station: TvChannel,
+    val now: Long,
+    val format: LiveTvFormat,
+    val onPick: (TvChannel) -> Unit,
+    val onClose: () -> Unit,
+)
+
+/** Where the TV's channel list stands: on the left, with the picture shrunk beside it. */
+object LiveTvListMetrics {
+    val Rail = 56.dp
+    val WideRail = 200.dp
+    val Column = 334.dp
+    val Width = Rail + Column
+
+    /** Room for the tip over the picture. */
+    val PictureTop = 48.dp
+}
+
 class LiveTvActions(
     val playPause: () -> Unit,
     val skip: (seconds: Double) -> LiveSkipLimit?,
@@ -94,8 +115,8 @@ class LiveTvActions(
     val seekTo: (Double) -> Unit,
     val goLive: () -> Unit,
     val watch: (TvChannel) -> Unit,
-    /** Opens the channel list, in [ChannelFilter] when given. From a row it leads back to the picture. */
-    val openList: (ChannelFilter?) -> Unit,
+    /** Opens the channel list. From a row's card it opens in the row's part of the lineup, and leads back to the picture. */
+    val openList: (LiveListChoice?, at: String?) -> Unit,
     val hide: () -> Unit,
     /** Keeps the controls up. */
     val interact: () -> Unit,

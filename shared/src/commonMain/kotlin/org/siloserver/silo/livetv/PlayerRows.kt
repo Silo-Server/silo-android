@@ -65,6 +65,13 @@ class PlayerRows(
         if (before.firstOrNull() != channelId) recentIds.save(withRecentChannel(before, channelId))
     }
 
+    /** Every recent channel that can be watched now, for a list. Null when none could be read. */
+    suspend fun allRecent(): List<OnNowEntry>? {
+        val ids = recentIds.load()
+        val read = coroutineScope { ids.map { async { entry(it) } }.awaitAll() }.filterNotNull()
+        return read.takeIf { ids.isEmpty() || it.isNotEmpty() }
+    }
+
     /** Takes a channel out of the recent ones. The next one takes its place at the end of the row. */
     fun removeRecent(id: String, playing: TvChannel) {
         recentIds.save(recentIds.load().filter { it != id })
