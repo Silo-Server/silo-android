@@ -38,6 +38,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -228,16 +230,10 @@ internal fun TvGuideGrid(
         val viewMs = (viewportPx / pxPerMs).toLong()
         val viewStartMs = focus.place.viewStartAt(nowMs)
 
-        // The time at the left edge of every row, on its way to where the viewer went.
-        var edge by remember { mutableLongStateOf(viewStartMs) }
-        LaunchedEffect(viewStartMs) {
-            val from = edge
-            if (abs(viewStartMs - from) < GUIDE_SHIFT_MS * 2) {
-                animate(0f, 1f) { part, _ -> edge = from + ((viewStartMs - from) * part.toDouble()).toLong() }
-            }
-            edge = viewStartMs
-        }
-        val edgeMs = remember { { edge } }
+        val strip = remember { StripPlace(viewStartMs) }
+        LaunchedEffect(viewStartMs) { strip.goTo(viewStartMs, viewMs, pxPerMs, viewportPx) }
+        // The time at the left edge as it is drawn.
+        val edgeMs = remember(pxPerMs) { { strip.laidOutMs - (strip.slidePx / pxPerMs).toLong() } }
 
         // The row the remote is on is kept in view. A held key outruns an animation; then the list jumps along.
         LaunchedEffect(row, guide.total > 0) {
@@ -320,7 +316,7 @@ internal fun TvGuideGrid(
         Column(
             Modifier.fillMaxSize().drawWithContent {
                 // The now-line passes behind the programs and shows between them, so it never crosses a title.
-                val x = channelColumnPx + (nowMs - edge) * pxPerMs
+                val x = channelColumnPx + (nowMs - edgeMs()) * pxPerMs
                 val shown = x in channelColumnPx..size.width
                 val lineX = if (layoutDirection == LayoutDirection.Rtl) size.width - x else x
                 val top = RulerHeight.toPx()
@@ -376,7 +372,7 @@ internal fun TvGuideGrid(
                             row = shown,
                             focusedMs = if (here && !focus.onChannel) focus.place.timeAt(nowMs) else null,
                             pxPerMs = pxPerMs,
-                            edgeMs = edgeMs,
+                            strip = strip,
                             viewportPx = viewportPx,
                             nowMs = nowMs,
                             format = format,
@@ -552,6 +548,43 @@ private fun ChannelHeader(
     }
 }
 
+/**
+ * Where the programs of every row are. Rows are laid out once, at the time the viewer went to, and drawn on
+ * their way there: a frame of the slide only moves them. Laying every title out again in each frame is too
+ * slow for a TV.
+ */
+@Stable
+private class StripPlace(startMs: Long) {
+    /** The time at the left edge the rows are laid out for. */
+    var laidOutMs by mutableLongStateOf(startMs)
+        private set
+
+    /** Programs a screen before and after this time are composed. It follows when the slide is over. */
+    var composedMs by mutableLongStateOf(startMs)
+        private set
+
+    /** How far from their place the rows are drawn. */
+    var slidePx by mutableFloatStateOf(0f)
+        private set
+
+    /** How far that was when the slide began: what it passes is laid out too. */
+    var fromPx by mutableFloatStateOf(0f)
+        private set
+
+    suspend fun goTo(startMs: Long, viewMs: Long, pxPerMs: Float, viewportPx: Float) {
+        val shiftMs = startMs - laidOutMs
+        if (abs(startMs - composedMs) > viewMs) composedMs = startMs
+        laidOutMs = startMs
+        val from = if (abs(shiftMs) < GUIDE_SHIFT_MS * 2) (slidePx + shiftMs * pxPerMs).coerceIn(-viewportPx, viewportPx) else 0f
+        fromPx = from
+        slidePx = from
+        if (from != 0f) animate(1f, 0f) { left, _ -> slidePx = from * left }
+        slidePx = 0f
+        fromPx = 0f
+        composedMs = startMs
+    }
+}
+
 /** One row's programs. Only the blocks near the viewport are composed. */
 @Composable
 private fun RowScope.BlockStrip(
@@ -559,7 +592,7 @@ private fun RowScope.BlockStrip(
     /** The time the remote is at, when it is on this row's programs. */
     focusedMs: Long?,
     pxPerMs: Float,
-    edgeMs: () -> Long,
+    strip: StripPlace,
     viewportPx: Float,
     nowMs: Long,
     format: LiveTvFormat,
@@ -568,24 +601,35 @@ private fun RowScope.BlockStrip(
 ) {
     val blocks = remember(row.cells) { guideBlocks(row.cells, MIN_BLOCK_MS) }
     val viewMs = (viewportPx / pxPerMs).toLong()
-    val visible by remember(blocks, viewMs, edgeMs) {
+    val visible by remember(blocks, viewMs, strip) {
         derivedStateOf {
-            val first = blocks.indexOfFirst { it.endMs > edgeMs() - viewMs }
-            val last = blocks.indexOfLast { it.startMs < edgeMs() + 2 * viewMs }
+            val at = strip.composedMs
+            val first = blocks.indexOfFirst { it.endMs > at - viewMs }
+            val last = blocks.indexOfLast { it.startMs < at + 2 * viewMs }
             if (first < 0) IntRange.EMPTY else first..last
         }
     }
-    Box(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
+    val toRight = LocalLayoutDirection.current == LayoutDirection.Ltr
+    Box(
+        Modifier.weight(1f).fillMaxHeight().clipToBounds()
+            .graphicsLayer { translationX = if (toRight) strip.slidePx else -strip.slidePx },
+    ) {
         // Hours that are still being read, before or after those held. The remote can be there already.
         val unreadFocus = focusedMs != null && focusedMs !in row.startMs until row.endMs
-        val unread by remember(row.startMs, row.endMs, viewMs, edgeMs) {
-            derivedStateOf { edgeMs() < row.startMs || edgeMs() + viewMs > row.endMs }
+        val unread by remember(row.startMs, row.endMs, viewMs, pxPerMs, strip) {
+            derivedStateOf {
+                val slidMs = (strip.fromPx / pxPerMs).toLong()
+                strip.laidOutMs - maxOf(slidMs, 0) < row.startMs || strip.laidOutMs - minOf(slidMs, 0) + viewMs > row.endMs
+            }
         }
         if (unread) Box(
             Modifier.fillMaxSize().layout { measurable, constraints ->
-                val from = ((row.endMs - edgeMs()) * pxPerMs).roundToInt().coerceIn(0, constraints.maxWidth)
-                val to = ((row.startMs - edgeMs()) * pxPerMs).roundToInt().coerceIn(0, constraints.maxWidth)
-                val (left, right) = if (from < constraints.maxWidth) from to constraints.maxWidth else 0 to to
+                // As wide as what the slide passes, not only what it ends on.
+                val first = minOf(-strip.fromPx, 0f).roundToInt()
+                val last = constraints.maxWidth + maxOf(-strip.fromPx, 0f).roundToInt()
+                val from = ((row.endMs - strip.laidOutMs) * pxPerMs).roundToInt().coerceIn(first, last)
+                val to = ((row.startMs - strip.laidOutMs) * pxPerMs).roundToInt().coerceIn(first, last)
+                val (left, right) = if (from < last) from to last else first to to
                 val span = measurable.measure(Constraints.fixed((right - left).coerceAtLeast(0), constraints.maxHeight))
                 layout(constraints.maxWidth, constraints.maxHeight) { span.placeRelative(left, 0) }
             },
@@ -601,7 +645,7 @@ private fun RowScope.BlockStrip(
                     block = block,
                     focused = focusedMs != null && focusedMs in block.startMs until block.endMs,
                     pxPerMs = pxPerMs,
-                    edgeMs = edgeMs,
+                    strip = strip,
                     viewportPx = viewportPx,
                     nowMs = nowMs,
                     format = format,
@@ -621,7 +665,7 @@ private fun GuideBlockCell(
     block: GuideBlock,
     focused: Boolean,
     pxPerMs: Float,
-    edgeMs: () -> Long,
+    strip: StripPlace,
     viewportPx: Float,
     nowMs: Long,
     format: LiveTvFormat,
@@ -639,16 +683,16 @@ private fun GuideBlockCell(
     // A picture that is gone gives its room back to the title.
     var artFailed by remember(art) { mutableStateOf(false) }
     val artPx = with(density) { ThumbnailMinWidth.toPx() }
-    val showsArt by remember(block, pxPerMs, viewportPx, edgeMs, artPx) {
+    val showsArt by remember(block, pxPerMs, viewportPx, strip, artPx) {
         derivedStateOf {
-            val left = (block.startMs - edgeMs()) * pxPerMs
+            val left = (block.startMs - strip.laidOutMs) * pxPerMs
             minOf(left + widthPx, viewportPx) - maxOf(left, 0f) >= artPx
         }
     }
     val markPx = with(density) { (MarkMinWidth * fontScale.coerceAtLeast(1f)).toPx() }
-    val marked by remember(block, pxPerMs, viewportPx, edgeMs, markPx) {
+    val marked by remember(block, pxPerMs, viewportPx, strip, markPx) {
         derivedStateOf {
-            val left = (block.startMs - edgeMs()) * pxPerMs
+            val left = (block.startMs - strip.laidOutMs) * pxPerMs
             minOf(left + widthPx, viewportPx) - maxOf(left, 0f) >= markPx
         }
     }
@@ -659,7 +703,7 @@ private fun GuideBlockCell(
     }
     Box(
         modifier = Modifier
-            .offset { IntOffset(((block.startMs - edgeMs()) * pxPerMs).roundToInt(), 0) }
+            .offset { IntOffset(((block.startMs - strip.laidOutMs) * pxPerMs).roundToInt(), 0) }
             // A program can be wider than the screen: its width is
             // its length, not what the row has room for.
             .wrapContentWidth(Alignment.Start, unbounded = true)
@@ -693,13 +737,27 @@ private fun GuideBlockCell(
                 // Measure the label only in the visible slice. Never leave a
                 // suffix behind when the preceding program scrolls away.
                 .layout { measurable, constraints ->
-                    val start = ((block.startMs - edgeMs()) * pxPerMs).roundToInt()
+                    val view = viewportPx.roundToInt()
+                    val start = ((block.startMs - strip.laidOutMs) * pxPerMs).roundToInt()
                     val inset = (-start).coerceIn(0, constraints.maxWidth)
-                    val end = (viewportPx.roundToInt() - start).coerceIn(inset, constraints.maxWidth)
-                    val label = if (end - inset >= LabelMinWidth.roundToPx()) {
-                        measurable.measure(constraints.copy(minWidth = 0, maxWidth = end - inset))
-                    } else null
-                    layout(constraints.maxWidth, constraints.maxHeight) { label?.placeRelative(inset, 0) }
+                    val end = (view - start).coerceIn(inset, constraints.maxWidth)
+                    val readable = end - inset >= LabelMinWidth.roundToPx()
+                    // The slide begins with the program here. A title that could be read there fades on the way out.
+                    val drawnStart = start + strip.fromPx
+                    val wasInView = minOf(drawnStart + constraints.maxWidth, viewportPx) - maxOf(drawnStart, 0f)
+                    val leaves = !readable && wasInView >= LabelMinWidth.toPx()
+                    val room = if (readable) end - inset else minOf(constraints.maxWidth, view)
+                    val label = if (readable || leaves) measurable.measure(constraints.copy(minWidth = 0, maxWidth = room)) else null
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        if (readable && start >= 0 && drawnStart >= 0) label?.placeRelative(0, 0)
+                        // The title stays at the edge of the screen while its program slides past it.
+                        else label?.placeRelativeWithLayer(0, 0) {
+                            val slidePx = strip.slidePx
+                            val atEdge = (-start - slidePx).coerceIn(0f, constraints.maxWidth.toFloat())
+                            translationX = if (layoutDirection == LayoutDirection.Rtl) -atEdge else atEdge
+                            if (leaves) alpha = (abs(slidePx) / LabelMinWidth.toPx()).coerceAtMost(1f)
+                        }
+                    }
                 }
                 .fillMaxHeight(),
             verticalAlignment = Alignment.CenterVertically,
