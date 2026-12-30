@@ -32,9 +32,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -116,6 +118,10 @@ internal class TvShelfState {
         private set
     private val left = mutableStateMapOf<TvShelfRow, Int>()
 
+    /** Counts the closings, after which each row stands at its start again. */
+    internal var closings by mutableIntStateOf(0)
+        private set
+
     internal data class Request(val row: TvShelfRow, val index: Int, val nonce: Int)
 
     /**
@@ -145,6 +151,7 @@ internal class TvShelfState {
         focused = null
         request = null
         left.clear()
+        closings++
     }
 }
 
@@ -232,6 +239,9 @@ private fun ShelfCards(
     card: @Composable (row: TvShelfRow, index: Int, focus: Modifier) -> Unit,
 ) {
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (entry - 1).coerceAtLeast(0))
+    // The rows stay built while the controls are hidden, and their place with them.
+    val start by rememberUpdatedState((entry - 1).coerceAtLeast(0))
+    LaunchedEffect(state.closings) { if (state.closings > 0) list.scrollToItem(start) }
     val target = remember { FocusRequester() }
     val request = state.request?.takeIf { it.row == row }
     var focusedCard by remember { mutableStateOf<Int?>(null) }
@@ -283,8 +293,9 @@ private fun ShelfCards(
                         }
                     },
                 ) {
-                    // Out of focus under a menu, but still laid out.
-                    val gate = Modifier.focusProperties { canFocus = enabled }
+                    // Out of focus under a menu, but still laid out. Focus only comes when a row is entered:
+                    // when a button goes, it would look for a card by itself and scroll the row.
+                    val gate = Modifier.focusProperties { canFocus = enabled && state.request != null }
                     card(row, index, if (isTarget) gate.focusRequester(target) else gate)
                 }
             }
