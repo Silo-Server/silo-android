@@ -48,6 +48,8 @@ data class SiloCastState(
     val duration: Double = 0.0,
     val title: String = "",
     val fileId: Int? = null,
+    /** [fileId] once the receiver has loaded it; null while it loads, and after a load that failed. */
+    val loadedFileId: Int? = null,
     /** Complete authoritative v3 subtitle inventory for the phone-side picker. */
     val subtitleOptions: List<CastSubtitleOption> = emptyList(),
     /** Stable option id selected by the active v3 plan, null = off. */
@@ -116,6 +118,8 @@ class SiloCastSessionManager(private val context: Context) {
     // Pending media set by prepareMedia; loaded when a session connects.
     private var pending: CastMediaSpec? = null
     private var pendingSubtitleLoad: PendingSubtitleLoad? = null
+    /** The media the receiver last loaded. */
+    private var loadedSpec: CastMediaSpec? = null
     /** Source-time position exposed to the phone UI. */
     private var lastPosition: Double = 0.0
     /** Receiver-local position used for protocol timeline translation. */
@@ -389,6 +393,7 @@ class SiloCastSessionManager(private val context: Context) {
                         ) {
                             pendingSubtitleLoad = null
                             pending = committed
+                            loadedSpec = committed
                             applyTextTrackStyle(remoteClient)
                             syncCastState()
                         } else {
@@ -401,6 +406,8 @@ class SiloCastSessionManager(private val context: Context) {
                 }
             } else if (result.status.isSuccess && pending === spec) {
                 spec.playbackSession.confirmReceiverLoadSucceeded()
+                loadedSpec = spec
+                syncCastState()
                 // The MediaInfo-embedded style alone doesn't reach the
                 // receiver's renderer; re-assert via the tracks channel once
                 // the load lands.
@@ -706,6 +713,7 @@ class SiloCastSessionManager(private val context: Context) {
                 // cancels in-flight prepares (LaunchedEffect restart), orphans
                 // their server sessions, and burns the start rate limit.
                 fileId = pending?.fileId ?: _castState.value.fileId,
+                loadedFileId = pending?.takeIf { it === loadedSpec }?.fileId,
                 subtitleOptions = subtitleOptions,
                 activeSubtitleId = if (plannedSubtitles != null) {
                     plannedSubtitles
@@ -718,7 +726,7 @@ class SiloCastSessionManager(private val context: Context) {
                 },
             )
         } else {
-            _castState.value.copy(isConnected = false, deviceName = null, isPlaying = false)
+            _castState.value.copy(isConnected = false, deviceName = null, isPlaying = false, loadedFileId = null)
         }
     }
 

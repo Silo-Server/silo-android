@@ -732,6 +732,51 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun chromecastEndsThePhonesSessionAndThePhoneGoesOnWhereItStopped() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            val allocated = allocatedReady("phone")
+            fixture.lifecycle.adoptActiveSession(
+                params = StartParams(
+                    contentId = "movie", fileId = 1, capabilities = allocated.capabilities,
+                    clientPlaybackContext = allocated.clientPlaybackContext,
+                ),
+                session = allocated.session,
+                manageProgress = false,
+            )
+            starter.complete(0, ready(starter.request(0), "phone"))
+            viewModel.awaitState { it.sessionId == "phone" && !it.isLoading }
+            viewModel.castOwnsPlayback = true
+            viewModel.remotePause()
+
+            assertFalse(viewModel.handOffToCast(fileId = 2), "the receiver loaded another title")
+            assertEquals("phone", viewModel.uiState.value.sessionId)
+            assertTrue(viewModel.handOffToCast(fileId = 1))
+            fixture.manager.awaitStopped("phone")
+            assertNull(viewModel.uiState.value.sessionId)
+            assertNull(viewModel.uiState.value.streamUrl)
+            assertEquals("movie", viewModel.uiState.value.contentId)
+
+            viewModel.castOwnsPlayback = false
+            assertTrue(viewModel.resumeAfterCast(positionSeconds = 1_800.0))
+            starter.awaitRequestCount(2)
+            assertEquals(1_800.0, starter.request(1).resumePositionOverride)
+            assertEquals(1, starter.request(1).preferredFileId)
+            starter.complete(1, ready(starter.request(1), "phone-2"))
+            viewModel.awaitState { it.sessionId == "phone-2" && !it.isLoading }
+            assertFalse(viewModel.uiState.value.isPaused, "the phone plays again")
+            assertFalse(viewModel.resumeAfterCast(positionSeconds = 1.0), "it has its own session again")
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun failedSeekKeepsOnlyALivePendingGatewayMount() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)

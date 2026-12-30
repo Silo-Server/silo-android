@@ -189,6 +189,7 @@ import org.siloserver.silo.android.cast.SiloCastButton
 import org.siloserver.silo.android.cast.SiloCastOverlay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -989,9 +990,23 @@ fun PlayerScreen(
         }
     }
 
+    // The receiver plays the title now, so this phone's own session for it ends.
+    // Collected, because composition stops while the phone is locked.
+    LaunchedEffect(sessionPlayer, videoBackend, inRoom) {
+        if (inRoom) return@LaunchedEffect
+        combine(castManager.castState, viewModel.uiState) { cast, state ->
+            cast.loadedFileId?.takeIf { cast.isConnected && viewModel.canHandOffToCast(state, it) }
+        }.distinctUntilChanged().collect { fileId ->
+            if (fileId != null && viewModel.handOffToCast(fileId)) {
+                clearFailedSessionStream(sessionPlayer, videoBackend?.activeMountInstanceId)
+            }
+        }
+    }
+
     // Cast connect/disconnect → pause/resume local Media3. On connect, pause
     // locally (the dongle is now the surface). On disconnect, resume where the
-    // remote left off (Fix 6: getLastPosition).
+    // remote left off (Fix 6: getLastPosition), in a new session when the
+    // receiver's load ended the one here.
     LaunchedEffect(castState.isConnected) {
         viewModel.castOwnsPlayback = castState.isConnected
         if (castState.isConnected && !wasCasting) {
@@ -1006,6 +1021,8 @@ fun PlayerScreen(
                     controller.pause()
                 }
             }
+        } else if (!castState.isConnected && viewModel.resumeAfterCast(castManager.getLastPosition())) {
+            wasCasting = false
         } else if (!castState.isConnected && wasCasting) {
             wasCasting = false
             val resumeAt = castManager.getLastPosition()
