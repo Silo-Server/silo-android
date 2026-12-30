@@ -99,6 +99,26 @@ class TvSubtitleHudStateTest {
         assertEquals(listOf(tvSubtitleIdentity(spanishTrack), tvSubtitleIdentity(english)), picked)
     }
 
+    @Test
+    fun `an uploaded subtitle is labelled as an upload, not a provider download`() {
+        fun label(serverLabel: String, source: String = "downloaded") = subtitleChoiceLabel(
+            PlayerSubtitleInfo(index = 0, language = "en", codec = "srt", label = serverLabel, source = source, url = ""),
+            position = 0,
+            resources = resources,
+        )
+        // The server sends uploads as "<name> (upload)" with the source it also gives provider downloads.
+        assertEquals("English — SRT · Upload", label("Movie.2020.1080p.en.srt (upload)"))
+        assertEquals("English — SRT · Upload", label(" (upload)"))
+        assertEquals("English — Fansub · SRT · Upload", label("Fansub (upload)"))
+        assertEquals("English — SDH · SRT · Upload", label("English (SDH) (upload)"))
+        // Every other row keeps its label.
+        assertEquals("English — SRT · Downloaded", label("Movie.2020.1080p.WEB-GRP (opensubtitles)"))
+        assertEquals("English — SDH · SRT · Downloaded", label("English (SDH)"))
+        assertEquals("English — AI Translation · SRT · Downloaded", label("German → English (AI) (translated)"))
+        assertEquals("English — SDH · SRT", label("English (SDH)", source = "embedded"))
+        assertEquals("English — Signs (upload) · SRT · External", label("Signs (upload)", source = "external"))
+    }
+
     private fun SubtitleIdentity.serverIndexOrNull(): Int? = when (this) {
         is SubtitleIdentity.Embedded -> serverIndex
         is SubtitleIdentity.ServerSidecar -> serverIndex
