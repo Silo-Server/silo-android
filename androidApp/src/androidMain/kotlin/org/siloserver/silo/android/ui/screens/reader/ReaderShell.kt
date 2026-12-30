@@ -108,8 +108,10 @@ fun ReaderShell(
             .fillMaxSize()
             .background(readerBackground),
     ) {
-        ReaderContentFrame {
-            content(onToggleChrome)
+        CompositionLocalProvider(LocalContentColor provides state.displaySettings.readerChromeText(systemDark)) {
+            ReaderContentFrame {
+                content(onToggleChrome)
+            }
         }
 
         if (shellState.chromeVisible) {
