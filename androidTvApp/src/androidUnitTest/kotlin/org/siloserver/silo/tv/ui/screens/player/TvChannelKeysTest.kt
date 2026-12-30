@@ -46,7 +46,7 @@ class TvChannelKeysTest {
             // Some remotes send no repeats while a key is held.
             heard.clear()
             press.handle(key, KeyEvent.ACTION_DOWN, 0)
-            advanceTimeBy(LiveVerticalPress.HOLD_MS + 1)
+            advanceTimeBy(LiveVerticalPress.HOLD_MS + 100)
             assertEquals(listOf("hold"), heard)
             assertTrue(press.handle(key, KeyEvent.ACTION_DOWN, 1), "The list must not scroll with the held key")
             assertTrue(press.handle(key, KeyEvent.ACTION_UP, 0))

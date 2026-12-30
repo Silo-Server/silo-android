@@ -69,6 +69,12 @@ class LiveVerticalPress(
             pressed = key
             timer = scope.launch {
                 delay(HOLD_MS)
+                // Late means the main thread was busy, and a release may be waiting behind this. Let it in first.
+                while (true) {
+                    val from = System.nanoTime()
+                    delay(RELEASE_ROOM_MS)
+                    if ((System.nanoTime() - from) / 1_000_000 < 2 * RELEASE_ROOM_MS) break
+                }
                 if (!isActive()) return@launch
                 held = true
                 onHold()
@@ -94,6 +100,9 @@ class LiveVerticalPress(
     companion object {
         /** Longer than the hold on Left and Right: a slow press must stay a press. Apple TV uses the same. */
         const val HOLD_MS = 500L
+
+        /** One or two frames, for a release that is already on its way. */
+        private const val RELEASE_ROOM_MS = 32L
     }
 }
 
