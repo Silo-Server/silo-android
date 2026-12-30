@@ -4,7 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import org.siloserver.silo.common.R as CommonR
 
-class HandoffFailureTextTest {
+class TvErrorTextTest {
     @Test fun aMessageWithAnAddressReadsAsANetworkError() {
         for (message in listOf(
             "Failed to connect to /10.0.2.2:18642",
@@ -17,7 +17,9 @@ class HandoffFailureTextTest {
             "CLEARTEXT communication to silo.example.test not permitted by network security policy",
             "Hostname silo.example.test not verified:",
             "This TV can't reach 192.168.1.20.",
-        )) assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), handoffFailureText(message), message)
+            "This TV can't reach media.example.test.",
+            "Network error: Unable to resolve host \"silo.example.test\"",
+        )) assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), tvErrorText(message, isRoku = false, serverUrl = URL), message)
     }
 
     @Test fun textWrittenForPeopleIsKept() {
@@ -28,6 +30,16 @@ class HandoffFailureTextTest {
             "The TV switched to another profile. Try again.",
             "Too many requests. Try again at 10:30:00.",
             "Server returned HTTP 503.",
-        )) assertEquals(SiloCastText.Verbatim(message), handoffFailureText(message))
+            "x".repeat(200_000),
+        )) assertEquals(SiloCastText.Verbatim(message), tvErrorText(message, isRoku = false, serverUrl = URL))
+    }
+
+    @Test fun aRokuNamesItsOwnServer() {
+        val message = "This Roku plays from 192.168.1.20:8096."
+        assertEquals(SiloCastText.Verbatim(message), tvErrorText(message, isRoku = true, serverUrl = URL))
+    }
+
+    private companion object {
+        const val URL = "https://media.example.test"
     }
 }

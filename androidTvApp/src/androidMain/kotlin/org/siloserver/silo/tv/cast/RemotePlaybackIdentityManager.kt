@@ -29,10 +29,14 @@ import org.siloserver.silo.network.api.ServerIdentityProbe
 /**
  * A handoff that failed for a reason this app or the server wrote for people.
  * [message] goes to the phone as it is. Any other exception's message may name
- * the server's address, so it stays on this TV.
+ * the server's address, so it stays on this TV. [logged] stands in for a
+ * [message] that names the server or that the server wrote.
  */
-internal class RemotePlaybackHandoffException(override val message: String, cause: Throwable? = null) :
-    IllegalStateException(message, cause)
+internal class RemotePlaybackHandoffException(
+    override val message: String,
+    cause: Throwable? = null,
+    val logged: String = message,
+) : IllegalStateException(message, cause)
 
 /**
  * Owns the process-only identity installed while content launched by a phone
@@ -229,7 +233,8 @@ class RemotePlaybackIdentityManager(
                     if (result.code == 404) failHandoff("Remote playback handoff expired.")
                     failHandoff("Pairing status could not be confirmed. Start pairing again.")
                 }
-                is ApiResult.NetworkError -> failHandoff("Pairing status could not be confirmed. Start pairing again.")
+                is ApiResult.NetworkError ->
+                    failHandoff("Pairing status could not be confirmed. Start pairing again.", result.exception)
             }
         }
         failHandoff("Remote playback handoff expired.")
@@ -343,7 +348,7 @@ class RemotePlaybackIdentityManager(
             } finally {
                 probes.forEach { (_, probe) -> probe.cancel() }
             }
-        } ?: failHandoff(unreachable(offer))
+        } ?: failUnreachable(offer)
     }
 
     /** The first candidate, in order, whose answer qualifies it; see [resolveServerUrl]. */
@@ -397,15 +402,23 @@ class RemotePlaybackIdentityManager(
 
     private fun <T> ApiResult<T>.successOrThrow(offer: SiloCastHandoffOffer): T = when (this) {
         is ApiResult.Success -> data
-        is ApiResult.Error -> failHandoff(message.ifBlank { "Server returned HTTP $code." })
+        is ApiResult.Error -> throw RemotePlaybackHandoffException(
+            message.ifBlank { "Server returned HTTP $code." },
+            logged = "Server returned HTTP $code.",
+        )
         // Also covers an answer this TV can't read, which is no connection problem.
-        is ApiResult.NetworkError -> if (exception is IOException) failHandoff(unreachable(offer), exception) else throw exception
+        is ApiResult.NetworkError -> if (exception is IOException) failUnreachable(offer, exception) else throw exception
     }
 
     /** Names the phone's server, unless its name is only the address [ServerEntry.displayName] falls back to. */
-    private fun unreachable(offer: SiloCastHandoffOffer): String {
-        val name = offer.serverName?.takeIf { it.isNotBlank() && it != offer.serverURL && it != hostFromUrl(offer.serverURL) }
-        return "This TV can't reach ${name ?: "the phone's server"}."
+    private fun failUnreachable(offer: SiloCastHandoffOffer, cause: Throwable? = null): Nothing {
+        val url = normalizedUrl(offer.serverURL)
+        val name = offer.serverName?.takeIf { it.isNotBlank() && normalizedUrl(it) != url && it != hostFromUrl(url) }
+        throw RemotePlaybackHandoffException(
+            "This TV can't reach ${name ?: "the phone's server"}.",
+            cause,
+            logged = "No address of the phone's server answered.",
+        )
     }
 
     private fun failHandoff(message: String, cause: Throwable? = null): Nothing =

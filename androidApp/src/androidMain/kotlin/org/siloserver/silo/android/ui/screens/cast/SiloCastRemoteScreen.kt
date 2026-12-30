@@ -137,6 +137,7 @@ import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.cast.SiloCastControllerState
 import org.siloserver.silo.android.cast.SiloCastResourceReplaceText
 import org.siloserver.silo.android.cast.resolve
+import org.siloserver.silo.android.cast.tvErrorText
 import org.siloserver.silo.android.ui.components.LeftToRight
 import org.siloserver.silo.android.ui.components.SeekIntervalIcon
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
@@ -253,7 +254,9 @@ fun SiloCastRemoteScreen(
                 RemotePlaybackTarget(state, targetName, transitioning, devices)
             }
         }
-        val error = playback?.error?.takeIf { launch == null && it.isNotBlank() } ?: state.error?.resolve()
+        val playbackError = playback?.error?.takeIf { launch == null && it.isNotBlank() }
+            ?.let { tvErrorText(it, state.connectedTarget?.isRoku == true) }
+        val error = (playbackError ?: state.error)?.resolve()
         when {
             state.isReconnecting -> RemoteStatus(
                 title = stringResource(CommonR.string.cast_reconnecting),

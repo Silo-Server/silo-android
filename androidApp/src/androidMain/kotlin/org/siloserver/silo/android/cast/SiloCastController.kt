@@ -1494,7 +1494,7 @@ class SiloCastController(
             ?: throw SiloCastFailure(CommonR.string.cast_remote_error_accountUnavailable)
         if (scope.serverId != server.id) throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
 
-        val handoff = PendingHandoff(requestId = UUID.randomUUID().toString())
+        val handoff = PendingHandoff(requestId = UUID.randomUUID().toString(), serverUrl = server.url)
         pendingHandoff = handoff
         var challenge: SiloCastHandoffChallenge? = null
         try {
@@ -1814,7 +1814,7 @@ class SiloCastController(
                         nowPlaying = cancel.nowPlaying,
                         text = cancel.message?.let { message ->
                             if (cancel.reason == SiloCastHandoffCancelReason.HandoffFailed) {
-                                handoffFailureText(message)
+                                tvErrorText(message, _state.value.connectedTarget?.isRoku == true, it.serverUrl)
                             } else {
                                 SiloCastText.Verbatim(message)
                             }
@@ -2114,6 +2114,7 @@ class SiloCastController(
 
     private data class PendingHandoff(
         val requestId: String,
+        val serverUrl: String,
         val handoffChallenge: CompletableDeferred<SiloCastHandoffChallenge> = CompletableDeferred(),
         val handoffReady: CompletableDeferred<SiloCastHandoffReady> = CompletableDeferred(),
     ) {

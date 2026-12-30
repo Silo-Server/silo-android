@@ -1036,9 +1036,13 @@ class TvSiloCastReceiver(
                     runCatching { sendReplaceConfirmationRequired(session, offer.requestId, refusal.nowPlaying) }
                 }
             } catch (t: Throwable) {
+                val failure = t as? RemotePlaybackHandoffException
                 // Types only: a network error's message names the server's address.
-                val types = generateSequence(t) { it.cause }.take(MAX_LOGGED_CAUSES).joinToString(" < ") { it.javaClass.simpleName }
-                DiagnosticsCastLogger.warning("TV cast handoff failed: $types")
+                val types = generateSequence(if (failure != null) failure.cause else t) { it.cause }
+                    .take(MAX_LOGGED_CAUSES).map { it.javaClass.simpleName }
+                DiagnosticsCastLogger.warning(
+                    "TV cast handoff failed: " + (listOfNotNull(failure?.logged) + types).joinToString(" < "),
+                )
                 clearPreparing(session, expected = pending.preparing)
                 // Readiness was granted but `handoff_ready` never reached the
                 // phone: hand back the generation this attempt granted (a
@@ -1061,7 +1065,7 @@ class TvSiloCastReceiver(
                         session,
                         offer.requestId,
                         SiloCastHandoffCancelReason.HandoffFailed,
-                        (t as? RemotePlaybackHandoffException)?.message ?: "Remote playback handoff failed.",
+                        failure?.message ?: "Remote playback handoff failed.",
                     )
                 }
             }

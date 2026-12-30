@@ -60,6 +60,7 @@ class TvSiloCastHandoffFailureTest {
         api.failure = ConnectException("Failed to connect to /$ADDRESS")
 
         assertEquals("This TV can't reach the phone's server.", cancelFor(serverName = ADDRESS).message)
+        assertEquals("This TV can't reach the phone's server.", cancelFor(serverName = URL, serverUrl = "$URL/").message)
     }
 
     @Test fun anUnreadableAnswerStaysOnTheTv() {
@@ -72,9 +73,10 @@ class TvSiloCastHandoffFailureTest {
         api.pollStatus = "denied"
 
         assertEquals("Remote playback handoff was denied.", cancelFor(serverName = "Home").message)
+        assertTrue(ShadowLog.getLogs().any { "handoff failed: Remote playback handoff was denied." in it.msg })
     }
 
-    private fun cancelFor(serverName: String): SiloCastHandoffCancel {
+    private fun cancelFor(serverName: String, serverUrl: String = URL): SiloCastHandoffCancel {
         receiver.start()
         val connection = SiloCastTls.connect(Socket("127.0.0.1", listeningPort()).apply { soTimeout = 15_000 }).asConnection()
         try {
@@ -82,7 +84,7 @@ class TvSiloCastHandoffFailureTest {
                 connection.writeFrame(json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray())
             val serverId = AndroidServerRegistry.idFor(URL)
             say(SiloCastMessage.Hello(SiloCastHello(SiloCastPeerRole.Phone, "Phone", "phone", serverId, serverName, listOf(2))))
-            say(SiloCastMessage.HandoffOffer(SiloCastHandoffOffer("request", serverId, URL, serverName, profileId = "profile-1")))
+            say(SiloCastMessage.HandoffOffer(SiloCastHandoffOffer("request", serverId, serverUrl, serverName, profileId = "profile-1")))
             while (true) {
                 val frame = checkNotNull(connection.readFrame()) { "The TV hung up." }
                 val message = SiloCastMessage.decodeOrNull(json, frame.decodeToString())

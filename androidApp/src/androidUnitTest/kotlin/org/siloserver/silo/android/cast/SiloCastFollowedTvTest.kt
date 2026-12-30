@@ -649,7 +649,7 @@ class SiloCastFollowedTvTest {
         assertTrue(secondsUntil("it dials") { bedroom.dialled == 4 } < 1.0, "now it held again")
     }
 
-    @Test fun anOlderTvsNetworkErrorNeverShowsTheServersAddress() {
+    @Test fun anOlderTvsErrorNeverShowsTheServersAddress() {
         val phone = Phone()
         phone.controller.connect(bedroom.target)
         phone.eventually("it connects") { phone.controller.state.value.isConnected }
@@ -660,6 +660,7 @@ class SiloCastFollowedTvTest {
             return phone.controller.state.value.error
         }
         assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), shownFor("Failed to connect to /10.0.2.2:18642"))
+        assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), shownFor("This TV can't reach fixture.example."))
         assertEquals(SiloCastText.Verbatim("This TV can't reach Home."), shownFor("This TV can't reach Home."))
     }
 
