@@ -2,15 +2,16 @@ package org.siloserver.silo.tv.ui.shell
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -35,14 +36,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
@@ -50,6 +57,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,11 +66,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Border
-import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
@@ -463,6 +469,10 @@ fun TvTopMenuBar(
                 // dims when content owns focus AND slides out on scroll.
                 translationY = -size.height * (1f - visibility)
                 alpha = visibility * dimAlpha
+                // The dimmed bar never changes while someone browses below it.
+                // Keep its picture: fading it live draws it all again, through a
+                // temporary layer, in every frame.
+                compositingStrategy = CompositingStrategy.Offscreen
             }
             // No background band of its own: the SHELL draws a fixed top
             // scrim behind the bar, so the focus dim below only affects the
@@ -711,11 +721,7 @@ private const val TvSiloWordmarkAspect = 764f / 400f
  * - focused → solid `SiloOnSurface` capsule, text in the background color;
  * - selected (not focused) → low-alpha [ChromeSelectedFill] capsule;
  * - resting → bare label at reduced opacity.
- *
- * The TV surface's own focus scale/halo is disabled (`focusedScale = 1f`, no
- * focused border) so the capsule inversion is the sole focus affordance.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvTopMenuTab(
     label: String,
@@ -727,70 +733,37 @@ private fun TvTopMenuTab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isInteractionFocused by interactionSource.collectIsFocusedAsState()
-    LaunchedEffect(isInteractionFocused) { onFocusChanged(isInteractionFocused) }
-
-    val shape = RoundedCornerShape(percent = 50)
-    val containerColor = when {
-        isFocused -> SiloOnSurface
-        isSelected -> ChromeSelectedFill
-        else -> Color.Transparent
-    }
-    val borderColor = when {
-        isFocused -> Color.Transparent
-        isSelected -> ChromeSelectedBorder
-        else -> Color.Transparent
-    }
-    val textColor = when {
-        isFocused -> DarkBackground
-        isSelected -> SiloOnSurface
-        else -> SiloOnSurface.copy(alpha = 0.62f)
-    }
-
-    Surface(
+    TvTopMenuButton(
+        shape = RoundedCornerShape(percent = 50),
+        canFocus = canFocus,
+        focusRequester = focusRequester,
+        onFocusChanged = onFocusChanged,
         onClick = onClick,
-        interactionSource = interactionSource,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = containerColor,
-            contentColor = textColor,
-            // Keep the inverted look while focused/pressed; the capsule is the
-            // only focus cue, so the focused container matches our own fill.
-            focusedContainerColor = SiloOnSurface,
-            focusedContentColor = DarkBackground,
-            pressedContainerColor = SiloOnSurface,
-            pressedContentColor = DarkBackground,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, borderColor), shape = shape),
-            focusedBorder = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-        ),
-        modifier = modifier
-            .focusProperties { this.canFocus = canFocus }
-            .focusRequester(focusRequester)
-            .height(TvSkyline.tabPillHeight),
+        modifier = modifier.height(TvSkyline.tabPillHeight),
+        fill = when {
+            isFocused -> SiloOnSurface
+            isSelected -> ChromeSelectedFill
+            else -> Color.Transparent
+        },
+        border = if (isSelected && !isFocused) ChromeSelectedBorder else Color.Transparent,
     ) {
-        Box(
-            modifier = Modifier
-                .padding(
-                    horizontal = TvSkyline.tabPaddingHorizontal,
-                    vertical = TvSkyline.tabPaddingVertical,
-                )
-                .fillMaxHeight(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                style = navRailLabel,
-                fontSize = TvSkyline.tabLabelSize,
-                fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = label,
+            modifier = Modifier.padding(
+                horizontal = TvSkyline.tabPaddingHorizontal,
+                vertical = TvSkyline.tabPaddingVertical,
+            ),
+            style = navRailLabel,
+            fontSize = TvSkyline.tabLabelSize,
+            fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
+            color = when {
+                isFocused -> DarkBackground
+                isSelected -> SiloOnSurface
+                else -> SiloOnSurface.copy(alpha = 0.62f)
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -799,7 +772,6 @@ private fun TvTopMenuTab(
  * solid `SiloOnSurface` circle with a background-colored glyph while
  * focused, bare otherwise.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvTopMenuIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -810,44 +782,21 @@ private fun TvTopMenuIconButton(
     onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isInteractionFocused by interactionSource.collectIsFocusedAsState()
-    LaunchedEffect(isInteractionFocused) { onFocusChanged(isInteractionFocused) }
-
-    val shape = CircleShape
-    val containerColor = if (isFocused) SiloOnSurface else Color.Transparent
-    val iconColor = if (isFocused) DarkBackground else SiloOnSurface.copy(alpha = 0.62f)
-
-    Surface(
+    TvTopMenuButton(
+        shape = CircleShape,
+        canFocus = canFocus,
+        focusRequester = focusRequester,
+        onFocusChanged = onFocusChanged,
         onClick = onClick,
-        interactionSource = interactionSource,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = containerColor,
-            contentColor = iconColor,
-            focusedContainerColor = SiloOnSurface,
-            focusedContentColor = DarkBackground,
-            pressedContainerColor = SiloOnSurface,
-            pressedContentColor = DarkBackground,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-            focusedBorder = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-        ),
-        modifier = Modifier
-            .focusProperties { this.canFocus = canFocus }
-            .focusRequester(focusRequester)
-            .size(TvSkyline.barIconSize),
+        modifier = Modifier.size(TvSkyline.barIconSize),
+        fill = if (isFocused) SiloOnSurface else Color.Transparent,
     ) {
-        Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = iconColor,
-                modifier = Modifier.size(19.dp),
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isFocused) DarkBackground else SiloOnSurface.copy(alpha = 0.62f),
+            modifier = Modifier.size(19.dp),
+        )
     }
 }
 
@@ -856,7 +805,6 @@ private fun TvTopMenuIconButton(
  * affordance is a solid ring around the circle (mirroring the tvOS avatar's
  * focused stroke), so it stays visually distinct from the capsule tabs.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvTopMenuProfileButton(
     accountState: TvAccountState,
@@ -866,41 +814,69 @@ private fun TvTopMenuProfileButton(
     onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
+    TvTopMenuButton(
+        shape = CircleShape,
+        canFocus = canFocus,
+        focusRequester = focusRequester,
+        onFocusChanged = onFocusChanged,
+        onClick = onClick,
+        modifier = Modifier.size(TvSkyline.barIconSize),
+    ) {
+        TvTopMenuAvatar(
+            accountState = accountState,
+            isFocused = isFocused,
+        )
+    }
+}
+
+/**
+ * A button on the bar: a filled [shape], whose colors are its only focus cue.
+ * Material's TV surface brings layers for a lift and a glow as well, and
+ * Android walks every layer once per frame while the page below moves.
+ */
+@Composable
+private fun TvTopMenuButton(
+    shape: Shape,
+    canFocus: Boolean,
+    focusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fill: Color = Color.Transparent,
+    border: Color = Color.Transparent,
+    content: @Composable BoxScope.() -> Unit,
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val isInteractionFocused by interactionSource.collectIsFocusedAsState()
     LaunchedEffect(isInteractionFocused) { onFocusChanged(isInteractionFocused) }
 
-    val shape = CircleShape
-
-    Surface(
-        onClick = onClick,
-        interactionSource = interactionSource,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent,
-            contentColor = SiloOnSurface,
-            focusedContainerColor = Color.Transparent,
-            focusedContentColor = SiloOnSurface,
-            pressedContainerColor = Color.Transparent,
-            pressedContentColor = SiloOnSurface,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-            focusedBorder = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-        ),
-        modifier = Modifier
+    Box(
+        modifier = modifier
             .focusProperties { this.canFocus = canFocus }
             .focusRequester(focusRequester)
-            .size(TvSkyline.barIconSize),
-    ) {
-        Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(), contentAlignment = Alignment.Center) {
-            TvTopMenuAvatar(
-                accountState = accountState,
-                isFocused = isFocused,
-            )
-        }
-    }
+            .onKeyEvent { event ->
+                val isSelect = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                if (isSelect && event.type == KeyEventType.KeyUp) onClick()
+                isSelect
+            }
+            .focusable(interactionSource = interactionSource)
+            .semantics(mergeDescendants = true) {
+                onClick {
+                    onClick()
+                    true
+                }
+            }
+            .drawWithCache {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                val stroke = Stroke(width = 1.dp.toPx())
+                onDrawBehind {
+                    drawOutline(outline, fill)
+                    drawOutline(outline, border, style = stroke)
+                }
+            },
+        contentAlignment = Alignment.Center,
+        content = content,
+    )
 }
 
 @Composable

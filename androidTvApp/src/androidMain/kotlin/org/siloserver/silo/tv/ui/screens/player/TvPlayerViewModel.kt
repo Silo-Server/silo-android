@@ -207,6 +207,7 @@ import org.siloserver.silo.model.subtitles.subtitleSearchAvailabilityAfter
 import org.siloserver.silo.model.subtitles.SubtitleSyncState
 import org.siloserver.silo.common.player.subtitleSyncName
 import org.siloserver.silo.playback.applyAuthoritativeSubtitleReadyTrack
+import org.siloserver.silo.model.subtitles.SubtitleAiJobKind
 import org.siloserver.silo.model.subtitles.SubtitleAiQuota
 import org.siloserver.silo.model.subtitles.SubtitleAiStatus
 import org.siloserver.silo.model.subtitles.SubtitleDownloadRequest
@@ -8898,11 +8899,15 @@ class TvPlayerViewModel(
 
     // ---- Subtitle suite: AI translate / transcribe -------------------------------
 
+    private var aiQuotaRevision = 0L
+
     fun refreshAiQuota() {
+        val revision = ++aiQuotaRevision
         viewModelScope.launch {
             val owner = subtitlesRepository.captureJobAuthority() ?: return@launch
             val result = subtitlesRepository.aiQuota()
             val now = subtitlesRepository.captureJobAuthority()
+            if (revision != aiQuotaRevision) return@launch
             if (!owner.isSameIdentityAs(now) || owner.profileId != now?.profileId || owner.profileToken != now?.profileToken) return@launch
             if (result is ApiResult.Success) _aiTranslate.update { it.copy(quota = result.data) }
         }
@@ -9001,6 +9006,9 @@ class TvPlayerViewModel(
             )
             if (!ownsRequest()) return@launch liveSubtitles.ended()
             activeAiJobId = null
+            // The server may give this job's allowance back while the dialog is open.
+            val transcribes = kind == SubtitleAiJobKind.Transcribe || kind == SubtitleAiJobKind.TranscribeTranslate
+            if (transcribes && outcome !is SubtitlesRepository.SubtitleJobOutcome.Completed) refreshAiQuota()
             when (outcome) {
                 is SubtitlesRepository.SubtitleJobOutcome.Completed -> {
                     val merged = selectFinishedAiSubtitle(outcome.resultSubtitleId)

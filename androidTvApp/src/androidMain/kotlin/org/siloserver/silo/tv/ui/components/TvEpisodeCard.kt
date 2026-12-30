@@ -1,11 +1,9 @@
 package org.siloserver.silo.tv.ui.components
 
-import org.siloserver.silo.common.ui.components.SpoilerImage
+import androidx.compose.runtime.CompositionLocalProvider
+import org.siloserver.silo.common.ui.LocalDescribedAsWhole
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
-import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,32 +26,26 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
-import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
+import org.siloserver.silo.common.ui.plainBackground
 import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.tv.ui.theme.RowDimens
 import org.siloserver.silo.tv.ui.theme.cardScaled
-import org.siloserver.silo.tv.ui.theme.siloCardDefaults
 import org.siloserver.silo.common.ui.components.WatchProgressBar
 import org.siloserver.silo.common.ui.components.WatchProgressBarDefaults
 
 /**
  * 16:9 thumbnail card for "Continue Watching", "Next Up", and episode list rows.
  *
- * Uses the same focus treatment as [TvMediaCard]: [siloCardDefaults] lifts and
+ * Uses the same focus treatment as [TvMediaCard]: [TvFocusCard] lifts and
  * outlines the still; the caption brightens on focus.
  * The play-button circle is an affordance rather than a hit target — the whole
  * card is clickable and the D-pad OK button triggers [onClick].
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun TvEpisodeCard(
     title: String,
@@ -87,16 +79,23 @@ fun TvEpisodeCard(
     contentKey: Any? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-
-    val cardShape = TvEpisodeCardShape
-    val cardFocus = siloCardDefaults(shape = cardShape)
+    val focus = remember { TvCardFocus() }
 
     var menuExpanded by remember(contentKey) { mutableStateOf(false) }
+    val primaryLine = seriesTitle ?: title
+    val episodeTag = tvEpisodeTag(seasonNumber, episodeNumber, episodeLabels, airDate)
+    // With the series on the line above, the episode number is what
+    // separates two same-named episodes in a rail, so it leads.
+    val secondaryLine = when {
+        seriesTitle != null -> tvEpisodeTitleLine(seasonNumber, episodeNumber, title, episodeLabels, airDate)
+        episodeTag != null -> episodeTag
+        else -> years
+    }
 
     Column(
-        modifier = modifier.width(width),
+        modifier = modifier
+            .width(width)
+            .restingPicture(focus),
     ) {
         TvMediaCardContextMenu(
             expanded = menuExpanded,
@@ -107,34 +106,38 @@ fun TvEpisodeCard(
             isInWatchlist = userState?.inWatchlist == true,
         )
 
-        Card(
+        TvFocusCard(
             onClick = onClick,
             onLongClick = onLongClick ?: if (actions.isEmpty) null else { { menuExpanded = true } },
-            interactionSource = interactionSource,
-            shape = CardDefaults.shape(shape = cardShape),
-            scale = cardFocus.scale,
-            border = cardFocus.border,
-            glow = cardFocus.glow,
+            shape = TvEpisodeCardShape,
+            focus = focus,
+            keepsPicture = false,
+            description = cardDescription(
+                title = secondaryLine?.let { "$primaryLine, $it" } ?: primaryLine,
+                overlay = overlay,
+                userState = userState,
+                wide = true,
+                progress = progress,
+            ),
             modifier = cardModifier
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                SpoilerImage(
+                TvCardArtwork(
                     url = stillUrl,
                     thumbhash = stillThumbhash,
                     hidden = hideStill,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    width = width,
+                    height = width * 9f / 16f,
                     defaultArtwork = DefaultArtworkKind.forItemType(mediaType),
                 )
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
+                        .plainBackground(
                             Brush.verticalGradient(
                                 0f to Color.Transparent,
                                 0.5f to Color.Transparent,
@@ -154,47 +157,31 @@ fun TvEpisodeCard(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 7.dp),
-            horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = seriesTitle ?: title,
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontSize = 15.5.sp,
-                    lineHeight = 18.5.sp,
-                ),
-                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.78f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            val episodeTag = tvEpisodeTag(seasonNumber, episodeNumber, episodeLabels, airDate)
-            // With the series on the line above, the episode number is what
-            // separates two same-named episodes in a rail, so it leads.
-            val secondaryLine = when {
-                seriesTitle != null -> tvEpisodeTitleLine(seasonNumber, episodeNumber, title, episodeLabels, airDate)
-                episodeTag != null -> episodeTag
-                else -> years
-            }
-            if (secondaryLine != null) {
-                Text(
-                    text = secondaryLine,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 14.sp,
-                        lineHeight = 18.sp,
-                    ),
-                    color = Color.White.copy(alpha = 0.75f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        // The card above already says both lines.
+        CompositionLocalProvider(LocalDescribedAsWhole provides true) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 7.dp),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TvCardTitle(primaryLine, focus)
+                if (secondaryLine != null) {
+                    TvText(
+                        text = secondaryLine,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 18.sp,
+                        ),
+                        color = Color.White.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
-
     }
 }
 

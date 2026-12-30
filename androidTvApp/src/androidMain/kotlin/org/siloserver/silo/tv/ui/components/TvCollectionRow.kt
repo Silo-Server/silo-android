@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -35,6 +34,8 @@ import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.ProfileRepository
 import org.koin.compose.koinInject
+import org.siloserver.silo.tv.ui.focus.TvFocusTarget
+import org.siloserver.silo.tv.ui.focus.TvTargetSlot
 import org.siloserver.silo.tv.ui.focus.rememberTvRowPlace
 import org.siloserver.silo.tv.ui.theme.TvRailScrollBehavior
 import org.siloserver.silo.tv.ui.theme.tvRailPinOnFocus
@@ -140,7 +141,7 @@ internal fun TvCollectionRow(
     firstItemFocusRequester: FocusRequester? = null,
     firstItemFocusRequest: Int = 0,
     rowContainerFocusRequester: FocusRequester? = null,
-    restoreFocusIndex: Int = -1,
+    restoreFocusIndex: () -> Int = { -1 },
     restoreFocusRequester: FocusRequester? = null,
     restoreFocusRequest: Int = 0,
     /** Off where the host draws its own heading, as a title page does. */
@@ -151,13 +152,16 @@ internal fun TvCollectionRow(
     onDirectionUp: (() -> Boolean)? = null,
 ) {
     if (collections.isEmpty()) return
-    val rowState = rememberLazyListState()
+    val rowState = rememberTvRowState()
+    val drawTurns = LocalTvDrawTurns.current
     val place = rememberTvRowPlace()
+    val returnSlot = remember { TvTargetSlot() }
 
-    LaunchedEffect(restoreFocusRequest, restoreFocusIndex) {
+    val requestedRestoreIndex = if (restoreFocusRequest > 0) restoreFocusIndex() else -1
+    LaunchedEffect(restoreFocusRequest, requestedRestoreIndex) {
         prepareTvMediaRowFocusRestore(
             requestId = restoreFocusRequest,
-            restoreFocusIndex = restoreFocusIndex,
+            restoreFocusIndex = requestedRestoreIndex,
             itemCount = collections.size,
             scrollToItem = rowState::scrollToItem,
         )
@@ -197,7 +201,13 @@ internal fun TvCollectionRow(
                             Modifier
                         },
                     )
-                    .then(place.row(returning = restoreFocusRequester, first = firstItemFocusRequester))
+                    .then(
+                        place.row(
+                            returning = { restoreFocusRequester.takeIf { restoreFocusIndex() >= 0 } },
+                            first = firstItemFocusRequester,
+                        ),
+                    )
+                    .then(returnSlot.follow(restoreFocusIndex))
                     .then(
                         if (onDirectionUp != null) {
                             Modifier.onPreviewKeyEvent { event ->
@@ -238,23 +248,18 @@ internal fun TvCollectionRow(
                         stringResourceWithNames(CommonR.string.collections_posterCard_byOwner, name)
                     }
                     val subtitle = ownerLine ?: countLine
-                    TvCollectionCard(
-                        collection = card.toLibraryCollection(),
-                        subtitle = subtitle,
-                        width = posterWidth,
-                        onClick = { onCollectionClick(card, index) },
-                        focusRequester = firstItemFocusRequester.takeIf { index == 0 },
-                        modifier = place.card(card.rowKey)
-                            .then(
-                                if (restoreFocusRequester != null && index == restoreFocusIndex) {
-                                    Modifier.focusRequester(restoreFocusRequester)
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .onFocusChanged { if (it.isFocused) onCollectionFocused(card, index) }
-                            .tvRailPinOnFocus(rowState, index, startPadding),
-                    )
+                    TvFocusTarget(restoreFocusRequester, isTarget = returnSlot.isAt(index), Modifier.drawsInTurn(drawTurns)) {
+                        TvCollectionCard(
+                            collection = card.toLibraryCollection(),
+                            subtitle = subtitle,
+                            width = posterWidth,
+                            onClick = { onCollectionClick(card, index) },
+                            focusRequester = firstItemFocusRequester.takeIf { index == 0 },
+                            modifier = place.card(card.rowKey)
+                                .onFocusChanged { if (it.isFocused) onCollectionFocused(card, index) }
+                                .tvRailPinOnFocus(rowState, index, startPadding),
+                        )
+                    }
                 }
             }
         }

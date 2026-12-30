@@ -4,6 +4,7 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.util.LruCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
@@ -21,8 +22,11 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 
+/** Enough for a few hundred badges. */
+private const val MAX_SHARED_BYTES = 4 * 1024 * 1024
+
 /** A CSS box shadow in pixels; [radius] is Android's, see [cssBlurToShadowRadius]. */
-internal class BoxShadow(val color: Color, val dx: Float, val dy: Float, val radius: Float)
+internal data class BoxShadow(val color: Color, val dx: Float, val dy: Float, val radius: Float)
 
 /**
  * The shadows around a badge, blurred once into a bitmap, with the badge's own
@@ -38,6 +42,18 @@ internal class BoxShadowImage private constructor(private val image: ImageBitmap
     fun draw(scope: DrawScope) = scope.drawImage(image, topLeft = Offset(-margin.toFloat(), -margin.toFloat()))
 
     companion object {
+        private val shared = object : LruCache<Any, BoxShadowImage>(MAX_SHARED_BYTES) {
+            override fun sizeOf(key: Any, value: BoxShadowImage) = value.image.width * value.image.height * 4
+        }
+
+        /**
+         * The image [build] made for an equal [key] before, if it is still
+         * around. The cards on a screen repeat the same few badges, and blurring
+         * them again for each card holds up a row that scrolls into view.
+         */
+        fun shared(key: Any, build: () -> BoxShadowImage?): BoxShadowImage? =
+            shared[key] ?: build()?.also { shared.put(key, it) }
+
         /**
          * Null when there is nothing to draw. [outline] starts at the origin and is [size] large.
          * [box] draws inside it, in pixels.

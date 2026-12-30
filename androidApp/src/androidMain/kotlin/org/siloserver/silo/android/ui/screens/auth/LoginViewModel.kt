@@ -248,8 +248,10 @@ class LoginViewModel(
     fun onLoginClick() {
         if (_uiState.value.signInBusy) return
         val current = _uiState.value
-        if (current.username.isBlank()) {
-            _uiState.update { it.copy(error = uiText(CommonR.string.tvSignIn_error_usernameRequired)) }
+        // A pasted email can bring a space or a line break with it.
+        val username = current.username.trim()
+        if (username.isEmpty()) {
+            _uiState.update { it.copy(error = uiText(CommonR.string.signIn_forgot_error_loginRequired)) }
             return
         }
         if (current.password.isBlank()) {
@@ -260,7 +262,7 @@ class LoginViewModel(
         _uiState.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
 
-            when (val result = authRepository.login(current.username, current.password, screenServerId)) {
+            when (val result = authRepository.login(username, current.password, screenServerId)) {
                 is ApiResult.Success -> {
                     onSignedIn()
                     finishSignIn { it.copy(isLoading = false) }

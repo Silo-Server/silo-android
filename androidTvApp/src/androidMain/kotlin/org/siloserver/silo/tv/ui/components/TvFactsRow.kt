@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
-import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleInteger
 import org.siloserver.silo.common.i18n.currentNumberLocale
@@ -109,7 +108,7 @@ internal fun TvFactsRow(
         tokens.forEachIndexed { index, token ->
             // The row shows a "·" only between two facts it keeps.
             if (index > 0) {
-                Text(
+                TvText(
                     text = "·",
                     style = style.merge(TextStyle(fontWeight = FontWeight.SemiBold, color = dividerColor)),
                     maxLines = 1,
@@ -132,6 +131,19 @@ internal fun TvFactsRow(
     }
 }
 
+/** This token as plain text; null for one whose own element says more than its text, such as the viewer's rating. */
+@Composable
+internal fun TvHeroFactToken.spokenText(): String? = when (this) {
+    is TvHeroFactToken.TextToken -> value
+    is TvHeroFactToken.NumberToken -> value.format(currentNumberLocale())
+    is TvHeroFactToken.ResToken -> resolved()
+    is TvHeroFactToken.UiTextToken -> text.text()
+    is TvHeroFactToken.ExternalRating -> "${rating.name} ${rating.display}"
+    is TvHeroFactToken.Rating -> value
+    is TvHeroFactToken.Chip -> value
+    is TvHeroFactToken.OwnRating, is TvHeroFactToken.EpisodeCount -> null
+}
+
 /** The catalog string with its arguments, in the app language. */
 @Composable
 internal fun TvHeroFactToken.ResToken.resolved(): String {
@@ -146,25 +158,25 @@ internal fun TvHeroFactToken.ResToken.formatArgs(locale: Locale): Array<Any> =
 @Composable
 private fun FactToken(token: TvHeroFactToken, style: TextStyle) {
     when (token) {
-        is TvHeroFactToken.TextToken -> Text(
+        is TvHeroFactToken.TextToken -> TvText(
             text = token.value,
             style = style,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        is TvHeroFactToken.NumberToken -> Text(
+        is TvHeroFactToken.NumberToken -> TvText(
             text = token.value.format(currentNumberLocale()),
             style = style,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        is TvHeroFactToken.ResToken -> Text(
+        is TvHeroFactToken.ResToken -> TvText(
             text = token.resolved(),
             style = style,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        is TvHeroFactToken.UiTextToken -> Text(
+        is TvHeroFactToken.UiTextToken -> TvText(
             text = token.text.text(),
             style = style,
             maxLines = 1,
@@ -186,7 +198,7 @@ private fun FactToken(token: TvHeroFactToken, style: TextStyle) {
                 tint = SuccessGreen.copy(alpha = 0.9f),
                 modifier = Modifier.height(12.dp),
             )
-            Text(text = token.value, style = style, maxLines = 1)
+            TvText(text = token.value, style = style, maxLines = 1)
         }
         is TvHeroFactToken.EpisodeCount -> EpisodeRangeCountTag(
             count = token.count,
@@ -194,7 +206,7 @@ private fun FactToken(token: TvHeroFactToken, style: TextStyle) {
             fontSize = style.fontSize,
             iconSize = with(LocalDensity.current) { style.fontSize.toDp() },
         )
-        is TvHeroFactToken.Chip -> Text(
+        is TvHeroFactToken.Chip -> TvText(
             text = formatChipLabel(token.value),
             style = style.merge(
                 TextStyle(
@@ -222,7 +234,7 @@ private fun OwnRatingFact(rating: TvHeroFactToken.OwnRating, style: TextStyle) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(
+        TvText(
             text = stringResource(
                 if (rating.isSeries) CommonR.string.detail_rating_yourSeriesRating else CommonR.string.detail_rating_you,
             ),
@@ -231,7 +243,7 @@ private fun OwnRatingFact(rating: TvHeroFactToken.OwnRating, style: TextStyle) {
             modifier = Modifier.alpha(0.75f),
         )
         RatingStar(fill = 1f, size = with(LocalDensity.current) { style.fontSize.toDp() })
-        Text(text = value, style = style.merge(TextStyle(fontWeight = FontWeight.Bold)), maxLines = 1)
+        TvText(text = value, style = style.merge(TextStyle(fontWeight = FontWeight.Bold)), maxLines = 1)
     }
 }
 
