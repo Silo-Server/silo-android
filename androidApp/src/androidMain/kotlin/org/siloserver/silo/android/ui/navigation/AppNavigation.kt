@@ -3097,11 +3097,15 @@ fun AppNavigation(
             Route.BookReader.ROUTE,
             Route.SiloCastRemote.route,
         )
+        val phonePin = koinInject<org.siloserver.silo.android.ui.screens.pin.PhonePinController>()
+        val phonePinOpen = phonePin.ui.collectAsState().value != null
         org.siloserver.silo.android.ui.screens.pairing.CompanionPairingHost(
-            enabled = currentRoute != null && currentRoute !in companionHiddenRoutes &&
+            // Not behind the PIN keypad: closing it looks again for TVs still asking.
+            enabled = !phonePinOpen && currentRoute != null && currentRoute !in companionHiddenRoutes &&
                 soloWindow != SoloPlayerWindow.FullScreen,
         )
         org.siloserver.silo.android.ui.screens.profiles.HouseholdReverifyHost()
+        org.siloserver.silo.android.ui.screens.pin.PhonePinHost(phonePin)
 
         if (!profileSwitching && currentRoute !in companionHiddenRoutes) ManagementHost(metadata.management)
 

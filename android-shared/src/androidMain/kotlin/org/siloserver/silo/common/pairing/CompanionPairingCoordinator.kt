@@ -42,6 +42,7 @@ import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.ServerIdentityApi
+import org.siloserver.silo.network.api.ServerIdentityProbe
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.currentAccountOn
 import org.siloserver.silo.pairing.PairingEndpoint
@@ -64,8 +65,10 @@ data class CompanionPairingTarget(
     val sessionId: String? = null,
     /** DNS-SD instance name used by onServiceLost; it can differ from the TXT display name. */
     val serviceName: String = name,
-    /** TXT `srv`: the deployment identity a signed-out (`st=login`) TV wants. */
+    /** TXT `srv`: the deployment identity a signed-out (`st=login`) TV wants, or a TV asking for a PIN (`st=pin`) uses. */
     val serverIdentity: String? = null,
+    /** TXT `req`: the PIN request a `st=pin` TV waits on. */
+    val requestId: String? = null,
     /** Found as `_silopair-roku._tcp`: dialed over plain TCP, never TLS-PSK, and signed in to one server. */
     val isRoku: Boolean = false,
     /**
@@ -99,11 +102,23 @@ data class CompanionPairingTarget(
      */
     val isSignedOutTv: Boolean get() = state == PairingReceiverState.Login.wire
 
-    /** Only `setup` and `login` TVs are offered; an unknown state is a newer TV this build can't serve. */
+    /**
+     * A TV asking for a profile's PIN. It accepts no connection; the phone
+     * answers [requestId] on the server. Anything on the network can send
+     * this, so an id that isn't one is ignored.
+     */
+    val isPinTv: Boolean
+        get() = state == PairingReceiverState.Pin.wire && !serverIdentity.isNullOrBlank() &&
+            requestId != null && PIN_REQUEST_ID.matches(requestId)
+
+    /** Only `setup` and `login` TVs are offered for setup; an unknown state is a newer TV this build can't serve. */
     val isOfferable: Boolean
         get() = state == null || state == PairingReceiverState.Setup.wire ||
             (isSignedOutTv && !serverIdentity.isNullOrBlank())
 }
+
+/** The server's ids are canonical UUIDs. */
+private val PIN_REQUEST_ID = Regex("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 
 /**
  * One saved account on a [CompanionPairingServer]. [id] is its local account
@@ -163,6 +178,10 @@ interface CompanionServerIdentitySource {
     /** Addresses [server] offers other devices, or null when unavailable. */
     suspend fun endpoints(server: CompanionPairingServer): List<PairingEndpoint>?
 
+    /** [server]'s identity, telling one that has none from one that didn't answer. Only an unrecorded one is asked. */
+    suspend fun probe(server: CompanionPairingServer): ServerIdentityProbe =
+        identity(server)?.let(ServerIdentityProbe::Identity) ?: ServerIdentityProbe.Unreachable
+
     /** The servers among [servers] whose verified identity is [serverId], in the order given. */
     suspend fun serversWithIdentity(
         servers: List<CompanionPairingServer>,
@@ -180,6 +199,11 @@ class RegistryCompanionServerIdentitySource(
     override suspend fun identity(server: CompanionPairingServer): String? {
         val entry = registry.entries.value.firstOrNull { it.id == server.id } ?: return null
         return identities.identityOf(entry)
+    }
+
+    override suspend fun probe(server: CompanionPairingServer): ServerIdentityProbe {
+        val entry = registry.entries.value.firstOrNull { it.id == server.id } ?: return ServerIdentityProbe.Unreachable
+        return entry.verifiedServerId?.takeIf { it.isNotBlank() }?.let(ServerIdentityProbe::Identity) ?: identities.verify(entry)
     }
 
     /** Recorded identities match without the network; the rest are probed in parallel. */
@@ -911,7 +935,8 @@ class CompanionPairingCoordinator(
 
     private suspend fun awaitCompatibleHello(inbox: ReceiveChannel<PairingMessage>) {
         val hello = inbox.receiveFirst<PairingMessage.Hello>(timeoutMs = HELLO_TIMEOUT_MS)
-        if (PairingProtocol.VERSION !in hello.supportedVersions) {
+        // A TV asking for a PIN takes no connection, so one that says it does isn't to be trusted with a server.
+        if (PairingProtocol.VERSION !in hello.supportedVersions || hello.state == PairingReceiverState.Pin) {
             throw SessionEndedException(CompanionPairingText.Message(R.string.pairing_error_incompatible))
         }
     }

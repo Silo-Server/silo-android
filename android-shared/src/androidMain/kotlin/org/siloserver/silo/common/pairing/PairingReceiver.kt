@@ -79,18 +79,24 @@ interface NearbySignInCodeSource {
  *   `st=login` and `srv=<serverIdentity>`; phones offer it only when they hold
  *   that server (matched by verified identity), and push only that one. The
  *   phone approves the code [source] already shows at [serverUrl].
+ * - [pin]: a TV asking for a profile's PIN. Accepts no connection.
  */
 data class PairingAdvertisement(
     val state: PairingReceiverState,
     val serverIdentity: String? = null,
     val serverUrl: String? = null,
     val source: NearbySignInCodeSource? = null,
+    /** TXT `req` of a [pin] advertisement: names the request, and is no secret. */
+    val requestId: String? = null,
 ) {
     companion object {
         val Setup = PairingAdvertisement(PairingReceiverState.Setup)
 
         fun login(serverIdentity: String, serverUrl: String, source: NearbySignInCodeSource) =
             PairingAdvertisement(PairingReceiverState.Login, serverIdentity, serverUrl, source)
+
+        fun pin(serverIdentity: String, requestId: String) =
+            PairingAdvertisement(PairingReceiverState.Pin, serverIdentity, requestId = requestId)
     }
 }
 

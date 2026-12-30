@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
@@ -28,7 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * setup TV acct=1 (it keeps every account pushed in a session), and, for a
  * signed-out TV (`st=login`), srv (the deployment identity of the server it
  * wants, from `GET /api/v2/system/identity`). Phones offer a `login` TV only
- * when they hold a saved server with that verified identity.
+ * when they hold a saved server with that verified identity. A TV asking for
+ * a profile's PIN (`st=pin`) sends srv and req (the PIN request's id).
  *
  * The UI observes [PairingReceiver.status]. This class owns only the
  * networking lifecycle.
@@ -48,6 +50,9 @@ class TvPairingAdvertiser(
     private var serverSocket: ServerSocket? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
 
+    /** Holds the port a PIN announcement names. Never listens, so a connection to it is refused. */
+    private var closedPort: Socket? = null
+
     /** One connection at a time; later peers are closed as busy. */
     private val busy = AtomicBoolean(false)
 
@@ -55,9 +60,10 @@ class TvPairingAdvertiser(
     private val running = AtomicBoolean(false)
 
     /**
-     * Which [start] call owns the advertiser. Two screens use it (server setup
-     * and sign-in) and navigation composes both during a transition, so the
-     * leaving screen's [stop] must not tear down what the arriving one started.
+     * Which [start] or [announce] call owns the advertiser. Setup, sign-in and
+     * the PIN prompt use it, and navigation can compose two screens during a
+     * transition, so a leaving screen's [stop] must not tear down what the
+     * arriving one started.
      */
     private var owner = 0L
 
@@ -83,7 +89,7 @@ class TvPairingAdvertiser(
             val published = synchronized(this@TvPairingAdvertiser) {
                 if (token != owner || !running.get()) return@synchronized false
                 serverSocket = socket
-                registerService(socket.localPort, identity)
+                registerService(socket.localPort, identity, advertisement)
                 receiver.setAdvertising()
                 true
             }
@@ -97,7 +103,27 @@ class TvPairingAdvertiser(
         return token
     }
 
-    /** Stop only if the [start] that returned [token] still owns the advertiser. */
+    /**
+     * Announce [advertisement] (`st=pin`) without accepting connections. Null,
+     * changing nothing, while a setup or sign-in screen owns the advertiser: a
+     * TV says one thing at a time. [start] takes over from it.
+     */
+    @Synchronized
+    fun announce(advertisement: PairingAdvertisement): Long? {
+        if (running.get()) return null
+        closeAnnouncement()
+        val port = Socket()
+        val bound = runCatching { port.bind(InetSocketAddress(0)) }.isSuccess
+        if (!bound) {
+            runCatching { port.close() }
+            return null
+        }
+        closedPort = port
+        registerService(port.localPort, currentIdentity(), advertisement)
+        return ++owner
+    }
+
+    /** Stop only if the [start] or [announce] that returned [token] still owns the advertiser. */
     @Synchronized
     fun stop(token: Long) {
         if (token == owner) stop()
@@ -106,10 +132,7 @@ class TvPairingAdvertiser(
     /** Stop advertising, close the listening socket, and release any session. */
     @Synchronized
     fun stop() {
-        registrationListener?.let { listener ->
-            runCatching { nsdManager.unregisterService(listener) }
-        }
-        registrationListener = null
+        closeAnnouncement()
         runCatching { serverSocket?.close() }
         serverSocket = null
         scope?.cancel()
@@ -117,6 +140,16 @@ class TvPairingAdvertiser(
         running.set(false)
         busy.set(false)
         receiver.setIdle()
+    }
+
+    /** Caller holds the monitor. */
+    private fun closeAnnouncement() {
+        registrationListener?.let { listener ->
+            runCatching { nsdManager.unregisterService(listener) }
+        }
+        registrationListener = null
+        runCatching { closedPort?.close() }
+        closedPort = null
     }
 
     private suspend fun acceptLoop(socket: ServerSocket, token: Long) {
@@ -188,7 +221,7 @@ class TvPairingAdvertiser(
         }
     }
 
-    private fun registerService(port: Int, identity: PairingDeviceIdentity) {
+    private fun registerService(port: Int, identity: PairingDeviceIdentity, advertisement: PairingAdvertisement) {
         val sid = UUID.randomUUID().toString()
         val serviceInfo = NsdServiceInfo().apply {
             // Android 14's initial Java mDNS backend checks names across service types and
@@ -198,20 +231,7 @@ class TvPairingAdvertiser(
             serviceName = "SiloPair-${identity.deviceId.take(8)}"
             serviceType = PairingProtocol.SERVICE_TYPE
             this.port = port
-            setAttribute("v", PairingProtocol.VERSION.toString())
-            setAttribute("name", identity.name)
-            setAttribute("id", identity.deviceId)
-            setAttribute("sid", sid)
-            val advertisement = receiver.advertisement
-            setAttribute("st", advertisement.state.wire)
-            if (advertisement.state == PairingReceiverState.Login) {
-                advertisement.serverIdentity?.let { setAttribute("srv", it) }
-            } else {
-                // Any number of pushes per session, the same server again
-                // included, each kept as its own account (contract §B.3).
-                // A sign-in screen keeps one account, so it doesn't say so.
-                setAttribute(PairingProtocol.TXT_ACCEPTS_ACCOUNTS, "1")
-            }
+            pairingTxtRecord(advertisement, identity, sid).forEach { (key, value) -> setAttribute(key, value) }
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) {}
@@ -231,6 +251,30 @@ class TvPairingAdvertiser(
 
     private fun currentIdentity(): PairingDeviceIdentity {
         return PairingDeviceIdentity(name = TvDeviceName.current(context), deviceId = PairingDeviceId.stable(context))
+    }
+}
+
+/** What the TV tells the network. Everyone on it can read this, so it names no profile, account or code. */
+internal fun pairingTxtRecord(
+    advertisement: PairingAdvertisement,
+    identity: PairingDeviceIdentity,
+    sessionId: String,
+): Map<String, String> = buildMap {
+    put("v", PairingProtocol.VERSION.toString())
+    put("name", identity.name)
+    put("id", identity.deviceId)
+    put("sid", sessionId)
+    put("st", advertisement.state.wire)
+    when (advertisement.state) {
+        // Any number of pushes per session, the same server again
+        // included, each kept as its own account (contract §B.3).
+        // A sign-in screen keeps one account, so it doesn't say so.
+        PairingReceiverState.Setup -> put(PairingProtocol.TXT_ACCEPTS_ACCOUNTS, "1")
+        PairingReceiverState.Login -> advertisement.serverIdentity?.let { put("srv", it) }
+        PairingReceiverState.Pin -> {
+            advertisement.serverIdentity?.let { put("srv", it) }
+            advertisement.requestId?.let { put("req", it) }
+        }
     }
 }
 

@@ -509,6 +509,21 @@ val androidTvModule = module {
             advertisesSignIn = true,
         )
     }
+    single {
+        val registry = get<ServerRegistry>()
+        val identities = get<org.siloserver.silo.repository.ServerIdentityRepository>()
+        val advertiser = get<org.siloserver.silo.common.pairing.TvPairingAdvertiser>()
+        org.siloserver.silo.tv.ui.screens.profiles.TvPhonePin(
+            api = get(),
+            captureScope = get<org.siloserver.silo.repository.ProfileRepository>()::captureIdentityScope,
+            identityOf = { serverId ->
+                registry.entries.value.firstOrNull { it.id == serverId }?.let { identities.identityOf(it, refresh = true) }
+            },
+            announce = advertiser::announce,
+            stopAnnouncing = advertiser::stop,
+            deviceName = { TvDeviceName.current(androidContext()) },
+        )
+    }
     viewModel {
         TvProfileSelectionViewModel(
             get(),
@@ -517,6 +532,7 @@ val androidTvModule = module {
             launchPreferences = get(),
             serverRegistry = get(),
             profilesRefresher = get(),
+            phonePin = get(),
         )
     }
     viewModel { org.siloserver.silo.tv.ui.screens.profiles.TvCreateProfileViewModel(get()) }

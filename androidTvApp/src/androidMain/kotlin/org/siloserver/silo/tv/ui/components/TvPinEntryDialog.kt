@@ -28,7 +28,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.runtime.Composable
@@ -43,7 +46,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -56,6 +64,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import org.siloserver.silo.tv.ui.focus.TvControlState
+import org.siloserver.silo.tv.ui.screens.auth.QrCodePanel
 import org.siloserver.silo.tv.ui.focus.tvControlSemantics
 import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
@@ -69,6 +78,10 @@ private val PinKeySize = 50.dp
  * Full-screen, remote-first PIN prompt over the brand light: the person's
  * avatar, four dots, and a round keypad (silo-apple `PINEntryView` on tvOS).
  * A wrong PIN turns the dots red and clears for another try.
+ *
+ * @param phoneLink shown beside the keypad as a QR code a phone answers the
+ *   prompt with. It takes no focus, and the keypad stays where it is.
+ * @param onKeyPressed every press on the remote, moving the focus included.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -79,6 +92,8 @@ fun TvPinEntryDialog(
     errorMessage: String? = null,
     isVerifying: Boolean = false,
     prompt: String? = null,
+    phoneLink: String? = null,
+    onKeyPressed: () -> Unit = {},
 ) {
     var pin by remember { mutableStateOf("") }
     val enterPinFor = stringResourceWithNames(CommonR.string.pin_audio, profile.name)
@@ -101,12 +116,20 @@ fun TvPinEntryDialog(
         ),
     ) {
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .onPreviewKeyEvent {
+                    if (it.type == KeyEventType.KeyDown) onKeyPressed()
+                    false
+                },
             contentAlignment = Alignment.Center,
         ) {
             MarqueeBackdrop(mirrored = true)
             MarqueeScrim(MarqueeScrimStyle.Ambient)
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+            if (phoneLink != null) {
+                PhoneCode(phoneLink, Modifier.align(Alignment.CenterEnd).padding(end = 64.dp))
+            }
             Column(
                 modifier = Modifier
                     // Retry-until-focused initial grab targeting the "5" key
@@ -123,8 +146,11 @@ fun TvPinEntryDialog(
                     fontWeight = FontWeight.Bold,
                     color = MarqueeColors.Ink,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .padding(top = 11.dp)
+                        // Clear of the phone's code beside it.
+                        .widthIn(max = 320.dp)
                         .semantics { contentDescription = enterPinFor },
                 )
                 // A PIN reads left to right in every language, and so does its keypad.
@@ -164,6 +190,31 @@ fun TvPinEntryDialog(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PhoneCode(link: String, modifier: Modifier = Modifier) {
+    Column(modifier.width(250.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(4.dp)) {
+            QrCodePanel(content = link, size = 200.dp, description = stringResource(CommonR.string.phonePin_tv_codeLabel))
+        }
+        Text(
+            stringResource(CommonR.string.phonePin_tv_title),
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = MarqueeColors.Ink,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        Text(
+            stringResource(CommonR.string.phonePin_tv_body),
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            color = MarqueeColors.InkSecondary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 6.dp),
+        )
     }
 }
 

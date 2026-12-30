@@ -70,6 +70,8 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.network.api.PinRequestSummary
 import org.siloserver.silo.model.auth.DeviceCodeFormat
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -77,6 +79,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.screens.auth.tvSignInLine
 import org.siloserver.silo.common.pairing.CompanionAccountChoice
@@ -99,7 +102,8 @@ fun CompanionPairingHost(
     viewModel: CompanionPairingViewModel = org.koin.compose.viewmodel.koinViewModel(),
 ) {
     LaunchedEffect(enabled) { viewModel.setActive(enabled) }
-    val offers by viewModel.offers.collectAsState()
+    // An offer for a PIN asks the server again every few seconds: not in the background.
+    val offers by viewModel.offers.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsState()
     val approval by viewModel.pendingApproval.collectAsState()
     val accountChoice by viewModel.accountChoice.collectAsState()
@@ -126,6 +130,7 @@ fun CompanionPairingHost(
     }
     CompanionPairingBottomOverlay(
         target = presented?.target,
+        pin = presented?.pin?.summary,
         signInServerName = presented?.signInServer?.displayName,
         signInAccounts = presented?.signInAccounts.orEmpty(),
         signInAccountId = signInAccountId,
@@ -151,6 +156,7 @@ fun CompanionPairingHost(
 @Composable
 fun CompanionPairingBottomOverlay(
     target: CompanionPairingTarget?,
+    pin: PinRequestSummary? = null,
     signInServerName: String? = null,
     signInAccounts: List<CompanionPairingAccount> = emptyList(),
     signInAccountId: String? = null,
@@ -165,8 +171,12 @@ fun CompanionPairingBottomOverlay(
     onDismiss: () -> Unit,
 ) {
     var retainedTarget by remember { mutableStateOf(target) }
-    LaunchedEffect(target) {
-        if (target != null) retainedTarget = target
+    var retainedPin by remember { mutableStateOf(pin) }
+    LaunchedEffect(target, pin) {
+        if (target != null) {
+            retainedTarget = target
+            retainedPin = pin
+        }
     }
     val visible = target != null
     val isIdle = status is CompanionPairingStatus.Idle
@@ -210,6 +220,7 @@ fun CompanionPairingBottomOverlay(
             retainedTarget?.let { rememberedTarget ->
                 PairingCard(
                     target = rememberedTarget,
+                    pin = retainedPin,
                     signInServerName = signInServerName,
                     signInAccounts = signInAccounts,
                     signInAccountId = signInAccountId,
@@ -231,6 +242,7 @@ fun CompanionPairingBottomOverlay(
 @Composable
 private fun PairingCard(
     target: CompanionPairingTarget,
+    pin: PinRequestSummary?,
     signInServerName: String?,
     signInAccounts: List<CompanionPairingAccount>,
     signInAccountId: String?,
@@ -300,6 +312,7 @@ private fun PairingCard(
                     onContinue = onAccountsSelected,
                     onCancel = onDismiss,
                 )
+                status is CompanionPairingStatus.Idle && pin != null -> PinStep(pin, onEnter = onPair, onDismiss = onDismiss)
                 status is CompanionPairingStatus.Idle -> DiscoveryStep(
                     target = target,
                     signInServerName = signInServerName,
@@ -574,6 +587,38 @@ internal fun companionServerAddressLabel(url: String): String? {
         trimmed
     }
     return withoutScheme.takeIf { it.isNotBlank() }
+}
+
+/** A TV asking for a profile's PIN, named as the server names it. */
+@Composable
+private fun PinStep(pin: PinRequestSummary, onEnter: () -> Unit, onDismiss: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(imageVector = Icons.Outlined.Tv, contentDescription = null, modifier = Modifier.size(72.dp))
+        Text(
+            text = stringResourceWithNames(CommonR.string.phonePin_card_title, pin.deviceName, pin.profileName),
+            style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = stringResource(CommonR.string.phonePin_card_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        PrimaryAction(
+            label = stringResource(CommonR.string.phonePin_card_enter),
+            onClick = onEnter,
+            modifier = Modifier.padding(top = 14.dp),
+        )
+        TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(CommonR.string.companion_offerNotNow))
+        }
+    }
 }
 
 @Composable

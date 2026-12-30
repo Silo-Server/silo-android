@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -76,6 +76,11 @@ private const val PIN_LENGTH = 4
  * Back stays live during verification so a slow round trip can be left; the
  * view model drops an answer for a prompt that's gone.
  *
+ * @param title replaces the person's name under the avatar.
+ * @param hint the line at the bottom about a forgotten PIN; null leaves it out.
+ * @param locked the keypad waits, with [error] saying for how long.
+ * @param messageHeight room kept for the line under the dots, so a longer
+ *   message doesn't move the keypad.
  * @param errorCount bumped on each rejection so the dots shake and the entry clears.
  */
 @Composable
@@ -87,6 +92,10 @@ fun PINEntryOverlay(
     onPinComplete: (String) -> Unit,
     onDismiss: () -> Unit,
     prompt: String = stringResource(CommonR.string.pin_prompt),
+    title: String = profile.name,
+    hint: String? = stringResource(CommonR.string.pin_forgot),
+    locked: Boolean = false,
+    messageHeight: Dp = 22.dp,
 ) {
     // Deliberately NOT rememberSaveable: saved-instance state is serialized by
     // the OS across configuration change and process death, which would put the
@@ -111,20 +120,25 @@ fun PINEntryOverlay(
             contentAlignment = Alignment.TopCenter,
         ) {
             // A short screen can't fit the full layout (about 690dp); the
-            // compact one keeps the keypad whole, and scrolling is the last resort.
+            // compact one keeps the keypad whole. Where even that doesn't fit
+            // (a long title or message, larger text), the column scrolls.
             val compact = maxHeight < 690.dp
-            val scrolls = maxHeight < 560.dp
+            val scroll = rememberScrollState()
             Column(
                 Modifier
                     .widthIn(max = 440.dp)
-                    .fillMaxSize()
-                    .then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                    .fillMaxWidth()
+                    // An enabled scroll container holds back the press of a quick
+                    // tap, and the key then neither lights up nor vibrates.
+                    .verticalScroll(scroll, enabled = scroll.maxValue > 0)
+                    // The weighted spacers share what is left of this height.
+                    .heightIn(min = this@BoxWithConstraints.maxHeight),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 6.dp)) {
                     MarqueeIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(CommonR.string.common_back), onDismiss)
                 }
-                Spacer(if (scrolls) Modifier.height(8.dp) else Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
 
                 val enterPinFor = stringResourceWithNames(CommonR.string.pin_audio, profile.name)
                 Column(
@@ -134,11 +148,13 @@ fun PINEntryOverlay(
                 ) {
                     MarqueeProfileAvatar(profile, size = if (compact) 64.dp else 88.dp, showsBadges = false, modifier = Modifier.padding(bottom = 8.dp))
                     Text(
-                        profile.name,
+                        title,
                         color = MarqueeColors.Ink,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        modifier = Modifier.padding(horizontal = 24.dp),
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -149,16 +165,16 @@ fun PINEntryOverlay(
                     modifier = Modifier.padding(top = if (compact) 14.dp else 22.dp).marqueeShake(errorCount),
                 )
 
-                Box(Modifier.padding(top = if (compact) 10.dp else 14.dp).height(22.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.padding(top = if (compact) 10.dp else 14.dp).heightIn(min = messageHeight).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
                     when {
                         error != null -> Text(error, color = MarqueeColors.Error, fontSize = 15.sp, textAlign = TextAlign.Center)
                         isVerifying -> CircularProgressIndicator(color = MarqueeColors.Ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                        else -> Text(prompt, color = MarqueeColors.InkSecondary, fontSize = 15.sp)
+                        else -> Text(prompt, color = MarqueeColors.InkSecondary, fontSize = 15.sp, textAlign = TextAlign.Center)
                     }
                 }
 
                 NumberPad(
-                    enabled = !isVerifying,
+                    enabled = !isVerifying && !locked,
                     rowSpacing = if (compact) 10.dp else 16.dp,
                     modifier = Modifier.padding(top = if (compact) 18.dp else 28.dp),
                     onDigit = { digit ->
@@ -170,10 +186,10 @@ fun PINEntryOverlay(
                     onBackspace = { if (pin.isNotEmpty() && !isVerifying) pin = pin.dropLast(1) },
                 )
 
-                Spacer(if (scrolls) Modifier.height(8.dp) else Modifier.weight(1f))
-                if (!compact) {
+                Spacer(Modifier.weight(1f))
+                if (!compact && hint != null) {
                     Text(
-                        stringResource(CommonR.string.pin_forgot),
+                        hint,
                         color = MarqueeColors.InkTertiary,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,

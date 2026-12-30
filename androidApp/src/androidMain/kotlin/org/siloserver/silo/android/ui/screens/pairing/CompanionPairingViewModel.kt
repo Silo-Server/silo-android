@@ -6,15 +6,21 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.siloserver.silo.android.ui.screens.pin.PhonePinCheck
+import org.siloserver.silo.android.ui.screens.pin.PhonePinController
+import org.siloserver.silo.android.ui.screens.pin.PhonePinOffer
+import org.siloserver.silo.android.ui.screens.pin.PhonePinRequests
 import org.siloserver.silo.common.pairing.CompanionAccountChoice
 import org.siloserver.silo.common.pairing.CompanionPairingAccount
 import org.siloserver.silo.common.pairing.CompanionPairingApproval
@@ -34,6 +40,8 @@ import org.siloserver.silo.common.pairing.CompanionPairingTarget
 data class CompanionOffer(
     val target: CompanionPairingTarget,
     val signInServer: CompanionPairingServer? = null,
+    /** Set for a TV asking for a profile's PIN (`st=pin`), as the server describes it. */
+    val pin: PhonePinOffer? = null,
 ) {
     /** The accounts the sign-in card offers: a choice only when there are two or more. */
     val signInAccounts: List<CompanionPairingAccount>
@@ -48,35 +56,73 @@ data class CompanionOffer(
  * The app-wide nearby-TV offer. Only TVs this phone can actually serve are
  * offered: first-run (`st=setup`, or no `st` from older TVs) when the phone
  * has a signed-in server, and signed-out (`st=login`) TVs only when the phone
- * holds the server they advertise. Closing the card hides one TV advertising
- * session; a new session is offered again.
+ * holds the server they advertise. A TV asking for a PIN (`st=pin`) is
+ * offered while the server says one of this phone's accounts may answer it.
+ * Closing the card hides one TV advertising session; a new session is offered
+ * again.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class CompanionPairingViewModel(
     private val browser: CompanionPairingNsdBrowser,
     private val coordinator: CompanionPairingCoordinator,
     private val serverStore: CompanionPairingServerStore,
+    private val pinRequests: PhonePinRequests,
+    private val phonePin: PhonePinController,
+    nearby: Flow<List<CompanionPairingTarget>> = browser.targets,
 ) : ViewModel() {
+    /** PIN requests the server says aren't this phone's, or are over. */
+    private val refusedPins = mutableSetOf<String>()
+    private var shown = emptyList<CompanionOffer>()
     private val dismissed = MutableStateFlow<Set<String>>(emptySet())
 
-    val offers: StateFlow<List<CompanionOffer>> = combine(browser.targets, dismissed) { targets, hidden ->
-        targets.filter { it.isOfferable && it.dismissalKey !in hidden }
-    }.mapLatest { targets ->
-        if (targets.isEmpty()) return@mapLatest emptyList()
-        val hasServers = serverStore.snapshot().servers.any { it.approvableAccounts.isNotEmpty() }
-        if (!hasServers) return@mapLatest emptyList()
-        targets.mapNotNull { target ->
+    val offers: StateFlow<List<CompanionOffer>> = combine(nearby, dismissed) { targets, hidden ->
+        targets.filter { (it.isOfferable || it.isPinTv) && it.dismissalKey !in hidden }
+    }.transformLatest { targets ->
+        var servers = if (targets.isEmpty()) emptyList() else signedInServers()
+        if (servers.isEmpty()) {
+            shown = emptyList()
+            emit(shown)
+            return@transformLatest
+        }
+        // A card goes with its TV at once: the lookups below can take long.
+        // The others stay up meanwhile, so none blinks when another TV changes.
+        shown = shown.filter { card -> targets.any { it.dismissalKey == card.target.dismissalKey } }
+        emit(shown)
+        val (pinTvs, setupTvs) = targets.partition { it.isPinTv }
+        val setups = setupTvs.mapNotNull { target ->
             if (target.isSignedOutTv) {
                 coordinator.serverForSignedOutTv(target)?.let { CompanionOffer(target, it) }
             } else {
                 CompanionOffer(target)
             }
         }
+        val kept = shown.filter { it.pin != null }
+        shown = kept + setups
+        emit(shown)
+        while (true) {
+            val waiting = pinTvs.filter { it.requestId !in refusedPins }
+            val checked = waiting.mapNotNull { target ->
+                val card = shown.firstOrNull { it.target.dismissalKey == target.dismissalKey }?.pin
+                when (val check = if (card != null) pinRequests.checkAgain(card) else pinRequests.check(target, servers)) {
+                    is PhonePinCheck.Offer -> CompanionOffer(target, pin = check.offer)
+                    PhonePinCheck.Refused -> null.also { target.requestId?.let(refusedPins::add) }
+                    PhonePinCheck.Unknown -> null
+                }
+            }
+            shown = checked + setups
+            emit(shown)
+            if (waiting.isEmpty()) return@transformLatest
+            // The TV may close its prompt, or another phone answer it first.
+            delay(PIN_CHECK_INTERVAL_MS)
+            servers = signedInServers()
+        }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = emptyList(),
     )
+
+    private suspend fun signedInServers() = serverStore.snapshot().servers.filter { it.approvableAccounts.isNotEmpty() }
 
     val status: StateFlow<CompanionPairingStatus> = coordinator.status
 
@@ -101,6 +147,9 @@ class CompanionPairingViewModel(
         if (enabled == active) return
         active = enabled
         if (enabled) {
+            // Another account may have signed in on this phone since.
+            refusedPins.clear()
+            pinRequests.startOver()
             browser.start()
         } else {
             dismissPairing()
@@ -110,6 +159,10 @@ class CompanionPairingViewModel(
 
     /** [signInAccountId]: for a signed-out TV, the account chosen on its card (null: the one in use). */
     fun pair(offer: CompanionOffer, signInAccountId: String? = offer.defaultSignInAccountId) {
+        if (offer.pin != null) {
+            phonePin.open { offer.pin.request }
+            return
+        }
         if (pairingJob?.isActive == true) return
         val target = offer.target
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -212,6 +265,11 @@ class CompanionPairingViewModel(
     }
 }
 
-/** One TV advertising session: a TV that restarts advertising gets a new `sid`. */
+private const val PIN_CHECK_INTERVAL_MS = 5_000L
+
+/**
+ * One TV advertising session: a TV that restarts advertising gets a new `sid`.
+ * A PIN request is one offer however often the TV announces it.
+ */
 val CompanionPairingTarget.dismissalKey: String
-    get() = "$deviceId:${sessionId ?: serviceName}"
+    get() = if (isPinTv) "pin:$requestId" else "$deviceId:${sessionId ?: serviceName}"
