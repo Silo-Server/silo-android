@@ -2490,6 +2490,8 @@ class TvItemDetailViewModel(
                         )
                     }
                     refreshNextUp(_uiState.value.episodes)
+                    // Starting this load cancelled any favorite read still running for the rail.
+                    refreshEpisodeFavoriteStates(_uiState.value.episodes)
                 }
             }
         }
@@ -2526,6 +2528,11 @@ class TvItemDetailViewModel(
     // Discovery or the batch failed. Until a season load tries them again,
     // each focused card reads its own flag and nothing else.
     private var favoriteBatchFailed = false
+
+    // Season and episode pages, kept when their series can't be opened, never
+    // report the focused card. A failure there falls back to a read per episode.
+    private val reportsEpisodeFocus: Boolean
+        get() = _uiState.value.detail?.type?.lowercase() == "series"
 
     /**
      * Re-read changed entries in place so a failed refresh keeps the last
@@ -2571,7 +2578,7 @@ class TvItemDetailViewModel(
             capabilities is ApiResult.Success -> with(capabilities.data) {
                 state == "available" && allowed != false && itemsBatch
             }
-            capabilities.missingDiscovery -> false
+            capabilities.missingDiscovery || !reportsEpisodeFocus -> false
             // A failed discovery or batch must not turn into a season of GETs.
             else -> {
                 favoriteBatchFailed = true
@@ -2585,13 +2592,15 @@ class TvItemDetailViewModel(
         if (unknown.isEmpty()) return required.isEmpty()
 
         val answered = mutableSetOf<String>()
-        val served = try {
-            probeEpisodeFavorites(unknown, batch, ::current) { flags ->
-                if (current()) {
-                    _uiState.update { it.copy(episodeFavoriteStates = it.episodeFavoriteStates + flags) }
-                    answered.addAll(flags.keys)
-                }
+        val publish = { flags: Map<String, Boolean> ->
+            if (current()) {
+                _uiState.update { it.copy(episodeFavoriteStates = it.episodeFavoriteStates + flags) }
+                answered.addAll(flags.keys)
             }
+        }
+        val served = try {
+            probeEpisodeFavorites(unknown, batch, ::current, publish) ||
+                (!reportsEpisodeFocus && probeEpisodeFavorites(unknown - answered, batch = false, ::current, publish))
         } finally {
             unknown.forEach { pendingEpisodeFavorites.remove(generation to it) }
         }
