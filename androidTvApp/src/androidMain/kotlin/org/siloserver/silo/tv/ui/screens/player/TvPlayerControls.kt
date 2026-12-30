@@ -1,0 +1,765 @@
+package org.siloserver.silo.tv.ui.screens.player
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.currentFormatLocale
+import org.siloserver.silo.common.i18n.currentNumberLocale
+import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.domain.player.MarkerTimeline
+import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
+import org.siloserver.silo.model.catalog.VersionChapter
+import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
+import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
+import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.theme.LeftToRight
+import java.util.Date
+import kotlin.math.roundToLong
+
+/** Where focus should land in the controls. */
+internal sealed interface TvIdleOverlayFocusTarget {
+    data object Scrubber : TvIdleOverlayFocusTarget
+
+    /** A button, such as the one a closing menu returns to. */
+    data class Button(val target: TvTransportTarget) : TvIdleOverlayFocusTarget
+
+    /** A row, at the card it was left from. */
+    data class Row(val row: TvShelfRow) : TvIdleOverlayFocusTarget
+
+    /** The row under the buttons, whichever it is. */
+    data object FirstRow : TvIdleOverlayFocusTarget
+
+    companion object {
+        /** The controls always open here. */
+        val Pause = Button(TvTransportTarget.PlayPause)
+    }
+}
+
+internal data class TvIdleOverlayFocusRequest(
+    val target: TvIdleOverlayFocusTarget = TvIdleOverlayFocusTarget.Pause,
+    val nonce: Int = 0,
+    /** The press that asked, spent once focus has moved. */
+    val pressedAt: Long = -1L,
+)
+
+/** What the timeline shows. It alone follows the playback clock. */
+internal class TvTimelineSource(
+    val clock: StateFlow<PlaybackClock>,
+    /** An unanswered room seek, shown as the position while it is set. */
+    val pendingSeekSec: Double?,
+    val bufferedAheadSec: () -> Double,
+    val chapters: List<VersionChapter>,
+    val markers: MarkerTimeline,
+)
+
+/** The rows under the buttons. */
+internal class TvShelfContent(
+    val chapters: List<VersionChapter>,
+    val chapterStill: suspend (Double) -> ImageBitmap?,
+    val onSelectChapter: (Int) -> Unit,
+    /** The next episodes in order, or else what is on deck. */
+    val upcoming: List<NextEpisodeState>,
+    val onPlayUpcoming: (NextEpisodeState) -> Unit,
+    val onDeck: List<TvOnDeckItem>,
+    val onPlayOnDeck: (TvOnDeckItem) -> Unit,
+    val overview: String?,
+    val facts: List<Pair<String, String>>,
+    val onOpenInfo: () -> Unit,
+) {
+    val rows: List<TvShelfRow> = buildList {
+        if (chapters.isNotEmpty()) add(TvShelfRow.Chapters)
+        if (upcoming.isNotEmpty() || onDeck.isNotEmpty()) add(TvShelfRow.UpNext)
+        add(TvShelfRow.Info)
+    }
+}
+
+/**
+ * The player's controls, mirroring tvOS `TVPlayerChrome`: what plays and the
+ * time of day at the top, and the timeline, the buttons and the rows at the
+ * bottom. While a row has focus the whole lower block moves up as one layer.
+ */
+@Composable
+internal fun TvPlayerIdleOverlay(
+    title: String,
+    /** "S1 E4 · The Old Church · 48m" under the title. */
+    subtitle: String?,
+    timeline: TvTimelineSource,
+    shelf: TvShelfContent,
+    shelfState: TvShelfState,
+    playbackSpeed: Double,
+    menus: List<TvPlayerMenu>,
+    /** The menu open over the controls, or null. While set, the controls are out of focus. */
+    openMenu: TvPlayerMenu?,
+    onOpenMenu: (TvPlayerMenu) -> Unit,
+    onMenuPlaced: (TvPlayerMenu, Int) -> Unit,
+    onTimelineFocusChanged: (Boolean) -> Unit,
+    onButtonFocused: (TvTransportTarget) -> Unit,
+    /** The button Down from the timeline, Up from the rows and Back return to. */
+    lastButton: TvTransportTarget,
+    isPaused: Boolean,
+    isScrubbing: Boolean,
+    scrubPreviewSec: Double,
+    scrubThumbnail: ImageBitmap?,
+    onPlayPause: () -> Unit,
+    onSkipBack: () -> Unit,
+    onSkipForward: () -> Unit,
+    onBeginScrub: () -> Unit,
+    onUpdateScrub: (Double) -> Unit,
+    onCommitScrub: () -> Unit,
+    onCancelScrub: () -> Unit,
+    focusRequest: TvIdleOverlayFocusRequest,
+    onNextEpisode: (() -> Unit)?,
+    /** "Return to 18:50" after a long jump, while it is offered. */
+    returnLabel: String?,
+    onReturn: () -> Unit,
+    onHide: () -> Unit,
+    /** The Watch Party or remote capsule holds the corner; the clock stands under it. */
+    cornerTaken: Boolean,
+    skipBackSeconds: Int,
+    skipForwardSeconds: Int,
+    /** False in a Watch Party, where one member's picking must not pause the others. */
+    pausesToPick: Boolean,
+) {
+    val timelineFocus = remember { FocusRequester() }
+    val buttonFocus = remember { TvTransportFocus() }
+    val menuOpen = openMenu != null
+    val latestMenuOpen by rememberUpdatedState(menuOpen)
+    var timelineHasFocus by remember { mutableStateOf(false) }
+    var focusedButton by remember { mutableStateOf<TvTransportTarget?>(null) }
+    val latestOnTimelineFocusChanged by rememberUpdatedState(onTimelineFocusChanged)
+    DisposableEffect(Unit) {
+        onDispose {
+            latestOnTimelineFocusChanged(false)
+            shelfState.reset()
+        }
+    }
+
+    fun entryOf(row: TvShelfRow): Int = when (row) {
+        TvShelfRow.Chapters -> chapterIndexAt(shelf.chapters, timeline.clock.value.position)
+        TvShelfRow.UpNext, TvShelfRow.Info -> 0
+    }
+
+    val latestRows by rememberUpdatedState(shelf.rows)
+    val latestEntryOf by rememberUpdatedState { row: TvShelfRow -> entryOf(row) }
+    LaunchedEffect(focusRequest.nonce) {
+        // A menu owns focus while it is open; the request that comes with its
+        // closing names where focus goes next.
+        if (latestMenuOpen) return@LaunchedEffect
+        val target = focusRequest.target
+        val row = when (target) {
+            is TvIdleOverlayFocusTarget.Row -> target.row
+            TvIdleOverlayFocusTarget.FirstRow -> latestRows.first()
+            else -> null
+        }
+        if (row != null) {
+            shelfState.enter(row, latestEntryOf(row))
+            return@LaunchedEffect
+        }
+        buttonFocus.arrivedBy = focusRequest.pressedAt
+        val requester = when (target) {
+            is TvIdleOverlayFocusTarget.Button -> buttonFocus.requester(target.target)
+            else -> timelineFocus
+        }
+        requestFocusUntilObserved(
+            maxAttempts = TvContentInitialFocusMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = requester::requestFocus,
+            isFocused = {
+                if (target is TvIdleOverlayFocusTarget.Button) focusedButton == target.target else timelineHasFocus
+            },
+        )
+    }
+
+    fun focusLastButton(pressedAt: Long) {
+        buttonFocus.arrivedBy = pressedAt
+        buttonFocus.requester(lastButton).claimFocusOrReport(target = "player_transport", action = "back_to_buttons")
+    }
+
+    val isShelfOpen = shelfState.focused != null || openMenu == TvPlayerMenu.Info
+    // Read only where it is drawn, so the rows open without a new layout.
+    val rise = animateFloatAsState(
+        targetValue = if (isShelfOpen) 1f else 0f,
+        animationSpec = tween(TvPlayerMetrics.OPEN_MS, easing = FastOutSlowInEasing),
+        label = "shelfRise",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            // Info stands in for the controls.
+            .graphicsLayer { alpha = if (openMenu == TvPlayerMenu.Info) 0f else 1f }
+            .then(if (menuOpen) Modifier.clearAndSetSemantics {} else Modifier)
+            .drawBehind {
+                // Only as tall as they darken: less to blend over the video.
+                val open = rise.value
+                val from = size.height * (0.45f - 0.21f * open)
+                val to = size.height * (0.88f - 0.26f * open)
+                drawRect(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f + 0.08f * open)), startY = from, endY = to,
+                    ),
+                    topLeft = Offset(0f, from),
+                )
+                val top = size.height * 0.26f
+                drawRect(
+                    Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.66f), Color.Transparent), endY = top),
+                    size = Size(size.width, top),
+                )
+            }
+            .onPreviewKeyEvent { event ->
+                // The activity's key bridge takes these first; the same rules
+                // for a press that reaches here.
+                when (
+                    tvPlayerIdleOverlayRemoteKeyAction(
+                        keyCode = event.nativeKeyEvent.keyCode,
+                        action = event.nativeKeyEvent.action,
+                        repeatCount = event.nativeKeyEvent.repeatCount,
+                        metaState = event.nativeKeyEvent.metaState,
+                    )
+                ) {
+                    TvPlayerRemoteKeyAction.PlayPause -> onPlayPause()
+                    TvPlayerRemoteKeyAction.SkipBack -> onSkipBack()
+                    TvPlayerRemoteKeyAction.SkipForward -> onSkipForward()
+                    TvPlayerRemoteKeyAction.OpenPlaybackMenu -> onOpenMenu(TvPlayerMenu.Playback)
+                    TvPlayerRemoteKeyAction.Stop, TvPlayerRemoteKeyAction.ConsumeOnly -> Unit
+                    TvPlayerRemoteKeyAction.FocusTransport, null -> return@onPreviewKeyEvent false
+                }
+                true
+            },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = TvPlayerChrome.SideInset)
+                .padding(top = TvPlayerMetrics.Top),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    // A menu can reach up to here.
+                    .graphicsLayer { alpha = if (menuOpen) 0f else 1f }
+                    .semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = TvPlayerType.Title.copy(fontSize = 24.sp, lineHeight = 29.sp),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 540.dp),
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = TvPlayerType.Row.copy(color = TvPlayerChrome.Paper.copy(alpha = 0.82f)),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            TvPlayerClock(
+                timeline = timeline,
+                playbackSpeed = playbackSpeed,
+                modifier = Modifier.padding(top = if (cornerTaken) 54.dp else 0.dp),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .graphicsLayer { translationY = (1f - rise.value) * TvPlayerMetrics.ShelfRise.toPx() },
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                LeftToRight {
+                    TvPlayerTimeline(
+                        source = timeline,
+                        isScrubbing = isScrubbing,
+                        scrubPreviewSec = scrubPreviewSec,
+                        scrubThumbnail = scrubThumbnail,
+                        focus = timelineFocus,
+                        focusEnabled = !menuOpen,
+                        isPaused = isPaused,
+                        pausesToPick = pausesToPick,
+                        onPlayPause = onPlayPause,
+                        onSkipBack = onSkipBack,
+                        onSkipForward = onSkipForward,
+                        skipBackSeconds = skipBackSeconds,
+                        skipForwardSeconds = skipForwardSeconds,
+                        onBeginScrub = onBeginScrub,
+                        onUpdateScrub = onUpdateScrub,
+                        onCommitScrub = onCommitScrub,
+                        onCancelScrub = onCancelScrub,
+                        onMoveDown = ::focusLastButton,
+                        onExitWhenIdle = onHide,
+                        modifier = Modifier
+                            .padding(horizontal = TvPlayerChrome.SideInset)
+                            .onFocusChanged {
+                                if (timelineHasFocus != it.hasFocus) {
+                                    timelineHasFocus = it.hasFocus
+                                    onTimelineFocusChanged(it.hasFocus)
+                                }
+                            },
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = TvPlayerChrome.SideInset)) {
+                    TvPlayerTransportCluster(
+                        isPlaying = !isPaused,
+                        onPlayPause = onPlayPause,
+                        menus = menus,
+                        openMenu = openMenu,
+                        onOpenMenu = onOpenMenu,
+                        onNextEpisode = onNextEpisode,
+                        enabled = !menuOpen && !isScrubbing,
+                        focus = buttonFocus,
+                        onMoveUp = { timelineFocus.claimFocusOrReport(target = "player_scrubber", action = "buttons_move_up") },
+                        onMoveDown = { shelf.rows.firstOrNull()?.let { shelfState.enter(it, entryOf(it)) } },
+                        onFocusedTarget = { target ->
+                            focusedButton = target
+                            onButtonFocused(target)
+                        },
+                        onMenuPlaced = onMenuPlaced,
+                        modifier = Modifier
+                            .onFocusChanged { if (!it.hasFocus) focusedButton = null }
+                            .graphicsLayer { alpha = if (isScrubbing) 0f else 1f },
+                    )
+                    if (isScrubbing) {
+                        Text(text = stringResource(CommonR.string.player_scrubber_hint), style = TvPlayerType.ButtonLabel, maxLines = 1)
+                    }
+                }
+                Spacer(Modifier.height(TvPlayerMetrics.ShelfSpacing))
+                TvPlayerShelfRows(
+                    shelf = shelf,
+                    state = shelfState,
+                    clock = timeline.clock,
+                    enabled = !menuOpen && !isScrubbing,
+                    entry = ::entryOf,
+                    onLeave = ::focusLastButton,
+                    modifier = Modifier.graphicsLayer { alpha = if (menuOpen || isScrubbing) 0f else 1f },
+                )
+            }
+            if (returnLabel != null && !isScrubbing) {
+                TvReturnButton(
+                    label = returnLabel,
+                    focus = buttonFocus,
+                    enabled = !menuOpen,
+                    onClick = {
+                        // This button leaves with what it offers.
+                        buttonFocus.requester(TvTransportTarget.PlayPause)
+                            .claimFocusOrReport(target = "player_transport", action = "return_to")
+                        onReturn()
+                    },
+                    onMoveUp = { timelineFocus.claimFocusOrReport(target = "player_scrubber", action = "corner_move_up") },
+                    onMoveDown = { shelf.rows.firstOrNull()?.let { shelfState.enter(it, entryOf(it)) } },
+                    onFocusedTarget = {
+                        focusedButton = it
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = TvPlayerChrome.SideInset, bottom = TvPlayerMetrics.ShelfOpen + TvPlayerMetrics.ShelfSpacing),
+                )
+                // Offered for a few seconds only: focus must not leave with it.
+                DisposableEffect(Unit) {
+                    onDispose {
+                        if (focusedButton == TvTransportTarget.Corner) {
+                            buttonFocus.requester(TvTransportTarget.PlayPause)
+                                .claimFocusOrReport(target = "player_transport", action = "return_to_gone")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "Return to 18:50", at the end of the button row or over the bare picture, where OK takes it. */
+@Composable
+internal fun TvReturnButton(
+    label: String,
+    focus: TvTransportFocus,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
+    onFocusedTarget: (TvTransportTarget) -> Unit = {},
+    isLit: Boolean = false,
+) {
+    TvPlayerButton(
+        label = label,
+        icon = Icons.AutoMirrored.Rounded.Undo,
+        target = TvTransportTarget.Corner,
+        focus = focus,
+        enabled = enabled,
+        onClick = onClick,
+        onMoveUp = onMoveUp,
+        onMoveDown = onMoveDown,
+        onFocusedTarget = onFocusedTarget,
+        modifier = modifier,
+        isProminent = true,
+        isLit = isLit,
+    )
+}
+
+/** The timeline by itself, after a skip over the picture. */
+@Composable
+internal fun BoxScope.TvPlayerTimelinePeek(source: TvTimelineSource) {
+    val focus = remember { FocusRequester() }
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
+            .padding(horizontal = TvPlayerChrome.SideInset)
+            .padding(top = 60.dp, bottom = TvPlayerMetrics.PeekBottom)
+            .clearAndSetSemantics {},
+    ) {
+        LeftToRight {
+            TvPlayerTimeline(source = source, isScrubbing = false, focus = focus, focusEnabled = false, isPaused = false)
+        }
+    }
+}
+
+@Composable
+private fun TvPlayerTimeline(
+    source: TvTimelineSource,
+    isScrubbing: Boolean,
+    focus: FocusRequester,
+    focusEnabled: Boolean,
+    isPaused: Boolean,
+    modifier: Modifier = Modifier,
+    scrubPreviewSec: Double = 0.0,
+    scrubThumbnail: ImageBitmap? = null,
+    pausesToPick: Boolean = false,
+    onPlayPause: () -> Unit = {},
+    onSkipBack: () -> Unit = {},
+    onSkipForward: () -> Unit = {},
+    skipBackSeconds: Int = 10,
+    skipForwardSeconds: Int = 30,
+    onBeginScrub: () -> Unit = {},
+    onUpdateScrub: (Double) -> Unit = {},
+    onCommitScrub: () -> Unit = {},
+    onCancelScrub: () -> Unit = {},
+    onMoveDown: (pressedAt: Long) -> Unit = {},
+    onExitWhenIdle: () -> Unit = {},
+) {
+    // The player ticks several times a second and the times shown change once,
+    // so the bar is drawn once: a pixel is longer than a second anyway.
+    val clock by remember(source.clock) {
+        source.clock.map { it }.distinctUntilChanged { old, new ->
+            old.position.toLong() == new.position.toLong() && old.duration == new.duration
+        }
+    }.collectAsState(source.clock.value)
+    val position = source.pendingSeekSec ?: clock.position
+    val shown = if (isScrubbing) scrubPreviewSec else position
+    val ticks = remember(source.chapters) {
+        source.chapters.map { ChapterInfo(timeSec = it.startSeconds, title = it.title.ifBlank { null }) }
+    }
+    TvPlayerScrubber(
+        modifier = modifier,
+        focusEnabled = focusEnabled,
+        positionSec = position,
+        durationSec = clock.duration,
+        bufferedAheadSec = source.bufferedAheadSec(),
+        isScrubbing = isScrubbing,
+        scrubPreviewSec = scrubPreviewSec,
+        previewThumbnail = scrubThumbnail,
+        chapters = ticks,
+        markers = source.markers,
+        cancelOnBlur = false,
+        skipBackSeconds = skipBackSeconds,
+        skipForwardSeconds = skipForwardSeconds,
+        onSkipBack = onSkipBack,
+        onSkipForward = onSkipForward,
+        onBeginScrub = onBeginScrub,
+        onUpdateScrub = onUpdateScrub,
+        onCommitScrub = onCommitScrub,
+        onCancelScrub = onCancelScrub,
+        onRequestFocus = focus,
+        onPlayPause = onPlayPause,
+        isPaused = isPaused,
+        pausesToPick = pausesToPick,
+        chapterTitle = source.chapters.getOrNull(chapterIndexAt(source.chapters, shown))?.let { tvChapterTitle(it) },
+        onMoveDownToTransport = onMoveDown,
+        onExitWhenIdle = onExitWhenIdle,
+    )
+}
+
+internal fun chapterIndexAt(chapters: List<VersionChapter>, positionSec: Double): Int =
+    chapters.indexOfLast { it.startSeconds <= positionSec }.coerceAtLeast(0)
+
+@Composable
+internal fun tvChapterTitle(chapter: VersionChapter): String = chapter.title.ifBlank {
+    stringResource(CommonR.string.options_chapterNumbered, LocaleFormat.integer(chapter.index + 1, currentNumberLocale()))
+}
+
+/**
+ * The time of day, and when what plays ends. Both change by the minute, so
+ * they are drawn by the minute.
+ */
+@Composable
+private fun TvPlayerClock(timeline: TvTimelineSource, playbackSpeed: Double, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val locale = currentFormatLocale()
+    val format = remember(context, configuration, locale) {
+        val localized = context.createConfigurationContext(
+            android.content.res.Configuration(configuration).apply { setLocale(locale) },
+        )
+        android.text.format.DateFormat.getTimeFormat(localized)
+    }
+    val minutes by produceState(minutesOf(timeline, playbackSpeed), timeline.clock, playbackSpeed) {
+        while (true) {
+            value = minutesOf(timeline, playbackSpeed)
+            delay(CLOCK_CHECK_MS)
+        }
+    }
+    Column(modifier = modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = format.format(Date(minutes.first * MINUTE_MS)),
+            style = TvPlayerType.Time.copy(fontSize = 18.sp, lineHeight = 22.sp),
+            maxLines = 1,
+        )
+        minutes.second?.let { end ->
+            Text(
+                text = stringResource(CommonR.string.player_scrubber_endsAt, format.format(Date(end * MINUTE_MS))),
+                style = TvPlayerType.Time.copy(fontWeight = FontWeight.Medium, color = TvPlayerChrome.Paper.copy(alpha = 0.8f)),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+private fun minutesOf(timeline: TvTimelineSource, speed: Double): Pair<Long, Long?> {
+    val now = System.currentTimeMillis()
+    val clock = timeline.clock.value
+    val end = clock.duration.takeIf { it > 0 && speed > 0 }?.let { duration ->
+        now + ((duration - clock.position).coerceAtLeast(0.0) / speed * 1_000).roundToLong()
+    }
+    return now / MINUTE_MS to end?.let { it / MINUTE_MS }
+}
+
+private const val MINUTE_MS = 60_000L
+private const val CLOCK_CHECK_MS = 2_000L
+
+@Composable
+private fun TvPlayerShelfRows(
+    shelf: TvShelfContent,
+    state: TvShelfState,
+    clock: StateFlow<PlaybackClock>,
+    enabled: Boolean,
+    entry: (TvShelfRow) -> Int,
+    onLeave: (pressedAt: Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentChapter by remember(shelf.chapters, clock) {
+        clock.map { chapterIndexAt(shelf.chapters, it.position) }.distinctUntilChanged()
+    }.collectAsState(chapterIndexAt(shelf.chapters, clock.value.position))
+    // Without a single picture, a row of empty frames says less than the names.
+    val hasPictures by produceState(shelf.chapters.any { it.thumbnailUrl != null }, shelf.chapters) {
+        value = shelf.chapters.any { it.thumbnailUrl != null } ||
+            shelf.chapters.firstOrNull()?.let { shelf.chapterStill(it.startSeconds) } != null
+    }
+    val upNextTitle = stringResource(if (shelf.upcoming.isEmpty()) CommonR.string.upNext_onDeck else CommonR.string.upNext_heading)
+    TvPlayerShelf(
+        rows = shelf.rows,
+        state = state,
+        enabled = enabled,
+        title = { row ->
+            when (row) {
+                TvShelfRow.Chapters -> stringResource(CommonR.string.options_tabChapters)
+                TvShelfRow.UpNext -> upNextTitle
+                TvShelfRow.Info -> stringResource(CommonR.string.options_tabInfo)
+            }
+        },
+        count = { row ->
+            when (row) {
+                TvShelfRow.Chapters -> shelf.chapters.size
+                TvShelfRow.UpNext -> shelf.upcoming.size.takeIf { it > 0 } ?: shelf.onDeck.size
+                TvShelfRow.Info -> 1
+            }
+        },
+        entry = entry,
+        onLeave = onLeave,
+        modifier = modifier,
+    ) { row, index, focus ->
+        when (row) {
+            TvShelfRow.Chapters -> shelf.chapters.getOrNull(index)?.let { chapter ->
+                val isCurrent = index == currentChapter
+                val name = tvChapterTitle(chapter)
+                val time = formatScrubberTime(chapter.startSeconds)
+                val caption = tvNowPlayingLabel().takeIf { isCurrent }
+                if (hasPictures) {
+                    TvPlayerPictureCard(name, caption, time, isCurrent, { shelf.onSelectChapter(index) }, focus) {
+                        ChapterPicture(chapter, index + 1, shelf.chapterStill)
+                    }
+                } else {
+                    TvPlayerTextCard(name, time, caption, { shelf.onSelectChapter(index) }, focus)
+                }
+            }
+            TvShelfRow.UpNext -> if (shelf.upcoming.isNotEmpty()) {
+                shelf.upcoming.getOrNull(index)?.let { UpcomingCard(it, { shelf.onPlayUpcoming(it) }, focus) }
+            } else {
+                shelf.onDeck.getOrNull(index)?.let { OnDeckCard(it, { shelf.onPlayOnDeck(it) }, focus) }
+            }
+            TvShelfRow.Info -> TvPlayerInfoCard(
+                overview = shelf.overview,
+                facts = shelf.facts,
+                onClick = shelf.onOpenInfo,
+                focus = focus,
+                // The text lines up with the row's title; the wash reaches out past it.
+                modifier = Modifier.fillParentCardWidth(),
+            )
+        }
+    }
+}
+
+/** As wide as the screen between its margins. */
+@Composable
+private fun Modifier.fillParentCardWidth(): Modifier =
+    widthIn(min = LocalConfiguration.current.screenWidthDp.dp - TvPlayerChrome.SideInset * 2)
+        .widthIn(max = LocalConfiguration.current.screenWidthDp.dp - TvPlayerChrome.SideInset * 2)
+
+/** The server's own still, else one from the scrub previews, else the chapter's number. */
+@Composable
+private fun BoxScope.ChapterPicture(chapter: VersionChapter, number: Int, still: suspend (Double) -> ImageBitmap?) {
+    if (chapter.thumbnailUrl != null) {
+        ThumbhashImage(
+            url = chapter.thumbnailUrl,
+            thumbhash = chapter.thumbnailThumbhash,
+            contentDescription = null,
+            crossfadeMillis = 0,
+            modifier = Modifier.matchParentSize(),
+        )
+        return
+    }
+    val picture by produceState<ImageBitmap?>(null, chapter.startSeconds) { value = still(chapter.startSeconds) }
+    picture?.let {
+        Image(bitmap = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+    } ?: Text(
+        text = LocaleFormat.integer(number, currentNumberLocale()),
+        style = TvPlayerType.Title,
+        modifier = Modifier.align(Alignment.Center),
+    )
+}
+
+@Composable
+private fun UpcomingCard(episode: NextEpisodeState, onClick: () -> Unit, focus: Modifier) {
+    val spoilers = org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs.current
+    val hidden = episode.isEpisode && spoilers.hidesImage(episode.isUnwatched, episode.stillIsEpisodeStill)
+    TvPlayerPictureCard(
+        title = episode.title.orEmpty().ifBlank { episode.seriesTitle.orEmpty() },
+        caption = tvUpcomingEpisodeCode(episode),
+        badge = episode.runtimeMinutes.takeIf { it > 0 }?.let { hoursMinutesLabel(it) },
+        isCurrent = false,
+        onClick = onClick,
+        focus = focus,
+    ) {
+        if (!hidden) {
+            ThumbhashImage(
+                url = episode.stillUrl, thumbhash = null, contentDescription = null, crossfadeMillis = 0,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnDeckCard(item: TvOnDeckItem, onClick: () -> Unit, focus: Modifier) {
+    val spoilers = org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs.current
+    val hidden = spoilers.hidesImage(item.unwatchedEpisode, item.artIsEpisodeStill)
+    TvPlayerPictureCard(
+        title = item.title,
+        caption = tvOnDeckSubtitle(item),
+        badge = null,
+        isCurrent = false,
+        onClick = onClick,
+        focus = focus,
+    ) {
+        ThumbhashImage(
+            // A spoiler stays a blur.
+            url = item.artUrl.takeUnless { hidden }, thumbhash = item.artThumbhash, contentDescription = null, crossfadeMillis = 0,
+            modifier = Modifier.matchParentSize(),
+        )
+    }
+}
+
+/** "S1 E5", or the air date for a series that is labelled by it. */
+@Composable
+private fun tvUpcomingEpisodeCode(episode: NextEpisodeState): String? = if (!episode.isEpisode) null else {
+    EpisodeLabel.text(
+        episode.seasonNumber, episode.episodeNumber, episode.episodeLabels, episode.airDate, EpisodeCodeStyle.Spaced,
+    ).text()
+}
+
+/** "Paused" in the corner while the picture stands still without its controls. */
+@Composable
+internal fun BoxScope.TvPausedLabel() {
+    Text(
+        text = stringResource(CommonR.string.player_seek_paused),
+        style = TvPlayerType.ButtonLabel,
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(top = TvPlayerMetrics.Top, end = TvPlayerChrome.SideInset)
+            .background(TvPlayerChrome.PillGlass, androidx.compose.foundation.shape.RoundedCornerShape(percent = 50))
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    )
+}

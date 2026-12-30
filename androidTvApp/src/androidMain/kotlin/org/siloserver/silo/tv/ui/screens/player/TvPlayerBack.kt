@@ -12,6 +12,8 @@ internal enum class TvPlayerBackStep {
     KeepWatching,
     CloseHud,
     ClosePartyPanel,
+    /** From a row under the buttons back to them. */
+    LeaveRow,
     HideControls,
     OpenPartyPanel,
     Leave,
@@ -31,6 +33,8 @@ internal data class TvPlayerBackState(
     val hudOpen: Boolean,
     val partyPanelOpen: Boolean,
     val showControls: Boolean,
+    /** A row under the buttons has focus. */
+    val rowHasFocus: Boolean,
     /** The item is on its first load, which draws no controls whatever [showControls] says. */
     val awaitingFirstFrame: Boolean,
     val inWatchParty: Boolean,
@@ -85,6 +89,7 @@ internal fun tvPlayerBackStep(
         state.showNextUp -> TvPlayerBackStep.Leave
         playerShown && state.hudOpen -> TvPlayerBackStep.CloseHud
         state.partyPanelOpen -> TvPlayerBackStep.ClosePartyPanel
+        playerShown && state.showControls && state.rowHasFocus -> TvPlayerBackStep.LeaveRow
         // Back closes the controls before it leaves, paused or not.
         // A first load has not drawn them yet, so there is nothing to hide.
         playerShown && state.showControls && !state.awaitingFirstFrame -> TvPlayerBackStep.HideControls

@@ -59,11 +59,22 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import org.siloserver.silo.common.player.rememberPlayerEndTimeLabel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -87,8 +98,10 @@ import org.siloserver.silo.domain.player.MarkerTimeline
  * - **Tap left/right** (timeline scrub): ±10 s nudge of the in-flight preview.
  * - **Hold left/right**: enter timeline auto-seek at 1x on the shared
  *   [TvSeekRateLadder]; tap again to step the rate, as on tvOS.
- * - **OK / Select**: commit an in-flight preview (or enter timeline scrub).
- * - **Back / Down**: cancel the preview / move focus to transport.
+ * - **OK / Select**: hold the picture and pick a place; again, jump to it.
+ *   Playback goes on if it was playing when the picking began.
+ * - **Back**: cancel the preview. **Down**: back to the buttons, except while
+ *   a place is being picked.
  *
  * Visual layout follows the spec: 7 dp track unfocused → 12 dp during
  * timeline scrub, 30 dp puck unfocused → 42 dp focused/scrubbing, chapter
@@ -136,18 +149,17 @@ fun TvPlayerScrubber(
     onCancelScrub: () -> Unit,
     onRequestFocus: FocusRequester,
     /**
-     * Toggle play/pause. Center on the bar is bound to this, not to entering a
-     * scrub: the Google TV remote has no dedicated play/pause key, so Center
-     * with the overlay up is the only one-press pause a viewer has — and it is
-     * what every other TV player does. Scrubbing does not need it; Left/Right
-     * skip and long-press engages auto-seek.
+     * Pauses for a place to be picked, and plays on afterwards. The controls
+     * open on Pause, so a remote without a Play/Pause key has it one press away
+     * and Center on the bar is free for this.
      */
     onPlayPause: () -> Unit,
-    /** See TvPlayerIdleOverlay.canToggleAfterCommit. */
-    canToggleAfterCommit: Boolean = true,
-    /** The current rate, so the wall-clock finish time matches what the viewer will see. */
-    playbackSpeed: Double = 1.0,
-    onMoveDownToTransport: () -> Unit,
+    isPaused: Boolean,
+    /** False in a Watch Party, where the picture goes on for the others while one member picks. */
+    pausesToPick: Boolean = true,
+    /** The chapter under the playhead, named beside the time. */
+    chapterTitle: String? = null,
+    onMoveDownToTransport: (pressedAt: Long) -> Unit,
     onExitWhenIdle: () -> Unit,
     modifier: Modifier = Modifier,
     /** False while a player menu above the timeline owns focus (tvOS `.focusable(!isHUDPresented)`). */
@@ -166,6 +178,8 @@ fun TvPlayerScrubber(
     // Trailing-edge auto-seek state. tvOS owns this in the scrubber view too.
     var isTimelineScrubbing by remember { mutableStateOf(false) }
     var autoSeekRate by remember { mutableStateOf(0) }
+    // The picking paused the picture, so its end plays on.
+    var pausedToPick by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var autoSeekJob by remember { mutableStateOf<Job?>(null) }
     // Direction of a Left/Right press whose tap action is waiting for KeyUp.
@@ -173,6 +187,9 @@ fun TvPlayerScrubber(
     // so a hold never fires the ±10/30s skip on its way into auto-seek. The
     // first repeat clears this and starts the hold instead.
     var pendingTapDirection by remember { mutableStateOf(0) }
+
+    val currentlyPaused by rememberUpdatedState(isPaused)
+    val latestOnPlayPause by rememberUpdatedState(onPlayPause)
 
     fun setRate(rate: Int) {
         autoSeekRate = rate
@@ -244,6 +261,11 @@ fun TvPlayerScrubber(
             isTimelineScrubbing = false
             stopAutoSeek()
         }
+        // However it ended: picked, cancelled, or the controls went.
+        if (!isScrubbing && pausedToPick) {
+            pausedToPick = false
+            if (currentlyPaused) latestOnPlayPause()
+        }
     }
 
     val totalProgress = if (durationSec > 0) {
@@ -267,15 +289,24 @@ fun TvPlayerScrubber(
     val puckSize by animateDpAsState(
         targetValue = when {
             isTimelineScrubbing -> 21.dp
-            isFocused -> 21.dp
-            else -> 15.dp
+            isFocused -> 19.dp
+            // White on gray alone is hard to read from the couch.
+            else -> 11.dp
         },
         animationSpec = tween(120),
         label = "scrubberPuckSize",
     )
 
-    // The bar sits above its clock row, as on tvOS: elapsed on the left, time
-    // left and the wall-clock finish on the right.
+    val positionLabel = stringResource(CommonR.string.player_progress_position)
+    val positionState = stringResource(
+        CommonR.string.player_progress_positionState,
+        formatScrubberTime(labelPositionSec), formatScrubberTime(durationSec),
+    )
+    val skipBackLabel = pluralStringResource(CommonR.plurals.player_controls_skipBack, skipBackSeconds, skipBackSeconds)
+    val skipForwardLabel = pluralStringResource(CommonR.plurals.player_controls_skipForward, skipForwardSeconds, skipForwardSeconds)
+
+    // The bar sits above its clock row, as on tvOS: elapsed and the chapter on
+    // the left, time left on the right.
     Column(modifier = modifier) {
         Box(modifier = Modifier.fillMaxWidth().height(28.dp)) {
 
@@ -285,7 +316,21 @@ fun TvPlayerScrubber(
                 .align(Alignment.Center)
                 .requiredHeight(28.dp)
                 .focusRequester(onRequestFocus)
-                .onFocusChanged { /* state collected via interactionSource */ }
+                .semantics {
+                    contentDescription = positionLabel
+                    stateDescription = positionState
+                    // TalkBack moves the timeline with its own gestures and actions.
+                    progressBarRangeInfo = ProgressBarRangeInfo(totalProgress, 0f..1f)
+                    setProgress { fraction ->
+                        val forward = fraction > totalProgress
+                        if (fraction != totalProgress) if (forward) onSkipForward() else onSkipBack()
+                        true
+                    }
+                    customActions = listOf(
+                        CustomAccessibilityAction(skipBackLabel) { onSkipBack(); true },
+                        CustomAccessibilityAction(skipForwardLabel) { onSkipForward(); true },
+                    )
+                }
                 .focusable(enabled = focusEnabled, interactionSource = interactionSource)
                 .onPreviewKeyEvent { event ->
                     val isDown = event.type == KeyEventType.KeyDown
@@ -333,29 +378,27 @@ fun TvPlayerScrubber(
                             true
                         }
                         Key.DirectionDown -> {
-                            if (isDown) {
-                                onMoveDownToTransport()
+                            if (isTimelineScrubbing || isScrubbing) {
+                                true
+                            } else if (isDown) {
+                                onMoveDownToTransport(event.nativeKeyEvent.downTime)
                                 true
                             } else false
                         }
                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                             if (isUp) {
                                 stopAutoSeek()
-                                // Center means "here": land any scrub in
-                                // flight, then flip playback. Racing forward at
-                                // 32x it stops on the frame you asked for;
-                                // hunting a spot while paused it plays on from
-                                // it. Entering a scrub MODE here — what this
-                                // used to do — spent the viewer's only
-                                // one-press pause on something Left/Right
-                                // already do, and the Google TV remote has no
-                                // dedicated play/pause key to fall back on.
-                                val committed = isTimelineScrubbing || isScrubbing
-                                if (committed) {
+                                if (isTimelineScrubbing || isScrubbing) {
                                     isTimelineScrubbing = false
                                     onCommitScrub()
+                                } else {
+                                    if (pausesToPick && !isPaused) {
+                                        pausedToPick = true
+                                        onPlayPause()
+                                    }
+                                    isTimelineScrubbing = true
+                                    onBeginScrub()
                                 }
-                                if (!committed || canToggleAfterCommit) onPlayPause()
                                 true
                             } else if (isDown) true else false
                         }
@@ -425,9 +468,8 @@ fun TvPlayerScrubber(
                 )
             }
 
-            // Puck — only while focused so the bar stays passive when
-            // attention is elsewhere on the overlay.
-            if (isFocused || isTimelineScrubbing) {
+            // The playhead always shows, small until the bar has focus.
+            run {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
@@ -438,9 +480,7 @@ fun TvPlayerScrubber(
                             )
                         }
                         .size(puckSize)
-                        .shadow(8.dp, CircleShape, clip = false)
-                        .clip(CircleShape)
-                        .background(Color.White),
+                        .background(Color.White, CircleShape),
                 )
             }
 
@@ -514,31 +554,30 @@ fun TvPlayerScrubber(
         }
         }
 
-        val timeStyle = TvPlayerType.Time.copy(shadow = TvPlayerChrome.TextShadow)
+        val timeStyle = TvPlayerType.Time
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = formatScrubberTime(labelPositionSec),
-                style = timeStyle,
-                modifier = Modifier.weight(1f),
-            )
-            val remainingSec = (durationSec - labelPositionSec).coerceAtLeast(0.0)
-            val endTimeLabel = rememberPlayerEndTimeLabel(remainingSec, playbackSpeed)
+            Text(text = formatScrubberTime(labelPositionSec), style = timeStyle)
+            if (chapterTitle != null) {
+                Text(
+                    text = chapterTitle,
+                    style = timeStyle.copy(fontWeight = FontWeight.Medium, color = TvPlayerChrome.Paper.copy(alpha = 0.76f)),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 11.dp).weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             // In an Arabic sentence the "−" would move to the far end of the
             // time, so right-to-left text keeps the time in its own run.
-            val remaining = formatRemainingTime(remainingSec)
+            val remaining = formatRemainingTime((durationSec - labelPositionSec).coerceAtLeast(0.0))
                 .let { if (isRightToLeftText()) "\u2066$it\u2069" else it } // i18n-ignore: isolate marks
-            Text(
-                text = listOfNotNull(
-                    remaining,
-                    endTimeLabel,
-                ).joinToString(" · "),
-                style = timeStyle,
-            )
+            Text(text = remaining, style = timeStyle, modifier = Modifier.padding(start = 11.dp))
         }
     }
 }
@@ -624,7 +663,7 @@ private fun TvScrubberAutoSeekChip(rate: Int, modifier: Modifier = Modifier) {
     }
 }
 
-private fun formatScrubberTime(seconds: Double): String = formatTimelineClock(seconds)
+internal fun formatScrubberTime(seconds: Double): String = formatTimelineClock(seconds)
 
 private fun formatRemainingTime(secondsRemaining: Double): String =
     "−${formatTimelineClock(secondsRemaining.coerceAtLeast(0.0))}"

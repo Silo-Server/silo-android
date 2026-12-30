@@ -2,18 +2,17 @@ package org.siloserver.silo.tv.ui.screens.player
 
 /**
  * The player's menus, mirroring tvOS `TVPlayerMenu`. Audio, Subtitles and
- * Playback sit on the transport row and open above the timeline; Info opens
- * at the top of the screen with Down.
+ * Playback open above their buttons; Info opens from its row.
  */
 internal enum class TvPlayerMenu { Info, Audio, Subtitles, Playback }
 
 /** What the Playback menu opens in its own place. Back returns to the row that opened it. */
-internal enum class TvPlaybackDetail { Chapters, Info, Stats }
+internal enum class TvPlaybackDetail { Stats }
 
 /**
- * The menu buttons on the transport row, in order. Audio needs something to
- * change: another track, or a delay the output can apply. Subtitles needs a
- * track, or a way to find or make one. Playback is always there.
+ * The menu buttons on the button row, in order. Subtitles needs a track, or a
+ * way to find or make one. Audio needs something to change: another track, or
+ * a delay the output can apply. Playback is always there.
  */
 internal fun tvPlayerMenuControls(
     audioTrackCount: Int,
@@ -21,25 +20,24 @@ internal fun tvPlayerMenuControls(
     hasSubtitleTracks: Boolean,
     canFindSubtitles: Boolean,
 ): List<TvPlayerMenu> = buildList {
-    if (audioTrackCount > 1 || audioDelayAvailable) add(TvPlayerMenu.Audio)
     if (hasSubtitleTracks || canFindSubtitles) add(TvPlayerMenu.Subtitles)
+    if (audioTrackCount > 1 || audioDelayAvailable) add(TvPlayerMenu.Audio)
     add(TvPlayerMenu.Playback)
 }
 
-/** A focusable control on the transport row, so focus can return to it when a menu closes. */
+/** A focusable control on the button row, so focus can return to it when a menu closes. */
 internal sealed interface TvTransportTarget {
-    data object SkipBack : TvTransportTarget
     data object PlayPause : TvTransportTarget
-    data object SkipForward : TvTransportTarget
-    data object UpNext : TvTransportTarget
     data class Menu(val menu: TvPlayerMenu) : TvTransportTarget
-    data object Close : TvTransportTarget
+    data object NextEpisode : TvTransportTarget
+    /** Return to, at the end of the row while it is offered. */
+    data object Corner : TvTransportTarget
 }
 
 /**
  * Where focus goes when the HUD closes onto the controls: the closed menu's
- * own button, or (null) the scrubber when it has none (Info, which opens only
- * with the controls hidden) or it left the row meanwhile (tvOS
+ * own button, or (null) when it has none: Info opens from its row, and a
+ * button can leave the row meanwhile (tvOS
  * `TVPlayerControls.onChange(of: isHUDPresented)`).
  */
 internal fun tvTransportTargetAfterMenu(

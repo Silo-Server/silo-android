@@ -216,7 +216,7 @@ import org.siloserver.silo.model.subtitles.SubtitleSearchRequest
 import org.siloserver.silo.model.subtitles.SubtitleTranslateRequest
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.errorMessage
-import org.siloserver.silo.playback.nextEpisodeAfter
+import org.siloserver.silo.playback.episodesAfter
 import org.siloserver.silo.playback.canonicalSubtitleLanguage
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 import org.siloserver.silo.repository.SubtitlesRepository
@@ -880,6 +880,9 @@ data class RemoteMessage(
     /** A remote command's titled notice, shown instead of [text]. */
     val notice: RemoteCommandNotice? = null,
 )
+
+/** How many of the next episodes the player's row offers. */
+private const val UPCOMING_EPISODES = 10
 
 /** The resolved next episode for auto-advance / "Up next". */
 data class NextEpisodeState(
@@ -1625,6 +1628,8 @@ class TvPlayerViewModel(
         /** The playing episode's air date from /watch, YYYY-MM-DD. */
         val episodeAirDate: String? = null,
         val nextEpisode: NextEpisodeState? = null,
+        /** The episodes after the playing one, in order. The first is [nextEpisode], except in a shuffle. */
+        val upcomingEpisodes: List<NextEpisodeState> = emptyList(),
         val nextUpLookup: TvNextUpLookup = TvNextUpLookup.NothingNext,
         /**
          * The series or movie Up Next may call finished: playback reached its
@@ -4970,6 +4975,7 @@ class TvPlayerViewModel(
             _uiState.update {
                 it.copy(
                     nextEpisode = null,
+                    upcomingEpisodes = emptyList(),
                     showNextUp = false,
                     isNextUpTransitioning = false,
                     nextUpVideoEnded = false,
@@ -6118,7 +6124,7 @@ class TvPlayerViewModel(
         reachedCreditsOrEnd = false
         pendingApproachingEndVideoEnded = null
         episodeSelectionHandoffSlot.invalidate()
-        _uiState.update { it.copy(contentId = newContentId, nextEpisode = null, isLoading = true) }
+        _uiState.update { it.copy(contentId = newContentId, nextEpisode = null, upcomingEpisodes = emptyList(), isLoading = true) }
     }
 
     /** A room seek. Maps onto the mounted stream or re-anchors; never user intent. */
@@ -6577,24 +6583,26 @@ class TvPlayerViewModel(
                 ?.minByOrNull { it.seasonNumber }
                 ?.let { episodesOf(it.seasonNumber) }
                 ?.let { pool += it }
-            val next = nextEpisodeAfter(pool, curSeason, curEpisode)
+            val upcoming = episodesAfter(pool, curSeason, curEpisode, UPCOMING_EPISODES).map { next ->
+                NextEpisodeState(
+                    contentId = next.contentId,
+                    seasonNumber = next.seasonNumber,
+                    episodeNumber = next.episodeNumber,
+                    title = next.title,
+                    stillUrl = next.stillUrl,
+                    stillIsEpisodeStill = next.stillIsEpisodeStill,
+                    overview = next.overview,
+                    seriesTitle = state.seriesTitle,
+                    episodeLabels = state.episodeLabels,
+                    airDate = next.airDate,
+                    runtimeMinutes = next.runtime,
+                    isUnwatched = org.siloserver.silo.model.settings.EpisodeSpoilers.isUnwatched(next.userData),
+                )
+            }
+            val nextState = upcoming.firstOrNull()
                 ?: return@launch endWithout(if (allLive) TvNextUpLookup.NothingNext else TvNextUpLookup.Failed)
-            val nextState = NextEpisodeState(
-                contentId = next.contentId,
-                seasonNumber = next.seasonNumber,
-                episodeNumber = next.episodeNumber,
-                title = next.title,
-                stillUrl = next.stillUrl,
-                stillIsEpisodeStill = next.stillIsEpisodeStill,
-                overview = next.overview,
-                seriesTitle = state.seriesTitle,
-                episodeLabels = state.episodeLabels,
-                airDate = next.airDate,
-                runtimeMinutes = next.runtime,
-                isUnwatched = org.siloserver.silo.model.settings.EpisodeSpoilers.isUnwatched(next.userData),
-            )
             _uiState.update {
-                if (it.contentId != forContentId) it else it.copy(nextEpisode = nextState)
+                if (it.contentId != forContentId) it else it.copy(nextEpisode = nextState, upcomingEpisodes = upcoming)
             }
             if (_uiState.value.contentId != forContentId) return@launch
             // If the credits/end point already fired while we were still
@@ -7398,7 +7406,7 @@ class TvPlayerViewModel(
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
         shuffle.stopInBackground()
-        _uiState.update { it.copy(shuffle = null, nextEpisode = null, nextUpCountdownSeconds = null) }
+        _uiState.update { it.copy(shuffle = null, nextEpisode = null, upcomingEpisodes = emptyList(), nextUpCountdownSeconds = null) }
     }
 
     private fun showShuffleMessage(message: String) {
