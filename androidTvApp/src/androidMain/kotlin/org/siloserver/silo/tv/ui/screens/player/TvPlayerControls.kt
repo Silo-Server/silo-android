@@ -172,6 +172,8 @@ internal fun TvPlayerIdleOverlay(
     onCommitScrub: () -> Unit,
     onCancelScrub: () -> Unit,
     focusRequest: TvIdleOverlayFocusRequest,
+    /** The request with this nonce is done: focus is where it was sent. */
+    onFocusLanded: (nonce: Int) -> Unit,
     onNextEpisode: (() -> Unit)?,
     /** "Return to 18:50" after a long jump, while it is offered. */
     returnLabel: String?,
@@ -207,10 +209,14 @@ internal fun TvPlayerIdleOverlay(
 
     val latestRows by rememberUpdatedState(shelf.rows)
     val latestEntryOf by rememberUpdatedState { row: TvShelfRow -> entryOf(row) }
+    val latestOnFocusLanded by rememberUpdatedState(onFocusLanded)
     LaunchedEffect(focusRequest.nonce) {
         // A menu owns focus while it is open; the request that comes with its
         // closing names where focus goes next.
-        if (latestMenuOpen) return@LaunchedEffect
+        if (latestMenuOpen) {
+            latestOnFocusLanded(focusRequest.nonce)
+            return@LaunchedEffect
+        }
         val target = focusRequest.target
         val row = when (target) {
             is TvIdleOverlayFocusTarget.Row -> target.row
@@ -219,6 +225,7 @@ internal fun TvPlayerIdleOverlay(
         }
         if (row != null) {
             shelfState.enter(row, latestEntryOf(row))
+            latestOnFocusLanded(focusRequest.nonce)
             return@LaunchedEffect
         }
         buttonFocus.arrivedBy = focusRequest.pressedAt
@@ -234,6 +241,7 @@ internal fun TvPlayerIdleOverlay(
                 if (target is TvIdleOverlayFocusTarget.Button) focusedButton == target.target else timelineHasFocus
             },
         )
+        latestOnFocusLanded(focusRequest.nonce)
     }
 
     fun focusLastButton(pressedAt: Long) {

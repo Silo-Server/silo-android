@@ -105,6 +105,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -113,6 +114,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -549,6 +551,8 @@ fun TvPlayerScreen(
     // remounts (subtitle changes, recovery) don't repaint the bars.
     var pictureShown by remember { mutableStateOf(false) }
     var idleOverlayFocusRequest by remember { mutableStateOf(TvIdleOverlayFocusRequest()) }
+    // The last of those requests that is done. Only the key handler reads it.
+    val landedFocusRequest = remember { intArrayOf(0) }
     val cleanPlaybackSeekScope = rememberCoroutineScope()
     var pendingCleanSeekDirection by remember { mutableStateOf(0) }
     var pendingCleanSeekGeneration by remember { mutableStateOf(0L) }
@@ -969,6 +973,7 @@ fun TvPlayerScreen(
         canFindSubtitles = canSearchSubtitles || canMakeSubtitles,
     )
     val latestPlayerMenus by rememberUpdatedState(playerMenus)
+    val latestRtl by rememberUpdatedState(LocalLayoutDirection.current == LayoutDirection.Rtl)
 
     fun openPlayerMenu(menu: TvPlayerMenu) {
         hudMenu = menu
@@ -1853,15 +1858,27 @@ fun TvPlayerScreen(
             }
 
             // A second press right after the one that opened the controls
-            // comes while the bare picture still has focus, and would be lost.
-            // It goes where it would from Pause.
-            if (playerState.showControls && playerRootHasFocus && !playerState.isScrubbing &&
+            // comes while focus is still on its way, and would be lost or land
+            // on a button it only passes.
+            // It goes where it would from the button focus is on its way to.
+            val focusOnItsWay = playerRootHasFocus ||
+                (!playerState.hudOpen && landedFocusRequest[0] != idleOverlayFocusRequest.nonce)
+            if (playerState.showControls && focusOnItsWay && !playerState.isScrubbing &&
                 event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
             ) {
+                val awaited = (idleOverlayFocusRequest.target as? TvIdleOverlayFocusTarget.Button)?.target
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
                     KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.FirstRow)
-                    in SelectKeys -> {
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        val buttons = listOf(TvTransportTarget.PlayPause) + latestPlayerMenus.map { TvTransportTarget.Menu(it) }
+                        val at = buttons.indexOf(awaited).coerceAtLeast(0)
+                        val by = if ((event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) != latestRtl) 1 else -1
+                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(buttons[(at + by).coerceIn(buttons.indices)]))
+                    }
+                    in SelectKeys -> if (awaited is TvTransportTarget.Menu) {
+                        openPlayerMenu(awaited.menu)
+                    } else {
                         viewModel.togglePlayback(devices, watchParty)
                         viewModel.setControlsVisible(true)
                     }
@@ -3167,6 +3184,7 @@ fun TvPlayerScreen(
                         onCommitScrub = ::commitTimelineScrub,
                         onCancelScrub = { viewModel.cancelScrub() },
                         focusRequest = idleOverlayFocusRequest,
+                        onFocusLanded = { nonce -> landedFocusRequest[0] = nonce },
                         // Only an episode has a next one to name; the view model
                         // owns that predicate so the button and the automatic
                         // trigger cannot disagree.
