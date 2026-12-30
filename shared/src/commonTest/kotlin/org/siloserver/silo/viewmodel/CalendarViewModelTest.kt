@@ -17,6 +17,7 @@ import kotlinx.coroutines.test.setMain
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -35,9 +36,9 @@ class CalendarViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun viewModel(api: FakeCalendarApi) = CalendarViewModel(
+    private fun viewModel(api: FakeCalendarApi, timezone: () -> String = { "Europe/Amsterdam" }) = CalendarViewModel(
         repository = CalendarRepository(api),
-        timezoneId = "Europe/Amsterdam",
+        timezoneProvider = timezone,
         todayProvider = { "2026-06-12" },
     )
 
@@ -57,6 +58,22 @@ class CalendarViewModelTest {
         assertTrue(vm.uiState.value.days.isEmpty())
         assertFalse(vm.uiState.value.isRefreshing)
     }
+
+    @Test
+    fun `coming back in another timezone reads the week again in it`() = runTest(dispatcher) {
+        var timezone = "Europe/Amsterdam"
+        val api = FakeCalendarApi(ApiResult.Success(CalendarResponse(listOf(CalendarDay("2026-06-09", listOf(stubItem("old")))))))
+        val vm = viewModel(api) { timezone }
+        vm.onShown()
+
+        timezone = "Asia/Tokyo"
+        // Offline, so days grouped by the old zone could only come from the cache.
+        api.result = ApiResult.NetworkError(IllegalStateException("offline"))
+        vm.onShown()
+
+        assertEquals(listOf<String?>("Europe/Amsterdam", "Asia/Tokyo"), api.timezones)
+        assertTrue(vm.uiState.value.days.isEmpty())
+    }
 }
 
 private class FakeCalendarApi(
@@ -68,6 +85,7 @@ private class FakeCalendarApi(
 
     /** Optional suspension point before answering, to hold a request in flight. */
     var beforeAnswer: suspend () -> Unit = {}
+    val timezones = mutableListOf<String?>()
 
     override suspend fun getCalendar(
         start: String,
@@ -77,6 +95,7 @@ private class FakeCalendarApi(
         timezone: String?,
         owner: AuthScopeSnapshot,
     ): ApiResult<CalendarResponse> {
+        timezones += timezone
         beforeAnswer()
         return result
     }

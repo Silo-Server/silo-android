@@ -77,25 +77,25 @@ interface CalendarFilterStore {
  * platform supplies "today" and the IANA timezone so week math stays
  * deterministic in commonTest — no Clock.System defaults baked in.
  *
- * Responses are cached per original authority and (week, filter, library) for the ViewModel's
+ * Responses are cached per original authority and (week, filter, library, timezone) for the ViewModel's
  * lifetime and served stale-while-revalidate (iOS `CalendarViewModel`):
  * paging back to a week or flipping a filter you have already seen renders
  * instantly and quietly refreshes behind, instead of blanking the agenda.
  */
 class CalendarViewModel(
     private val repository: CalendarRepository,
-    private val timezoneId: String,
+    /** Read for every fetch: the device timezone can change while the page is open. */
+    private val timezoneProvider: () -> String,
     private val todayProvider: () -> String,
     private val filterStore: CalendarFilterStore = CalendarFilterStore.InMemory(),
 ) : ViewModel() {
 
-    private data class CacheKey(val weekStart: String, val filter: String, val libraryId: Int?)
+    private data class CacheKey(val weekStart: String, val filter: String, val libraryId: Int?, val timezone: String)
 
     private var cacheOwner: AuthScopeSnapshot? = null
     private val cache = HashMap<CacheKey, List<CalendarDay>>()
 
-    private val CalendarUiState.cacheKey: CacheKey
-        get() = CacheKey(weekStart, filter, libraryId)
+    private fun CalendarUiState.cacheKey(timezone: String) = CacheKey(weekStart, filter, libraryId, timezone)
 
     /**
      * Monotonically increasing counter incremented on every fetch start.
@@ -139,6 +139,7 @@ class CalendarViewModel(
     private fun startLoad(refresh: Boolean) {
         val generation = ++loadGeneration
         val state = _uiState.value
+        val timezone = timezoneProvider()
         viewModelScope.launch {
             val owner = repository.capture()
             if (generation != loadGeneration || !currentCoroutineContext().isActive) return@launch
@@ -151,10 +152,10 @@ class CalendarViewModel(
             }
             val sameOwner = cacheOwner == owner
             if (!sameOwner) { cache.clear(); cacheOwner = owner }
-            val cached = cache[state.cacheKey]
+            val cached = cache[state.cacheKey(timezone)]
             _uiState.update { it.copy(days = if (refresh && sameOwner) it.days else cached.orEmpty(), isLoading = !refresh && cached == null,
                 isRefreshing = refresh, error = null, today = todayProvider()) }
-            fetch(generation, state, owner)
+            fetch(generation, state, timezone, owner)
         }
     }
 
@@ -203,13 +204,13 @@ class CalendarViewModel(
         load()
     }
 
-    private suspend fun fetch(generation: Int, state: CalendarUiState, owner: AuthScopeSnapshot) {
+    private suspend fun fetch(generation: Int, state: CalendarUiState, timezone: String, owner: AuthScopeSnapshot) {
         val result = repository.getCalendar(
             start = state.weekStart,
             end = state.weekEnd,
             filter = state.filter,
             libraryId = state.libraryId,
-            timezone = timezoneId,
+            timezone = timezone,
             owner = owner,
         )
         // Discard the result if a newer fetch has already started.
@@ -222,7 +223,7 @@ class CalendarViewModel(
         }
         when (result) {
             is ApiResult.Success -> {
-                cache[state.cacheKey] = result.data.events
+                cache[state.cacheKey(timezone)] = result.data.events
                 _uiState.update {
                     it.copy(isLoading = false, isRefreshing = false, days = result.data.events, error = null)
                 }
