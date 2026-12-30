@@ -1522,6 +1522,17 @@ fun TvPlayerScreen(
                         horizontalDirection == pendingCleanSeekDirection
                     ) {
                         clearPendingCleanSeekPress()
+                        // The hold timer ran while the release waited behind a
+                        // busy main thread. The press itself was a tap: skip.
+                        if (event.eventTime - event.downTime < CLEAN_SEEK_HOLD_THRESHOLD_MS) {
+                            stopCleanPlaybackSeek()
+                            performRelativeSeek(
+                                if (horizontalDirection < 0) -resolvedSkipBackMs() else resolvedSkipForwardMs(),
+                                latestRoomSnapshot,
+                                revealControls = false,
+                                captureQuickSkipBurst = true,
+                            )
+                        }
                     }
                     return@handler true
                 }
