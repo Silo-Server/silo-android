@@ -85,8 +85,11 @@ internal fun Throwable.castText(@StringRes fallback: Int): SiloCastText =
  * text is shown as sent, and so is a Roku's, which only sends its own sentences.
  */
 internal fun tvErrorText(message: String, isRoku: Boolean, serverUrl: String? = null): SiloCastText {
-    val host = serverUrl?.let(::hostFromUrl)?.takeIf { '.' in it }
-    val hasAddress = NETWORK_ADDRESS.containsMatchIn(message) || host != null && message.contains(host, ignoreCase = true)
+    // A host with no dot ("tv", "silo") can be an ordinary word, so it only counts in the TV's own sentence.
+    val namesHost = serverUrl?.let(::hostFromUrl)?.let { host ->
+        if ('.' in host) message.contains(host, ignoreCase = true) else message == "This TV can't reach $host."
+    } == true
+    val hasAddress = namesHost || NETWORK_ADDRESS.containsMatchIn(message)
     return if (hasAddress && !isRoku) {
         SiloCastText.Res(CommonR.string.catalog_error_network)
     } else {

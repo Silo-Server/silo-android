@@ -34,6 +34,12 @@ class TvErrorTextTest {
         )) assertEquals(SiloCastText.Verbatim(message), tvErrorText(message, isRoku = false, serverUrl = URL))
     }
 
+    @Test fun aHostWithNoDotOnlyCountsWhereTheTvNamesTheServer() {
+        fun shown(message: String) = tvErrorText(message, isRoku = false, serverUrl = "http://tv")
+        assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), shown("This TV can't reach tv."))
+        assertEquals(SiloCastText.Verbatim("This TV can't reach Home."), shown("This TV can't reach Home."))
+    }
+
     @Test fun aRokuNamesItsOwnServer() {
         val message = "This Roku plays from 192.168.1.20:8096."
         assertEquals(SiloCastText.Verbatim(message), tvErrorText(message, isRoku = true, serverUrl = URL))
