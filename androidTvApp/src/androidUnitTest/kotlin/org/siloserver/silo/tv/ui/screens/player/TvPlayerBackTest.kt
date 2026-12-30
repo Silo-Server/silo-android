@@ -18,7 +18,6 @@ class TvPlayerBackTest {
         partyPanelOpen = false,
         showControls = false,
         awaitingFirstFrame = false,
-        paused = false,
         inWatchParty = false,
         showingError = false,
     )

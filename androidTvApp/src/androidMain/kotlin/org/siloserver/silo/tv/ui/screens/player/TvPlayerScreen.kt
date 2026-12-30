@@ -910,6 +910,12 @@ fun TvPlayerScreen(
         onFocused = { stableId -> subtitleFocusedStableId = stableId },
     ).let { menu -> liveSubtitles.track?.let { menu.withLiveSubtitle(it.menuLabel()) } ?: menu }
 
+    // Where Down from the timeline returns, until the controls close.
+    var lastTransportTarget by remember { mutableStateOf<TvTransportTarget>(TvTransportTarget.PlayPause) }
+    LaunchedEffect(state.showControls) {
+        if (!state.showControls) lastTransportTarget = TvTransportTarget.PlayPause
+    }
+
     fun requestIdleOverlayFocus(target: TvIdleOverlayFocusTarget) {
         idleOverlayFocusRequest = TvIdleOverlayFocusRequest(
             target = target,
@@ -1303,7 +1309,9 @@ fun TvPlayerScreen(
             performRelativeSeek(
                 deltaMs = if (direction < 0) -resolvedSkipBackMs() else resolvedSkipForwardMs(),
                 snapshot = snapshot,
-                revealControls = true,
+                // Over the picture only the timeline shows; the controls stay
+                // out of the way and Left/Right go on skipping.
+                revealControls = false,
                 captureQuickSkipBurst = true,
             )
         }
@@ -1407,7 +1415,6 @@ fun TvPlayerScreen(
                 partyPanelOpen = showPartyPanel,
                 showControls = state.showControls,
                 awaitingFirstFrame = state.awaitingFirstFrame,
-                paused = state.isPaused,
                 inWatchParty = watchParty != null,
                 // As it is at the press, like the rest: the composition can
                 // be a frame behind an error that just came or went.
@@ -1437,8 +1444,21 @@ fun TvPlayerScreen(
         // press is the pill's, even after the hidden pill has recomposed: its
         // UP must not reach the transport's Back below.
         var pillBackDownTime = -1L
+        // The press that opened the controls. Its repeats and its release are
+        // spent: the button that takes focus meanwhile acts on key UP, so OK
+        // would pause and Up would go on to the timeline.
+        var openingPressDownTime = -1L
         val handler: (KeyEvent) -> Boolean = handler@{ event ->
             val playerState = viewModel.uiState.value
+            if (openingPressDownTime >= 0) {
+                if (event.downTime == openingPressDownTime &&
+                    (event.action == KeyEvent.ACTION_UP || event.repeatCount > 0)
+                ) {
+                    if (event.action == KeyEvent.ACTION_UP) openingPressDownTime = -1L
+                    return@handler true
+                }
+                openingPressDownTime = -1L
+            }
             if (event.keyCode == KeyEvent.KEYCODE_BACK) {
                 TvFocusLog.d {
                     "player bridge BACK action=${event.action} hudOpen=${playerState.hudOpen} " +
@@ -1589,10 +1609,6 @@ fun TvPlayerScreen(
                 // With the transport overlay or Up Next on screen, Left/Right
                 // belong to Compose focus navigation, not seeking.
                 dpadHorizontalSeek = !playerState.showControls && !playerState.showNextUp,
-                // Same condition, different job: Down opens Info only from
-                // clean playback. The HUD-open and modal cases never reach the
-                // dispatch below — the guard beneath this call returns first.
-                dpadDownOpensInfo = !playerState.showControls && !playerState.showNextUp,
                 metaState = event.metaState,
             )
             // Apple parity (TVPlayerControls.rearmAutoHideOnFocusMove): any key
@@ -1763,15 +1779,14 @@ fun TvPlayerScreen(
                 }
             }
 
-            // Back while PLAYING with the transport overlay up: hide the
+            // Back with the transport overlay up: hide the
             // overlay HERE, at the key-dispatch bridge, before Compose's
             // focus system can eat the press as a button focus-deselection
             // (QA 2026-07-08: Back on a focused control deselected the button
-            // instead of dismissing the overlay). Paused/room/dialog cases
-            // stay with the BackHandler's stepping logic.
+            // instead of dismissing the overlay). Dialog cases stay with the
+            // BackHandler's stepping logic.
             if (event.keyCode == KeyEvent.KEYCODE_BACK &&
                 playerState.showControls &&
-                !playerState.isPaused &&
                 !playerState.hudOpen &&
                 !playerState.showNextUp &&
                 !latestShowPartyPanel
@@ -1796,12 +1811,16 @@ fun TvPlayerScreen(
                     true
                 }
                 TvPlayerRemoteKeyAction.FocusTransport -> {
-                    // Down moves focus down to the transport row. On the row
-                    // there is nothing below, so focus stays where it is:
-                    // Info opens with Down only while the controls are hidden.
+                    // Down shows the controls, or moves focus from the
+                    // timeline to the transport row. On the row there is
+                    // nothing below, so focus stays where it is.
                     if (!playerState.showControls || !transportRowHasFocus) {
+                        // Back from the timeline is the button last used; the
+                        // controls themselves always open on Pause.
+                        val target = if (playerState.showControls) lastTransportTarget else TvTransportTarget.PlayPause
+                        if (!playerState.showControls) openingPressDownTime = event.downTime
                         viewModel.setControlsVisible(true)
-                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Transport)
+                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(target))
                     }
                     true
                 }
@@ -1811,10 +1830,6 @@ fun TvPlayerScreen(
                     performRelativeSeek(resolvedSkipForwardMs(), latestRoomSnapshot, revealControls = true)
                 TvPlayerRemoteKeyAction.OpenPlaybackMenu -> {
                     openPlayerMenu(TvPlayerMenu.Playback)
-                    true
-                }
-                TvPlayerRemoteKeyAction.OpenInfo -> {
-                    openPlayerMenu(TvPlayerMenu.Info)
                     true
                 }
                 // Handled above, before the overlay and loading guards.
@@ -1827,6 +1842,7 @@ fun TvPlayerScreen(
                         event.keyCode != KeyEvent.KEYCODE_BACK &&
                         !playerState.showControls
                     ) {
+                        openingPressDownTime = event.downTime
                         viewModel.setControlsVisible(true)
                         requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Transport)
                         true
@@ -2933,6 +2949,7 @@ fun TvPlayerScreen(
                         playbackDetail = playbackDetail,
                         onOpenMenu = { menu -> openPlayerMenu(menu) },
                         onTransportFocusChanged = { focused -> transportRowHasFocus = focused },
+                        onTransportTargetFocused = { target -> lastTransportTarget = target },
                         positionSec = clock.position,
                         durationSec = clock.duration,
                         isPaused = state.isPaused,
@@ -3734,6 +3751,7 @@ private fun TvPlayerIdleOverlay(
     playbackDetail: TvPlaybackDetail?,
     onOpenMenu: (TvPlayerMenu) -> Unit,
     onTransportFocusChanged: (Boolean) -> Unit,
+    onTransportTargetFocused: (TvTransportTarget) -> Unit,
     positionSec: Double,
     durationSec: Double,
     isPaused: Boolean,
@@ -3867,14 +3885,6 @@ private fun TvPlayerIdleOverlay(
                         onOpenMenu(TvPlayerMenu.Playback)
                         true
                     }
-                    // OpenInfo can't originate here — this surface leaves
-                    // dpadDownOpensInfo off, because with the overlay up Down is
-                    // how focus reaches the transport row. Handled so the branch
-                    // stays exhaustive if that ever changes.
-                    TvPlayerRemoteKeyAction.OpenInfo -> {
-                        onOpenMenu(TvPlayerMenu.Info)
-                        true
-                    }
                     // The activity-level remote key bridge acts on Stop before
                     // Compose sees it; consume any copy that gets here.
                     TvPlayerRemoteKeyAction.Stop,
@@ -3998,7 +4008,10 @@ private fun TvPlayerIdleOverlay(
                     onUpNext = onUpNext,
                     onClose = onClose,
                     focus = transportFocus,
-                    onFocusedTarget = { target -> focusedTarget = target },
+                    onFocusedTarget = { target ->
+                        focusedTarget = target
+                        onTransportTargetFocused(target)
+                    },
                     onMoveUpToScrubber = {
                         scrubberFocus.claimFocusOrReport(
                             target = "player_scrubber",
