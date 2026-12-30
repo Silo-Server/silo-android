@@ -36,6 +36,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import org.siloserver.silo.cast.SiloCastContextAction
 import org.siloserver.silo.cast.SiloCastFeature
+import org.siloserver.silo.cast.SiloCastHandoffCancel
+import org.siloserver.silo.cast.SiloCastHandoffCancelReason
 import org.siloserver.silo.cast.SiloCastHandoffChallenge
 import org.siloserver.silo.cast.SiloCastHandoffOffer
 import org.siloserver.silo.cast.SiloCastHandoffReady
@@ -647,6 +649,35 @@ class SiloCastFollowedTvTest {
         assertTrue(secondsUntil("it dials") { bedroom.dialled == 4 } < 1.0, "now it held again")
     }
 
+    @Test fun anOlderTvsNetworkErrorNeverShowsTheServersAddress() {
+        val phone = Phone()
+        phone.controller.connect(bedroom.target)
+        phone.eventually("it connects") { phone.controller.state.value.isConnected }
+        fun shownFor(message: String): SiloCastText? {
+            bedroom.failsWith = message
+            phone.plays("next")
+            phone.eventually("the launch ends") { phone.controller.state.value.let { it.launch == null && it.error != null } }
+            return phone.controller.state.value.error
+        }
+        val raw = listOf(
+            "Failed to connect to /10.0.2.2:18642",
+            "failed to connect to nas.local/192.168.1.20 (port 443) from /192.168.1.31 (port 40112) after 10000ms",
+            "failed to connect to /fe80::1 (port 8096)",
+            "Connect timeout has expired [url=https://silo.example.test/api/v2/system, connect_timeout=unknown ms]",
+            "unexpected end of stream on http://nas:8096/...",
+            "Unable to resolve host \"silo.example.test\": No address associated with hostname",
+            "This TV can't reach 192.168.1.20.",
+        )
+        for (message in raw) assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), shownFor(message), message)
+        val written = listOf(
+            "This TV can't reach Home.",
+            "Remote playback handoff was denied.",
+            "Too many requests. Try again at 10:30:00.",
+            "Server returned HTTP 503.",
+        )
+        for (message in written) assertEquals(SiloCastText.Verbatim(message), shownFor(message))
+    }
+
     private fun film(id: String) = SiloCastPlaybackRequest(contentId = id, startFromBeginning = true)
 
     private inner class Phone(paired: SiloCastRememberedRoku? = null, dispatcher: CoroutineDispatcher = Dispatchers.IO) {
@@ -779,6 +810,8 @@ class SiloCastFollowedTvTest {
         @Volatile var reports = true
         /** It answers an offer only once this is over. */
         @Volatile var thinks = false
+        /** It turns every offer down with this text. */
+        @Volatile var failsWith: String? = null
         @Volatile var approved = false
         @Volatile var cancelled = false
         val offers = CopyOnWriteArrayList<SiloCastHandoffOffer>()
@@ -883,7 +916,9 @@ class SiloCastFollowedTvTest {
                         val offer = message.handoffOffer
                         cancelled = false
                         offers += offer
-                        if (signedIn || takesTokens && offer.resumeToken == "token-$id") ready(offer.requestId)
+                        val failure = failsWith
+                        if (failure != null) say(SiloCastMessage.HandoffCancel(SiloCastHandoffCancel(offer.requestId, SiloCastHandoffCancelReason.HandoffFailed, failure)))
+                        else if (signedIn || takesTokens && offer.resumeToken == "token-$id") ready(offer.requestId)
                         else {
                             thread(isDaemon = true) {
                                 while (thinks) Thread.sleep(10)

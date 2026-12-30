@@ -76,3 +76,21 @@ internal fun Throwable.castTextOrNull(): SiloCastText? =
 
 internal fun Throwable.castText(@StringRes fallback: Int): SiloCastText =
     castTextOrNull() ?: SiloCastText.Res(fallback)
+
+/**
+ * What to show for a failed handoff's [message]. TVs before this check sent a
+ * network error as it was, server address included; that reads as the catalog's
+ * network error. Every other text was written for people and is kept.
+ */
+internal fun handoffFailureText(message: String): SiloCastText =
+    if (NETWORK_ADDRESS.containsMatchIn(message)) SiloCastText.Res(CommonR.string.catalog_error_network) else SiloCastText.Verbatim(message)
+
+/** A URL, an IP address, a host with its port, or a system error that names a bare host. */
+private val NETWORK_ADDRESS = Regex(
+    "://" +
+        """|(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)""" +
+        """|(?:[0-9a-f]{1,4}:){4}|[0-9a-f]{0,4}::[0-9a-f]""" +
+        """|[a-z][\w.-]*:\d{2,5}\b""" +
+        """|^Unable to resolve host |^CLEARTEXT communication |^Hostname \S+ not verified""",
+    RegexOption.IGNORE_CASE,
+)

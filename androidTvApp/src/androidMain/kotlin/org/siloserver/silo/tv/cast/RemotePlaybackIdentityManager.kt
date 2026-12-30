@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.cast
 
+import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Deferred
@@ -23,6 +24,14 @@ import org.siloserver.silo.network.TemporaryAuthScope
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.DeviceLoginApi
 import org.siloserver.silo.network.api.ServerIdentityProbe
+
+/**
+ * A handoff that failed for a reason written for the person holding the phone.
+ * [message] goes to the phone as it is. Any other exception's message may name
+ * the server's address, so it stays on this TV.
+ */
+internal class RemotePlaybackHandoffException(override val message: String, cause: Throwable? = null) :
+    IllegalStateException(message, cause)
 
 /**
  * Owns the process-only identity installed while content launched by a phone
@@ -111,8 +120,8 @@ class RemotePlaybackIdentityManager(
         }
 
         val serverUrl = resolveServerUrl(offer)
-        val capability = deviceLoginApi.remotePlaybackCapabilityAt(serverUrl).successOrThrow()
-        require(capability.remotePlaybackHandoff && SiloCastProtocol.version in capability.protocolVersions) {
+        val capability = deviceLoginApi.remotePlaybackCapabilityAt(serverUrl).successOrThrow(offer)
+        requireHandoff(capability.remotePlaybackHandoff && SiloCastProtocol.version in capability.protocolVersions) {
             "The phone's Silo server does not support remote playback handoff."
         }
 
@@ -121,8 +130,8 @@ class RemotePlaybackIdentityManager(
             deviceName = deviceNameProvider(),
             // Matches the X-Silo-Device-Platform header spelling.
             devicePlatform = "android-tv",
-        ).successOrThrow()
-        require(started.clientPurpose == "remote_playback" && started.temporary == true) {
+        ).successOrThrow(offer)
+        requireHandoff(started.clientPurpose == "remote_playback" && started.temporary == true) {
             "The server did not create a temporary remote playback session."
         }
 
@@ -160,7 +169,7 @@ class RemotePlaybackIdentityManager(
                             val refreshToken = poll.refreshToken.requireValue("refresh token")
                             val profileId = poll.profileId.requireValue("profile")
                             val profileToken = poll.profileToken.requireValue("profile token")
-                            require(poll.temporary == true && profileId == offer.profileId) {
+                            requireHandoff(poll.temporary == true && profileId == offer.profileId) {
                                 "The server approved a different or non-temporary profile."
                             }
                             val expiresAtMs = poll.sessionExpiresAt?.let(::parseInstantMillis)
@@ -209,20 +218,20 @@ class RemotePlaybackIdentityManager(
                             onPrepared(generationId)
                             return@withLock active.toReady(offer.requestId, reused = false)
                         }
-                        "denied" -> error("Remote playback handoff was denied.")
-                        "expired", "consumed" -> error("Remote playback handoff expired.")
+                        "denied" -> failHandoff("Remote playback handoff was denied.")
+                        "expired", "consumed" -> failHandoff("Remote playback handoff expired.")
                         "pending" -> waitForPoll((poll.pollAfter ?: started.interval).coerceAtLeast(1) * 1_000L)
-                        else -> error("The server returned an unknown remote playback status.")
+                        else -> failHandoff("The server returned an unknown remote playback status.")
                     }
                 }
                 is ApiResult.Error -> {
-                    if (result.code == 404) error("Remote playback handoff expired.")
-                    error("Pairing status could not be confirmed. Start pairing again.")
+                    if (result.code == 404) failHandoff("Remote playback handoff expired.")
+                    failHandoff("Pairing status could not be confirmed. Start pairing again.")
                 }
-                is ApiResult.NetworkError -> error("Pairing status could not be confirmed. Start pairing again.")
+                is ApiResult.NetworkError -> failHandoff("Pairing status could not be confirmed. Start pairing again.")
             }
         }
-        error("Remote playback handoff expired.")
+        failHandoff("Remote playback handoff expired.")
     }
 
     suspend fun end() = mutex.withLock { endLocked() }
@@ -291,13 +300,13 @@ class RemotePlaybackIdentityManager(
 
     private fun validateOffer(offer: SiloCastHandoffOffer) {
         val normalized = normalizedUrl(offer.serverURL)
-        require(normalized.isNotBlank() && offer.profileId.isNotBlank()) {
+        requireHandoff(normalized.isNotBlank() && offer.profileId.isNotBlank()) {
             "The phone sent an invalid server or profile."
         }
         // This binding is deliberately exact: canonical matching is suitable
         // for recognizing a server, but must not let an offer claim a URL that
         // does not encode to the id sent alongside it.
-        require(AndroidServerRegistry.idFor(normalized) == offer.serverId) {
+        requireHandoff(AndroidServerRegistry.idFor(normalized) == offer.serverId) {
             "The phone's server identity does not match its URL."
         }
     }
@@ -333,7 +342,7 @@ class RemotePlaybackIdentityManager(
             } finally {
                 probes.forEach { (_, probe) -> probe.cancel() }
             }
-        } ?: error("This TV can't reach ${offer.serverName?.takeIf { it.isNotBlank() } ?: "the phone's server"}.")
+        } ?: failHandoff(unreachable(offer))
     }
 
     /** The first candidate, in order, whose answer qualifies it; see [resolveServerUrl]. */
@@ -350,7 +359,7 @@ class RemotePlaybackIdentityManager(
                     // The phone vouches for its addresses, so another server
                     // answering at one ends the handoff. A saved address of
                     // this TV's alone may since point elsewhere; it is skipped.
-                    if (candidate == offered || candidate !in saved) error("The phone's server address reached a different Silo server.")
+                    if (candidate == offered || candidate !in saved) failHandoff("The phone's server address reached a different Silo server.")
                 }
                 // Reachable, but it can't prove who it is: only the phone's
                 // own address is trusted that way, as before.
@@ -383,12 +392,27 @@ class RemotePlaybackIdentityManager(
             .getOrDefault(System.currentTimeMillis() + DEFAULT_SESSION_MS)
 
     private fun String?.requireValue(label: String): String =
-        this?.takeIf { it.isNotBlank() } ?: error("The approved remote session omitted its $label.")
+        this?.takeIf { it.isNotBlank() } ?: failHandoff("The approved remote session omitted its $label.")
 
-    private fun <T> ApiResult<T>.successOrThrow(): T = when (this) {
+    private fun <T> ApiResult<T>.successOrThrow(offer: SiloCastHandoffOffer): T = when (this) {
         is ApiResult.Success -> data
-        is ApiResult.Error -> error(message.ifBlank { "Server returned HTTP $code." })
-        is ApiResult.NetworkError -> throw exception
+        is ApiResult.Error -> failHandoff(message.ifBlank { "Server returned HTTP $code." })
+        // Also covers an answer this TV can't read, which is no connection problem.
+        is ApiResult.NetworkError -> if (exception is IOException) failHandoff(unreachable(offer), exception) else throw exception
+    }
+
+    /** Names the phone's server, unless the only name the phone has for it is its address. */
+    private fun unreachable(offer: SiloCastHandoffOffer): String {
+        val url = normalizedUrl(offer.serverURL)
+        val name = offer.serverName?.takeIf { it.isNotBlank() && it != url && it != url.substringAfter("://").substringBefore('/') }
+        return "This TV can't reach ${name ?: "the phone's server"}."
+    }
+
+    private fun failHandoff(message: String, cause: Throwable? = null): Nothing =
+        throw RemotePlaybackHandoffException(message, cause)
+
+    private inline fun requireHandoff(condition: Boolean, message: () -> String) {
+        if (!condition) failHandoff(message())
     }
 
     private companion object {
