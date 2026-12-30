@@ -15,6 +15,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.SubtitleBrightness
@@ -29,7 +30,6 @@ import org.siloserver.silo.model.settings.QualityPresets
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
-import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
@@ -80,6 +80,8 @@ class TvSettingsViewModel(
     private val tokenManager: TokenManager,
     private val serverRegistry: ServerRegistry,
     private val playerSettingsStore: PlayerSettingsStore,
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition: SubtitlePositionEditor,
     private val cardPresentationStore: CardPresentationStore,
     private val legacyTvPrefsMigration: LegacyTvPrefsMigration,
     private val profileSettings: ProfileSettingsController,
@@ -846,8 +848,6 @@ class TvSettingsViewModel(
     fun setSubtitleBackgroundOpacity(value: Int) = editAppearance { it.copy(backgroundOpacity = value) }
 
     fun setSubtitleBackgroundColor(value: String) = editAppearance { it.copy(backgroundColor = value) }
-
-    fun setSubtitlePosition(value: SubtitlePositionPreset) = editAppearance { it.copy(position = value) }
 
     fun resetSubtitleAppearance() {
         resetSubtitleStyle()

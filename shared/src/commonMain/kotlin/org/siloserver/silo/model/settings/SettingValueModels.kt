@@ -100,6 +100,15 @@ data class SettingsContractCapabilities(
     val scopes: List<String> = emptyList(),
     @SerialName("client_families") val clientFamilies: List<String> = emptyList(),
     @SerialName("supports_batched_effective") val supportsBatchedEffective: Boolean = false,
+    /** Whether `PUT /api/v2/settings/values/batch` applies several writes in one transaction. */
+    @SerialName("supports_batched_writes") val supportsBatchedWrites: Boolean = false,
+)
+
+/** One entry of `PUT /api/v2/settings/values/batch`. A null [value] clears the stored one. */
+data class SettingBatchEntry(
+    val key: String,
+    val scope: SettingScopeIdentity,
+    val value: JsonElement? = null,
 )
 
 /** Body for `PUT /api/v2/settings/values/{key}`: `{"value": …}`. */

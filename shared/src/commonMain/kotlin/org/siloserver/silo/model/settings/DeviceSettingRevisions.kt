@@ -19,10 +19,14 @@ object DeviceSettingRevisions {
     /** Revision that introduced `playback.next_up_enabled`. */
     const val NEXT_UP_ENABLED = 33
 
+    /** Revision that introduced `player.subtitle_place`. */
+    const val SUBTITLE_PLACE = 40
+
     /** The revision [key] needs, or null for a key every supported server stores. */
     fun minimumRevision(key: String): Int? =
         CellularQuality.minimumRevision(key)
             ?: THEME_MUSIC.takeIf { key in THEME_MUSIC_KEYS }
             ?: SUBTITLE_BRIGHTNESS.takeIf { key == SettingKeys.PLAYBACK_SUBTITLE_BRIGHTNESS }
             ?: NEXT_UP_ENABLED.takeIf { key == SettingKeys.PLAYBACK_NEXT_UP_ENABLED }
+            ?: SUBTITLE_PLACE.takeIf { key == SettingKeys.PLAYER_SUBTITLE_PLACE }
 }

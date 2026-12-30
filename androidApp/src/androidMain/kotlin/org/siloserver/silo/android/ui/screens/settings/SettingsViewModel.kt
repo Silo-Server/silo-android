@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.direct.SiloDirect
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.auth.SignOutTeardown
 import org.siloserver.silo.common.settings.AdvisoryAgeState
@@ -222,6 +223,8 @@ data class SettingsUiState(
 class SettingsViewModel(
     private val authRepository: AuthRepository,
     private val playerSettingsStore: PlayerSettingsStore,
+    /** Where the viewer puts the subtitles, saved a moment after each move. */
+    val subtitlePosition: SubtitlePositionEditor,
     private val activeProfileStore: ActiveProfileStore,
     private val notificationsRepository: NotificationsRepository,
     private val profileSettings: ProfileSettingsController,

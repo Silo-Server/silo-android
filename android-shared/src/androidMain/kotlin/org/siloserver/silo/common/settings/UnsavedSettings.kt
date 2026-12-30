@@ -35,6 +35,7 @@ enum class SettingsPage {
         SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES,
         PlaybackSettingsKeys.SubtitleAppearance,
         PlaybackSettingsKeys.SubtitleBrightness,
+        PlaybackSettingsKeys.SubtitlePlace,
         PlaybackSettingsKeys.SubtitleSyncMs,
         -> Subtitles
         else -> Playback

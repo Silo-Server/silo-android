@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.player
 
+import android.util.DisplayMetrics
 import android.util.TypedValue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
@@ -64,8 +65,10 @@ internal fun subtitleTextSizePx(
     playerView: PlayerView,
     presentation: AndroidSubtitlePresentation,
     preset: SubtitleFontSizePreset,
-): Float = when (val size = androidSubtitleTextSize(presentation, preset, playerView.width, playerView.rootView.height)) {
-    is AndroidSubtitleTextSize.FixedPx -> size.px
-    is AndroidSubtitleTextSize.FixedSp ->
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.sp, playerView.resources.displayMetrics)
+): Float = androidSubtitleTextSize(presentation, preset, playerView.width, playerView.rootView.height)
+    .px(playerView.resources.displayMetrics)
+
+internal fun AndroidSubtitleTextSize.px(metrics: DisplayMetrics): Float = when (this) {
+    is AndroidSubtitleTextSize.FixedPx -> px
+    is AndroidSubtitleTextSize.FixedSp -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, metrics)
 }

@@ -538,6 +538,7 @@ val androidModule = module {
             serverRegistry = get(),
             serverReachabilityMonitor = get(),
             playerSettingsStore = get(),
+            subtitlePosition = get(),
             introAutoSkipController = get(),
             // A factory binding: this is a second, independent instance.
             segmentSkipController = get(),
@@ -702,7 +703,7 @@ val androidModule = module {
         )
     }
     single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
-    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
     viewModel { DiagnosticsViewModel(get()) }
     viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { org.siloserver.silo.android.ui.screens.downloads.MonitoredSeriesViewModel(get(), get()) }

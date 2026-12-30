@@ -3,13 +3,14 @@ package org.siloserver.silo.android.ui.screens.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,14 +31,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.toColorInt
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.player.SubtitlePlacementPreview
+import org.siloserver.silo.common.player.SubtitlePositionControls
+import org.siloserver.silo.common.player.message
+import org.siloserver.silo.common.settings.SubtitlePositionFailure
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
 import org.siloserver.silo.common.ui.withSubtitleBrightness
 import org.siloserver.silo.model.settings.LanguageOptions
@@ -47,8 +54,12 @@ import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
+import org.siloserver.silo.model.settings.SubtitlePlacement
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.settings.pointSize
+
+/** What the preview's presets keep free above and below. Moved text goes to the edges. */
+private val PreviewPresetMargin = 6.dp
 
 /**
  * Sticky live Subtitle preview pinned at the top of the Subtitles screen,
@@ -58,6 +69,8 @@ import org.siloserver.silo.model.settings.pointSize
 @Composable
 fun PinnedSubtitlePreview(
     appearance: SubtitleAppearance,
+    placement: SubtitlePlacement,
+    presetInPlayer: Int,
     brightness: Int,
     previewRange: SubtitleDynamicRange,
     onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
@@ -92,7 +105,24 @@ fun PinnedSubtitlePreview(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(
+        // Beside the picture, not on it: the text can be anywhere in there.
+        Box(
+            modifier = Modifier
+                .align(Alignment.End)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.Black.copy(alpha = 0.55f))
+                .border(BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)), RoundedCornerShape(6.dp))
+                .padding(horizontal = 7.dp, vertical = 2.dp),
+        ) {
+            Text(
+                text = stringResource(CommonR.string.settings_subtitles_percent, brightness),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = TheatreGlassColors.PrimaryText.copy(alpha = 0.85f),
+            )
+        }
+
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
@@ -101,35 +131,18 @@ fun PinnedSubtitlePreview(
                         colors = listOf(Color(0xFF282C36), Color(0xFF12141B), Color(0xFF0A0B0F)),
                     ),
                 )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp),
         ) {
-            // Reserve the badge’s actual height so a wrapped preview cannot cover it.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .border(BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            // Room to show the height; more of it for larger text.
+            SubtitlePlacementPreview(
+                placement = placement,
+                presetInPlayer = presetInPlayer,
+                presetMargin = PreviewPresetMargin,
+                modifier = Modifier.fillMaxWidth()
+                    .height((96 * LocalDensity.current.fontScale).dp + PreviewPresetMargin * 2),
             ) {
-                Text(
-                    text = stringResource(CommonR.string.settings_subtitles_percent, brightness),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TheatreGlassColors.PrimaryText.copy(alpha = 0.85f),
-                )
-            }
-
-            Box(Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 62.dp)) {
                 Box(
                     modifier = Modifier
-                        .align(
-                            when (safe.position) {
-                                SubtitlePositionPreset.Top -> Alignment.TopCenter
-                                SubtitlePositionPreset.LowerThird -> Alignment.Center
-                                SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
-                            },
-                        )
                         .clip(RoundedCornerShape(4.dp))
                         .background(boxColor)
                         .padding(horizontal = if (boxed) 8.dp else 0.dp, vertical = if (boxed) 3.dp else 0.dp),
@@ -143,6 +156,7 @@ fun PinnedSubtitlePreview(
                                 fontFamily = fontFamily,
                                 fontSize = fontSize,
                                 fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
                                 modifier = Modifier.offset(x.dp, y.dp).clearAndSetSemantics { },
                             )
                         }
@@ -153,6 +167,7 @@ fun PinnedSubtitlePreview(
                         fontFamily = fontFamily,
                         fontSize = fontSize,
                         fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
                         style = TextStyle(shadow = shadow),
                     )
                 }
@@ -242,6 +257,8 @@ fun SubtitleAppearanceControlsSection(
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
     onSubtitleDeviceOverrideChanged: (Boolean) -> Unit,
     onEditAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
+    position: SubtitlePositionControls,
+    positionFailure: SubtitlePositionFailure?,
     onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit,
     onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
     onResetStyle: () -> Unit,
@@ -348,16 +365,43 @@ fun SubtitleAppearanceControlsSection(
                 )
             }
 
-            // Position inline pills (`Bottom | Lower Third | Top`)
+            // Position inline pills (`Bottom | Lower Third | Top`); none is lit while the text is moved.
             SettingsSegmentedRow(
                 label = stringResource(CommonR.string.settings_subtitles_position),
                 options = SubtitleOptionLabels.POSITIONS.map { stringResource(it.second) },
-                selectedIndex = SubtitleOptionLabels.POSITIONS.indexOfFirst { it.first == appearance.position }
-                    .coerceAtLeast(0),
-                onIndexSelected = { index ->
-                    onEditAppearance { it.copy(position = SubtitleOptionLabels.POSITIONS[index].first) }
-                },
+                selectedIndex = SubtitleOptionLabels.POSITIONS.indexOfFirst { it.first == position.preset },
+                onIndexSelected = { index -> position.onPreset(SubtitleOptionLabels.POSITIONS[index].first) },
             )
+
+            if (position.offersMove) {
+                SettingsStepperRow(
+                    label = stringResource(CommonR.string.player_subtitles_move_height),
+                    value = position.shownHeight,
+                    range = SubtitlePlacement.Y_RANGE,
+                    step = 1,
+                    valueText = LocaleFormat.integer(position.shownHeight),
+                    decreaseDescription = stringResource(CommonR.string.player_subtitles_move_down),
+                    increaseDescription = stringResource(CommonR.string.player_subtitles_move_up),
+                    onValueChange = position::moveToHeight,
+                )
+                SettingsStepperRow(
+                    label = stringResource(CommonR.string.player_subtitles_move_horizontal),
+                    value = position.shownShift,
+                    range = SubtitlePlacement.X_RANGE,
+                    step = 1,
+                    valueText = LocaleFormat.integer(position.shownShift),
+                    decreaseDescription = stringResource(CommonR.string.player_subtitles_move_left),
+                    increaseDescription = stringResource(CommonR.string.player_subtitles_move_right),
+                    onValueChange = position::shiftTo,
+                )
+                SettingsNavigationRow(
+                    label = stringResource(CommonR.string.player_subtitles_move_reset),
+                    description = stringResource(positionFailure?.message ?: CommonR.string.player_subtitles_move_deviceNote),
+                    value = if (position.placement.isMoved) stringResource(CommonR.string.player_subtitles_move_moved) else null,
+                    enabled = position.canReset,
+                    onClick = position.onReset,
+                )
+            }
 
             // SDR / HDR / Dolby Vision brightness steppers (rev 32+)
             if (showBrightness) {

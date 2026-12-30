@@ -19,6 +19,7 @@ import org.siloserver.silo.common.settings.AccountDeviceSettings
 import org.siloserver.silo.common.settings.AndroidPlayerSettingsStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.DefaultCardPresentationStore
+import org.siloserver.silo.common.settings.SubtitlePositionEditor
 import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.DefaultAdvisoryAgeStore
 import org.siloserver.silo.common.settings.DefaultEpisodeSpoilerStore
@@ -397,6 +398,10 @@ val playerInfraModule = module {
             getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
         )
     }
+
+    // One for the player and the settings, so a move is saved, and a refused
+    // one undone, also after the screen it was made on has closed.
+    single { SubtitlePositionEditor(get(), CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)) }
 
     single<LibraryPlaybackPrefsStore> {
         DefaultLibraryPlaybackPrefsStore(

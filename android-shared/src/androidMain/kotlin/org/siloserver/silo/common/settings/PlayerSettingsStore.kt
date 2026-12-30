@@ -7,6 +7,8 @@ import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitlePlacement
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.settings.ThemeMusicMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -239,6 +241,40 @@ interface PlayerSettingsStore {
      */
     val subtitleTextOpacitySupportedFlow: Flow<Boolean>
         get() = flowOf(true)
+
+    /**
+     * Whether subtitles can be moved freely: only once the active server is
+     * known to store `player.subtitle_place`. Until then text stays at its preset.
+     */
+    val subtitlePlaceSupportedFlow: Flow<Boolean>
+        get() = flowOf(false)
+
+    /** Where text subtitles go on this device: the preset in [subtitleAppearanceFlow], and the move where it applies. */
+    val subtitlePlacementFlow: Flow<OwnedSubtitlePlacement>
+        get() = subtitleAppearanceFlow.map { OwnedSubtitlePlacement("", SubtitlePlacement(it.position)) }
+
+    /**
+     * Stores the move in [placement] for this device, or that there is none.
+     * The preset is left alone. False, with nothing changed, when [owner]
+     * ([OwnedSubtitlePlacement.owner]) isn't active any more.
+     */
+    suspend fun moveSubtitles(owner: String, placement: SubtitlePlacement): Boolean = false
+
+    /**
+     * Saves [preset] in the subtitle appearance, where its other edits go, and
+     * drops this device's move with it. [keepMove] leaves the move, for a
+     * preset picked for subtitles that can't be moved. False as in [moveSubtitles].
+     */
+    suspend fun pickSubtitlePreset(owner: String, preset: SubtitlePositionPreset, keepMove: Boolean = false): Boolean {
+        updateSubtitleAppearance { it.copy(position = preset) }
+        return true
+    }
+
+    /**
+     * Shows what the server has after it refused a move, or a preset with its
+     * move. While the server can't be read, the next sync does that.
+     */
+    suspend fun undoRefusedSubtitlePlace(owner: String) = Unit
 
     /**
      * `playback.subtitle_brightness` as this device resolves it (its own

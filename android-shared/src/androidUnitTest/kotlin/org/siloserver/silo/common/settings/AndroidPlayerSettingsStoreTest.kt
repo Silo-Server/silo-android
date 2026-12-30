@@ -19,7 +19,13 @@ import org.siloserver.silo.model.settings.SettingScopeIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SettingsContractCapabilities
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
+import org.siloserver.silo.model.settings.SubtitlePlacement
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.SettingsApi
 import org.siloserver.silo.repository.SettingsRepository
@@ -94,6 +100,7 @@ class AndroidPlayerSettingsStoreTest {
         server: String? = serverUrl,
         repository: SettingsRepository? = null,
         deviceId: String? = null,
+        revision: SettingsContractRevision? = null,
     ): AndroidPlayerSettingsStore {
         // In-process DataStore factory backed by a temp directory.
         return AndroidPlayerSettingsStore(
@@ -105,6 +112,7 @@ class AndroidPlayerSettingsStoreTest {
             profileChangeSignal = flowOf(Unit),
             settingsRepository = repository,
             getDeviceId = { deviceId },
+            contractRevision = revision,
             dataStoreFactory = { _, id ->
                 val file = File(tempFolder.root, "ds_$id.preferences_pb")
                 PreferenceDataStoreFactory.create(produceFile = { file })
@@ -689,6 +697,151 @@ class AndroidPlayerSettingsStoreTest {
     private fun mockContextStub(): android.content.Context {
         return object : android.content.ContextWrapper(null) {}
     }
+
+    // ---- The preset, and where this device moved the subtitles ---------------
+
+    private val placeKey = PlaybackSettingsKeys.SubtitlePlace
+
+    /** The server's revision, already asked for; [manifest] null: it can't be reached. */
+    private suspend fun revision(manifest: Int? = 40) = SettingsContractRevision(
+        {
+            manifest?.let { ApiResult.Success(SettingsContractCapabilities(apiVersion = 1, manifestRevision = it, supportsBatchedEffective = true)) }
+                ?: ApiResult.NetworkError(IllegalStateException("offline"))
+        },
+        { serverUrl },
+    ).also { runCatching { it.storesKey(serverUrl, placeKey) } }
+
+    private suspend fun AndroidPlayerSettingsStore.place() = subtitlePlacementFlow.first()
+
+    @Test
+    fun `a move is this device's alone and a reset returns to the preset`() = runTest {
+        val store = newStore(deviceId = "device", revision = revision())
+        store.updateSubtitleAppearance { it.copy(position = SubtitlePositionPreset.LowerThird) }
+        val owner = store.place().owner
+        fakeFlusher.calls.clear()
+
+        val moved = SubtitlePlacement(SubtitlePositionPreset.LowerThird, x = -4, y = 80)
+        assertTrue(store.moveSubtitles(owner, moved))
+        assertEquals(OwnedSubtitlePlacement(owner, moved, hasRow = true), store.place())
+        val sent = fakeFlusher.calls.single()
+        assertEquals(placeKey to SettingWriteScope.Device, sent.key to sent.scope)
+        assertEquals(Json.parseToJsonElement("{\"positionX\":-4,\"positionY\":80}"), Json.parseToJsonElement(sent.value.orEmpty()))
+        store.updateSubtitleAppearance { it.copy(fontColor = "#ffff00") }
+        assertEquals(moved, store.place().placement)
+
+        fakeFlusher.calls.clear()
+        assertTrue(store.moveSubtitles(owner, moved.unmoved()))
+        assertEquals(OwnedSubtitlePlacement(owner, moved.unmoved(), hasRow = false), store.place())
+        assertEquals(listOf(placeKey to true), fakeFlusher.calls.map { it.key to it.isDelete }, "the preset is not written")
+        assertEquals("#ffff00", store.subtitleAppearanceFlow.first().fontColor)
+    }
+
+    @Test
+    fun `a preset takes the move away with it, except one for subtitles that can't move`() = runTest {
+        val store = newStore(deviceId = "device", revision = revision())
+        val owner = store.place().owner
+        store.moveSubtitles(owner, SubtitlePlacement(y = 80))
+        fakeFlusher.calls.clear()
+
+        assertTrue(store.pickSubtitlePreset(owner, SubtitlePositionPreset.Top, keepMove = true))
+        assertEquals(SubtitlePlacement(SubtitlePositionPreset.Top, y = 80), store.place().placement)
+        assertEquals(null, fakeFlusher.calls.single().clearing)
+
+        fakeFlusher.calls.clear()
+        // The preset it already has.
+        assertTrue(store.pickSubtitlePreset(owner, SubtitlePositionPreset.Top))
+        assertEquals(OwnedSubtitlePlacement(owner, SubtitlePlacement(SubtitlePositionPreset.Top), hasRow = false), store.place())
+        val sent = fakeFlusher.calls.single()
+        assertEquals(PlaybackSettingsKeys.SubtitleAppearance to placeKey, sent.key to sent.clearing)
+        assertFalse("position[XY]".toRegex() in sent.value.orEmpty(), sent.value)
+    }
+
+    @Test
+    fun `an older or unknown server leaves the text at its preset`() = runTest {
+        val store = storeAt(revision())
+        val owner = store.place().owner
+        store.moveSubtitles(owner, SubtitlePlacement(y = 80))
+        for (manifest in listOf(39, null)) {
+            val older = storeAt(revision(manifest))
+            assertFalse(older.subtitlePlaceSupportedFlow.first())
+            assertEquals(SubtitlePlacement(), older.place().placement)
+            fakeFlusher.calls.clear()
+            older.pickSubtitlePreset(older.place().owner, SubtitlePositionPreset.Bottom, keepMove = true)
+            older.pickSubtitlePreset(older.place().owner, SubtitlePositionPreset.Bottom)
+            // Unknown: the clear waits for the answer. Known to be older: there is nothing to clear.
+            assertEquals(listOf(null, placeKey.takeIf { manifest == null }), fakeFlusher.calls.map { it.clearing })
+        }
+    }
+
+    private val storesByRoot = mutableMapOf<String, DataStore<Preferences>>()
+
+    /** The same files under a server of another [revision]. */
+    private fun storeAt(revision: SettingsContractRevision) =
+        AndroidPlayerSettingsStore(
+            context = mockContextStub(), legacyCache = fakeLegacyCache, getActiveProfileId = { activeProfileId },
+            getServerUrl = { serverUrl }, serverSettingsFlusher = fakeFlusher, getDeviceId = { "device" }, contractRevision = revision,
+            dataStoreFactory = { _, id -> storesByRoot.getOrPut(id) {
+                PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "second_$id.preferences_pb") })
+            } },
+        )
+
+    @Test
+    fun `what the server holds shows, and a row without a place can be reset`() = runTest {
+        val answers = listOf<Pair<JsonElement, SubtitlePlacement>>(
+            Json.parseToJsonElement("{\"positionY\":30}") to SubtitlePlacement(y = 30),
+            JsonNull to SubtitlePlacement(),
+            Json.parseToJsonElement("{}") to SubtitlePlacement(),
+            JsonPrimitive("top") to SubtitlePlacement(),
+            Json.parseToJsonElement("{\"positionX\":\"3\",\"positionY\":400}") to SubtitlePlacement(),
+        )
+        val api = FakeSettingsApi()
+        val store = newStore(repository = SettingsRepository(api), deviceId = "device", revision = revision())
+        for ((value, shown) in answers) {
+            api.effective = mapOf(stored(placeKey, value))
+            store.refreshFromServer()
+            assertEquals(shown to true, store.place().let { it.placement to it.hasRow }, "$value")
+        }
+        api.effective = mapOf(defaulted(placeKey, JsonNull))
+        store.refreshFromServer()
+        assertFalse(store.place().hasRow)
+    }
+
+    @Test
+    fun `a refused move stays until the server's place is read, and an edit made meanwhile is kept`() = runTest {
+        val api = FakeSettingsApi(mapOf(stored(placeKey, Json.parseToJsonElement("{\"positionY\":10}")))).apply { offline = true }
+        val store = newStore(repository = SettingsRepository(api), deviceId = "device", revision = revision())
+        val owner = store.place().owner
+        store.moveSubtitles(owner, SubtitlePlacement(y = 50))
+        fun refuse() {
+            fakeFlusher.unsaved.value = mapOf(
+                settingsOwnerKey(activeProfileId, serverUrl, null) to UnsavedSettings(refused = setOf(placeKey)),
+            )
+        }
+        refuse()
+        store.undoRefusedSubtitlePlace(owner)
+        assertEquals(50, store.place().placement.y)
+        assertEquals(1, fakeFlusher.unsaved.value.size)
+
+        api.offline = false
+        store.undoRefusedSubtitlePlace(owner)
+        assertEquals(10, store.place().placement.y)
+        assertTrue(fakeFlusher.unsaved.value.isEmpty())
+
+        refuse()
+        api.onEffective = { runBlocking { store.moveSubtitles(owner, SubtitlePlacement(y = 60)) } }
+        store.undoRefusedSubtitlePlace(owner)
+        assertEquals(60, store.place().placement.y)
+    }
+
+    @Test
+    fun `a change for another profile changes nothing`() = runTest {
+        val store = newStore(deviceId = "device", revision = revision())
+        store.place()
+        assertFalse(store.moveSubtitles("someone else", SubtitlePlacement(y = 50)))
+        assertFalse(store.pickSubtitlePreset("someone else", SubtitlePositionPreset.Top))
+        assertTrue(fakeFlusher.calls.isEmpty())
+        assertEquals(SubtitlePlacement(), store.place().placement)
+    }
 }
 
 private class FakeServerSettingsFlusher : ServerSettingsFlusher {
@@ -699,6 +852,7 @@ private class FakeServerSettingsFlusher : ServerSettingsFlusher {
         val isDelete: Boolean,
         val serverUrl: String,
         val scope: SettingWriteScope = SettingWriteScope.Device,
+        val clearing: String? = null,
     )
     val calls = mutableListOf<Call>()
     var flushNowCount: Int = 0
@@ -709,8 +863,15 @@ private class FakeServerSettingsFlusher : ServerSettingsFlusher {
         serverUrl: String,
         authority: org.siloserver.silo.network.AuthScopeSnapshot?,
         scope: SettingWriteScope,
+        clearing: String?,
     ) {
-        calls.add(Call(profileId, key, value, isDelete = false, serverUrl = serverUrl, scope = scope))
+        calls.add(Call(profileId, key, value, isDelete = false, serverUrl = serverUrl, scope = scope, clearing = clearing))
+        unsaved.value -= settingsOwnerKey(profileId, serverUrl, authority)
+    }
+
+    override val unsaved = MutableStateFlow(emptyMap<String, UnsavedSettings>())
+    override fun dismissRefused(ownerKey: String, keys: Set<String>) {
+        unsaved.value -= ownerKey
     }
 
     override fun enqueueDelete(
@@ -787,6 +948,7 @@ private class FakeSettingsApi(
 
     /** Runs while a request is in flight, before it is answered. */
     var onEffective: () -> Unit = {}
+    var offline = false
 
     override suspend fun getEffectiveValues(
         keys: List<String>,
@@ -797,6 +959,7 @@ private class FakeSettingsApi(
         requestedKeys = keys
         requestedAuthorities += authority
         onEffective()
+        if (offline) return ApiResult.NetworkError(IllegalStateException("offline"))
         // Like the server: answer only the keys this contract knows.
         val entries = keys.mapNotNull { effective[it] }
         return ApiResult.Success(EffectiveSettingValuesResponse(settings = entries, revision = 1))

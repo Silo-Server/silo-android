@@ -35,6 +35,8 @@ class SettingsContractRevision(
         /** The keys the manifest defines; null when they could not be read. */
         val manifestKeys: Set<String>?,
         val contractEtag: String,
+        /** Whether it applies several writes in one transaction. */
+        val batchesWrites: Boolean = false,
     )
 
     private val mutex = Mutex()
@@ -109,6 +111,10 @@ class SettingsContractRevision(
         }
     }
 
+    /** Whether the server at [serverUrl], as last read, applies several writes in one transaction. */
+    fun batchesWrites(serverUrl: String): Boolean =
+        _known.value?.takeIf { it.serverUrl == serverUrl }?.batchesWrites == true
+
     private fun cachedFor(serverUrl: String): Int? =
         _known.value?.takeIf { it.serverUrl == serverUrl }?.manifestRevision
 
@@ -126,7 +132,7 @@ class SettingsContractRevision(
         // The request goes to whichever server is active when it is sent, so a
         // switch during the fetch means the answer describes another server.
         if (!isActive(serverUrl)) return null
-        _known.value = Known(serverUrl, revision, keys, etag)
+        _known.value = Known(serverUrl, revision, keys, etag, capabilities?.supportsBatchedWrites == true)
         return revision
     }
 

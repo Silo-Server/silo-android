@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The player's layer for subtitles the viewer has moved. -->
+    <item name="free_subtitle_view" type="id" />
+</resources>

@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.player.SubtitleMoveOutlines
+import org.siloserver.silo.common.player.SubtitlePositionEffects
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.Bind
@@ -523,6 +525,13 @@ fun PlayerScreen(
             onDispose { viewModel.onTouchLockChanged(false) }
         }
     }
+
+    // Moving the subtitles takes the whole screen; ends for the same reasons.
+    var movingSubtitles by remember(
+        uiState.contentId, uiState.showUpNext, uiState.error, castState.isConnected, roomSnapshot?.upNext != null,
+        isInPictureInPictureMode,
+    ) { mutableStateOf(false) }
+    var subtitleMoveJustEnded by remember { mutableStateOf(false) }
 
     // Leaves the player the way Back does. Runs once.
     fun exitPlayer() {
@@ -2245,12 +2254,15 @@ fun PlayerScreen(
             var dockedMenuEdgePx by remember { mutableStateOf<Float?>(null) }
             var controlsReach by remember { mutableIntStateOf(0) }
             var controlsTopReach by remember { mutableIntStateOf(0) }
-            val latestDockedMenuEdgePx by rememberUpdatedState(dockedMenuEdgePx)
-            val latestReach by rememberUpdatedState(controlsReach)
-            val latestTopReach by rememberUpdatedState(controlsTopReach)
-            LaunchedEffect(playerViewRef, dockedMenuEdgePx, controlsReach, controlsTopReach) {
+            val menuEdge = dockedMenuEdgePx.takeUnless { movingSubtitles }
+            val bottomReach = if (movingSubtitles) 0 else controlsReach
+            val topReach = if (movingSubtitles) 0 else controlsTopReach
+            val latestDockedMenuEdgePx by rememberUpdatedState(menuEdge)
+            val latestReach by rememberUpdatedState(bottomReach)
+            val latestTopReach by rememberUpdatedState(topReach)
+            LaunchedEffect(playerViewRef, menuEdge, bottomReach, topReach) {
                 playerViewRef?.subtitleView?.let {
-                    padSubtitlesClearOfControls(subtitleManager, it, dockedMenuEdgePx, controlsReach, controlsTopReach)
+                    padSubtitlesClearOfControls(subtitleManager, it, menuEdge, bottomReach, topReach)
                 }
             }
             // The subtitle manager resizes and moves the canvas on its own
@@ -2318,7 +2330,9 @@ fun PlayerScreen(
                 letterboxExpanding -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
-            val subtitleAppearance by viewModel.subtitleAppearance.collectAsState()
+            val savedAppearance by viewModel.subtitleAppearance.collectAsState()
+            val subtitlePlacement by viewModel.subtitlePosition.placement.collectAsState()
+            val subtitleAppearance = savedAppearance.copy(position = subtitlePlacement.position)
             val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
 
             // Re-apply user subtitle styling whenever the PlayerView mounts or the
@@ -2328,6 +2342,10 @@ fun PlayerScreen(
             LaunchedEffect(playerViewRef, subtitleAppearance, subtitleBrightness, sessionPlayer, resizeMode, uiState.selectedSubtitleIndex) {
                 val pv = playerViewRef ?: return@LaunchedEffect
                 subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
+            }
+
+            SubtitlePositionEffects(subtitleManager, viewModel.subtitlePosition, isInPictureInPictureMode) { message ->
+                Toast.makeText(context, strings.getString(message), Toast.LENGTH_SHORT).show()
             }
 
             LaunchedEffect(viewModel, subtitleManager) {
@@ -2346,10 +2364,22 @@ fun PlayerScreen(
             val activeTabletopPaneLayout = tabletopPaneLayout.takeIf {
                 useTabletopPlayerLayout
             }
-            val videoSurfaceModifier = if (fitNextUp && !isInPictureInPictureMode) {
-                Modifier.fillMaxSize().videoPlayerViewport(nextUpVideoBounds, playerRootBounds)
+            val videoHeight = activeTabletopPaneLayout?.videoHeightPx
+            // The video and the layer of moved subtitles have the same rectangle.
+            val videoIsInNextUp = fitNextUp && !isInPictureInPictureMode
+            // The part of the screen the video has, whatever shape the picture takes in it.
+            val videoPaneModifier = when {
+                videoIsInNextUp ->
+                    Modifier.fillMaxSize().videoPlayerViewport(nextUpVideoBounds, playerRootBounds)
+                videoHeight != null ->
+                    Modifier.align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(with(density) { videoHeight.toDp() })
+                else -> Modifier.align(Alignment.Center).fillMaxSize()
+            }
+            val videoSurfaceModifier = if (videoIsInNextUp) {
+                videoPaneModifier
             } else {
-                val videoHeight = activeTabletopPaneLayout?.videoHeightPx
                 // The system keeps the picture-in-picture window clear of the
                 // camera, so padding there would only shrink the video.
                 val insets = if (
@@ -2364,10 +2394,7 @@ fun PlayerScreen(
                 // Give the fitted surface loose constraints inside the upper pane.
                 // The controls below the hinge keep their own size and insets.
                 val pane = if (videoHeight != null) {
-                    Modifier.align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(with(density) { videoHeight.toDp() })
-                        .wrapContentSize()
+                    videoPaneModifier.wrapContentSize()
                 } else {
                     Modifier.align(Alignment.Center)
                 }
@@ -2421,11 +2448,22 @@ fun PlayerScreen(
                                 }
                             },
                     )
+                    // The surface can be smaller than the pane; moved subtitles reach the pane's edges.
+                    AndroidView(
+                        factory = { ctx -> FrameLayout(ctx).also { subtitleManager.movedTextHost = it } },
+                        onRelease = { if (subtitleManager.movedTextHost === it) subtitleManager.movedTextHost = null },
+                        modifier = videoPaneModifier,
+                    )
                 }
             }
 
             if (!isInPictureInPictureMode) {
-                Box(videoSurfaceModifier) { videoBackend?.let { SubtitleFontsNotice(it, controlsReach) } }
+                Box(videoSurfaceModifier) {
+                    videoBackend?.let { SubtitleFontsNotice(it, bottomReach) }
+                }
+                if (movingSubtitles) {
+                    subtitleManager.moveLayout.collectAsState().value?.let { SubtitleMoveOutlines(it, videoPaneModifier) }
+                }
             }
 
             // In tabletop posture the regular PlayerOverlay is deliberately
@@ -2466,7 +2504,22 @@ fun PlayerScreen(
                 )
             }
 
-            if (!isInPictureInPictureMode && !castState.isConnected) {
+            val subtitleFixedPlace by subtitleManager.fixedPlace.collectAsState()
+            LaunchedEffect(subtitleFixedPlace) {
+                if (subtitleFixedPlace != null) movingSubtitles = false
+            }
+            if (movingSubtitles) {
+                SubtitleMoveMode(
+                    subtitleManager = subtitleManager,
+                    editor = viewModel.subtitlePosition,
+                    barBelowVideo = activeTabletopPaneLayout != null,
+                    onDone = {
+                        movingSubtitles = false
+                        subtitleMoveJustEnded = true
+                        viewModel.showControls()
+                    },
+                )
+            } else if (!isInPictureInPictureMode && !castState.isConnected) {
                 val playerOverlayModifier = if (activeTabletopPaneLayout != null) {
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -2507,6 +2560,9 @@ fun PlayerScreen(
                         },
                         touchesLocked = touchesLocked,
                         onLockTouches = { touchesLocked = true },
+                        subtitleFixedPlace = subtitleFixedPlace,
+                        onMoveSubtitles = { movingSubtitles = true },
+                        subtitleHeightOf = { subtitleManager.heightOf(it, playerViewRef) },
                         onControlsReachChanged = { top, bottom ->
                             controlsTopReach = top
                             controlsReach = bottom
@@ -2592,6 +2648,7 @@ fun PlayerScreen(
                     )
                 }
             }
+            if (subtitleMoveJustEnded) SubtitleMoveJustEnded { subtitleMoveJustEnded = false }
         }
 
         // Party only: after repeated stalls, offer one step down the same
@@ -2699,8 +2756,8 @@ fun PlayerScreen(
                 listOfNotNull(uiState.displaySubtitle().takeIf { it.isNotBlank() }, uiState.title.takeIf { it.isNotBlank() }).joinToString(" · ")
             } else null,
             playing = uiState.isPlaying,
-            onGuestBack = { if (!touchesLocked) partyPanelVisible = true },
-            touchesLocked = touchesLocked,
+            onGuestBack = { if (!touchesLocked && !movingSubtitles) partyPanelVisible = true },
+            touchesLocked = touchesLocked || movingSubtitles,
         )
     }
 
@@ -2813,7 +2870,9 @@ private fun padSubtitlesClearOfControls(
     val belowCanvas = subtitleView.rootView.height - location[1] - subtitleView.height
     val lift = if (controlsReach == 0) 0 else (controlsReach - belowCanvas).coerceIn(0, subtitleView.height)
     val covered = (controlsTopReach - location[1]).coerceIn(0, subtitleView.height)
-    manager.liftTextCues(subtitleView, lift, rightPx = overlap, topPx = covered)
+    manager.liftTextCues(
+        subtitleView, lift, rightPx = overlap, topPx = covered, windowTopPx = controlsTopReach, windowBottomPx = controlsReach,
+    )
 }
 
 @Composable

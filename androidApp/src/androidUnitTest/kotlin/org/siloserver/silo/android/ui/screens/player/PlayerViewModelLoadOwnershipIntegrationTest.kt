@@ -1301,6 +1301,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                     ServerReachabilityMonitor(org.siloserver.silo.network.apiv2.ApiV2Probe(client)::probeFresh, scope, { null })
                 },
                 playerSettingsStore = FakePlayerSettingsStore(),
+                subtitlePosition = org.siloserver.silo.common.settings.SubtitlePositionEditor(FakePlayerSettingsStore(), scope),
                 introAutoSkipController = IntroAutoSkipController(scope),
                 segmentSkipController = IntroAutoSkipController(scope),
                 sessionLifecycle = lifecycle,

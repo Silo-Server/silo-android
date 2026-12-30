@@ -100,23 +100,30 @@ class SettingsV2Api(
                 sentFamily = it.call.request.headers["X-Silo-Client-Family"]
             }
         }) { body, owner ->
-            val fields = body.toMutableMap()
-            for (name in listOf("profile_id", "device_id", "client_family", "series_id")) {
-                fields[name]?.let { require(it.jsonPrimitive.isString && it.jsonPrimitive.content.isNotBlank()) }
-            }
-            fields["library_id"]?.let { fields["library_id"] = JsonPrimitive(libraryID(it)) }
-            val row = SiloJson.decodeFromJsonElement(StoredSettingValue.serializer(), JsonObject(fields))
-            require(row.key == key && row.scope == scope.scope.wire && row.revision > 0)
-            require(row.profileId == if (scope.scope == SettingScope.ACCOUNT) null else profileId ?: owner.profileId)
-            require(row.libraryId == scope.libraryId && row.seriesId == scope.seriesId)
-            if (scope.scope == SettingScope.PROFILE_DEVICE) {
-                require(!sentDevice.isNullOrBlank() && row.deviceId == sentDevice)
-            } else require(row.deviceId == null)
-            if (scope.scope == SettingScope.PROFILE_CLIENT) {
-                require(!sentFamily.isNullOrBlank() && row.clientFamily == sentFamily)
-            } else require(row.clientFamily == null)
-            row
+            receipt(body, key, scope, profileId ?: owner.profileId, sentDevice, sentFamily).also { require(it.revision > 0) }
         }
+    }
+
+    /** The row [body] reports as written, once it is known to be the one that was asked for. */
+    private fun receipt(
+        body: JsonObject, key: String, scope: SettingScopeIdentity, profileId: String?, sentDevice: String?, sentFamily: String?,
+    ): StoredSettingValue {
+        val fields = body.toMutableMap()
+        for (name in listOf("profile_id", "device_id", "client_family", "series_id")) {
+            fields[name]?.let { require(it.jsonPrimitive.isString && it.jsonPrimitive.content.isNotBlank()) }
+        }
+        fields["library_id"]?.let { fields["library_id"] = JsonPrimitive(libraryID(it)) }
+        val row = SiloJson.decodeFromJsonElement(StoredSettingValue.serializer(), JsonObject(fields))
+        require(row.key == key && row.scope == scope.scope.wire)
+        require(row.profileId == if (scope.scope == SettingScope.ACCOUNT) null else profileId)
+        require(row.libraryId == scope.libraryId && row.seriesId == scope.seriesId)
+        if (scope.scope == SettingScope.PROFILE_DEVICE) {
+            require(!sentDevice.isNullOrBlank() && row.deviceId == sentDevice)
+        } else require(row.deviceId == null)
+        if (scope.scope == SettingScope.PROFILE_CLIENT) {
+            require(!sentFamily.isNullOrBlank() && row.clientFamily == sentFamily)
+        } else require(row.clientFamily == null)
+        return row
     }
 
     suspend fun delete(
@@ -124,6 +131,43 @@ class SettingsV2Api(
     ): ApiResult<Unit> = exchange<Unit, Unit>(expected, HttpStatusCode.NoContent, { owner ->
         client.delete("/api/v2/settings/values/${key.encodeURLPathPart()}") { identity(scope, profileId, owner) }
     }) { _, _ -> }
+
+    suspend fun putAll(
+        entries: List<SettingBatchEntry>, profileId: String?, expected: AuthScopeSnapshot?,
+    ): ApiResult<Unit> {
+        var sentDevice: String? = null
+        var sentFamily: String? = null
+        return exchange<JsonObject, Unit>(expected, HttpStatusCode.OK, { owner ->
+            client.put("/api/v2/settings/values/batch") {
+                authScope(owner); requireSiloAuth()
+                contentType(ContentType.Application.Json)
+                setBody(
+                    buildJsonObject {
+                        putJsonArray("entries") {
+                            for (entry in entries) addJsonObject {
+                                put("key", entry.key)
+                                put("scope", entry.scope.scope.wire)
+                                if (entry.scope.scope != SettingScope.ACCOUNT) profileId?.let { put("profile_id", it) }
+                                entry.scope.libraryId?.let { put("library_id", it.toString()) }
+                                entry.scope.seriesId?.let { put("series_id", it) }
+                                if (entry.value != null) put("value", entry.value) else put("delete", true)
+                            }
+                        }
+                    },
+                )
+            }.also {
+                sentDevice = it.call.request.headers["X-Silo-Device-Id"]
+                sentFamily = it.call.request.headers["X-Silo-Client-Family"]
+            }
+        }) { body, owner ->
+            val stored = requireNotNull(body["items"]).jsonArray.map { it.jsonObject }
+            require(stored.size == entries.size)
+            entries.zip(stored).forEach { (entry, row) ->
+                receipt(row, entry.key, entry.scope, profileId ?: owner.profileId, sentDevice, sentFamily)
+                require(row.getValue("is_set").jsonPrimitive.boolean == (entry.value != null))
+            }
+        }
+    }
 
     private fun HttpRequestBuilder.identity(scope: SettingScopeIdentity, profileId: String?, owner: AuthScopeSnapshot) {
         authScope(owner); requireSiloAuth()
