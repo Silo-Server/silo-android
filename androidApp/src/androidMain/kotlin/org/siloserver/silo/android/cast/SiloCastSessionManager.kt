@@ -318,6 +318,7 @@ class SiloCastSessionManager(private val context: Context) {
         _castState.value = _castState.value.copy(
             title = spec.title,
             fileId = spec.fileId,
+            loadedFileId = null,
             subtitleOptions = spec.subtitles.map { subtitle ->
                 CastSubtitleOption(castReceiverTrackId(subtitle.combinedIndex), subtitle.label)
             },

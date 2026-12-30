@@ -452,6 +452,7 @@ fun PlayerScreen(
     val castState = if (inRoom) NoCastInWatchParty else liveCastState
     val castScope = rememberCoroutineScope()
     var wasCasting by remember { mutableStateOf(false) }
+    var castHandOffs by remember { mutableIntStateOf(0) }
     val tabletopPaneLayout = remember(tabletopPosture, playerRootBounds, density.density) {
         val posture = tabletopPosture ?: return@remember null
         val rootBounds = playerRootBounds ?: return@remember null
@@ -998,6 +999,7 @@ fun PlayerScreen(
             cast.loadedFileId?.takeIf { cast.isConnected && viewModel.canHandOffToCast(state, it) }
         }.distinctUntilChanged().collect { fileId ->
             if (fileId != null && viewModel.handOffToCast(fileId)) {
+                castHandOffs++
                 clearFailedSessionStream(sessionPlayer, videoBackend?.activeMountInstanceId)
             }
         }
@@ -1006,8 +1008,9 @@ fun PlayerScreen(
     // Cast connect/disconnect → pause/resume local Media3. On connect, pause
     // locally (the dongle is now the surface). On disconnect, resume where the
     // remote left off (Fix 6: getLastPosition), in a new session when the
-    // receiver's load ended the one here.
-    LaunchedEffect(castState.isConnected) {
+    // receiver's load ended the one here. Also after a handoff: a cast can start
+    // and end between two frames, and composition then never saw it.
+    LaunchedEffect(castState.isConnected, castHandOffs) {
         viewModel.castOwnsPlayback = castState.isConnected
         if (castState.isConnected && !wasCasting) {
             wasCasting = true

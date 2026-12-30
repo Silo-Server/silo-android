@@ -777,6 +777,38 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun phoneGoesOnAfterChromecastWithTheFileThatPlayedAlsoAfterARefusedStart() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            // The server plays another file than the one asked for.
+            starter.complete(0, ready(starter.request(0), "phone").copy(fileId = 2, mediaFileId = 2))
+            viewModel.awaitState { it.sessionId == "phone" && !it.isLoading }
+            val mount = viewModel.uiState.value.mediaMountGeneration
+            viewModel.onMediaMountApplied(mount)
+            viewModel.onFirstVideoFrameRendered(mount)
+            viewModel.onPositionChanged(600_000L, 7_200_000L)
+
+            assertTrue(viewModel.handOffToCast(fileId = 2))
+            assertTrue(viewModel.resumeAfterCast(positionSeconds = 1_800.0))
+            starter.awaitRequestCount(2)
+            assertEquals(2, starter.request(1).preferredFileId)
+            starter.complete(1, VideoPlaybackStartResult.Error(contentId = "movie", message = "failed"))
+            viewModel.awaitState { it.error != null }
+
+            viewModel.retry()
+            starter.awaitRequestCount(3)
+            assertEquals(1_800.0, starter.request(2).resumePositionOverride, "where the receiver stopped")
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun failedSeekKeepsOnlyALivePendingGatewayMount() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)

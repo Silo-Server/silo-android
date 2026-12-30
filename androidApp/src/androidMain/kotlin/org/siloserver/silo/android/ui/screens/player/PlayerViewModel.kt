@@ -7452,7 +7452,8 @@ class PlayerViewModel(
         val sessionId = ownedSessionId
         if (sessionId == null || exitPrepared.get() || !canHandOffToCast(state, fileId)) return false
         // Reads what is playing, so before anything below is reset.
-        loadAfterCast = args.retrying(state)
+        // The file that plays now: a replan can have left the one first asked for.
+        loadAfterCast = args.retrying(state).copy(preferredFileId = fileId)
         submitFinalPosition()
         bufferingQualityController.onNewAttempt()
         loadOwners.invalidate()
@@ -7486,6 +7487,8 @@ class PlayerViewModel(
         val args = loadAfterCast ?: return false
         if (exitPrepared.get()) return false
         playIntentRevision++
+        // Retry goes on from the position on screen, should this start be refused.
+        if (positionSeconds > 0.0) _uiState.update { it.copy(position = positionSeconds) }
         replayLoad(
             args.copy(
                 resumePositionOverride = positionSeconds.takeIf { it > 0.0 } ?: args.resumePositionOverride,
