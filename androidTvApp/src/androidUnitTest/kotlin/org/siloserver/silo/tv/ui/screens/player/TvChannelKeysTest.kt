@@ -3,23 +3,67 @@ package org.siloserver.silo.tv.ui.screens.player
 import android.view.KeyEvent
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.common.livetv.LiveDoublePress
 import org.siloserver.silo.common.livetv.LiveRemoteAction
 import org.siloserver.silo.common.livetv.LiveTransportAction
+import org.siloserver.silo.common.livetv.LiveVerticalPress
 import org.siloserver.silo.common.livetv.liveRemoteAction
 import org.siloserver.silo.common.livetv.liveTransportAction
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TvChannelKeysTest {
     @Test
-    fun directionKeysBrowseWithoutRetuningAndLeaveVisibleControlsInCharge() {
-        for (key in listOf(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT)) {
-            assertEquals(LiveRemoteAction.Channels, liveRemoteAction(key, 0, false))
+    fun directionKeysNeverChangeTheChannelAndLeaveVisibleControlsInCharge() {
+        val overThePicture = mapOf(
+            KeyEvent.KEYCODE_DPAD_LEFT to LiveRemoteAction.SkipBack,
+            KeyEvent.KEYCODE_DPAD_RIGHT to LiveRemoteAction.SkipForward,
+            KeyEvent.KEYCODE_DPAD_CENTER to LiveRemoteAction.Controls,
+        )
+        for ((key, action) in overThePicture) {
+            assertEquals(action, liveRemoteAction(key, 0, false))
             assertNull(liveRemoteAction(key, 0, true))
         }
-        for (key in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER)) {
-            assertEquals(LiveRemoteAction.Controls, liveRemoteAction(key, 0, false))
-            assertNull(liveRemoteAction(key, 0, true))
+    }
+
+    @Test
+    fun aShortPressIsATapAndALongOneIsOnlyAHold() = runTest {
+        for (key in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
+            val heard = mutableListOf<String>()
+            val press = LiveVerticalPress(this, { true }, { heard += "tap $it" }, { heard += "hold" })
+            assertTrue(press.handle(key, KeyEvent.ACTION_DOWN, 0))
+            advanceTimeBy(LiveVerticalPress.HOLD_MS - 100)
+            assertTrue(press.handle(key, KeyEvent.ACTION_DOWN, 5))
+            assertEquals(emptyList(), heard)
+            assertTrue(press.handle(key, KeyEvent.ACTION_UP, 0))
+            assertEquals(listOf("tap $key"), heard)
+
+            // Some remotes send no repeats while a key is held.
+            heard.clear()
+            press.handle(key, KeyEvent.ACTION_DOWN, 0)
+            advanceTimeBy(LiveVerticalPress.HOLD_MS + 1)
+            assertEquals(listOf("hold"), heard)
+            assertTrue(press.handle(key, KeyEvent.ACTION_DOWN, 1), "The list must not scroll with the held key")
+            assertTrue(press.handle(key, KeyEvent.ACTION_UP, 0))
+            assertEquals(listOf("hold"), heard)
+            assertFalse(press.handle(key, KeyEvent.ACTION_UP, 0), "The next press is the list's own")
         }
+    }
+
+    @Test
+    fun onlyTheSecondOfTwoQuickPressesIsADouble() {
+        val presses = LiveDoublePress()
+        assertFalse(presses.press(10_000))
+        assertTrue(presses.press(10_300))
+        assertFalse(presses.press(10_500), "A third press starts over")
+        assertFalse(presses.press(11_000), "Too late for a double")
+        presses.forget()
+        assertFalse(presses.press(11_100))
     }
 
     @Test

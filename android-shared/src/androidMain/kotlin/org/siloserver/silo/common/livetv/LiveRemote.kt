@@ -4,8 +4,12 @@ import android.content.Intent
 import android.view.KeyEvent
 import androidx.core.content.IntentCompat
 import androidx.media3.session.MediaSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-enum class LiveRemoteAction { Channels, Controls, Next, Previous }
+enum class LiveRemoteAction { Controls, SkipBack, SkipForward, Next, Previous, LastChannel }
 
 enum class LiveTransportAction { Guide, Toggle, Stop, Consume }
 
@@ -22,16 +26,98 @@ fun liveTransportAction(key: Int, action: Int, repeats: Int, paused: Boolean): L
     return if (action == KeyEvent.ACTION_DOWN && repeats == 0) command else LiveTransportAction.Consume
 }
 
-/** Directional navigation never changes stations. Only physical channel keys may do that. */
+/**
+ * What a key does over the player besides moving focus. Up and Down are [LiveVerticalPress]'s, and only the
+ * physical channel keys change the station. Left and Right skip over the bare picture; in the controls they move focus.
+ */
 fun liveRemoteAction(key: Int, repeats: Int, visible: Boolean): LiveRemoteAction? {
     if (repeats != 0) return null
     return when (key) {
         KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> LiveRemoteAction.Next
         KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> LiveRemoteAction.Previous
-        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_DOWN -> LiveRemoteAction.Channels.takeUnless { visible }
-        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER,
-        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> LiveRemoteAction.Controls.takeUnless { visible }
+        KeyEvent.KEYCODE_LAST_CHANNEL -> LiveRemoteAction.LastChannel
+        KeyEvent.KEYCODE_DPAD_LEFT -> LiveRemoteAction.SkipBack.takeUnless { visible }
+        KeyEvent.KEYCODE_DPAD_RIGHT -> LiveRemoteAction.SkipForward.takeUnless { visible }
+        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+            LiveRemoteAction.Controls.takeUnless { visible }
         else -> null
+    }
+}
+
+/**
+ * Up and Down over a channel, where a tap and a hold mean different things. A tap acts on release, so focus
+ * never moves under a press that turns out to be a hold. The hold is timed here: remotes repeat a held key at
+ * their own pace, and some not at all. Everything until the release belongs to the press, so the list that a
+ * hold opens does not scroll with it.
+ */
+class LiveVerticalPress(
+    private val scope: CoroutineScope,
+    private val isActive: () -> Boolean,
+    private val onTap: (key: Int) -> Unit,
+    private val onHold: () -> Unit,
+) {
+    private var pressed: Int? = null
+    private var held = false
+    private var timer: Job? = null
+
+    /** Whether the event belongs to such a press, and must go no further. */
+    fun handle(key: Int, action: Int, repeats: Int, canceled: Boolean = false): Boolean {
+        if (key != KeyEvent.KEYCODE_DPAD_UP && key != KeyEvent.KEYCODE_DPAD_DOWN) return false
+        if (action == KeyEvent.ACTION_DOWN && repeats == 0) {
+            drop()
+            if (!isActive()) return false
+            pressed = key
+            timer = scope.launch {
+                delay(HOLD_MS)
+                if (!isActive()) return@launch
+                held = true
+                onHold()
+            }
+            return true
+        }
+        if (pressed != key) return false
+        if (action == KeyEvent.ACTION_UP) {
+            val tapped = !held && !canceled && isActive()
+            drop()
+            if (tapped) onTap(key)
+        }
+        return true
+    }
+
+    fun drop() {
+        timer?.cancel()
+        timer = null
+        pressed = null
+        held = false
+    }
+
+    companion object {
+        /** Longer than the hold on Left and Right: a slow press must stay a press. Apple TV uses the same. */
+        const val HOLD_MS = 500L
+    }
+}
+
+/**
+ * Two presses of Play/Pause within a moment go to the last channel. The first has paused already, so an
+ * ordinary press never waits.
+ */
+class LiveDoublePress {
+    private var firstAt: Long? = null
+
+    /** Whether the press at [atMs] is the second of two. */
+    fun press(atMs: Long): Boolean {
+        val first = firstAt
+        val double = first != null && atMs - first <= WINDOW_MS
+        firstAt = if (double) null else atMs
+        return double
+    }
+
+    fun forget() {
+        firstAt = null
+    }
+
+    companion object {
+        const val WINDOW_MS = 400L
     }
 }
 

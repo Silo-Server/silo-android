@@ -119,6 +119,14 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     /** The live channel stopped and says why. It stays so until the viewer picks a channel or tries again. */
     internal var liveStopped by mutableStateOf(false)
 
+    /** Where a second quick press of Play/Pause goes: the channel watched before this one. */
+    internal var previousChannel: TvChannel? = null
+        get() = field?.takeIf { it.id != channel?.id }
+        private set
+
+    /** The channel list was opened over the bare picture, where closing it returns. */
+    internal var drawerOverPicture = false
+
     /** The last channel that showed a picture, to go back to when a change is refused. */
     private var shown: TvChannel? = null
     private var stepping: Job? = null
@@ -262,7 +270,10 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     }
 
     internal fun pictureShown(station: TvChannel) {
-        if (channel?.id == station.id) shown = station
+        if (channel?.id != station.id) return
+        val before = shown
+        if (before != null && before.id != station.id) previousChannel = before
+        shown = station
     }
 
     /** A channel that stopped, or was refused when the viewer came back to it, is none to go back to. */

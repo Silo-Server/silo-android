@@ -16,6 +16,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
@@ -75,6 +76,9 @@ internal fun liveItem(url: String): MediaItem = MediaItem.Builder().setUri(url).
 /** As the web player does. Nobody hears the difference. */
 private const val EASING_SPEED = .95f
 private const val EASING_CHECK_MS = 500L
+
+/** Why a skip went no further. */
+enum class LiveSkipLimit { Live, Oldest, Unavailable }
 
 /** One live player per Live TV destination. Resizing its surface never opens another session. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -440,6 +444,31 @@ class LiveStreamPlayer(
         player.playWhenReady = !player.playWhenReady
     }
 
+    /**
+     * Moves by [seconds] within what the channel keeps. Returns what stopped the move short, or null.
+     * The live end counts as reached a little before it: the picture there is always some seconds old.
+     */
+    fun skip(seconds: Double): LiveSkipLimit? {
+        val player = engine ?: return null
+        val window = Timeline.Window()
+        if (timeshiftSeconds == 0 || player.currentTimeline.isEmpty) return LiveSkipLimit.Unavailable
+        player.currentTimeline.getWindow(player.currentMediaItemIndex, window)
+        if (!window.isSeekable) return LiveSkipLimit.Unavailable
+        val from = player.currentPosition
+        val target = from + (seconds * 1_000).toLong()
+        val live = window.defaultPositionMs
+        if (seconds > 0 && target >= live - LIVE_EDGE_MS) {
+            if (from < live - LIVE_EDGE_MS) goLive()
+            return LiveSkipLimit.Live
+        }
+        // The oldest moment leaves the playlist while the viewer looks at it.
+        if (seconds < 0 && from <= OLDEST_MS) return LiveSkipLimit.Oldest
+        player.seekTo(target.coerceAtLeast(OLDEST_MS / 2))
+        behind = true
+        publish()
+        return if (target < OLDEST_MS / 2) LiveSkipLimit.Oldest else null
+    }
+
     fun goLive() {
         val player = engine ?: return
         player.seekToDefaultPosition()
@@ -467,6 +496,8 @@ class LiveStreamPlayer(
 
     private companion object {
         const val QUICK_RELOAD_MS = 30_000L
+        const val LIVE_EDGE_MS = 5_000L
+        const val OLDEST_MS = 10_000L
         const val STALL_BROKE_MS = 12_000L
 
         /** What is loaded during a stall can move its limits. */

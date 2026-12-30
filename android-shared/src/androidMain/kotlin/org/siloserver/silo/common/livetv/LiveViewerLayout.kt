@@ -25,6 +25,8 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -333,7 +335,12 @@ fun LiveViewerLayout(
     var controls by remember(station?.id, dock) { mutableStateOf(true) }
     var interaction by remember { mutableIntStateOf(0) }
     val accessibility = context.getSystemService(AccessibilityManager::class.java)
-    val visible = controls || status.paused || trouble || status.loading || accessibility.isTouchExplorationEnabled
+    // On a TV, Back takes the controls off a paused picture too, and a skip that loads for a moment
+    // does not bring them up: the next Left or Right would move focus instead of skipping on.
+    val waits = if (tv) status.tuning else status.paused || status.loading
+    // A picture that comes back by itself needs nothing from the viewer, who may still skip on.
+    val asks = trouble && !(tv && message?.busy == true)
+    val visible = controls || waits || asks || accessibility.isTouchExplorationEnabled
     var now by remember { mutableLongStateOf(scheduled.serverNow()) }
     LaunchedEffect(station?.id) {
         if (station != null) while (true) {
@@ -354,6 +361,16 @@ fun LiveViewerLayout(
         interaction++
         if (live) stream.toggle() else viewer.scheduledToggle?.invoke()
     }
+    val doublePress = remember(viewer) { LiveDoublePress() }
+    /** Pauses at once. A second press right after goes to the last channel instead. */
+    fun playPause(atMs: Long) {
+        val previous = viewer.previousChannel.takeUnless { viewer.drawer || tracks || viewer.docked }
+        if (previous == null) {
+            doublePress.forget()
+            return toggle()
+        }
+        if (doublePress.press(atMs)) pick(previous) else toggle()
+    }
     // The media session can deliver several presses between frames. Read playback state at dispatch.
     val closePlayer by rememberUpdatedState(onClosePlayer)
     val openGuide by rememberUpdatedState(onOpenGuide)
@@ -368,20 +385,49 @@ fun LiveViewerLayout(
                     tracks = false
                     openGuide()
                 }
-                LiveTransportAction.Toggle -> if (!current.failed && !current.recovering) toggle()
+                LiveTransportAction.Toggle -> if (!current.failed && !current.recovering) {
+                    // Only the one key that does both can be pressed twice.
+                    if (key.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) playPause(key.eventTime) else toggle()
+                }
                 LiveTransportAction.Consume -> Unit
                 null -> return false
             }
             return true
         }
     }
+    fun closeDrawer() {
+        viewer.drawer = false
+        controls = !(tv && viewer.drawerOverPicture)
+        interaction++
+    }
+    fun openDrawer(overPicture: Boolean = false) {
+        viewer.drawerOverPicture = overPicture
+        viewer.drawer = true
+        controls = true
+    }
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val takesVerticalPress by rememberUpdatedState(tv && active && !viewer.drawer && !tracks && !status.failed)
+    val controlsShow by rememberUpdatedState(visible)
+    val onVerticalTap by rememberUpdatedState { key: Int ->
+        interaction++
+        if (!visible) controls = true
+        else focusManager.moveFocus(if (key == KeyEvent.KEYCODE_DPAD_UP) FocusDirection.Up else FocusDirection.Down)
+        Unit
+    }
+    val onVerticalHold by rememberUpdatedState { openDrawer(overPicture = !controlsShow) }
+    val vertical = remember(viewer, scope) {
+        LiveVerticalPress(scope, { takesVerticalPress }, { onVerticalTap(it) }, { onVerticalHold() })
+    }
+    DisposableEffect(vertical) { onDispose(vertical::drop) }
     if (tv && station != null) {
         // A Pause that a display mode switch sends stops here, as in the library player.
         // One that comes through the media session is stopped there.
         bindTransport(
             remember(transport) {
                 fun(key: KeyEvent) =
-                    DisplayModeSwitchGuard.shouldIgnorePauseKey(key, playWhenReady = !playback().paused) || transport(key)
+                    DisplayModeSwitchGuard.shouldIgnorePauseKey(key, playWhenReady = !playback().paused) ||
+                        vertical.handle(key.keyCode, key.action, key.repeatCount, key.isCanceled) || transport(key)
             },
         )
         DisposableEffect(transport) {
@@ -391,19 +437,14 @@ fun LiveViewerLayout(
             onDispose { if (buttons.dispatch === transport) buttons.dispatch = null }
         }
     }
-    fun closeDrawer() {
-        viewer.drawer = false
-        controls = true
-        interaction++
-    }
-    fun openDrawer() {
-        viewer.drawer = true
-        controls = true
-    }
     fun step(by: Int) {
         controls = true
         interaction++
         viewer.step(by, { guide.state.value }, requestPlay, store::channelBeside)
+    }
+    /** Left and Right over the picture. They stop at live and at the oldest moment the channel keeps. */
+    fun skip(seconds: Double) {
+        if (live) stream.skip(seconds) else viewer.seek?.invoke(seconds)
     }
     fun retry() {
         if (station == null) return
@@ -438,7 +479,8 @@ fun LiveViewerLayout(
             when {
                 offerRetry -> retryFocus
                 !visible -> fullscreenFocus
-                status.paused && !trouble -> playFocus
+                // The controls always open on Pause.
+                !trouble -> playFocus
                 else -> channelsFocus
             }.requestFocus()
         }
@@ -446,6 +488,7 @@ fun LiveViewerLayout(
     // Paused with the remote's own key: Select goes on from there, wherever it was before.
     LaunchedEffect(status.paused) {
         if (tv && active && !viewer.drawer && status.paused && !trouble) {
+            controls = true
             withFrameNanos { }
             playFocus.requestFocus()
         }
@@ -461,16 +504,24 @@ fun LiveViewerLayout(
             stream.dismissMovedToLive()
         }
     }
+    val openingPress = remember { longArrayOf(-1L) }
     // Everything on the player hears the channel keys: the picture, the panel over it and the controls.
     val remoteKeys = if (!tv || station == null || !active || viewer.drawer) Modifier else Modifier.onPreviewKeyEvent { event ->
         val key = event.nativeKeyEvent
+        // The rest of the OK press that opened the controls is not a press on Pause.
+        if (key.downTime == openingPress[0]) return@onPreviewKeyEvent true
         if (key.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
         interaction++
         when (liveRemoteAction(key.keyCode, key.repeatCount, visible)) {
             LiveRemoteAction.Next -> step(1)
             LiveRemoteAction.Previous -> step(-1)
-            LiveRemoteAction.Channels -> openDrawer()
-            LiveRemoteAction.Controls -> controls = true
+            LiveRemoteAction.LastChannel -> viewer.previousChannel?.let(::pick)
+            LiveRemoteAction.SkipBack -> skip(-SKIP_BACK_SECONDS)
+            LiveRemoteAction.SkipForward -> skip(SKIP_FORWARD_SECONDS)
+            LiveRemoteAction.Controls -> {
+                openingPress[0] = key.downTime
+                controls = true
+            }
             null -> return@onPreviewKeyEvent false
         }
         true
@@ -675,6 +726,7 @@ fun LiveViewerLayout(
             when {
                 viewer.drawer -> closeDrawer()
                 !tv && viewer.expanded -> viewer.expanded = false
+                tv && controls && !trouble && !status.tuning && !accessibility.isTouchExplorationEnabled -> controls = false
                 tv -> closePlayer()
                 else -> viewer.minimize(guide)
             }
@@ -756,7 +808,7 @@ fun LiveViewerLayout(
                             if (!inline) LiveAction(
                                 stringResource(R.string.tv_player_channels),
                                 Modifier.focusRequester(channelsFocus).then(labelWidth),
-                                icon = Icons.AutoMirrored.Rounded.List, tv = tv, showLabel = showActionLabels, onClick = ::openDrawer,
+                                icon = Icons.AutoMirrored.Rounded.List, tv = tv, showLabel = showActionLabels, onClick = { openDrawer() },
                             )
                         }
                         if ((!live || captions.isNotEmpty()) && !trouble && !status.loading) {
@@ -836,3 +888,6 @@ private fun PauseAction(status: StreamStatus, tv: Boolean, modifier: Modifier = 
         tv = tv, onClick = onToggle,
     )
 }
+
+private const val SKIP_BACK_SECONDS = 10.0
+private const val SKIP_FORWARD_SECONDS = 30.0
