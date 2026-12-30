@@ -19,6 +19,25 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.delay
+import org.siloserver.silo.common.R
+import org.siloserver.silo.common.livetv.LiveSpan
+import org.siloserver.silo.common.player.PlaybackStatsContext
+import org.siloserver.silo.common.player.PlayerStatsSnapshot
+import org.siloserver.silo.common.player.SleepTimerController
+import org.siloserver.silo.common.player.sections
+import org.siloserver.silo.common.settings.SeekIntervalStore
+import org.siloserver.silo.livetv.LiveTvStore
+import org.siloserver.silo.livetv.PlayerRows
+import org.siloserver.silo.livetv.RecentChannelIds
+import org.siloserver.silo.model.livetv.TvChannel
+import org.siloserver.silo.tv.ui.screens.player.LEGACY_TV_VIDEO_SEEK_INTERVALS
+import org.siloserver.silo.tv.ui.screens.player.resizeModeForVideoFillMode
+import org.siloserver.silo.tv.ui.screens.player.tvPlayingFacts
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -120,6 +139,7 @@ internal fun ScheduledPicture(
     viewModel: LiveTvChannelViewModel,
     format: LiveTvFormat,
     display: ChannelDisplayMode,
+    picture: TvChannelPicture,
     onExit: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
@@ -138,7 +158,7 @@ internal fun ScheduledPicture(
     TvChannelPlayerSlot(
         stores, play?.mountKey,
         waiting = { ScheduledChannelWaiting(viewer, viewModel, release = {}) },
-    ) { owner -> if (play != null) TvChannelPlayer(play, owner, viewModel, viewer, format, display, onExit) }
+    ) { owner -> if (play != null) TvChannelPlayer(play, owner, viewModel, viewer, format, display, picture, onExit) }
 }
 
 @Composable
@@ -149,6 +169,7 @@ private fun TvChannelPlayer(
     viewer: LiveViewer,
     format: LiveTvFormat,
     display: ChannelDisplayMode,
+    picture: TvChannelPicture,
     onExit: () -> Unit,
 ) {
     val session = viewModel.session
@@ -223,20 +244,54 @@ private fun TvChannelPlayer(
         }
         DisposableEffect(playerViewModel) {
             viewer.scheduledToggle = playerViewModel::onPlayPause
-            viewer.seek = { delta ->
-                playerViewModel.seekImmediate((playerViewModel.playbackClock.value.position + delta)
-                    .coerceIn(0.0, context.livePositionSeconds()))
+            // A stream starts some seconds late. That is live, until the viewer pauses or goes back.
+            var moved = false
+            viewer.scheduledSpan = {
+                val at = playerViewModel.playbackClock.value.position
+                val live = context.livePositionSeconds()
+                if (playerViewModel.uiState.value.isPaused) moved = true
+                if (live - at <= LiveSpan.AT_LIVE) moved = false
+                val behind = moved || viewModel.state.value.behindLive
+                LiveSpan(start = 0.0, live = live, position = if (behind) at.coerceAtMost(live) else live)
+                    .takeIf { !playerViewModel.uiState.value.awaitingFirstFrame }
+            }
+            viewer.scheduledSeek = {
+                moved = true
+                playerViewModel.seekImmediate(it.coerceIn(0.0, context.livePositionSeconds()))
             }
             onDispose {
                 viewer.scheduledToggle = null
-                viewer.seek = null
-                viewer.audio = emptyList()
-                viewer.subtitles = emptyList()
+                viewer.scheduledSpan = null
+                viewer.scheduledSeek = null
+                picture.audio = emptyList()
+                picture.subtitles = emptyList()
+                picture.chapters = emptyList()
+                picture.facts = { emptyList() }
+                picture.stats = { emptyList() }
             }
         }
+        LaunchedEffect(playerViewModel, picture.fillMode) { playerViewModel.onVideoFillModeChanged(picture.fillMode) }
+        val subtitlesOff = stringResource(R.string.player_tracks_subtitlesOff)
+        val audioName = audio.firstOrNull { it.selected }?.name
+        val subtitleName = subtitles.firstOrNull { it.selected }?.name ?: subtitlesOff
         SideEffect {
-            viewer.audio = audio
-            viewer.subtitles = subtitles
+            picture.audio = audio
+            picture.subtitles = subtitles
+            picture.chapters = ui.chapters
+            picture.facts = {
+                val now by playerViewModel.uiState.collectAsState()
+                tvPlayingFacts(now.stats, now.playbackPlan, audioName, subtitleName)
+            }
+            picture.stats = {
+                val now by playerViewModel.uiState.collectAsState()
+                now.stats.sections(
+                    PlaybackStatsContext(
+                        plan = now.playbackPlan, container = now.container, subtitles = subtitleName,
+                        isPlaying = now.isPlaying, isPaused = now.isPaused,
+                    ),
+                    LocalResources.current,
+                )
+            }
             viewer.scheduledStatus = StreamStatus(
                 loading = !moves || (ui.isBuffering && !ui.isPlaying),
                 tuning = !moves,
@@ -252,6 +307,63 @@ private fun TvChannelPlayer(
             channel = channel,
             viewModel = playerViewModel,
         )
+    }
+}
+
+/** What the live player tells the controls about its picture. */
+@Composable
+private fun TvLivePicture(stream: LiveStreamPlayer, picture: TvChannelPicture, sleepTimer: SleepTimerController) {
+    val tracks by stream.audio.collectAsState()
+    val captions by stream.captions.collectAsState()
+    val resources = tvLabelResources()
+    val audio = remember(tracks, resources) {
+        tracks.mapIndexed { index, track ->
+            val entry = PlayerTrackEntry(
+                index, track.format.label.orEmpty(), track.format.language, track.selected,
+                codecOrMime = track.format.codecs ?: track.format.sampleMimeType,
+                channelCount = track.format.channelCount.coerceAtLeast(0),
+            )
+            LiveTrack(audioChoiceLabel(entry, index, resources), track.selected, track.select)
+        }
+    }
+    val off = stringResource(R.string.player_tracks_subtitlesOff)
+    val audioName = audio.firstOrNull { it.selected }?.name
+    val subtitleName = captions.firstOrNull { it.selected }?.name ?: off
+    // The timer goes on from one kind of channel to the other. Each player pauses its own picture.
+    LaunchedEffect(stream) { sleepTimer.configure { stream.pause() } }
+    LaunchedEffect(picture.fillMode) { stream.resizeMode = resizeModeForVideoFillMode(picture.fillMode) }
+    DisposableEffect(picture) {
+        onDispose {
+            picture.audio = emptyList()
+            picture.subtitles = emptyList()
+        }
+    }
+    SideEffect {
+        picture.audio = audio
+        picture.subtitles = captions
+        picture.facts = { tvPlayingFacts(liveStats(stream)?.first ?: PlayerStatsSnapshot(), null, audioName, subtitleName) }
+        picture.stats = {
+            liveStats(stream)?.let { (stats, context) -> stats.sections(context.copy(subtitles = subtitleName), LocalResources.current) }.orEmpty()
+        }
+    }
+}
+
+/** Read again each second, for as long as someone looks. */
+@Composable
+private fun liveStats(stream: LiveStreamPlayer) = produceState(stream.stats(), stream) {
+    while (true) {
+        delay(1_000)
+        value = stream.stats()
+    }
+}.value
+
+/** The rows of channels, for as long as Live TV is open. */
+internal class TvPlayerRows(store: LiveTvStore, recentIds: RecentChannelIds) : ViewModel() {
+    val rows = PlayerRows(store, recentIds, viewModelScope)
+
+    fun watched(channel: TvChannel) {
+        rows.watched(channel.id)
+        rows.refresh(channel)
     }
 }
 
@@ -312,6 +424,19 @@ fun LiveTvDestination(
         request.details?.let(guide::selectOnNow)
     }
     val display = rememberChannelDisplay(viewer, scheduled)
+    val picture = remember { TvChannelPicture() }
+    val rows: TvPlayerRows = koinViewModel()
+    val sleepTimer = koinInject<SleepTimerController>()
+    val seekIntervals = koinInject<SeekIntervalStore>()
+    fun skipSteps() = seekIntervals.state.value.video(LEGACY_TV_VIDEO_SEEK_INTERVALS)
+    DisposableEffect(viewer, rows) {
+        viewer.onPictureShown = { rows.watched(it) }
+        onDispose { viewer.onPictureShown = null }
+    }
+    val recent by rows.rows.state.collectAsState()
+    LaunchedEffect(viewer, recent) { viewer.earlierChannel = recent.recent.firstOrNull()?.channel }
+    val isLive = viewer.channel?.mode == "live"
+    if (isLive) TvLivePicture(stream, picture, sleepTimer)
     LiveViewerLayout(
         requestPlay = requestPlay,
         tv = true,
@@ -337,7 +462,16 @@ fun LiveTvDestination(
                 onNavigate = onNavigate,
             )
         },
-        scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format, display, onExit = { viewer.leave(guide) }) },
+        scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format, display, picture, onExit = { viewer.leave(guide) }) },
+        skipSeconds = { skipSteps().let { it.backSeconds.toDouble() to it.forwardSeconds.toDouble() } },
+        tvControls = { shown ->
+            val steps by seekIntervals.state.collectAsState()
+            val pair = steps.video(LEGACY_TV_VIDEO_SEEK_INTERVALS)
+            TvChannelControls(
+                controls = shown, picture = picture, rows = rows.rows, store = store, sleepTimer = sleepTimer,
+                skipBackSeconds = pair.backSeconds, skipForwardSeconds = pair.forwardSeconds,
+            )
+        },
         bindTransport = { dispatch ->
             DisposableEffect(dispatch) {
                 TvPlayerRemoteKeyBridge.install(dispatch, inWatchParty = false)

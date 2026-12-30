@@ -86,6 +86,16 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     var audio by mutableStateOf<List<LiveTrack>>(emptyList())
     var subtitles by mutableStateOf<List<LiveTrack>>(emptyList())
     var seek: ((Double) -> Unit)? = null
+
+    /** Where the viewer is in a scheduled channel's program and how far they can go; null without a picture. */
+    var scheduledSpan: (() -> LiveSpan?)? = null
+    var scheduledSeek: ((Double) -> Unit)? = null
+
+    /** Told of each channel that shows a picture. */
+    var onPictureShown: ((TvChannel) -> Unit)? = null
+
+    /** The channel to go back to that was watched before this player opened. */
+    var earlierChannel by mutableStateOf<TvChannel?>(null)
     var scheduledToggle: (() -> Unit)? = null
     var scheduledLive: (() -> Unit)? = null
 
@@ -121,7 +131,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
 
     /** Where a second quick press of Play/Pause goes: the channel watched before this one. */
     internal var previousChannel: TvChannel? = null
-        get() = field?.takeIf { it.id != channel?.id }
+        get() = (field ?: earlierChannel)?.takeIf { it.id != channel?.id }
         private set
 
     /** The channel list was opened over the bare picture, where closing it returns. */
@@ -274,6 +284,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         val before = shown
         if (before != null && before.id != station.id) previousChannel = before
         shown = station
+        onPictureShown?.invoke(station)
     }
 
     /** A channel that stopped, or was refused when the viewer came back to it, is none to go back to. */

@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -199,7 +200,7 @@ internal fun TvPlayerIdleOverlay(
 
     fun entryOf(row: TvShelfRow): Int = when (row) {
         TvShelfRow.Chapters -> chapterIndexAt(shelf.chapters, timeline.clock.value.position)
-        TvShelfRow.UpNext, TvShelfRow.Info -> 0
+        else -> 0
     }
 
     val latestRows by rememberUpdatedState(shelf.rows)
@@ -246,35 +247,13 @@ internal fun TvPlayerIdleOverlay(
         label = "shelfRise",
     )
 
-    Box(
+    TvPlayerControlsFrame(
+        visible = visible,
+        rise = { rise.value },
+        menuOpen = menuOpen,
+        // Info stands in for the controls.
+        replaced = openMenu == TvPlayerMenu.Info,
         modifier = Modifier
-            .fillMaxSize()
-            // Hidden, they are measured but stand nowhere, so nothing that
-            // changes in them draws a frame.
-            .layout { measurable, constraints ->
-                val controls = measurable.measure(constraints)
-                layout(controls.width, controls.height) { if (visible) controls.place(0, 0) }
-            }
-            // Info stands in for the controls.
-            .graphicsLayer { alpha = if (openMenu == TvPlayerMenu.Info) 0f else 1f }
-            .then(if (menuOpen || !visible) Modifier.clearAndSetSemantics {} else Modifier)
-            .drawBehind {
-                // Only as tall as they darken: less to blend over the video.
-                val open = rise.value
-                val from = size.height * (0.45f - 0.21f * open)
-                val to = size.height * (0.88f - 0.26f * open)
-                drawRect(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f + 0.08f * open)), startY = from, endY = to,
-                    ),
-                    topLeft = Offset(0f, from),
-                )
-                val top = size.height * 0.26f
-                drawRect(
-                    Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.66f), Color.Transparent), endY = top),
-                    size = Size(size.width, top),
-                )
-            }
             .onPreviewKeyEvent { event ->
                 // The activity's key bridge takes these first; the same rules
                 // for a press that reaches here.
@@ -448,6 +427,53 @@ internal fun TvPlayerIdleOverlay(
     }
 }
 
+/**
+ * The controls' layer: the shades behind them, and nothing at all while they
+ * are hidden. What stands in it stays built, so opening costs a fraction.
+ */
+@Composable
+internal fun TvPlayerControlsFrame(
+    visible: Boolean,
+    /** From 0 to 1 while a row opens. Read only where it is drawn. */
+    rise: () -> Float,
+    menuOpen: Boolean,
+    /** Something full size stands in for the controls. */
+    replaced: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            // Hidden, they are measured but stand nowhere, so nothing that
+            // changes in them draws a frame.
+            .layout { measurable, constraints ->
+                val controls = measurable.measure(constraints)
+                layout(controls.width, controls.height) { if (visible) controls.place(0, 0) }
+            }
+            .graphicsLayer { alpha = if (replaced) 0f else 1f }
+            .then(if (menuOpen || !visible) Modifier.clearAndSetSemantics {} else Modifier)
+            .drawBehind {
+                // Only as tall as they darken: less to blend over the video.
+                val open = rise()
+                val from = size.height * (0.45f - 0.21f * open)
+                val to = size.height * (0.88f - 0.26f * open)
+                drawRect(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f + 0.08f * open)), startY = from, endY = to,
+                    ),
+                    topLeft = Offset(0f, from),
+                )
+                val top = size.height * 0.26f
+                drawRect(
+                    Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.66f), Color.Transparent), endY = top),
+                    size = Size(size.width, top),
+                )
+            },
+        content = content,
+    )
+}
+
 /** "Return to 18:50", at the end of the button row or over the bare picture, where OK takes it. */
 @Composable
 internal fun TvReturnButton(
@@ -460,10 +486,11 @@ internal fun TvReturnButton(
     onMoveDown: () -> Unit = {},
     onFocusedTarget: (TvTransportTarget) -> Unit = {},
     isLit: Boolean = false,
+    icon: ImageVector = Icons.AutoMirrored.Rounded.Undo,
 ) {
     TvPlayerButton(
         label = label,
-        icon = Icons.AutoMirrored.Rounded.Undo,
+        icon = icon,
         target = TvTransportTarget.Corner,
         focus = focus,
         enabled = enabled,
@@ -598,15 +625,24 @@ private fun TvPlayerClock(timeline: TvTimelineSource, active: Boolean, playbackS
             delay(CLOCK_CHECK_MS)
         }
     }
+    TvClockTexts(
+        time = format.format(Date(minutes.first * MINUTE_MS)),
+        ends = minutes.second?.let { format.format(Date(it * MINUTE_MS)) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun TvClockTexts(time: String, ends: String?, modifier: Modifier = Modifier) {
     Column(modifier = modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
-            text = format.format(Date(minutes.first * MINUTE_MS)),
+            text = time,
             style = TvPlayerType.Time.copy(fontSize = 18.sp, lineHeight = 22.sp),
             maxLines = 1,
         )
-        minutes.second?.let { end ->
+        if (ends != null) {
             Text(
-                text = stringResource(CommonR.string.player_scrubber_endsAt, format.format(Date(end * MINUTE_MS))),
+                text = stringResource(CommonR.string.player_scrubber_endsAt, ends),
                 style = TvPlayerType.Time.copy(fontWeight = FontWeight.Medium, color = TvPlayerChrome.Paper.copy(alpha = 0.8f)),
                 maxLines = 1,
             )
@@ -653,14 +689,14 @@ private fun TvPlayerShelfRows(
             when (row) {
                 TvShelfRow.Chapters -> stringResource(CommonR.string.options_tabChapters)
                 TvShelfRow.UpNext -> upNextTitle
-                TvShelfRow.Info -> stringResource(CommonR.string.options_tabInfo)
+                else -> stringResource(CommonR.string.options_tabInfo)
             }
         },
         count = { row ->
             when (row) {
                 TvShelfRow.Chapters -> shelf.chapters.size
                 TvShelfRow.UpNext -> shelf.upcoming.size.takeIf { it > 0 } ?: shelf.onDeck.size
-                TvShelfRow.Info -> 1
+                else -> 1
             }
         },
         entry = entry,
@@ -686,7 +722,7 @@ private fun TvPlayerShelfRows(
             } else {
                 shelf.onDeck.getOrNull(index)?.let { OnDeckCard(it, { shelf.onPlayOnDeck(it) }, focus) }
             }
-            TvShelfRow.Info -> TvPlayerInfoCard(
+            else -> TvPlayerInfoCard(
                 overview = shelf.overview,
                 facts = shelf.facts(),
                 onClick = shelf.onOpenInfo,
@@ -700,7 +736,7 @@ private fun TvPlayerShelfRows(
 
 /** As wide as the screen between its margins. */
 @Composable
-private fun Modifier.fillParentCardWidth(): Modifier =
+internal fun Modifier.fillParentCardWidth(): Modifier =
     widthIn(min = LocalConfiguration.current.screenWidthDp.dp - TvPlayerChrome.SideInset * 2)
         .widthIn(max = LocalConfiguration.current.screenWidthDp.dp - TvPlayerChrome.SideInset * 2)
 

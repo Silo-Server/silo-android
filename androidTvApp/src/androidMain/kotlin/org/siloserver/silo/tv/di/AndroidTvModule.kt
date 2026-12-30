@@ -752,6 +752,15 @@ val androidTvModule = module {
             log = { android.util.Log.i("SiloLiveTv", it) },
         )
     }
+    viewModel {
+        val registry = get<org.siloserver.silo.network.ServerRegistry>()
+        org.siloserver.silo.tv.ui.screens.livetv.TvPlayerRows(
+            store = get(),
+            recentIds = org.siloserver.silo.common.livetv.DeviceRecentChannels(androidContext()) {
+                registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } }
+            },
+        )
+    }
     single {
         org.siloserver.silo.common.livetv.LiveTvForegroundStarter(
             store = get(),

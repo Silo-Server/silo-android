@@ -178,11 +178,11 @@ private val HudMenuBottomInset = TvPlayerMetrics.ButtonsBottom + TvPlayerMetrics
 private val HudMenuTopInset = 24.dp
 
 /** Where the open menu's button starts, from the left edge of the screen. */
-private val LocalHudMenuAnchor = staticCompositionLocalOf { TvPlayerChrome.SideInset }
+internal val LocalHudMenuAnchor = staticCompositionLocalOf { TvPlayerChrome.SideInset }
 
 /** Room for a panel [width] wide that starts above its button, or as near as the screen allows. */
 @Composable
-private fun Modifier.hudMenuInsets(width: Dp): Modifier {
+internal fun Modifier.hudMenuInsets(width: Dp): Modifier {
     val farthest = LocalConfiguration.current.screenWidthDp.dp - TvPlayerChrome.SideInset - width
     return absolutePadding(
         left = LocalHudMenuAnchor.current.coerceAtMost(farthest).coerceAtLeast(TvPlayerChrome.SideInset),
@@ -191,7 +191,7 @@ private fun Modifier.hudMenuInsets(width: Dp): Modifier {
     )
 }
 private val HudMenuPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
-private val HudPickerWidth = 360.dp
+internal val HudPickerWidth = 360.dp
 private val HudStatsWidth = 520.dp
 private val HudInfoWidth = 640.dp
 private val HudInfoTop = 30.dp
@@ -213,7 +213,7 @@ private const val HudRightColumnWeight = 38f
  * opened the shared picker dialog, so the HUD can return focus to it when the
  * picker closes. Provided by [TvPlayerHud]; null when a row is used outside it.
  */
-private val LocalHudPickerReturnFocus =
+internal val LocalHudPickerReturnFocus =
     compositionLocalOf<((FocusRequester) -> Unit)?> { null }
 
 /**
@@ -711,7 +711,7 @@ internal fun Modifier.outerShadow(shape: Shape): Modifier = drawWithCache {
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun HudMenuPanel(
+internal fun HudMenuPanel(
     hidden: Boolean,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -825,7 +825,7 @@ private fun rememberHudPanelFocus(name: String): HudPanelFocus {
 
 /** Everything about what plays, in the controls' place. */
 @Composable
-private fun HudInfoPanel(onSelect: () -> Unit, content: @Composable () -> Unit) {
+internal fun HudInfoPanel(onSelect: () -> Unit, content: @Composable () -> Unit) {
     val focus = rememberHudPanelFocus("info")
     Box(
         modifier = Modifier
@@ -847,7 +847,7 @@ private fun HudInfoPanel(onSelect: () -> Unit, content: @Composable () -> Unit) 
 
 /** Stats in Playback's place, wide enough for its two columns. */
 @Composable
-private fun HudStatsPanel(sections: List<PlaybackStatsSection>) {
+internal fun HudStatsPanel(sections: List<PlaybackStatsSection>) {
     val focus = rememberHudPanelFocus("stats")
     Box(
         modifier = Modifier
@@ -868,7 +868,7 @@ private fun HudStatsPanel(sections: List<PlaybackStatsSection>) {
 
 /** A labelled group of rows in a menu: "VIDEO", "TIMING". */
 @Composable
-private fun HudMenuSection(
+internal fun HudMenuSection(
     header: String?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -1002,12 +1002,6 @@ private fun HudPlaybackMenu(
     val qualityLabel = stringResource(CommonR.string.options_quality)
     val playbackSpeedTitle = stringResource(CommonR.string.player_speed_title)
     val normalSpeedLabel = stringResource(CommonR.string.player_settings_speedNormal)
-    val aspectLabel = stringResource(CommonR.string.player_hud_aspect)
-    val fillModeLabels = VideoFillMode.entries.associateWith { stringResource(fillModeLabel(it)) }
-    val sleepTimerTitle = stringResource(CommonR.string.player_sleepTimer_title)
-    val cancelTimerLabel = stringResource(CommonR.string.player_sleepTimer_cancel)
-    val sleepOffLabel = stringResource(CommonR.string.player_sleepTimer_off)
-    val sleepPresetLabels = SLEEP_TIMER_PRESETS.map { hoursMinutesLabel(it) }
 
     // Focus enters at the first row there is.
     val entersAtVersion = fileVersions.size > 1
@@ -1075,23 +1069,10 @@ private fun HudPlaybackMenu(
             )
         }
 
-        HudFocusedSettingRow(
-            label = aspectLabel,
+        HudAspectRow(
+            fillMode, onFillModeChanged, enabled, onPresentPicker,
             entryFocusRequester = entryFocusRequester.takeIf { entersAtAspect },
             modifier = if (entersAtAspect) entryModifier else Modifier,
-            value = fillModeLabels.getValue(fillMode),
-            enabled = enabled,
-            onActivate = {
-                onPresentPicker(
-                    HudPickerPresentation(
-                        title = aspectLabel,
-                        options = VideoFillMode.entries.map { HudPickerOption(it.name, fillModeLabels.getValue(it)) },
-                        selectedId = fillMode.name,
-                        dismissesHud = true,
-                        onSelect = { id -> VideoFillMode.entries.firstOrNull { it.name == id }?.let(onFillModeChanged) },
-                    ),
-                )
-            },
         )
 
         HudFocusedSettingRow(
@@ -1173,38 +1154,7 @@ private fun HudPlaybackMenu(
             onActivate = { onAutoPlayNextChanged(!autoPlayNext) },
         )
 
-        val activeSleep = sleepTimerState as? SleepTimerState.Active
-        HudFocusedSettingRow(
-            label = sleepTimerTitle,
-            value = activeSleep?.let {
-                stringResource(CommonR.string.player_sleepTimer_sleepingIn, formatSleepRemaining(it.remainingSeconds))
-            } ?: sleepOffLabel,
-            enabled = enabled,
-            onActivate = {
-                onPresentPicker(
-                    HudPickerPresentation(
-                        title = sleepTimerTitle,
-                        options = buildList {
-                            if (activeSleep != null) add(HudPickerOption("cancel", cancelTimerLabel))
-                            add(HudPickerOption("off", sleepOffLabel))
-                            addAll(
-                                SLEEP_TIMER_PRESETS.zip(sleepPresetLabels) { minutes, label ->
-                                    HudPickerOption(minutes.toString(), label)
-                                },
-                            )
-                        },
-                        selectedId = if (activeSleep != null) "cancel" else "off",
-                        dismissesHud = true,
-                        onSelect = { id ->
-                            when (id) {
-                                "cancel", "off" -> onCancelSleepTimer()
-                                else -> id.toIntOrNull()?.let(onStartSleepTimer)
-                            }
-                        },
-                    ),
-                )
-            },
-        )
+        HudSleepTimerRow(sleepTimerState, onStartSleepTimer, onCancelSleepTimer, enabled, onPresentPicker)
 
         HudActionRow(
             label = stringResource(CommonR.string.options_tabStats),
@@ -1215,6 +1165,79 @@ private fun HudPlaybackMenu(
             onClick = { onOpenDetail(TvPlaybackDetail.Stats) },
         )
     }
+}
+
+@Composable
+internal fun HudAspectRow(
+    fillMode: VideoFillMode,
+    onFillModeChanged: (VideoFillMode) -> Unit,
+    enabled: Boolean,
+    onPresentPicker: (HudPickerPresentation) -> Unit,
+    entryFocusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    val title = stringResource(CommonR.string.player_hud_aspect)
+    val labels = VideoFillMode.entries.associateWith { stringResource(fillModeLabel(it)) }
+    HudFocusedSettingRow(
+        label = title,
+        entryFocusRequester = entryFocusRequester,
+        modifier = modifier,
+        value = labels.getValue(fillMode),
+        enabled = enabled,
+        onActivate = {
+            onPresentPicker(
+                HudPickerPresentation(
+                    title = title,
+                    options = VideoFillMode.entries.map { HudPickerOption(it.name, labels.getValue(it)) },
+                    selectedId = fillMode.name,
+                    dismissesHud = true,
+                    onSelect = { id -> VideoFillMode.entries.firstOrNull { it.name == id }?.let(onFillModeChanged) },
+                ),
+            )
+        },
+    )
+}
+
+@Composable
+internal fun HudSleepTimerRow(
+    state: SleepTimerState,
+    onStart: (Int) -> Unit,
+    onCancel: () -> Unit,
+    enabled: Boolean,
+    onPresentPicker: (HudPickerPresentation) -> Unit,
+) {
+    val title = stringResource(CommonR.string.player_sleepTimer_title)
+    val cancelLabel = stringResource(CommonR.string.player_sleepTimer_cancel)
+    val offLabel = stringResource(CommonR.string.player_sleepTimer_off)
+    val presetLabels = SLEEP_TIMER_PRESETS.map { hoursMinutesLabel(it) }
+    val active = state as? SleepTimerState.Active
+    HudFocusedSettingRow(
+        label = title,
+        value = active?.let {
+            stringResource(CommonR.string.player_sleepTimer_sleepingIn, formatSleepRemaining(it.remainingSeconds))
+        } ?: offLabel,
+        enabled = enabled,
+        onActivate = {
+            onPresentPicker(
+                HudPickerPresentation(
+                    title = title,
+                    options = buildList {
+                        if (active != null) add(HudPickerOption("cancel", cancelLabel))
+                        add(HudPickerOption("off", offLabel))
+                        addAll(SLEEP_TIMER_PRESETS.zip(presetLabels) { minutes, label -> HudPickerOption(minutes.toString(), label) })
+                    },
+                    selectedId = if (active != null) "cancel" else "off",
+                    dismissesHud = true,
+                    onSelect = { id ->
+                        when (id) {
+                            "cancel", "off" -> onCancel()
+                            else -> id.toIntOrNull()?.let(onStart)
+                        }
+                    },
+                ),
+            )
+        },
+    )
 }
 
 /**
@@ -1779,7 +1802,7 @@ private fun HudSubtitlesMenu(
 
 /** Info's two columns: 330 of 736dp on the left, a 26dp gutter, the rest on the right. The panel scrolls them together. */
 @Composable
-private fun HudColumns(
+internal fun HudColumns(
     left: @Composable ColumnScope.() -> Unit,
     right: @Composable ColumnScope.() -> Unit,
 ) {
@@ -1948,7 +1971,7 @@ private fun HudEyebrow(text: String, modifier: Modifier = Modifier, trailing: St
 
 /** Space between two sections in one column. */
 @Composable
-private fun HudSectionSpacer() {
+internal fun HudSectionSpacer() {
     Spacer(modifier = Modifier.height(HudSectionGap))
 }
 
@@ -1976,7 +1999,7 @@ private fun HudChip(text: String, onPaper: Boolean = false) {
  * label on a wide screen.
  */
 @Composable
-private fun HudStatsPane(sections: List<PlaybackStatsSection>, modifier: Modifier = Modifier) {
+internal fun HudStatsPane(sections: List<PlaybackStatsSection>, modifier: Modifier = Modifier) {
     if (sections.isEmpty()) {
         HudEmptyStatePane(stringResource(CommonR.string.player_hud_statsUnavailable), modifier)
         return
@@ -2018,10 +2041,10 @@ private fun formatTvPlaybackSpeed(speed: Double): String =
     "${LocaleFormat.decimal(speed, maxFractionDigits = 2)}×"
 
 /** Sleep-timer presets (minutes) — mirrors the phone SleepTimerSheet. */
-private val SLEEP_TIMER_PRESETS = listOf(15, 30, 45, 60, 90)
+internal val SLEEP_TIMER_PRESETS = listOf(15, 30, 45, 60, 90)
 
 @Composable
-private fun formatSleepRemaining(totalSeconds: Int): String {
+internal fun formatSleepRemaining(totalSeconds: Int): String {
     val s = totalSeconds.coerceAtLeast(0)
     val m = s / 60
     val sec = LocaleFormat.integer(s % 60)
@@ -2045,7 +2068,7 @@ internal fun hoursMinutesLabel(minutes: Int): String = when {
 
 /** Aspect (video-gravity) option labels — mirrors tvOS VideoGravity. */
 @StringRes
-private fun fillModeLabel(mode: VideoFillMode): Int = when (mode) {
+internal fun fillModeLabel(mode: VideoFillMode): Int = when (mode) {
     VideoFillMode.Fit -> CommonR.string.player_hud_aspectLetterbox
     VideoFillMode.Zoom -> CommonR.string.player_hud_aspectZoom
     VideoFillMode.Stretch -> CommonR.string.player_aspect_stretch
@@ -2570,7 +2593,7 @@ private fun delayLabel(valueMs: Int): String =
  * would fire dialogs during plain traversal).
  */
 @Composable
-private fun HudActionRow(
+internal fun HudActionRow(
     label: String,
     icon: ImageVector,
     enabled: Boolean = true,
@@ -3022,7 +3045,7 @@ internal fun HudPickerDialog(
 }
 
 @Composable
-private fun HudPickerOptionRow(
+internal fun HudPickerOptionRow(
     option: HudPickerOption,
     isSelected: Boolean,
     focusRequester: FocusRequester?,

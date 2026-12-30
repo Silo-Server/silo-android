@@ -71,6 +71,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.livetv.LiveSpan
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
@@ -115,6 +116,17 @@ import org.siloserver.silo.domain.player.MarkerTimeline
 data class ChapterInfo(
     val timeSec: Double,
     val title: String? = null,
+)
+
+/** What a channel's timeline has besides: it covers a program, and only the part between these can be reached. */
+class TvChannelBar(
+    val earliestSec: Double,
+    /** A red mark. Null on a channel that can't be rewound. */
+    val liveSec: Double?,
+    /** Under the bar: the moment shown at its start or picked, a note or what can be rewound to, and what is left. */
+    val leading: String,
+    val middle: String?,
+    val trailing: String?,
 )
 
 internal fun playerScrubberLabelPosition(
@@ -164,6 +176,8 @@ fun TvPlayerScrubber(
     modifier: Modifier = Modifier,
     /** False while a player menu above the timeline owns focus (tvOS `.focusable(!isHUDPresented)`). */
     focusEnabled: Boolean = true,
+    /** A channel's timeline: how much of it can be reached, and what stands under it. */
+    channel: TvChannelBar? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -174,6 +188,9 @@ fun TvPlayerScrubber(
     // value frozen at launch — otherwise continuous scanning never advances and a
     // commit seeks to ~0.
     val currentPreviewSec by rememberUpdatedState(scrubPreviewSec)
+
+    val currentReachSec by rememberUpdatedState(channel?.liveSec)
+    val currentEarliestSec by rememberUpdatedState(channel?.earliestSec ?: 0.0)
 
     // Trailing-edge auto-seek state. tvOS owns this in the scrubber view too.
     var isTimelineScrubbing by remember { mutableStateOf(false) }
@@ -226,8 +243,8 @@ fun TvPlayerScrubber(
                 val now = SystemClock.elapsedRealtime()
                 previewSec = clampTvScrubPreview(
                     previewSec + TvSeekRateLadder.elapsedSeconds(rate, now - lastTickAt),
-                    durationSec,
-                )
+                    currentReachSec ?: durationSec,
+                ).coerceAtLeast(currentEarliestSec)
                 lastTickAt = now
                 onUpdateScrub(previewSec)
                 delay(TvSeekRateLadder.TICK_MILLIS)
@@ -274,7 +291,10 @@ fun TvPlayerScrubber(
     } else 0f
     val labelPositionSec = playerScrubberLabelPosition(positionSec, scrubPreviewSec, isScrubbing)
     val bufferedFrac = if (durationSec > 0) {
-        ((positionSec + bufferedAheadSec) / durationSec).toFloat().coerceIn(0f, 1f)
+        ((channel?.liveSec ?: (positionSec + bufferedAheadSec)) / durationSec).toFloat().coerceIn(0f, 1f)
+    } else 0f
+    val earliestFrac = if (channel?.liveSec != null && durationSec > 0) {
+        (channel.earliestSec / durationSec).toFloat().coerceIn(0f, 1f)
     } else 0f
 
     val trackHeight by animateDpAsState(
@@ -298,7 +318,11 @@ fun TvPlayerScrubber(
     )
 
     val positionLabel = stringResource(CommonR.string.player_progress_position)
-    val positionState = stringResource(
+    val positionState = channel?.let { bar ->
+        val behind = (bar.liveSec ?: labelPositionSec) - labelPositionSec
+        if (behind > LiveSpan.AT_LIVE) stringResource(CommonR.string.tv_live_atPosition, formatScrubberTime(behind))
+        else stringResource(CommonR.string.tv_player_live)
+    } ?: stringResource(
         CommonR.string.player_progress_positionState,
         formatScrubberTime(labelPositionSec), formatScrubberTime(durationSec),
     )
@@ -368,7 +392,8 @@ fun TvPlayerScrubber(
                             // First repeat (count==1) marks "long-press": engage
                             // timeline auto-seek and forget the pending tap so
                             // the hold does not also skip on the way in.
-                            if (nativeRepeat == 1) {
+                            // A hold that began over the picture arrives here later on.
+                            if (nativeRepeat == 1 || (nativeRepeat > 1 && channel != null && autoSeekRate == 0)) {
                                 pendingTapDirection = 0
                                 if (autoSeekRate == 0) beginAutoSeek(direction)
                                 return@onPreviewKeyEvent true
@@ -402,7 +427,8 @@ fun TvPlayerScrubber(
                                 true
                             } else if (isDown) true else false
                         }
-                        Key.Back, Key.Escape -> {
+                        // On a channel the screen itself takes Back, one level at a time.
+                        Key.Back, Key.Escape -> if (channel != null) false else {
                             if (isDown) {
                                 if (isTimelineScrubbing || isScrubbing) {
                                     isTimelineScrubbing = false
@@ -460,16 +486,27 @@ fun TvPlayerScrubber(
                 drawTvSegmentedTrack(
                     chapterFractions = chapterFractions,
                     trackColor = Color.White.copy(alpha = trackAlpha),
-                    bufferedColor = Color.White.copy(alpha = 0.20f),
+                    bufferedColor = Color.White.copy(alpha = if (channel == null) 0.20f else 0.26f),
                     playedColor = TvPlayerChrome.Paper,
                     playedFraction = totalProgress,
+                    fromFraction = earliestFrac,
                     bufferedFraction = bufferedFrac.coerceAtLeast(totalProgress),
                     bands = markerBands,
                 )
             }
 
+            channel?.liveSec?.takeIf { durationSec > 0 }?.let { live ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .offset { IntOffset((barWidthPx * (live / durationSec).coerceIn(0.0, 1.0) - 1.5.dp.toPx()).roundToInt(), 0) }
+                        .size(width = 3.dp, height = 28.dp)
+                        .background(LiveRed, CircleShape),
+                )
+            }
+
             // The playhead always shows, small until the bar has focus.
-            run {
+            if (channel == null || channel.liveSec != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
@@ -561,10 +598,11 @@ fun TvPlayerScrubber(
                 .padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = formatScrubberTime(labelPositionSec), style = timeStyle)
-            if (chapterTitle != null) {
+            Text(text = channel?.leading ?: formatScrubberTime(labelPositionSec), style = timeStyle)
+            val beside = if (channel != null) channel.middle else chapterTitle
+            if (beside != null) {
                 Text(
-                    text = chapterTitle,
+                    text = beside,
                     style = timeStyle.copy(fontWeight = FontWeight.Medium, color = TvPlayerChrome.Paper.copy(alpha = 0.76f)),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -575,12 +613,16 @@ fun TvPlayerScrubber(
             }
             // In an Arabic sentence the "−" would move to the far end of the
             // time, so right-to-left text keeps the time in its own run.
-            val remaining = formatRemainingTime((durationSec - labelPositionSec).coerceAtLeast(0.0))
-                .let { if (isRightToLeftText()) "\u2066$it\u2069" else it } // i18n-ignore: isolate marks
+            val remaining = if (channel != null) channel.trailing.orEmpty() else {
+                formatRemainingTime((durationSec - labelPositionSec).coerceAtLeast(0.0))
+                    .let { if (isRightToLeftText()) "\u2066$it\u2069" else it } // i18n-ignore: isolate marks
+            }
             Text(text = remaining, style = timeStyle, modifier = Modifier.padding(start = 11.dp))
         }
     }
 }
+
+internal val LiveRed = Color(0xFFFF4A4F)
 
 /** TheIntroDB's segment palette (Tailwind v4 400 shades), shared by every Silo client. */
 private fun markerBandColor(kind: MarkerKind): Color = when (kind) {
@@ -601,6 +643,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTvSegmentedTrac
     playedColor: Color,
     playedFraction: Float,
     bufferedFraction: Float,
+    /** What lies before it is gone. */
+    fromFraction: Float,
     bands: List<Triple<Float, Float, Color>>,
 ) {
     val width = size.width
@@ -630,8 +674,9 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTvSegmentedTrac
             }
         }
         drawRoundRect(color = trackColor, topLeft = topLeft, size = segmentSize, cornerRadius = radius)
-        fill(bufferedColor, bufferedFraction * width)
-        fill(playedColor, playedFraction * width)
+        val reached = maxOf(start, fromFraction * width)
+        fill(bufferedColor, bufferedFraction * width, fromX = reached)
+        fill(playedColor, playedFraction * width, fromX = reached)
         bands.forEach { (from, to, color) -> fill(color, untilX = to * width, fromX = maxOf(start, from * width)) }
     }
 }

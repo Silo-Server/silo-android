@@ -28,9 +28,11 @@ internal fun tvPlayerMenuControls(
 /** A focusable control on the button row, so focus can return to it when a menu closes. */
 internal sealed interface TvTransportTarget {
     data object PlayPause : TvTransportTarget
+    /** The channel list, on channels. */
+    data object Channels : TvTransportTarget
     data class Menu(val menu: TvPlayerMenu) : TvTransportTarget
     data object NextEpisode : TvTransportTarget
-    /** Return to, at the end of the row while it is offered. */
+    /** Return to, or Go to live on a channel, at the end of the row while it is offered. */
     data object Corner : TvTransportTarget
 }
 

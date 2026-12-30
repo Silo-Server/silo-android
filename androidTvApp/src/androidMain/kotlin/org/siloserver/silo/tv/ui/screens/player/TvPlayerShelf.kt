@@ -32,9 +32,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -101,7 +103,7 @@ internal object TvPlayerMetrics {
 }
 
 /** The rows under the buttons, in the order they stand. */
-internal enum class TvShelfRow { Chapters, UpNext, Info }
+internal enum class TvShelfRow { Chapters, UpNext, RecentChannels, Neighbours, Info }
 
 /**
  * Which row and card has focus, and where each row was left. Focus moves
@@ -116,6 +118,10 @@ internal class TvShelfState {
         private set
     private val left = mutableStateMapOf<TvShelfRow, Int>()
 
+    /** Counts the closings, after which each row stands at its start again. */
+    internal var closings by mutableIntStateOf(0)
+        private set
+
     internal data class Request(val row: TvShelfRow, val index: Int, val nonce: Int)
 
     /**
@@ -128,6 +134,12 @@ internal class TvShelfState {
     /** Focus is back on the buttons or the timeline: the rows start from the first again. */
     internal fun onLeft() {
         request = null
+    }
+
+    /** Focuses the card at [index] of [row]. */
+    fun returnTo(row: TvShelfRow, index: Int) {
+        left[row] = index
+        enter(row, index)
     }
 
     /** Focuses [row] at the card it was left from, the first time at [entry]. */
@@ -145,6 +157,7 @@ internal class TvShelfState {
         focused = null
         request = null
         left.clear()
+        closings++
     }
 }
 
@@ -232,6 +245,9 @@ private fun ShelfCards(
     card: @Composable (row: TvShelfRow, index: Int, focus: Modifier) -> Unit,
 ) {
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (entry - 1).coerceAtLeast(0))
+    // The rows stay built while the controls are hidden, and their place with them.
+    val start by rememberUpdatedState((entry - 1).coerceAtLeast(0))
+    LaunchedEffect(state.closings) { if (state.closings > 0) list.scrollToItem(start) }
     val target = remember { FocusRequester() }
     val request = state.request?.takeIf { it.row == row }
     var focusedCard by remember { mutableStateOf<Int?>(null) }
@@ -283,8 +299,9 @@ private fun ShelfCards(
                         }
                     },
                 ) {
-                    // Out of focus under a menu, but still laid out.
-                    val gate = Modifier.focusProperties { canFocus = enabled }
+                    // Out of focus under a menu, but still laid out. Focus only comes when a row is entered:
+                    // when a button goes, it would look for a card by itself and scroll the row.
+                    val gate = Modifier.focusProperties { canFocus = enabled && state.request != null }
                     card(row, index, if (isTarget) gate.focusRequester(target) else gate)
                 }
             }
@@ -420,6 +437,8 @@ internal fun TvPlayerInfoCard(
     onClick: () -> Unit,
     focus: Modifier,
     modifier: Modifier = Modifier,
+    /** When a channel's program is on. */
+    time: String? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val isFocused by interaction.collectIsFocusedAsState()
@@ -442,7 +461,10 @@ internal fun TvPlayerInfoCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(text = hint, style = TvPlayerType.RowDetail, modifier = Modifier.graphicsLayer { alpha = if (isFocused) 1f else 0f })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (time != null) Text(text = time, style = TvPlayerType.RowDetail, maxLines = 1)
+                Text(text = hint, style = TvPlayerType.RowDetail, modifier = Modifier.graphicsLayer { alpha = if (isFocused) 1f else 0f })
+            }
         }
         Column(modifier = Modifier.width(380.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             facts.forEach { (label, value) ->

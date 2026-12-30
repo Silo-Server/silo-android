@@ -3506,7 +3506,8 @@ fun TvPlayerScreen(
             // owns the surface, and `fail()` leaves `isBuffering` set.
             loading = channel == null && !showRemoteStart && state.error == null &&
                 (state.isLoading || state.isBuffering || sessionState is SessionState.Reconnecting),
-            sleepTimerState = sleepTimerState,
+            // A channel's own controls show it.
+            sleepTimerState = if (channel == null) sleepTimerState else SleepTimerState.Idle,
             onPlayNextNow = { viewModel.playNextEpisodeNow() },
             onKeepWatching = viewModel::dismissNextUp,
             onPickAnother = viewModel::pickAnotherShuffle,
@@ -5177,26 +5178,7 @@ private fun TvPlayerOverlays(
                     .padding(top = if (showControls) (if (roomActive) 150.dp else 86.dp) else 72.dp, end = TvPlayerChrome.SideInset),
                 contentAlignment = Alignment.TopEnd,
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(TvPlayerChrome.PillGlass)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    androidx.tv.material3.Icon(
-                        imageVector = Icons.Filled.Bedtime,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(16.dp),
-                    )
-                    androidx.tv.material3.Text(
-                        text = formatSleepCountdown(sleepRemaining),
-                        color = Color.White.copy(alpha = 0.85f),
-                        style = androidx.tv.material3.MaterialTheme.typography.labelLarge,
-                    )
-                }
+                TvSleepChip(sleepRemaining)
             }
         }
 
@@ -5447,4 +5429,29 @@ private fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
     val file = fileVersions.firstOrNull { it.fileId == (selectedFileId ?: mediaFileId) }
     val ordinal = desiredAudioOrdinal ?: playbackPlan?.selectedTracks?.audioIndex ?: 0
     return file?.audioTracks?.getOrNull(ordinal)?.language ?: audioTracks.firstOrNull { it.isSelected }?.language
+}
+
+/** What is left of the sleep timer, under the clock. */
+@Composable
+internal fun TvSleepChip(remainingSeconds: Int, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .background(TvPlayerChrome.PillGlass)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.tv.material3.Icon(
+            imageVector = Icons.Filled.Bedtime,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.85f),
+            modifier = Modifier.size(16.dp),
+        )
+        androidx.tv.material3.Text(
+            text = formatSleepCountdown(remainingSeconds),
+            color = Color.White.copy(alpha = 0.85f),
+            style = androidx.tv.material3.MaterialTheme.typography.labelLarge,
+        )
+    }
 }

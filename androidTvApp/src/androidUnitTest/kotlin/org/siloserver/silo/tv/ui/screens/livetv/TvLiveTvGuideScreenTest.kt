@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -74,7 +75,10 @@ import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.common.livetv.LiveViewerLayout
 import org.siloserver.silo.common.livetv.StreamStatus
 import org.siloserver.silo.common.player.DisplayModeSwitchGuard
+import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.livetv.GuideView
+import org.siloserver.silo.livetv.PlayerRows
+import org.siloserver.silo.livetv.RecentChannelIds
 import org.siloserver.silo.livetv.GuideViewPreference
 import org.siloserver.silo.livetv.LiveTvSettings
 import org.siloserver.silo.livetv.LiveTvStore
@@ -412,36 +416,27 @@ class TvLiveTvGuideScreenTest {
     }
 
     @Test
-    fun selectPlaysOnAfterThePauseKeyWithOrWithoutTheControlsOnScreen() {
+    fun thePauseKeyLeavesHiddenControlsHiddenAndTheyOpenOnPlay() {
         openPlayer()
-        for (hidden in listOf(false, true)) {
-            if (hidden) {
-                rule.mainClock.advanceTimeBy(5_000)
-                settle()
-                rule.onNodeWithContentDescription("Pause").assertDoesNotExist()
-            }
-            pressPause()
-            assertTrue(paused)
-            press(Key.DirectionCenter)
-            assertTrue(!paused && !viewer.drawer, "paused $paused, channels ${viewer.drawer}")
-        }
-        // The other buttons keep their own meaning during a pause.
+        rule.onNodeWithContentDescription("Pause").assertDoesNotExist()
         pressPause()
-        press(Key.DirectionRight)
+        assertTrue(paused)
+        rule.onNodeWithText("Paused").assertExists()
+        rule.onNodeWithContentDescription("Play").assertDoesNotExist()
+        // The press that opens the controls presses nothing in them.
         press(Key.DirectionCenter)
         assertTrue(paused)
+        rule.onNodeWithContentDescription("Play").assertIsFocused()
+        press(Key.DirectionCenter)
+        assertTrue(!paused && !viewer.drawer, "paused $paused, channels ${viewer.drawer}")
     }
 
     @Test
     fun aLiveBroadcastIsNotMarkedBesideThePlayersOwnLive() {
         api.mark = { it.copy(isLive = true) }
         openPlayer()
+        press(Key.DirectionCenter)
         rule.onNodeWithText("Film", useUnmergedTree = true).assertExists()
-        rule.onAllNodesWithText("Live", useUnmergedTree = true).assertCountEquals(1)
-        rule.onNodeWithText("Go to live").assertDoesNotExist()
-        pressPause()
-        // The viewer is behind now, so the one that is left belongs to the title.
-        rule.onNodeWithText("Go to live").assertExists()
         rule.onAllNodesWithText("Live", useUnmergedTree = true).assertCountEquals(1)
     }
 
@@ -500,7 +495,12 @@ class TvLiveTvGuideScreenTest {
         viewModel = newViewModel(GuideView.FullGuide)
         val scheduled = LiveTvChannelViewModel(store).also { holder.put("scheduled", it) }
         val stream = LiveStreamPlayer(DefaultHttpDataSource.Factory()).also { holder.put("stream", it) }
-        viewer.watch(TvChannel(id, "Chan${id.drop(1)}", id.drop(1), mode = "scheduled"), viewModel!!.state.value) { it() }
+        val sleepTimer = SleepTimerController(scope)
+        val rows = PlayerRows(store, object : RecentChannelIds {
+            override fun load() = emptyList<String>()
+            override fun save(ids: List<String>) = Unit
+        }, scope)
+                viewer.watch(TvChannel(id, "Chan${id.drop(1)}", id.drop(1), mode = "scheduled"), viewModel!!.state.value) { it() }
         rule.setContent {
             backPresses = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
             LiveViewerLayout(
@@ -518,6 +518,7 @@ class TvLiveTvGuideScreenTest {
                     }
                 },
                 bindTransport = { transport = it },
+                tvControls = { TvChannelControls(it, remember { TvChannelPicture() }, rows, store, sleepTimer, 10, 30) },
             )
         }
         settle()

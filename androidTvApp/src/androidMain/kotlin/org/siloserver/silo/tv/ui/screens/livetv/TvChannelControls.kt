@@ -1,0 +1,853 @@
+package org.siloserver.silo.tv.ui.screens.livetv
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Text
+import kotlinx.coroutines.delay
+import org.siloserver.silo.common.R
+import org.siloserver.silo.common.livetv.ChannelFilter
+import org.siloserver.silo.common.livetv.LiveControlsEntry
+import org.siloserver.silo.common.livetv.LiveSkipLimit
+import org.siloserver.silo.common.livetv.LiveSpan
+import org.siloserver.silo.common.livetv.LiveTrack
+import org.siloserver.silo.common.livetv.LiveTvChannelTile
+import org.siloserver.silo.common.livetv.LiveTvControls
+import org.siloserver.silo.common.livetv.MarkedTitle
+import org.siloserver.silo.common.player.PlaybackStatsSection
+import org.siloserver.silo.common.player.SleepTimerController
+import org.siloserver.silo.common.player.SleepTimerState
+import org.siloserver.silo.livetv.LiveTvStore
+import org.siloserver.silo.livetv.OnNowProgram
+import org.siloserver.silo.livetv.PlayerRows
+import org.siloserver.silo.model.catalog.VersionChapter
+import org.siloserver.silo.model.livetv.ProgramMark
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
+import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.screens.player.ChapterInfo
+import org.siloserver.silo.tv.ui.screens.player.LiveRed
+import org.siloserver.silo.tv.ui.screens.player.TvChannelBar
+import org.siloserver.silo.tv.ui.screens.player.TvClockTexts
+import org.siloserver.silo.tv.ui.screens.player.TvPausedLabel
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerControlsFrame
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerInfoCard
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerMenu
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerMetrics
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerScrubber
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerShelf
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerTransportCluster
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerType
+import org.siloserver.silo.tv.ui.screens.player.TvReturnButton
+import org.siloserver.silo.tv.ui.screens.player.TvShelfRow
+import org.siloserver.silo.tv.ui.screens.player.TvShelfState
+import org.siloserver.silo.tv.ui.screens.player.TvSleepChip
+import org.siloserver.silo.tv.ui.screens.player.TvTransportFocus
+import org.siloserver.silo.tv.ui.screens.player.TvTransportTarget
+import org.siloserver.silo.tv.ui.screens.player.VideoFillMode
+import org.siloserver.silo.tv.ui.screens.player.chapterIndexAt
+import org.siloserver.silo.tv.ui.screens.player.fillParentCardWidth
+import org.siloserver.silo.tv.ui.screens.player.formatScrubberTime
+import org.siloserver.silo.tv.ui.screens.player.tvChapterTitle
+import org.siloserver.silo.tv.ui.theme.LeftToRight
+import org.siloserver.silo.viewmodel.GuideFilter
+
+/**
+ * What the player of a channel knows about its picture, whichever player that
+ * is: the live one, or the library's for a scheduled channel.
+ */
+@Stable
+internal class TvChannelPicture {
+    var audio by mutableStateOf<List<LiveTrack>>(emptyList())
+
+    /** Off first. Nothing but Off is no choice. */
+    var subtitles by mutableStateOf<List<LiveTrack>>(emptyList())
+
+    /** Chapters of a scheduled channel's program. */
+    var chapters by mutableStateOf<List<VersionChapter>>(emptyList())
+
+    /** Kept from one program and one channel to the next. */
+    var fillMode by mutableStateOf(VideoFillMode.Fit)
+
+    /** Read where they are drawn: they change all the time, and mostly nobody looks. */
+    var facts: @Composable () -> List<Pair<String, String>> by mutableStateOf({ emptyList() })
+    var stats: @Composable () -> List<PlaybackStatsSection> by mutableStateOf({ emptyList() })
+}
+
+/** Where focus is in the controls, to come back to. */
+private sealed interface Place {
+    data object Timeline : Place
+    data class Button(val target: TvTransportTarget) : Place
+    data class Row(val row: TvShelfRow, val index: Int) : Place
+}
+
+private data class Landing(val place: Place, val nonce: Int)
+
+/** A held OK on a channel card. */
+internal data class TvChannelPanelTarget(val row: TvShelfRow, val index: Int, val channelId: String)
+
+/** The part of the channel its timeline covers, on the player's own time line. */
+internal data class TvChannelStretch(val start: Double, val end: Double) {
+    val length: Double get() = (end - start).coerceAtLeast(1.0)
+}
+
+/**
+ * The program that is on. A viewer who went back past its start still finds
+ * their place, and a channel without listings shows what can be rewound.
+ */
+internal fun tvChannelStretch(span: LiveSpan, program: OnNowProgram?, nowMs: Long): TvChannelStretch =
+    if (program == null || nowMs !in program.startMs until program.endMs) {
+        TvChannelStretch(span.start, maxOf(span.live, span.start + 1))
+    } else {
+        TvChannelStretch(
+            start = minOf(span.live - (nowMs - program.startMs) / 1_000.0, span.position),
+            end = span.live + (program.endMs - nowMs) / 1_000.0,
+        )
+    }
+
+/**
+ * A channel's controls, laid out as the library player's are. Apple TV's
+ * `LiveTVHUD`, for live and scheduled channels alike.
+ */
+@Composable
+internal fun BoxScope.TvChannelControls(
+    controls: LiveTvControls,
+    picture: TvChannelPicture,
+    rows: PlayerRows,
+    store: LiveTvStore,
+    sleepTimer: SleepTimerController,
+    skipBackSeconds: Int,
+    skipForwardSeconds: Int,
+) {
+    val link = controls.link
+    val actions = controls.actions
+    val format = controls.format
+    val visible = controls.visible
+    val shelfRows by rows.state.collectAsState()
+    val shelfState = remember { TvShelfState() }
+    val timelineFocus = remember { FocusRequester() }
+    val buttonFocus = remember { TvTransportFocus() }
+    var timelineHasFocus by remember { mutableStateOf(false) }
+    var focusedButton by remember { mutableStateOf<TvTransportTarget?>(null) }
+    var lastButton by remember { mutableStateOf<TvTransportTarget>(TvTransportTarget.PlayPause) }
+    var lastPlace by remember { mutableStateOf<Place>(Place.Button(TvTransportTarget.PlayPause)) }
+    // Focus wanders as the list opens, so its place is noted before.
+    var returnPlace by remember { mutableStateOf(lastPlace) }
+    var landing by remember { mutableStateOf<Landing?>(null) }
+    // The landing that is over. Presses before that count from where it ends.
+    var landed by remember { mutableIntStateOf(0) }
+    var menu by remember { mutableStateOf<TvPlayerMenu?>(null) }
+    val menuState = remember { TvChannelMenuState() }
+    val menuStarts = remember { mutableMapOf<TvPlayerMenu, Int>() }
+    var panel by remember { mutableStateOf<TvChannelPanelTarget?>(null) }
+    // The press that opened the panel has ended.
+    var panelReady by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
+    var picked by remember { mutableDoubleStateOf(0.0) }
+    var moves by remember { mutableIntStateOf(0) }
+
+    var note by remember { mutableStateOf<LiveSkipLimit?>(null) }
+    var notes by remember { mutableIntStateOf(0) }
+    fun tell(limit: LiveSkipLimit?) {
+        note = limit
+        notes++
+    }
+    LaunchedEffect(notes) {
+        if (note == null) return@LaunchedEffect
+        delay(NOTE_MS)
+        note = null
+    }
+
+    // After a skip over the picture the timeline shows by itself.
+    var peek by remember { mutableStateOf(false) }
+    LaunchedEffect(controls.skips) {
+        if (controls.skips == 0) return@LaunchedEffect
+        tell(controls.limit)
+        peek = true
+        delay(NOTE_MS)
+        peek = false
+    }
+    val peeks = peek && !visible && !controls.listOpen && !controls.status.tuning
+
+    // Followed only while something shows it.
+    val follows = visible || peeks
+    // Only the timeline and the badge read it: it ticks, and the rest stays as it is.
+    val clock = produceState(
+        remember { actions.span() to controls.serverNow() },
+        follows, controls.station.id, controls.status, controls.skips, moves,
+    ) {
+        while (follows) {
+            value = actions.span() to controls.serverNow()
+            // At live nothing on a bar this long moves in a second. Behind it, the seconds are counted.
+            delay(if (value.first?.isBehind == true || controls.status.paused) 1_000 else 5_000)
+        }
+    }
+    val canSeek by remember { derivedStateOf { clock.value.first != null } }
+    val isBehind by remember { derivedStateOf { clock.value.first?.isBehind == true } }
+
+    fun land(place: Place) {
+        landing = Landing(place, (landing?.nonce ?: 0) + 1)
+    }
+
+    val neighbours = shelfRows.neighbours
+    val shown = remember(shelfRows) {
+        buildList {
+            if (shelfRows.recent.isNotEmpty()) add(TvShelfRow.RecentChannels)
+            if (shelfRows.neighbours != null) add(TvShelfRow.Neighbours)
+            add(TvShelfRow.Info)
+        }
+    }
+    fun entryOf(row: TvShelfRow): Int = if (row != TvShelfRow.Neighbours || neighbours == null) 0 else {
+        neighbours.items.indexOfFirst { it.channel.id == controls.station.id }.coerceAtLeast(0) +
+            if (neighbours.hasEarlier) 1 else 0
+    }
+
+    val hasSubtitles = picture.subtitles.size > 1
+    // One service has nothing to choose, so its button turns it on and off.
+    val togglesSubtitles = picture.subtitles.size == 2 && controls.station.mode == "live"
+    val menus = remember(hasSubtitles, picture.audio.size > 1) {
+        buildList {
+            if (hasSubtitles) add(TvPlayerMenu.Subtitles)
+            if (picture.audio.size > 1) add(TvPlayerMenu.Audio)
+            add(TvPlayerMenu.Playback)
+        }
+    }
+    fun openMenu(which: TvPlayerMenu) {
+        actions.interact()
+        if (which == TvPlayerMenu.Subtitles && togglesSubtitles) {
+            picture.subtitles.firstOrNull { !it.selected }?.select?.invoke()
+        } else {
+            menuState.reset()
+            menu = which
+        }
+    }
+    fun closeMenu() {
+        val closing = menu ?: return
+        menu = null
+        actions.interact()
+        land(
+            when (closing) {
+                TvPlayerMenu.Info -> Place.Row(TvShelfRow.Info, 0)
+                in menus -> Place.Button(TvTransportTarget.Menu(closing))
+                else -> Place.Button(TvTransportTarget.PlayPause)
+            },
+        )
+    }
+    fun closePanel() {
+        val closing = panel ?: return
+        panel = null
+        panelReady = false
+        actions.interact()
+        land(if (closing.row in shown) Place.Row(closing.row, closing.index) else Place.Button(lastButton))
+    }
+    fun cancelPick() {
+        picking = false
+        actions.interact()
+    }
+
+    fun enterRow(row: TvShelfRow) = shelfState.enter(row, entryOf(row))
+    fun move(up: Boolean) {
+        val row = shelfState.focused
+        when {
+            timelineHasFocus -> if (!up) land(Place.Button(lastButton))
+            row != null -> {
+                val to = shown.indexOf(row) + if (up) -1 else 1
+                if (to < 0) land(Place.Button(lastButton)) else shown.getOrNull(to)?.let(::enterRow)
+            }
+            !up -> enterRow(shown.first())
+            canSeek -> land(Place.Timeline)
+            // Nothing above to go to: say why.
+            else -> tell(LiveSkipLimit.Unavailable)
+        }
+    }
+    fun back(): Boolean {
+        when {
+            menu != null -> if (!menuState.back()) closeMenu()
+            panel != null -> closePanel()
+            picking -> cancelPick()
+            shelfState.focused != null -> land(Place.Button(lastButton))
+            else -> return false
+        }
+        return true
+    }
+
+    val rowsOpen = shelfState.focused != null || menu == TvPlayerMenu.Info || panel != null
+    val rise = animateFloatAsState(
+        targetValue = if (rowsOpen) 1f else 0f,
+        animationSpec = tween(TvPlayerMetrics.OPEN_MS, easing = FastOutSlowInEasing),
+        label = "channelShelfRise",
+    )
+    val density = LocalDensity.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    SideEffect {
+        link.onVertical = ::move
+        link.onBack = ::back
+        link.hasFocus = { landed == (landing?.nonce ?: 0) }
+        link.onEarlySideways = { right ->
+            val buttons = listOf(TvTransportTarget.PlayPause, TvTransportTarget.Channels) + menus.map { TvTransportTarget.Menu(it) }
+            val at = buttons.indexOf((landing?.place as? Place.Button)?.target).coerceAtLeast(0)
+            land(Place.Button(buttons[(at + if (right != rtl) 1 else -1).coerceIn(buttons.indices)]))
+        }
+        link.onListOpens = { returnPlace = lastPlace }
+        link.modal = visible && (menu != null || panel != null)
+        link.picking = visible && picking
+        link.rowsOpen = visible && rowsOpen
+        val reach = when {
+            visible && rowsOpen -> TvPlayerMetrics.DockHeight + TvPlayerMetrics.ShelfRise
+            visible -> TvPlayerMetrics.DockHeight
+            peeks -> TvPlayerMetrics.PeekBottom + 60.dp
+            else -> 0.dp
+        }
+        link.reachPx = with(density) { reach.roundToPx() }
+    }
+    DisposableEffect(link) {
+        onDispose {
+            link.onVertical = null
+            link.onBack = null
+            link.hasFocus = null
+            link.onEarlySideways = null
+            link.onListOpens = null
+            link.modal = false
+            link.picking = false
+            link.rowsOpen = false
+            link.reachPx = 0
+        }
+    }
+
+    LaunchedEffect(visible, controls.listOpen) {
+        if (visible) return@LaunchedEffect
+        menu = null
+        panel = null
+        panelReady = false
+        picking = false
+        note = null
+        shelfState.reset()
+        // The list leads back to where it was opened from.
+        if (!controls.listOpen) {
+            lastButton = TvTransportTarget.PlayPause
+            lastPlace = Place.Button(TvTransportTarget.PlayPause)
+        }
+    }
+    LaunchedEffect(visible, controls.station.id) { if (visible) rows.refresh(controls.station) }
+    LaunchedEffect(visible, link.entryNonce) {
+        if (!visible) return@LaunchedEffect
+        when (link.entry) {
+            LiveControlsEntry.Pause -> land(Place.Button(TvTransportTarget.PlayPause))
+            LiveControlsEntry.Timeline -> land(if (canSeek) Place.Timeline else Place.Button(TvTransportTarget.PlayPause))
+            LiveControlsEntry.Info -> land(Place.Row(TvShelfRow.Info, 0))
+            LiveControlsEntry.WhereLeft -> land(returnPlace)
+            LiveControlsEntry.Subtitles -> {
+                land(Place.Button(if (hasSubtitles) TvTransportTarget.Menu(TvPlayerMenu.Subtitles) else TvTransportTarget.PlayPause))
+                if (hasSubtitles) openMenu(TvPlayerMenu.Subtitles)
+            }
+            LiveControlsEntry.Audio -> {
+                val offered = TvPlayerMenu.Audio in menus
+                land(Place.Button(if (offered) TvTransportTarget.Menu(TvPlayerMenu.Audio) else TvTransportTarget.PlayPause))
+                if (offered) openMenu(TvPlayerMenu.Audio)
+            }
+        }
+    }
+    LaunchedEffect(landing) {
+        val (place, nonce) = landing ?: return@LaunchedEffect
+        // A menu takes focus itself.
+        if (menu != null) {
+            landed = nonce
+            return@LaunchedEffect
+        }
+        if (place is Place.Row) {
+            // Focus can be nowhere yet, as after a panel.
+            withFrameNanos { }
+            landed = nonce
+            return@LaunchedEffect if (place.row in shown) shelfState.returnTo(place.row, place.index) else enterRow(TvShelfRow.Info)
+        }
+        val button = (place as? Place.Button)?.target
+        requestFocusUntilObserved(
+            maxAttempts = TvContentInitialFocusMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = (if (button != null) buttonFocus.requester(button) else timelineFocus)::requestFocus,
+            isFocused = { if (button != null) focusedButton == button else timelineHasFocus },
+        )
+        landed = nonce
+    }
+    // Focus must not leave with what it stands on.
+    LaunchedEffect(canSeek) {
+        if (!canSeek) {
+            picking = false
+            if (visible && timelineHasFocus) land(Place.Button(TvTransportTarget.PlayPause))
+        }
+    }
+    val behind = visible && isBehind
+    LaunchedEffect(behind) {
+        if (!behind && focusedButton == TvTransportTarget.Corner) land(Place.Button(TvTransportTarget.PlayPause))
+    }
+
+    val program = controls.program
+    val description by produceState(
+        program?.summary?.overview ?: program?.program?.description, visible, program?.program?.id,
+    ) {
+        val known = program?.summary?.overview?.takeIf(String::isNotBlank)
+        value = known ?: program?.program?.description
+        // Lists leave the description out.
+        if (visible && known == null && program != null) {
+            (store.program(program.program.id) as? ApiResult.Success)?.data?.description?.takeIf(String::isNotBlank)?.let { value = it }
+        }
+    }
+
+    val timeline: @Composable (Boolean) -> Unit = { interactive ->
+        TvChannelTimeline(
+            controls = controls,
+            chapters = picture.chapters,
+            clock = clock,
+            note = note,
+            picking = picking && interactive,
+            picked = picked,
+            focus = timelineFocus,
+            focusEnabled = interactive && visible && menu == null && panel == null,
+            skipBackSeconds = skipBackSeconds,
+            skipForwardSeconds = skipForwardSeconds,
+            onSkip = {
+                tell(actions.skip(it))
+                moves++
+            },
+            onPick = { picking = true },
+            onPicked = { picked = it; actions.interact() },
+            onCommit = {
+                picking = false
+                actions.seekTo(picked)
+                moves++
+            },
+            onCancel = ::cancelPick,
+            onLeave = { land(Place.Button(lastButton)) },
+            onHide = actions.hide,
+            onFocused = { has ->
+                timelineHasFocus = has
+                if (has) {
+                    shelfState.onLeft()
+                    lastPlace = Place.Timeline
+                }
+            },
+        )
+    }
+
+    TvPlayerControlsFrame(
+        visible = visible,
+        rise = { rise.value },
+        menuOpen = menu != null || panel != null,
+        replaced = menu == TvPlayerMenu.Info,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = TvPlayerChrome.SideInset).padding(top = TvPlayerMetrics.Top)) {
+            TvChannelHeader(
+                controls, behind = { clock.value.first?.takeIf { it.isBehind }?.behind },
+                modifier = Modifier.weight(1f).graphicsLayer { alpha = if (menu != null) 0f else 1f },
+            )
+            TvClockTexts(time = format.time(controls.now), ends = program?.takeIf { it.endMs > controls.now }?.let { format.time(it.endMs) })
+        }
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .graphicsLayer { translationY = (1f - rise.value) * TvPlayerMetrics.ShelfRise.toPx() },
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                LeftToRight { timeline(true) }
+                Spacer(Modifier.height(10.dp))
+                Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = TvPlayerChrome.SideInset)) {
+                    TvPlayerTransportCluster(
+                        isPlaying = !controls.status.paused,
+                        onPlayPause = actions.playPause,
+                        menus = menus,
+                        openMenu = menu,
+                        onOpenMenu = ::openMenu,
+                        onNextEpisode = null,
+                        enabled = visible && menu == null && !panelReady && !picking,
+                        focus = buttonFocus,
+                        onMoveUp = { move(up = true) },
+                        onMoveDown = { move(up = false) },
+                        onFocusedTarget = {
+                            shelfState.onLeft()
+                            focusedButton = it
+                            lastButton = it
+                            lastPlace = Place.Button(it)
+                        },
+                        onMenuPlaced = { which, x -> menuStarts[which] = x },
+                        onChannels = { actions.openList(null) },
+                        subtitlesLabel = if (!togglesSubtitles) null else stringResource(
+                            if (picture.subtitles.first().selected) R.string.tv_player_subtitlesOff else R.string.tv_player_subtitlesOn,
+                        ),
+                        modifier = Modifier
+                            .onFocusChanged { if (!it.hasFocus) focusedButton = null }
+                            .graphicsLayer { alpha = if (picking) 0f else 1f },
+                    )
+                    if (picking) Text(stringResource(R.string.player_scrubber_hint), style = TvPlayerType.ButtonLabel, maxLines = 1)
+                }
+                Spacer(Modifier.height(TvPlayerMetrics.ShelfSpacing))
+                TvPlayerShelf(
+                    rows = shown,
+                    state = shelfState,
+                    enabled = visible && menu == null && !panelReady && !picking,
+                    title = { row ->
+                        when (row) {
+                            TvShelfRow.RecentChannels -> stringResource(R.string.tv_player_recentChannels)
+                            TvShelfRow.Neighbours -> stringResource(R.string.tv_player_moreIn, neighbours?.scope?.name.orEmpty())
+                            else -> stringResource(R.string.options_tabInfo)
+                        }
+                    },
+                    count = { row ->
+                        when (row) {
+                            TvShelfRow.RecentChannels -> shelfRows.recent.size
+                            TvShelfRow.Neighbours -> neighbours?.let { it.items.size + 1 + if (it.hasEarlier) 1 else 0 } ?: 0
+                            else -> 1
+                        }
+                    },
+                    entry = ::entryOf,
+                    onLeave = { land(Place.Button(lastButton)) },
+                    modifier = Modifier
+                        .graphicsLayer { alpha = if (menu != null || picking) 0f else 1f },
+                ) { row, index, focus ->
+                    if (row == TvShelfRow.Info) {
+                        TvPlayerInfoCard(
+                            overview = description,
+                            facts = channelFacts(controls, picture),
+                            onClick = { openMenu(TvPlayerMenu.Info) },
+                            focus = focus.onFocusChanged { if (it.hasFocus) lastPlace = Place.Row(row, index) },
+                            modifier = Modifier.fillParentCardWidth(),
+                            time = program?.let { format.timeRange(it.startMs, it.endMs) },
+                        )
+                        return@TvPlayerShelf
+                    }
+                    val first = if (row == TvShelfRow.Neighbours && neighbours?.hasEarlier == true) 1 else 0
+                    val entries = if (row == TvShelfRow.RecentChannels) shelfRows.recent else neighbours?.items.orEmpty()
+                    val entry = entries.getOrNull(index - first)
+                    val noted = focus.onFocusChanged { if (it.hasFocus) lastPlace = Place.Row(row, index) }
+                    if (entry == null) {
+                        neighbours?.scope?.let { scope ->
+                            TvAllChannelsCard(scope.name, noted) {
+                                actions.openList(
+                                    ChannelFilter(
+                                        scope.name,
+                                        when (scope) {
+                                            is PlayerRows.Scope.Group -> GuideFilter.Group(scope.name)
+                                            is PlayerRows.Scope.Collection -> GuideFilter.Collection(scope.id)
+                                        },
+                                    ),
+                                )
+                            }
+                        }
+                    } else {
+                        val watching = entry.channel.id == controls.station.id
+                        TvChannelCard(
+                            entry = entry, watching = watching, nowMs = controls.now, format = format, focus = noted,
+                            lit = panel?.let { it.row == row && it.channelId == entry.channel.id } == true,
+                            onSelect = { if (watching) actions.hide() else actions.watch(entry.channel) },
+                            onHold = {
+                                actions.interact()
+                                panel = TvChannelPanelTarget(row, index, entry.channel.id)
+                            },
+                            onHeldReleased = { panelReady = panel != null },
+                        )
+                    }
+                }
+            }
+            if (behind && !picking) {
+                TvReturnButton(
+                    label = stringResource(R.string.tv_player_goLive),
+                    icon = Icons.Rounded.Sensors,
+                    focus = buttonFocus,
+                    enabled = menu == null && !panelReady,
+                    onClick = {
+                        // This button leaves with the delay.
+                        land(Place.Button(TvTransportTarget.PlayPause))
+                        actions.goLive()
+                        moves++
+                    },
+                    onMoveUp = { move(up = true) },
+                    onMoveDown = { move(up = false) },
+                    onFocusedTarget = {
+                        shelfState.onLeft()
+                        focusedButton = it
+                    },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                        .onFocusChanged { if (!it.hasFocus && focusedButton == TvTransportTarget.Corner) focusedButton = null }
+                        .padding(end = TvPlayerChrome.SideInset, bottom = TvPlayerMetrics.ShelfOpen + TvPlayerMetrics.ShelfSpacing),
+                )
+            }
+        }
+    }
+
+    if (controls.banner) {
+        Box(
+            Modifier.fillMaxWidth().height(140.dp)
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.66f), Color.Transparent)))
+                .padding(horizontal = TvPlayerChrome.SideInset).padding(top = TvPlayerMetrics.Top),
+        ) { TvChannelHeader(controls, behind = { null }) }
+    }
+    if (peeks) {
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.6f))))
+                .padding(top = 60.dp, bottom = TvPlayerMetrics.PeekBottom)
+                // Only a limit is worth saying: TalkBack reads it, not the bar.
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        ) { LeftToRight { timeline(false) } }
+    }
+    if (!visible && !controls.listOpen && controls.status.paused) TvPausedLabel()
+    if (!controls.listOpen && menu == null) TvChannelSleepChip(sleepTimer, underClock = visible)
+
+    menu?.takeIf { visible }?.let { open ->
+        TvChannelMenu(
+            menu = open,
+            state = menuState,
+            anchorPx = menuStarts[open] ?: 0,
+            controls = controls,
+            picture = picture,
+            description = description,
+            span = { clock.value.first },
+            sleepTimer = sleepTimer,
+            onSeek = {
+                actions.seekTo(it)
+                moves++
+            },
+            onClose = ::closeMenu,
+        )
+    }
+    panel?.takeIf { visible }?.let { target ->
+        val entries = if (target.row == TvShelfRow.RecentChannels) shelfRows.recent else neighbours?.items.orEmpty()
+        val held = remember(target) { entries.firstOrNull { it.channel.id == target.channelId } } ?: return@let
+        TvChannelPanel(
+            entry = held,
+            watching = held.channel.id == controls.station.id,
+            ready = panelReady,
+            store = store,
+            format = format,
+            onWatch = { actions.watch(held.channel) },
+            onRemoveRecent = if (target.row != TvShelfRow.RecentChannels) null else {
+                {
+                    // The next one takes its place, and its focus.
+                    val isLast = shelfRows.recent.size <= 1
+                    rows.removeRecent(held.channel.id, controls.station)
+                    if (isLast) shelfState.onLeft()
+                    panel = null
+                    panelReady = false
+                    land(if (isLast) Place.Button(lastButton) else Place.Row(TvShelfRow.RecentChannels, target.index))
+                }
+            },
+        )
+    }
+}
+
+private const val NOTE_MS = 3_000L
+
+/** What reaches the screen, and what comes next. */
+@Composable
+private fun channelFacts(controls: LiveTvControls, picture: TvChannelPicture): List<Pair<String, String>> {
+    val next = controls.next ?: return picture.facts()
+    return picture.facts() +
+        (stringResource(R.string.tv_player_nextLabel) to next.heading + ", " + controls.format.time(next.startMs))
+}
+
+@Composable
+private fun BoxScope.TvChannelSleepChip(sleepTimer: SleepTimerController, underClock: Boolean) {
+    val state by sleepTimer.state.collectAsState()
+    val remaining = (state as? SleepTimerState.Active)?.remainingSeconds ?: return
+    TvSleepChip(
+        remaining,
+        Modifier.align(Alignment.TopEnd).padding(top = if (underClock) 86.dp else 72.dp, end = TvPlayerChrome.SideInset),
+    )
+}
+
+/** The channel over its program, at the top of the picture. */
+@Composable
+private fun TvChannelHeader(controls: LiveTvControls, behind: () -> Double?, modifier: Modifier = Modifier) {
+    val station = controls.station
+    val program = controls.program
+    val latestBehind by rememberUpdatedState(behind)
+    val atLive by remember { derivedStateOf { latestBehind() == null } }
+    Column(
+        modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            LiveTvChannelTile(station, 26.dp)
+            station.number?.takeIf(String::isNotBlank)?.let {
+                Text(it, style = TvPlayerType.Row.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+            }
+            Text(
+                station.name, style = TvPlayerType.Row, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (!controls.status.tuning) TvLiveBadge(behind)
+        }
+        // "Live" beside the channel says where the viewer is, and there is only one of them.
+        val mark = program?.mark(controls.now)?.takeUnless { it == ProgramMark.Live && atLive && !controls.status.tuning }
+        MarkedTitle(mark, Modifier.widthIn(max = 620.dp), size = 13) {
+            Text(
+                controls.title, it, style = TvPlayerType.Title.copy(fontSize = 24.sp, lineHeight = 29.sp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val line = program?.let { listOfNotNull(controls.format.episodeLine(it.program), it.rating).joinToString(" · ") }
+        if (!line.isNullOrBlank()) {
+            Text(
+                line, style = TvPlayerType.Row.copy(color = TvPlayerChrome.Paper.copy(alpha = 0.82f)),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** Live in red, or how far the viewer is behind it. */
+@Composable
+private fun TvLiveBadge(behindNow: () -> Double?) {
+    val behind = behindNow()
+    Row(
+        Modifier
+            .background(if (behind == null) Color(0xFFC4171C) else Color(0xEB4A4A4A), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (behind == null) Box(Modifier.size(5.dp).background(Color.White, CircleShape))
+        Text(
+            if (behind == null) stringResource(R.string.tv_player_live)
+            else stringResource(R.string.tv_live_atPosition, formatScrubberTime(behind)),
+            style = TvPlayerType.Time.copy(fontWeight = FontWeight.Bold), maxLines = 1,
+        )
+    }
+}
+
+/** The program that is on, how much of it can be reached, and where the viewer is in it. */
+@Composable
+private fun TvChannelTimeline(
+    controls: LiveTvControls,
+    chapters: List<VersionChapter>,
+    clock: State<Pair<LiveSpan?, Long>>,
+    note: LiveSkipLimit?,
+    picking: Boolean,
+    picked: Double,
+    focus: FocusRequester,
+    focusEnabled: Boolean,
+    skipBackSeconds: Int,
+    skipForwardSeconds: Int,
+    onSkip: (Double) -> Unit,
+    onPick: () -> Unit,
+    onPicked: (Double) -> Unit,
+    onCommit: () -> Unit,
+    onCancel: () -> Unit,
+    onLeave: () -> Unit,
+    onHide: () -> Unit,
+    onFocused: (Boolean) -> Unit,
+) {
+    val (span, nowMs) = clock.value
+    val format = controls.format
+    val program = controls.program
+    // Without rewind the bar only shows how far the program is.
+    val shownSpan = span ?: LiveSpan(0.0, 0.0, 0.0)
+    val stretch = if (span == null && program == null) TvChannelStretch(-1.0, 0.0) else tvChannelStretch(shownSpan, program, nowMs)
+    val position = if (picking) picked else shownSpan.position
+    fun moment(at: Double): String = format.time(nowMs + ((at - shownSpan.live) * 1_000).toLong())
+    val leading = if (!picking) moment(stretch.start) else {
+        val behind = shownSpan.live - picked
+        if (behind <= LiveSpan.AT_LIVE) stringResource(R.string.tv_player_live)
+        else moment(picked) + "   " + stringResource(R.string.tv_live_atPosition, formatScrubberTime(behind))
+    }
+    val middle = when {
+        note == LiveSkipLimit.Live -> stringResource(R.string.tv_player_live)
+        note != null -> stringResource(R.string.tv_player_rewindUnavailable)
+        chapters.isNotEmpty() -> tvChapterTitle(chapters[chapterIndexAt(chapters, position)])
+        span != null && !picking && (span.earliest - stretch.start) / stretch.length > 0.015 ->
+            stringResource(R.string.tv_player_rewindFrom, moment(span.earliest))
+        else -> null
+    }
+    val ticks = remember(chapters, stretch.start, stretch.end) {
+        chapters.map { ChapterInfo(it.startSeconds - stretch.start, null) }.filter { it.timeSec in 0.0..stretch.length }
+    }
+    TvPlayerScrubber(
+        modifier = Modifier
+            .padding(horizontal = TvPlayerChrome.SideInset)
+            .then(if (focusEnabled) Modifier.onFocusChanged { onFocused(it.hasFocus) } else Modifier.clearAndSetSemantics { }),
+        positionSec = shownSpan.position - stretch.start,
+        durationSec = stretch.length,
+        bufferedAheadSec = 0.0,
+        isScrubbing = picking,
+        scrubPreviewSec = picked - stretch.start,
+        chapters = ticks,
+        cancelOnBlur = true,
+        skipBackSeconds = skipBackSeconds,
+        skipForwardSeconds = skipForwardSeconds,
+        onSkipBack = { onSkip(-skipBackSeconds.toDouble()) },
+        onSkipForward = { onSkip(skipForwardSeconds.toDouble()) },
+        onBeginScrub = {
+            onPicked(shownSpan.position)
+            onPick()
+        },
+        onUpdateScrub = { onPicked(shownSpan.clamped(stretch.start + it)) },
+        onCommitScrub = onCommit,
+        onCancelScrub = onCancel,
+        onRequestFocus = focus,
+        onPlayPause = {},
+        isPaused = controls.status.paused,
+        // The channel goes on, and a pause would put the viewer behind it.
+        pausesToPick = false,
+        onMoveDownToTransport = { onLeave() },
+        onExitWhenIdle = onHide,
+        focusEnabled = focusEnabled && span != null,
+        channel = TvChannelBar(
+            earliestSec = shownSpan.earliest - stretch.start,
+            liveSec = span?.let { it.live - stretch.start },
+            leading = leading,
+            middle = middle,
+            trailing = program?.let { format.timeLeft(it.endMs, nowMs) },
+        ),
+    )
+}

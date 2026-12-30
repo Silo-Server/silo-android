@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
@@ -94,6 +95,10 @@ internal fun TvPlayerTransportCluster(
     /** Where a menu's button starts, for the menu to stand above it. */
     onMenuPlaced: (TvPlayerMenu, Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** Non-null on channels: the channel list. */
+    onChannels: (() -> Unit)? = null,
+    /** In place of "Subtitles", where the button turns the only ones on and off. */
+    subtitlesLabel: String? = null,
 ) {
     Row(
         modifier = modifier.height(TvPlayerMetrics.ButtonHeight),
@@ -111,12 +116,25 @@ internal fun TvPlayerTransportCluster(
             onMoveDown = onMoveDown,
             onFocusedTarget = onFocusedTarget,
         )
+        if (onChannels != null) {
+            TvPlayerButton(
+                label = stringResource(CommonR.string.tv_player_channels),
+                icon = Icons.AutoMirrored.Rounded.List,
+                target = TvTransportTarget.Channels,
+                focus = focus,
+                enabled = enabled,
+                onClick = onChannels,
+                onMoveUp = onMoveUp,
+                onMoveDown = onMoveDown,
+                onFocusedTarget = onFocusedTarget,
+            )
+        }
         menus.forEach { menu ->
             // Keyed, so a button that appears ahead of the focused one
             // does not take over its slot and its focus.
             key(menu) {
                 TvPlayerButton(
-                    label = stringResource(menu.labelRes),
+                    label = subtitlesLabel?.takeIf { menu == TvPlayerMenu.Subtitles } ?: stringResource(menu.labelRes),
                     icon = menu.icon,
                     target = TvTransportTarget.Menu(menu),
                     focus = focus,

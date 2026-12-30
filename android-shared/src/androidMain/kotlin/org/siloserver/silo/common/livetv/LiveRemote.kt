@@ -9,7 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class LiveRemoteAction { Controls, SkipBack, SkipForward, Next, Previous, LastChannel }
+enum class LiveRemoteAction { Controls, SkipBack, SkipForward, Next, Previous, LastChannel, Info, Subtitles, Audio }
 
 enum class LiveTransportAction { Guide, Toggle, Stop, Consume }
 
@@ -36,6 +36,9 @@ fun liveRemoteAction(key: Int, repeats: Int, visible: Boolean): LiveRemoteAction
         KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> LiveRemoteAction.Next
         KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> LiveRemoteAction.Previous
         KeyEvent.KEYCODE_LAST_CHANNEL -> LiveRemoteAction.LastChannel
+        KeyEvent.KEYCODE_INFO -> LiveRemoteAction.Info
+        KeyEvent.KEYCODE_CAPTIONS -> LiveRemoteAction.Subtitles
+        KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> LiveRemoteAction.Audio
         KeyEvent.KEYCODE_DPAD_LEFT -> LiveRemoteAction.SkipBack.takeUnless { visible }
         KeyEvent.KEYCODE_DPAD_RIGHT -> LiveRemoteAction.SkipForward.takeUnless { visible }
         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->

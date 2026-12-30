@@ -3288,7 +3288,7 @@ class TvPlayerViewModel(
                 duration = duration,
                 serverDuration = duration,
                 subtitleUrls = subtitleUrls,
-                chapters = if (isChannelPlayback) emptyList() else version?.chapters.orEmpty(),
+                chapters = version?.chapters.orEmpty(),
                 startPosition = remountPosition.playerPositionSeconds,
                 position = remountPosition.sourcePositionSeconds,
             )
@@ -4621,7 +4621,7 @@ class TvPlayerViewModel(
                                 subtitleUrls = effectiveSubtitleUrls,
                                 committedSubtitleIdentity = returnedSubtitleIdentity,
                                 localSubtitleMountIdentity = null,
-                                chapters = if (isChannelPlayback) emptyList() else effectiveVersion?.chapters.orEmpty().ifEmpty {
+                                chapters = effectiveVersion?.chapters.orEmpty().ifEmpty {
                                     if (effectiveFileId == fileId) state.chapters else emptyList()
                                 },
                                 startPosition = remountPosition.playerPositionSeconds,
