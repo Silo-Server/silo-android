@@ -20,6 +20,8 @@ data class TvCapabilities(
     @SerialName("supported_modes") val supportedModes: List<String> = emptyList(),
     @SerialName("home_rows") val homeRows: Boolean = false,
     @SerialName("live_hevc") val liveHevc: Boolean = false,
+    /** A channel may start on the first part of its first segment, and a read may wait for a change. */
+    @SerialName("live_quick_start") val liveQuickStart: Boolean = false,
     /** A live heartbeat may carry how often and how long the picture stalled. */
     @SerialName("live_stall_reports") val liveStallReports: Boolean = false,
     /** The extra seconds of buffer the administrator chose for everyone, where viewers can choose their own. */

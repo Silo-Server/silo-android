@@ -51,8 +51,8 @@ class LiveTvV2Test {
     private fun client(handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData) =
         HttpClient(MockEngine(handler)) { install(ContentNegotiation) { json(SiloJson) } }
 
-    private fun MockRequestHandleScope.json(body: String) =
-        respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+    private fun MockRequestHandleScope.json(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
+        respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
 
     private fun MockRequestHandleScope.problem(status: HttpStatusCode, code: String) = respond(
         """{"type":"https://siloserver.org/docs/api/v2/problems/$code","title":"T","status":${status.value},"detail":"d"}""",
@@ -364,6 +364,8 @@ class LiveTvV2Test {
                 if (it.url.encodedPath == leavesAt) wanted = false
                 if (it.url.encodedPath == "/api/v2/playback/capabilities") {
                     json("""{"installation_id":"device","allowed":true,"state":"available","protocol_versions":[3],"features":[]}""")
+                } else if (it.url.encodedPath == "/api/v2/tv/capabilities") {
+                    json("{}")
                 } else {
                     posts++
                     throw kotlinx.io.IOException("reset")
@@ -387,6 +389,8 @@ class LiveTvV2Test {
             if (it.url.encodedPath == "/api/v2/playback/capabilities") {
                 asked += "read"
                 json("""{"installation_id":"$installed","allowed":true,"state":"available","protocol_versions":[3],"features":[]}""")
+            } else if (it.url.encodedPath == "/api/v2/tv/capabilities") {
+                json("{}")
             } else {
                 val named = Regex("\"installation_id\":\"(\\w+)\"").find(assertIs<TextContent>(it.body).text)!!.groupValues[1]
                 asked += named
@@ -410,6 +414,54 @@ class LiveTvV2Test {
             assertEquals("installation_changed", assertIs<TvStreamAnswer.Refused>(start("3")).type)
             assertIs<TvStreamAnswer.Session>(start("4"))
             assertEquals(listOf("old", "read", "new"), asked)
+        } finally {
+            c.close()
+        }
+    }
+
+    @Test
+    fun aQuickStartIsAskedForOnlyWhereItIsOfferedAndDroppedOnceAServerRefusesIt() = runTest {
+        var capability = """{"live_quick_start":true}"""
+        var refuses = false
+        val asked = mutableListOf<String>()
+        val session = """{"id":"s","channel_id":"news","state":"starting","heartbeat_interval_seconds":10,"quick_start":true}"""
+        val c = client {
+            when (it.url.encodedPath) {
+                "/api/v2/tv/capabilities" -> json(capability)
+                "/api/v2/playback/capabilities" -> json("""{"installation_id":"device","allowed":true,"state":"available","protocol_versions":[3],"features":[]}""")
+                else -> {
+                    val body = (it.body as? TextContent)?.text
+                    val quick = it.url.encodedQuery.ifEmpty { null } ?: body?.let { sent ->
+                        SiloJson.parseToJsonElement(sent).jsonObject.getValue("client_capabilities").toString()
+                    }
+                    asked += quick.orEmpty()
+                    if (refuses && "quick_start" in quick.orEmpty()) problem(HttpStatusCode.UnprocessableEntity, "validation_failed")
+                    else json(session, if (body == null) HttpStatusCode.OK else HttpStatusCode.Created)
+                }
+            }
+        }
+        try {
+            suspend fun service() = requireNotNull(LiveTvV2Api(c, tokens, ApiV2Gate.Unrestricted).streamClient())
+            var service = service()
+            assertTrue(assertIs<TvStreamAnswer.Session>(service.start("news", "viewer", "1", null) { true }).session.quickStart)
+            service.read("s", waitSeconds = 8)
+            service.read("s")
+            assertEquals(listOf("""{"quick_start":true}""", "wait_seconds=8", ""), asked)
+
+            // Another server of the cluster is older than the one that offered it.
+            asked.clear()
+            refuses = true
+            assertIs<TvStreamAnswer.Session>(service.start("news", "viewer", "2", null) { true })
+            service.start("news", "viewer", "3", null) { true }
+            service.read("s", waitSeconds = 8)
+            assertEquals(listOf("""{"quick_start":true}""", "{}", "{}", ""), asked)
+
+            asked.clear()
+            capability = "{}"
+            service = service()
+            service.start("news", "viewer", "4", null) { true }
+            service.read("s", waitSeconds = 8)
+            assertEquals(listOf("{}", ""), asked)
         } finally {
             c.close()
         }
@@ -466,6 +518,7 @@ class LiveTvV2Test {
                     respond(session, HttpStatusCode.Created, headersOf(HttpHeaders.ContentType, "application/json"))
                 }
                 "/api/v2/tv/sessions/s1/heartbeat" -> json(session)
+                "/api/v2/tv/capabilities" -> json("{}")
                 else -> error("Unexpected request")
             }
         }
@@ -477,7 +530,8 @@ class LiveTvV2Test {
             assertIs<TvStreamAnswer.Session>(service.heartbeat("s1", paused = true))
             owner = owner?.copy(profileId = "other")
             assertEquals("identity_changed", assertIs<ApiResult.Error>(service.stop("s1")).error)
-            assertEquals(3, requests.size)
+            // The playback capabilities, the Live TV capabilities, the start and the heartbeat.
+            assertEquals(4, requests.size)
         } finally {
             c.close()
         }

@@ -39,6 +39,8 @@ class TvStreamSession(
     @SerialName("timeshift_window_seconds") val timeshiftSeconds: Int = 0,
     @SerialName("master_url") private val masterUrl: String? = null,
     val inventory: Inventory? = null,
+    /** The playlist lists media in parts, and the picture can start close to live with little loaded. */
+    @SerialName("quick_start") val quickStart: Boolean = false,
     /** Why an `ended` session is over. */
     @SerialName("end_reason") val endReason: String? = null,
     /** An `ended` session that never ran: what its start would have been refused with. */
@@ -113,7 +115,8 @@ interface TvStreamApi {
         hevc: TvHevc? = null,
         wanted: () -> Boolean,
     ): TvStreamAnswer
-    suspend fun read(id: String): TvStreamAnswer
+    /** The server may hold the answer up to [waitSeconds] while the session is starting. */
+    suspend fun read(id: String, waitSeconds: Int = 0): TvStreamAnswer
     /** [stalls] reach only a server that takes them. */
     suspend fun heartbeat(id: String, paused: Boolean, stalls: TvStreamStalls? = null): TvStreamAnswer
     suspend fun stop(id: String): ApiResult<Unit>
@@ -131,15 +134,23 @@ class TvStreamClient internal constructor(
 
     override fun playlist(session: TvStreamSession) = session.playlist(owner.serverUrl)
 
-    private var liveHevc: Boolean? = null
+    private var capabilities: TvCapabilities? = null
 
     /** Asked once: every change of channel would wait for it. */
-    override suspend fun takesHevc(): Boolean {
-        liveHevc?.let { return it }
+    private suspend fun capabilities(): TvCapabilities? = capabilities ?: when (
         val answer = call<TvCapabilities>(HttpMethod.Get, "/api/v2/tv/capabilities") {}
-        if (answer is ApiResult.Success) liveHevc = answer.data.liveHevc
-        return liveHevc == true
+    ) {
+        is ApiResult.Success -> answer.data.also { capabilities = it }
+        else -> null
     }
+
+    override suspend fun takesHevc(): Boolean = capabilities()?.liveHevc == true
+
+    /** A server of the cluster refused a member that belongs to quick starts: it is older than the one that offered them. */
+    private var refusedQuickStart = false
+
+    private suspend fun startsQuickly(): Boolean =
+        !refusedQuickStart && capabilities()?.liveQuickStart == true
 
     override suspend fun start(
         channel: String,
@@ -155,19 +166,33 @@ class TvStreamClient internal constructor(
             is ApiResult.Error -> return TvStreamAnswer.Refused(read.code, read.error)
             is ApiResult.NetworkError -> return TvStreamAnswer.NoAnswer
         }.also { installation = it }
-        val body = buildJsonObject {
+        fun body(quickly: Boolean) = buildJsonObject {
             put("installation_id", known)
             put("player_instance_id", player)
             put("attempt_id", attempt)
-            put("client_capabilities", hevc?.payload() ?: buildJsonObject {})
+            put("client_capabilities", buildJsonObject {
+                hevc?.payload()?.forEach { (name, value) -> put(name, value) }
+                if (quickly) put("quick_start", true)
+            })
             replacing?.let { put("replace_session_id", it) }
         }
+        var quickly = wanted() && startsQuickly()
         val path = "/api/v2/tv/channels/${channel.encodeURLPathPart()}/session"
         // The second request is for a lost answer. It repeats the attempt, so it opens nothing twice.
         repeat(2) {
             if (!wanted()) return TvStreamAnswer.NoAnswer
-            val answer = session(HttpMethod.Post, path, body, HttpStatusCode.Created)
-            if (answer is TvStreamAnswer.Refused && answer.type == "installation_changed") installation = null
+            var answer = session(HttpMethod.Post, path, body(quickly), HttpStatusCode.Created)
+            if (quickly && answer.isInvalid) {
+                refusedQuickStart = true
+                quickly = false
+                if (!wanted()) return TvStreamAnswer.NoAnswer
+                answer = session(HttpMethod.Post, path, body(quickly), HttpStatusCode.Created)
+            }
+            if (answer is TvStreamAnswer.Refused && answer.type == "installation_changed") {
+                // What the server before could do says nothing about this one.
+                installation = null
+                capabilities = null
+            }
             if (answer != TvStreamAnswer.NoAnswer) return answer
         }
         return TvStreamAnswer.NoAnswer
@@ -175,7 +200,16 @@ class TvStreamClient internal constructor(
 
     private fun path(id: String) = "/api/v2/tv/sessions/${id.encodeURLPathPart()}"
 
-    override suspend fun read(id: String) = session(HttpMethod.Get, path(id))
+    private val TvStreamAnswer.isInvalid get() = this is TvStreamAnswer.Refused && type == "validation_failed"
+
+    override suspend fun read(id: String, waitSeconds: Int): TvStreamAnswer {
+        if (waitSeconds > 0 && !refusedQuickStart && capabilities?.liveQuickStart == true) {
+            val answer = session(HttpMethod.Get, path(id) + "?wait_seconds=$waitSeconds")
+            if (!answer.isInvalid) return answer
+            refusedQuickStart = true
+        }
+        return session(HttpMethod.Get, path(id))
+    }
 
     override suspend fun heartbeat(id: String, paused: Boolean, stalls: TvStreamStalls?): TvStreamAnswer {
         val report = stalls?.takeIf { takesStalls(id) }
