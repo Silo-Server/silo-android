@@ -26,6 +26,9 @@ class LiveControlsLink {
     /** A row has focus, and the timeline crosses the middle of the screen. */
     var rowsOpen by mutableStateOf(false)
 
+    /** Full Info stands alone over the picture. */
+    var covered by mutableStateOf(false)
+
     /** How far up from the bottom the controls reach, for subtitles to stay above. */
     var reachPx by mutableIntStateOf(0)
 

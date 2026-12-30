@@ -737,7 +737,7 @@ fun LiveViewerLayout(
             val waiting = status.loading && !trouble
             // Delay only interruptions to a running picture. A new station starts on a blank surface.
             val stalled = rememberPlayerSpinnerVisible(waiting && !status.tuning)
-            if (waiting && (status.tuning || stalled)) {
+            if (waiting && (status.tuning || stalled) && !link.covered) {
                 TuningIndicator(
                     // Clear of the timeline, which crosses the middle while the rows are open.
                     Modifier.align(Alignment.Center).offset(y = if (link.rowsOpen) (-96).dp else 0.dp),

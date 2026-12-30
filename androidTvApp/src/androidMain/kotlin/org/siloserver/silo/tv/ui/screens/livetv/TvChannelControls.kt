@@ -351,6 +351,7 @@ internal fun BoxScope.TvChannelControls(
         link.modal = visible && (menu != null || panel != null)
         link.picking = visible && picking
         link.rowsOpen = visible && rowsOpen
+        link.covered = visible && menu == TvPlayerMenu.Info
         val reach = when {
             // Info stands alone, with nothing under it.
             menu == TvPlayerMenu.Info -> 0.dp
@@ -371,6 +372,7 @@ internal fun BoxScope.TvChannelControls(
             link.modal = false
             link.picking = false
             link.rowsOpen = false
+            link.covered = false
             link.reachPx = 0
         }
     }
