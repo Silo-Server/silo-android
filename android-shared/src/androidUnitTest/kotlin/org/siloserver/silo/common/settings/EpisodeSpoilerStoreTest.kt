@@ -72,6 +72,18 @@ class EpisodeSpoilerStoreTest {
         assertEquals(listOf<AuthScopeSnapshot?>(original), api.effectiveAuthorities.toList())
     }
 
+    @Test
+    fun `a save the server never answered is reported without its address`() = runTest {
+        val api = FakeSpoilerSettingsApi()
+        val store = storeFor(api)
+        store.refresh()
+        api.putFailure = ApiResult.NetworkError(IllegalStateException("Failed to connect to /203.0.113.7:8080"))
+        store.set(EpisodeSpoilerSetting.Images, true)
+        runCurrent()
+
+        assertEquals<Any?>(SettingsSaveError.EpisodeSpoilers(null), store.saveError.value)
+    }
+
     private fun authorityFor(profileId: String) = AuthScopeSnapshot(
         serverId = "server", profileId = profileId, serverUrl = "https://server.test", profileToken = "token-$profileId",
     )
@@ -101,6 +113,7 @@ private class FakeSpoilerSettingsApi : SettingsApi(
     val putAuthorities = mutableListOf<AuthScopeSnapshot?>()
     val effectiveAuthorities = mutableListOf<AuthScopeSnapshot?>()
     var beforePut: suspend () -> Unit = { }
+    var putFailure: ApiResult.NetworkError? = null
 
     override suspend fun getContractCapabilities(): ApiResult<SettingsContractCapabilities> = ApiResult.Success(
         SettingsContractCapabilities(apiVersion = 1, manifestRevision = 17, supportsBatchedEffective = true),
@@ -131,6 +144,7 @@ private class FakeSpoilerSettingsApi : SettingsApi(
     ): ApiResult<StoredSettingValue> {
         putAuthorities += authority
         beforePut()
+        putFailure?.let { return it }
         return ApiResult.Success(StoredSettingValue(key = key, scope = scope.scope.wire))
     }
 }

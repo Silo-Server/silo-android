@@ -321,11 +321,11 @@ class DefaultEpisodeSpoilerStore private constructor(
                 if (generation != startGeneration) return@launch
                 repository.setProfileValue(setting.key, JsonPrimitive(enabled), authority)
             }
-            // The failure's own words; null when it gave none.
+            // The server's own words; null when it gave none or never answered.
             val detail = when (result) {
                 is ApiResult.Success -> null
                 is ApiResult.Error -> result.message.ifBlank { null }
-                is ApiResult.NetworkError -> result.exception.message
+                is ApiResult.NetworkError -> null
             }
             val error = if (result is ApiResult.Success) null else detail ?: SAVE_FAILED_MESSAGE
             val snapshot = synchronized(lock) {

@@ -71,6 +71,15 @@ class SeekIntervalControllerTest {
         )
     }
 
+    /** The settings screen shows a failure's message, and the exception's names the server's address. */
+    @Test
+    fun aSaveTheServerNeverAnsweredCarriesNoMessage() = runTest {
+        val api = FakeSettingsApi(putResult = { ApiResult.NetworkError(IllegalStateException("Failed to connect to /203.0.113.7:8080")) })
+        val result = SeekIntervalController(SettingsRepository(api)).save(SeekMedia.entries.first(), SeekDirection.entries.first(), 10)
+
+        assertEquals(SeekIntervalController.SaveResult.Failed(null), result)
+    }
+
     @Test
     fun importReportsEachDirectionAndOneFailureDoesNotBlockTheOther() = runTest {
         val api = FakeSettingsApi(

@@ -107,7 +107,7 @@ class TitleArtController(
         return when (val cleared = repository.clearProfileValue(KEY, authority)) {
             is ApiResult.Success -> saved(authority)
             is ApiResult.Error -> WriteResult.Failed(cleared.message)
-            is ApiResult.NetworkError -> WriteResult.Failed(cleared.exception.message)
+            is ApiResult.NetworkError -> WriteResult.Failed(null)
         }
     }
 
@@ -125,7 +125,7 @@ class TitleArtController(
         return when (result) {
             is ApiResult.Success -> null
             is ApiResult.Error -> WriteResult.Failed(result.message)
-            is ApiResult.NetworkError -> WriteResult.Failed(result.exception.message)
+            is ApiResult.NetworkError -> WriteResult.Failed(null)
         }
     }
 
