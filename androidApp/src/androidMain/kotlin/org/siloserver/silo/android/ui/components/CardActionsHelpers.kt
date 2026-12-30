@@ -4,14 +4,12 @@ import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import org.siloserver.silo.common.ui.CardWatchedState
 import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.catalog.BrowseItem
-import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.repository.withMembership
 import kotlinx.coroutines.CoroutineScope
@@ -20,7 +18,8 @@ import org.koin.compose.koinInject
 
 /**
  * Returns actions, current optimistic user state, and resume position.
- * Watched changes clear progress together; failed writes restore the snapshot.
+ * Watched changes clear progress together; failed writes restore the last
+ * state the server confirmed.
  *
  * Use this for grid screens (search, catalog, library, person detail) whose
  * ViewModels don't yet manage these actions. The Home screen wires actions
@@ -52,27 +51,25 @@ fun rememberBrowseItemCardActions(
     // Re-key on userState too: when the list re-emits with an overlaid userState
     // (local watched/favorite applied), the card must pick it up — keying on
     // contentId alone kept the stale state and hid the overlay. The card's own
-    // optimistic toggles mutate `state` (not item.userState), so they aren't reset.
-    var state by remember(item.contentId, item.userState, item.positionSeconds) {
-        mutableStateOf(item)
-    }
+    // optimistic toggles mutate `card` (not item.userState), so they aren't reset.
+    val card = remember(item.contentId, item.userState, item.positionSeconds) { CardWatchedState(item) }
 
     val actions = remember(item.contentId, item.type, item.title, item.userState, item.positionSeconds, coordinator, scope) {
         MediaCardActions(
             metadata = MetadataTarget(item.contentId, item.type, item.title, card = true),
             onSetWatched = { watched ->
                 val writeIntent = coordinator.beginWatched(item.contentId, watched)
-                val previous = state
                 // The callbacks for this item: by the time the write ends, the
                 // card may show another one.
                 val onFailed = currentOnWatchedWriteFailed
                 val onSucceeded = currentOnWatchedWriteSucceeded
-                state = state.withWatched(watched)
+                card.onChanged(watched)
                 scope.launch {
                     val failed = coordinator.performPersonalWrite(writeIntent).isFailure()
+                    if (!failed) card.onWriteSucceeded(watched)
                     if (!coordinator.isCurrent(writeIntent)) return@launch
                     if (failed) {
-                        state = previous
+                        card.onLatestWriteFailed()
                         onFailed()
                     } else {
                         onSucceeded()
@@ -91,11 +88,11 @@ fun rememberBrowseItemCardActions(
     }
 
     val membershipActions by coordinator.memberships.actions.collectAsState()
-    var displayed = state.userState ?: MediaItemUserState()
+    var displayed = card.shown.userState ?: MediaItemUserState()
     membershipActions.values.filter { it.intent.key.itemId == item.contentId && it.baseline != null && coordinator.memberships.current(it.intent) }.forEach {
         displayed = displayed.withMembership(it.intent.key.kind, it.baseline!!.present)
     }
-    return Triple(actions, displayed, state.positionSeconds)
+    return Triple(actions, displayed, card.shown.positionSeconds)
 }
 
 private fun org.siloserver.silo.network.ApiResult<Unit>.isFailure(): Boolean =
