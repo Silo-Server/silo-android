@@ -229,7 +229,7 @@ object OverlayPresets {
         )
         PresetId.Vibrant -> OverlayBasePaint(
             background = accent ?: vibrantFill,
-            text = if (accent != null) OverlayColor.White else OverlayColor.Black,
+            text = accent?.readableText ?: OverlayColor.Black,
             border = null,
         )
         PresetId.Pill -> OverlayBasePaint(
