@@ -130,12 +130,13 @@ private fun ChannelPlayer(
     }
     // The player of the program before goes once this one is in the tree.
     SideEffect { stores.keepOnly(play.mountKey) }
+    val context = remember(play.mountKey) { ChannelPlaybackContext(play.fileId, session::livePositionSeconds) }
     val channel = remember(play.mountKey) {
         MobileChannelPlayback(
-            context = ChannelPlaybackContext(fileId = play.fileId, livePositionSeconds = session::livePositionSeconds),
+            context = context,
             onEnded = { session.playerEnded(play) },
-            onStartFailed = { transient -> session.playerStartFailed(play, transient) },
-            onPlayback = { position, playing -> session.playerReported(play, position, playing) },
+            onStartFailed = { transient, reason -> session.playerStartFailed(play, transient, reason) },
+            onPlayback = { position, playing -> session.playerReported(play, context.onSchedule(position), playing) },
             onTransport = { viewer.scheduledLive = it },
         )
     }
@@ -170,7 +171,7 @@ private fun ChannelPlayer(
             viewer.scheduledToggle = playerViewModel::onPlayPause
             viewer.seek = { delta ->
                 playerViewModel.seekImmediate((playerViewModel.playbackClock.value.position + delta)
-                    .coerceIn(0.0, session.livePositionSeconds().coerceAtLeast(0.0)))
+                    .coerceIn(0.0, context.livePositionSeconds()))
             }
             onDispose {
                 viewer.scheduledToggle = null

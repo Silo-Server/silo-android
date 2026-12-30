@@ -61,6 +61,7 @@ import org.siloserver.silo.common.player.PlaybackTeardownGate
 import org.siloserver.silo.common.player.VideoSessionStartV3
 import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
 import org.siloserver.silo.common.player.canSwitchSubtitleInPlace
+import org.siloserver.silo.common.player.video.placeIn
 import org.siloserver.silo.common.player.withInPlaceAdoption
 import org.siloserver.silo.common.player.resolveMountedSubtitle
 import org.siloserver.silo.common.player.cast.CastMediaSpec
@@ -3825,11 +3826,11 @@ class PlayerViewModel(
             when (result) {
                 is ApiResult.Success -> when (val decision = result.data) {
                     is VideoSessionStartV3.Ready -> {
-                        val remountPosition = decision.plan.timeline
-                            .replanMountPositionForSource(state.position)
                         val effectiveFileId = decision.session.mediaFileId.takeIf { it > 0 }
                             ?: decision.plan.effectiveMediaFileId
                             ?: fileId
+                        val remountPosition = decision.plan.timeline
+                            .replanMountPositionForSource(currentChannel.placeIn(effectiveFileId, state.position))
                         val roomFileId = currentRoomContext?.fileId
                         if (roomFileId != null && effectiveFileId != roomFileId) {
                             // The room pins its file through every replan; a plan
@@ -3850,7 +3851,7 @@ class PlayerViewModel(
                         val effectiveVersions = if (catalogVersionIndex >= 0) {
                             state.versions
                         } else {
-                            state.versions + FileVersion(fileId = effectiveFileId)
+                            state.versions + (currentChannel?.version(effectiveFileId) ?: FileVersion(fileId = effectiveFileId))
                         }
                         val effectiveVersionIndex = catalogVersionIndex
                             .takeIf { it >= 0 }
@@ -5524,7 +5525,7 @@ class PlayerViewModel(
     }
 
     /** The channel's position in the file, the furthest any seek may go; null for library playback. */
-    private fun channelLiveSeconds(): Double? = currentChannel?.livePositionSeconds?.invoke()
+    private fun channelLiveSeconds(): Double? = currentChannel?.livePositionSeconds()
 
     /** [targetSeconds] kept at or before the channel's position; unchanged for library playback. */
     private fun clampToChannel(targetSeconds: Double): Double {
@@ -5548,6 +5549,10 @@ class PlayerViewModel(
             val timeline = _uiState.value.playbackPlan?.timeline
             val player = if (timeline != null) timeline.playerPositionForSource(live) else live
             player?.takeIf { it.isFinite() }?.let { (it * 1_000.0).toLong() }
+        }
+        // Whatever changes the version, a replan or going back from one, the channel's position goes with it.
+        viewModelScope.launch {
+            _uiState.map { it.mediaFileId }.distinctUntilChanged().collect { id -> id?.let(channel::play) }
         }
     }
 
@@ -6506,7 +6511,7 @@ class PlayerViewModel(
         val effectiveVersions = if (catalogVersionIndex >= 0) {
             before.versions
         } else {
-            before.versions + FileVersion(fileId = effectiveFileId)
+            before.versions + (currentChannel?.version(effectiveFileId) ?: FileVersion(fileId = effectiveFileId))
         }
         val effectiveVersionIndex = catalogVersionIndex.takeIf { it >= 0 }
             ?: effectiveVersions.lastIndex
@@ -6531,7 +6536,7 @@ class PlayerViewModel(
             ?: ready.session.audioTrackIndex
         val returnedSubtitleIndex = ready.plan.resolvedSelectedSubtitleIndex()
         val remountPosition = ready.plan.timeline.replanMountPositionForSource(
-            adoption.requestedSourcePositionSeconds,
+            currentChannel.placeIn(effectiveFileId, adoption.requestedSourcePositionSeconds),
         )
         val sourcePosition = remountPosition.sourcePositionSeconds
         if (!adoption.isCurrent()) return MobileSubtitleAdoptionResult.Superseded

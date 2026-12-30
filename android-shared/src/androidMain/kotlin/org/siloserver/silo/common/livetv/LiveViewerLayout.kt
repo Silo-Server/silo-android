@@ -121,6 +121,8 @@ private fun TuningIndicator(modifier: Modifier = Modifier, compact: Boolean = fa
 internal data class ChannelMessage(
     @StringRes val title: Int,
     @StringRes val detail: Int? = null,
+    /** Why, above [detail], in the viewer's language or the server's words. */
+    val reason: String? = null,
     val offerRetry: Boolean = false,
     /** The channel is being brought back without the viewer. */
     val busy: Boolean = false,
@@ -180,9 +182,9 @@ internal val MovedToLive.text: Int
 // ChannelSession owns the retry delay and slot changes. Reopening it would reset both.
 internal fun scheduledMessage(phase: ChannelPhase): ChannelMessage? = when (phase) {
     // Neither is the program's fault: the server did not answer, or failed in passing.
-    ChannelPhase.Unreachable, ChannelPhase.StartFailed(retrying = true) -> Reconnecting
-    is ChannelPhase.StartFailed ->
-        ChannelMessage(R.string.tv_player_startFailed_title, R.string.tv_player_startFailed_nextProgram)
+    ChannelPhase.Unreachable -> Reconnecting
+    is ChannelPhase.StartFailed -> if (phase.retrying) Reconnecting else
+        ChannelMessage(R.string.tv_player_startFailed_title, R.string.tv_player_startFailed_nextProgram, phase.reason)
     ChannelPhase.NothingPlaying ->
         ChannelMessage(R.string.tv_player_nothingPlaying_title, R.string.tv_player_nothingPlaying_body)
     ChannelPhase.BetweenPrograms ->
@@ -192,6 +194,11 @@ internal fun scheduledMessage(phase: ChannelPhase): ChannelMessage? = when (phas
     ChannelPhase.NotAvailable -> ChannelMessage(R.string.tv_unavailable_title, offerRetry = true)
     ChannelPhase.Tuning, ChannelPhase.Playing -> null
 }
+
+/** Nothing plays before the next program does. */
+private val ChannelPhase.waitsForNextProgram: Boolean
+    get() = this == ChannelPhase.NothingPlaying || this == ChannelPhase.BetweenPrograms ||
+        (this is ChannelPhase.StartFailed && !retrying)
 
 @Composable
 private fun ChannelNotice(title: String, detail: String? = null) {
@@ -545,6 +552,8 @@ fun LiveViewerLayout(
             status.tuning -> stringResource(R.string.tv_player_tuning)
             else -> stringResource(R.string.tv_player_live)
         }
+        // A scheduled channel without a picture says what it waits for. The inline layout names it under the picture.
+        val awaited = next?.takeIf { !live && !inline && scheduledStop == null && schedule.phase.waitsForNextProgram }
         val dockTitle = message?.let { stringResource(it.title) } ?: title.orEmpty()
         val screen = when {
             inWindow -> Modifier.fillMaxSize()
@@ -572,7 +581,12 @@ fun LiveViewerLayout(
                     }
                     if (message.busy) BusySpinner(25.dp)
                     // The small window has room for the first line, and no touches of its own.
-                    ChannelNotice(stringResource(message.title), message.detail?.takeUnless { inWindow }?.let { stringResource(it) })
+                    ChannelNotice(stringResource(message.title), if (inWindow) null else listOfNotNull(
+                        message.reason,
+                        // The time of the next program says more than "soon".
+                        message.detail.takeUnless { awaited != null && schedule.phase == ChannelPhase.BetweenPrograms }?.let { stringResource(it) },
+                        awaited?.let { stringResource(R.string.tv_player_next, format.upNext(it)) },
+                    ).joinToString("\n").ifEmpty { null })
                     if (offerRetry && !viewer.drawer && !inWindow) {
                         LiveAction(stringResource(R.string.common_tryAgain), Modifier.focusRequester(retryFocus), tv = tv, onClick = ::retry)
                     }

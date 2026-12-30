@@ -10,6 +10,7 @@ import org.siloserver.silo.model.livetv.TvTune
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.isTvDisabled
 import org.siloserver.silo.network.apiv2.isTvNotFound
+import org.siloserver.silo.playback.SLOT_LENGTH_TOLERANCE_SECONDS
 import org.siloserver.silo.util.parseRfc3339ToEpochMillis
 
 /** How long a channel waits before it asks a server again that did not answer. The last one repeats. */
@@ -328,8 +329,8 @@ class ChannelTuner(
         internal const val EVENT_SETTLE_MS = 1_500L
 
         // A file that ends this close to the end of its slot is the ordinary
-        // case of a slot as long as its file.
-        internal const val BETWEEN_GRACE_MS = 3_000L
+        // case of a slot as long as its file, or of a version a little shorter.
+        internal const val BETWEEN_GRACE_MS = (SLOT_LENGTH_TOLERANCE_SECONDS * 1_000).toLong() + SLOT_END_SLACK_MS
         private const val MAX_RETRY_AFTER_SECONDS = 300
 
         internal fun onAirFrom(answer: TvTune, receivedAtMs: Long): OnAirTune? {

@@ -5479,7 +5479,7 @@ internal fun android.content.res.Resources.tvPlayerMessage(message: String): Str
  * exactly this [error] ([errorRes]), else [tvPlayerMessageText].
  */
 @Composable
-private fun tvPlayerErrorText(error: String, errorRes: TvPlayerErrorRes?): String =
+internal fun tvPlayerErrorText(error: String, errorRes: TvPlayerErrorRes?): String =
     if (errorRes != null && errorRes.message == error) stringResource(errorRes.res) else tvPlayerMessageText(error)
 
 /** Why the next item did not start and what the viewer can do now, worded as on Apple TV. */

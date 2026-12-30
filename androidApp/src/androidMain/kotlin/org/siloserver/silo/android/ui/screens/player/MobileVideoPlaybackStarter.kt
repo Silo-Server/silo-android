@@ -24,6 +24,7 @@ import org.siloserver.silo.common.player.video.PlaybackDiagnosticsCode
 import org.siloserver.silo.common.player.video.resolvedPlaybackDelivery
 import org.siloserver.silo.common.player.video.SERVER_TERMINAL_FALLBACK_MESSAGE
 import org.siloserver.silo.common.player.video.serverTerminalUserMessage
+import org.siloserver.silo.common.player.video.channelRefusalMessageRes
 import org.siloserver.silo.common.player.video.terminalUserMessageRes
 import org.siloserver.silo.common.player.video.shouldReachServerForPlayback
 import org.siloserver.silo.common.settings.PlayerSettingsStore
@@ -324,8 +325,7 @@ internal class MobileVideoPlaybackStarter(
                         diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
                     )
             } else if (channel != null) {
-                // A channel plays the file its schedule was built from.
-                watchDetail.versions.firstOrNull { it.fileId == channel.fileId }
+                channel.choose(watchDetail.versions, watchDetail.playbackVariants, preferredQuality)
                     ?: return failure(
                         request.contentId,
                         MobilePlayerStartErrors.NO_VERSIONS,
@@ -517,7 +517,7 @@ internal class MobileVideoPlaybackStarter(
                 )
             ) {
                 is ApiResult.Success -> r.data
-                is ApiResult.Error -> return failure(
+                is ApiResult.Error -> if (r.code == 404 && channel?.fallBackToSchedule() == true) return start(request) else return failure(
                     request.contentId,
                     // direct_unavailable keeps the English it was answered with for the logs;
                     // the screen shows the Direct-unavailable stop.
@@ -545,7 +545,8 @@ internal class MobileVideoPlaybackStarter(
                     serverTerminalUserMessage(v3Start.message),
                     diagnosticsCode = PlaybackDiagnosticsCode.serverTerminal(v3Start.reason),
                     terminalReason = v3Start.reason,
-                    messageRes = terminalUserMessageRes(v3Start),
+                    messageRes = channelRefusalMessageRes(channel, v3Start.reason, watchDetail.versions)
+                        ?: terminalUserMessageRes(v3Start),
                     retryable = v3Start.retryable,
                 )
                 VideoSessionStartV3.ServerUpgradeRequired -> return failure(
@@ -566,15 +567,7 @@ internal class MobileVideoPlaybackStarter(
             val effectiveFileId = resolved.mediaFileId.takeIf { it > 0 }
                 ?: readyV3.plan.effectiveMediaFileId
                 ?: version.fileId
-            if (channel != null && effectiveFileId != channel.fileId) {
-                stopAllocatedButUnpublishedSession(allocatedButUnpublishedSessionId)
-                allocatedButUnpublishedSessionId = null
-                return failure(
-                    request.contentId,
-                    MobilePlayerStartErrors.NO_VERSIONS,
-                    diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
-                )
-            }
+            channel?.play(effectiveFileId)
             if ((room != null && effectiveFileId != room.fileId) ||
                 (request.remoteAttempt != null && effectiveFileId != request.preferredFileId)
             ) {

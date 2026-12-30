@@ -154,13 +154,14 @@ private fun TvChannelPlayer(
     val session = viewModel.session
     val state by viewModel.state.collectAsState()
     var moves by remember(play.mountKey) { mutableStateOf(false) }
+    val context = remember(play.mountKey) { ChannelPlaybackContext(play.fileId, session::livePositionSeconds) }
     val channel = remember(play.mountKey) {
         TvChannelPlayback(
-            context = ChannelPlaybackContext(fileId = play.fileId, livePositionSeconds = session::livePositionSeconds),
+            context = context,
             display = display,
             onEnded = { session.playerEnded(play) },
-            onStartFailed = { transient -> session.playerStartFailed(play, transient) },
-            onPlayback = { position, playing -> session.playerReported(play, position, playing) },
+            onStartFailed = { transient, reason -> session.playerStartFailed(play, transient, reason) },
+            onPlayback = { position, playing -> session.playerReported(play, context.onSchedule(position), playing) },
             onPictureMoves = { moves = true },
             onTransport = { viewer.scheduledLive = it },
         )
@@ -182,7 +183,6 @@ private fun TvChannelPlayer(
                     TvPlayerLaunchArgs(
                         contentId = play.contentId,
                         preferredFileId = play.fileId,
-                        versionChosen = true,
                         channel = channel.context,
                     ),
                 )
@@ -225,7 +225,7 @@ private fun TvChannelPlayer(
             viewer.scheduledToggle = playerViewModel::onPlayPause
             viewer.seek = { delta ->
                 playerViewModel.seekImmediate((playerViewModel.playbackClock.value.position + delta)
-                    .coerceIn(0.0, session.livePositionSeconds().coerceAtLeast(0.0)))
+                    .coerceIn(0.0, context.livePositionSeconds()))
             }
             onDispose {
                 viewer.scheduledToggle = null
@@ -249,7 +249,6 @@ private fun TvChannelPlayer(
             onExit = onExit,
             onReturnToWatchPartyLobby = { },
             preferredFileId = play.fileId,
-            versionChosen = true,
             channel = channel,
             viewModel = playerViewModel,
         )

@@ -1,8 +1,11 @@
 package org.siloserver.silo.common.player.video
 
+import org.siloserver.silo.model.catalog.FileVersion
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ChannelPlaybackStartTest {
     private fun request(channel: ChannelPlaybackContext?, resume: Double? = null) = VideoPlaybackStartRequest(
@@ -36,10 +39,53 @@ class ChannelPlaybackStartTest {
     }
 
     @Test
-    fun aChannelPinsItsFileAndALibraryPlayHasNoChannelPosition() {
-        assertEquals(false, request(ChannelPlaybackContext(4217) { 1.0 }).allowAlternateVersions())
+    fun aChannelLeavesTheVersionFreeAndALibraryPlayHasNoChannelPosition() {
+        assertNull(request(ChannelPlaybackContext(4217) { 1.0 }).allowAlternateVersions())
         assertNull(request(null).allowAlternateVersions())
         assertNull(request(null, resume = 12.0).channelStartPosition())
+    }
+
+    private fun version(id: Int, length: Double, resolution: String = "1080p") =
+        FileVersion(fileId = id, duration = length, resolution = resolution)
+
+    @Test
+    fun theChannelsPositionMovesWithTheVersionThatPlays() {
+        var scheduled = 600.0
+        val channel = ChannelPlaybackContext(1) { scheduled }
+        val versions = listOf(version(1, 3000.0), version(2, 3003.0), version(3, 3300.0), version(4, 2100.0))
+        assertEquals(1, channel.choose(versions, emptyList(), null)?.fileId)
+        assertEquals(600.0, channel.livePositionSeconds())
+
+        // The server plays a longer one: it joins further in, so that it ends with the slot.
+        assertEquals(850.0, channel.placeIn(3, 550.0))
+        channel.play(3)
+        assertEquals(900.0, channel.livePositionSeconds())
+        assertEquals(550.0, channel.onSchedule(850.0))
+        // Going back undoes it.
+        channel.play(1)
+        assertEquals(600.0, channel.livePositionSeconds())
+        // One that isn't due for another five minutes starts at once, and stays that far ahead.
+        channel.play(4)
+        assertEquals(0.0, channel.livePositionSeconds())
+        scheduled = 660.0
+        assertEquals(60.0, channel.livePositionSeconds())
+        // A file the title doesn't list has no known length to go by.
+        channel.play(99)
+        assertEquals(60.0, channel.livePositionSeconds())
+    }
+
+    @Test
+    fun aChosenVersionThatIsGoneGivesWayToTheScheduledFileOnce() {
+        val channel = ChannelPlaybackContext(1) { 600.0 }
+        val versions = listOf(version(1, 3000.0, "2160p"), version(2, 3004.0))
+        assertEquals(2, channel.choose(versions, emptyList(), "1080p")?.fileId)
+        assertEquals(604.0, channel.livePositionSeconds())
+
+        assertTrue(channel.fallBackToSchedule())
+        assertEquals(1, channel.choose(versions, emptyList(), "1080p")?.fileId)
+        assertEquals(600.0, channel.livePositionSeconds())
+        assertFalse(channel.fallBackToSchedule())
+        assertNull(ChannelPlaybackContext(7) { 0.0 }.choose(versions, emptyList(), null))
     }
 
     private fun stop(position: Double, duration: Double, awaitingFirstFrame: Boolean = false, hasError: Boolean = false) =

@@ -36,6 +36,7 @@ import android.util.Log
 import org.siloserver.silo.common.player.SubDiag
 import org.siloserver.silo.common.player.subtitlesForVideoMediaMount
 import org.siloserver.silo.common.player.canSwitchSubtitleInPlace
+import org.siloserver.silo.common.player.video.placeIn
 import org.siloserver.silo.common.player.withInPlaceAdoption
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
@@ -967,8 +968,8 @@ data class TvPlayerLaunchArgs(
     /** The running shuffle this item is a pick of; picks play from the beginning. */
     val shuffleId: String? = null,
     /**
-     * Live TV: this player plays one program of a channel. The file is pinned,
-     * the start is the channel's position, nothing is written to the library,
+     * Live TV: this player plays one program of a channel. The start is the
+     * channel's position, nothing is written to the library,
      * and no seek passes the channel's position.
      */
     val channel: org.siloserver.silo.common.player.video.ChannelPlaybackContext? = null,
@@ -1238,7 +1239,7 @@ class TvPlayerViewModel(
         private set
 
     /** The channel's position in the file, the furthest any seek may go; null for library playback. */
-    private fun channelLiveSeconds(): Double? = channel?.livePositionSeconds?.invoke()
+    private fun channelLiveSeconds(): Double? = channel?.livePositionSeconds()
 
     /** [targetSeconds] kept at or before the channel's position; unchanged for library playback. */
     private fun clampToChannel(targetSeconds: Double): Double {
@@ -1789,6 +1790,10 @@ class TvPlayerViewModel(
                 val timeline = _uiState.value.playbackPlan?.timeline
                 val player = if (timeline != null) timeline.playerPositionForSource(live) else live
                 player?.takeIf { it.isFinite() }?.let { (it * 1_000.0).toLong() }
+            }
+            // Whatever changes the version, a replan or going back from one, the channel's position goes with it.
+            viewModelScope.launch {
+                _uiState.map { it.mediaFileId }.distinctUntilChanged().collect { id -> id?.let(context::play) }
             }
         }
     }
@@ -3170,9 +3175,9 @@ class TvPlayerViewModel(
             ?: return TvSubtitleAdoptionResult.Superseded
         // A Watch Party plays exactly the room's file; never adopt another.
         if (roomContext?.fileId?.let { it != fileId } == true) return TvSubtitleAdoptionResult.Superseded
-        val version = before.fileVersions.firstOrNull { it.fileId == fileId }
+        val version = before.fileVersions.firstOrNull { it.fileId == fileId } ?: channel?.version(fileId)
         val remountPosition = ready.plan.timeline.replanMountPositionForSource(
-            adoption.requestedSourcePositionSeconds,
+            channel.placeIn(fileId, adoption.requestedSourcePositionSeconds),
         )
         val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
             replanOf = lastAdoptedSessionId ?: before.sessionId,
@@ -3682,7 +3687,7 @@ class TvPlayerViewModel(
                         episodeSelectionHandoff = episodeSelectionHandoff,
                         recoveryStartParams = recoveryStartParams,
                         room = requestRoom,
-                        versionChosen = versionChosen || channel != null,
+                        versionChosen = versionChosen,
                         channel = channel,
                         playIntent = playIntent,
                     )
@@ -4482,14 +4487,14 @@ class TvPlayerViewModel(
             when (result) {
                 is ApiResult.Success -> when (val decision = result.data) {
                     is VideoSessionStartV3.Ready -> {
-                        val remountPosition = decision.plan.timeline
-                            .replanMountPositionForSource(state.position)
                         val effectiveFileId = decision.session.mediaFileId.takeIf { it > 0 }
                             ?: decision.plan.effectiveMediaFileId
                             ?: fileId
+                        val remountPosition = decision.plan.timeline
+                            .replanMountPositionForSource(channel.placeIn(effectiveFileId, state.position))
                         val effectiveVersion = state.fileVersions.firstOrNull {
                             it.fileId == effectiveFileId
-                        }
+                        } ?: channel?.version(effectiveFileId)
                         val effectiveResolution = effectiveVersion?.resolution
                             ?: decision.plan.effectiveRecipe.height?.let { "${it}p" }
                         val effectiveSubtitleUrls = enrichAuthoritativePlaybackSubtitleChoices(

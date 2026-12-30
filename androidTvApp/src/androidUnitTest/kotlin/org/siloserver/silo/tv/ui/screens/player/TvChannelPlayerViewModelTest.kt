@@ -110,6 +110,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -135,7 +136,7 @@ class TvChannelPlayerViewModelTest {
     private fun channelAt(liveSeconds: Double = 2045.0) = ChannelPlaybackContext(fileId = 41) { liveSeconds }
 
     @Test
-    fun aChannelStartAsksTheServerForOriginTvClientProgressAndItsExactFileAtTheChannelsPosition() = runTest(dispatcher) {
+    fun aChannelStartAsksTheServerForOriginTvAndClientProgressAtTheChannelsPositionAndLeavesTheVersionFree() = runTest(dispatcher) {
         val rig = rig(backgroundScope, channelAt())
         try {
             rig.playing()
@@ -144,7 +145,7 @@ class TvChannelPlayerViewModelTest {
             fun text(name: String) = body[name]?.toString()
             assertEquals("\"tv\"", text("origin"))
             assertEquals("\"client\"", text("progress_persistence"))
-            assertEquals("false", text("allow_alternate_versions"))
+            assertNull(text("allow_alternate_versions"))
             assertEquals("\"41\"", text("file_id"))
             assertEquals(2045.0, text("start_position")?.toDouble())
             assertTrue(rig.viewModel.isChannelPlayback)
@@ -334,7 +335,7 @@ class TvChannelPlayerViewModelTest {
                             onReturnToWatchPartyLobby = {},
                             channel = TvChannelPlayback(
                                 context = channelAt(), display = ChannelDisplayMode(null), onEnded = {},
-                                onStartFailed = { failures++ }, onPlayback = { _, _ -> }, onPictureMoves = {}, onTransport = {},
+                                onStartFailed = { _, _ -> failures++ }, onPlayback = { _, _ -> }, onPictureMoves = {}, onTransport = {},
                             ),
                             viewModel = rig.viewModel,
                         )

@@ -26,8 +26,8 @@ class TvChannelPlayback(
     val display: ChannelDisplayMode,
     /** The file played to its end. */
     val onEnded: () -> Unit,
-    /** The play did not start, or broke; [transient] when the same start may work in a moment. */
-    val onStartFailed: (transient: Boolean) -> Unit,
+    /** The play did not start, or broke; [transient] when the same start may work in a moment. [reason] is for the viewer. */
+    val onStartFailed: (transient: Boolean, reason: String?) -> Unit,
     /** Where the player is in the file and whether it plays, once it shows a picture. */
     val onPlayback: (positionSeconds: Double, playing: Boolean) -> Unit,
     /** The picture moves, or the viewer paused it, or it stood too long. Until then it can look like a frozen channel. */
@@ -43,11 +43,12 @@ internal fun TvChannelPlaybackEffects(channel: TvChannelPlayback, viewModel: TvP
     val state by viewModel.uiState.collectAsState()
     LaunchedEffect(viewModel) { viewModel.channelEnded.collect { latest.onEnded() } }
     // A stream that ended short of its file is a play that failed.
-    LaunchedEffect(viewModel) { viewModel.channelBroke.collect { latest.onStartFailed(true) } }
+    LaunchedEffect(viewModel) { viewModel.channelBroke.collect { latest.onStartFailed(true, null) } }
     // A start that failed, or a play that broke and could not recover: the
     // channel screen takes over and tries again by its own rules.
     val failed = state.error != null && !state.isLoading
-    LaunchedEffect(failed) { if (failed) latest.onStartFailed(viewModel.channelFailureTransient) }
+    val reason = state.error?.let { tvPlayerErrorText(it, state.errorRes) }
+    LaunchedEffect(failed) { if (failed) latest.onStartFailed(viewModel.channelFailureTransient, reason) }
     LaunchedEffect(viewModel) {
         viewModel.playbackClock.collect { clock ->
             val current = viewModel.uiState.value

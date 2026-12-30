@@ -1,19 +1,103 @@
 package org.siloserver.silo.common.player.video
 
+import androidx.annotation.StringRes
+import org.siloserver.silo.common.R
+import org.siloserver.silo.model.catalog.FileVersion
+import org.siloserver.silo.model.catalog.PlaybackVariant
+import org.siloserver.silo.playback.areOnly4K
+import org.siloserver.silo.playback.selectChannelVersion
+
 /**
- * Live TV channel playback: the tuned file, and where the channel is in it.
+ * Live TV channel playback: the program's file, and where the channel is in it.
  *
- * A channel start plays exactly [fileId] (`allow_alternate_versions: false`),
- * at the channel's position when the start request is built, with
+ * A channel start picks its version as a library play does, among those that
+ * fill the slot, and the server may play another one that the device can play.
+ * It starts at the channel's position when the start request is built, with
  * client-owned progress and `origin: "tv"`, so it never writes a resume
  * point, history or watched state. It never plays a downloaded copy.
- * [livePositionSeconds] is also the furthest any seek may go.
+ *
+ * One of these belongs to one play. The next try picks its version again.
  */
 class ChannelPlaybackContext(
+    /** The file the schedule was built from, which fixes how long the slot is. */
     val fileId: Int,
-    /** Seconds into the file where the channel is now. */
-    val livePositionSeconds: () -> Double,
-)
+    /** Seconds into [fileId] where the channel is now. */
+    private val scheduledPositionSeconds: () -> Double,
+) {
+    private class Playing(val fileId: Int, val lengthSeconds: Double, val aheadSeconds: Double)
+
+    // Written by the start and by a replan, read by the player's clock and seeks.
+    @Volatile
+    private var versions: List<FileVersion> = emptyList()
+
+    @Volatile
+    private var playing: Playing? = null
+
+    @Volatile
+    private var onlyScheduled = false
+
+    /** Seconds into the version that plays where the channel is now; also the furthest any seek may go. */
+    fun livePositionSeconds(): Double = (scheduledPositionSeconds() + aheadSeconds).coerceAtLeast(0.0)
+
+    /** [positionSeconds] of the version that plays, as the same moment of the scheduled file. */
+    fun onSchedule(positionSeconds: Double): Double = positionSeconds - aheadSeconds
+
+    private val aheadSeconds: Double get() = playing?.aheadSeconds ?: 0.0
+
+    fun version(fileId: Int): FileVersion? = versions.firstOrNull { it.fileId == fileId }
+
+    /** The version to start; a renewal stays on the one that plays. Null when the title no longer lists [fileId]. */
+    fun choose(versions: List<FileVersion>, variants: List<PlaybackVariant>, preferredQuality: String?): FileVersion? {
+        this.versions = versions
+        val scheduled = version(fileId) ?: return null
+        val chosen = when {
+            onlyScheduled -> scheduled
+            else -> playing?.let { version(it.fileId) } ?: selectChannelVersion(fileId, versions, variants, preferredQuality)
+        }
+        return chosen?.also { play(it.fileId) }
+    }
+
+    /** The version picked in place of the scheduled file is gone from disk. False when it was that file itself. */
+    fun fallBackToSchedule(): Boolean {
+        if (onlyScheduled || playing?.fileId == fileId) return false
+        onlyScheduled = true
+        playing = null
+        return true
+    }
+
+    /** [positionSeconds] of the version that plays now, as the same moment of [fileId]. */
+    internal fun positionIn(fileId: Int, positionSeconds: Double): Double =
+        (positionSeconds + placed(fileId).aheadSeconds - aheadSeconds).coerceAtLeast(0.0)
+
+    /** [fileId] plays now. */
+    fun play(fileId: Int) {
+        playing = placed(fileId)
+    }
+
+    /**
+     * Every version ends with the slot, as the server starts them, so one of another length is at another
+     * position. A shorter one that isn't due yet starts at once, and stays that far ahead.
+     */
+    private fun placed(fileId: Int): Playing {
+        val now = playing
+        if (now?.fileId == fileId) return now
+        val from = now?.lengthSeconds ?: version(this.fileId)?.duration ?: 0.0
+        val to = version(fileId)?.duration ?: 0.0
+        val longer = if (from > 0 && to > 0) to - from else 0.0
+        return Playing(fileId, to, maxOf(aheadSeconds + longer, -scheduledPositionSeconds()))
+    }
+}
+
+/** Where to go on when a replan changes the version on a channel; [positionSeconds] itself in library playback. */
+fun ChannelPlaybackContext?.placeIn(fileId: Int, positionSeconds: Double): Double =
+    this?.positionIn(fileId, positionSeconds) ?: positionSeconds
+
+/** Why the server refused a channel's program, where the channel can say it better than the shared message does. */
+@StringRes
+fun channelRefusalMessageRes(channel: ChannelPlaybackContext?, terminalReason: String?, versions: List<FileVersion>): Int? =
+    R.string.tv_player_startFailed_only4K.takeIf {
+        channel != null && terminalReason == "no_alternate_version" && versions.areOnly4K()
+    }
 
 /**
  * Whether a play may change anything in the library: a resume point, watched

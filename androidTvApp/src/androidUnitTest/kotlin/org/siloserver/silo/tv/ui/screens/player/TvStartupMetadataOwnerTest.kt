@@ -52,12 +52,12 @@ class TvStartupMetadataOwnerTest {
         fun text(name: String) = body?.get(name)?.toString()
         assertEquals("\"tv\"", text("origin"))
         assertEquals("\"client\"", text("progress_persistence"))
-        assertEquals("false", text("allow_alternate_versions"))
+        assertNull(text("allow_alternate_versions"))
         assertEquals("\"41\"", text("file_id"))
         assertEquals(startPosition, text("start_position")?.toDouble())
     }
 
-    @Test fun aChannelStartSendsOriginTvClientProgressAndItsExactFileAtTheChannelsPosition() = runTest {
+    @Test fun aChannelStartSendsOriginTvAndClientProgressAtTheChannelsPositionAndLeavesTheVersionFree() = runTest {
         var body: kotlinx.serialization.json.JsonObject? = null
         scenario("success", channel = ChannelPlaybackContext(fileId = 41) { 77.0 }, onStartBody = { body = it })
 
@@ -187,7 +187,6 @@ class TvStartupMetadataOwnerTest {
                                 capabilities = org.siloserver.silo.model.playback.ClientCodecCapabilities(),
                                 startPosition = resumePosition,
                                 clientPlaybackContext = org.siloserver.silo.model.playback.ClientPlaybackContext(formFactor = "tv", appVersion = "test"),
-                                allowAlternateVersions = false,
                                 writesProgress = channel == null,
                             )
                         } else {

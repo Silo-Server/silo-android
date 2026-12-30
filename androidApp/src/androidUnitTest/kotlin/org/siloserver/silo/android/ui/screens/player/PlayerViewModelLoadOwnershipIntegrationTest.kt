@@ -1130,7 +1130,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             starter.awaitRequestCount(1)
             val first = starter.request(0)
             assertSame(channel, first.channel)
-            assertEquals(false, first.allowAlternateVersions())
+            assertNull(first.allowAlternateVersions())
             assertEquals(2045.0, first.channelStartPosition())
             assertTrue(viewModel.isChannelPlayback)
 
@@ -1140,7 +1140,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             viewModel.playIgnoringServerReachability()
             starter.awaitRequestCount(2)
             assertSame(channel, starter.request(1).channel)
-            assertEquals(false, starter.request(1).allowAlternateVersions())
+            assertNull(starter.request(1).allowAlternateVersions())
 
             // So is a reload that names no channel: a renewal, a recovery.
             starter.complete(1, ready(starter.request(1), "session-1"))
@@ -1970,15 +1970,15 @@ class MobileVideoPlaybackStarterSubtitlePreferenceTest {
     private fun assertChannelStart(allocation: MobileVideoSessionAllocation?, adopted: StartParams?, startPosition: Double) {
         assertEquals(org.siloserver.silo.model.playback.PLAYBACK_ORIGIN_TV, allocation?.origin)
         assertEquals(org.siloserver.silo.model.playback.ProgressPersistenceV3.CLIENT, allocation?.progressPersistence)
-        assertEquals(false, allocation?.allowAlternateVersions)
+        assertNull(allocation?.allowAlternateVersions)
         assertEquals(41, allocation?.fileId)
         assertEquals(startPosition, allocation?.startPosition)
-        assertEquals(false, adopted?.allowAlternateVersions)
+        assertNull(adopted?.allowAlternateVersions)
         assertEquals(false, adopted?.writesProgress)
     }
 
     @Test
-    fun aChannelStartAsksForOriginTvClientProgressAndItsExactFileAtTheChannelsPosition() = runTest(dispatcher) {
+    fun aChannelStartAsksForOriginTvAndClientProgressAtTheChannelsPositionAndLeavesTheVersionFree() = runTest(dispatcher) {
         var allocation: MobileVideoSessionAllocation? = null
         var adopted: StartParams? = null
 
@@ -2016,7 +2016,6 @@ class MobileVideoPlaybackStarterSubtitlePreferenceTest {
                 capabilities = ready.capabilities,
                 startPosition = 300.0,
                 clientPlaybackContext = ready.clientPlaybackContext,
-                allowAlternateVersions = false,
                 writesProgress = false,
             ),
         )

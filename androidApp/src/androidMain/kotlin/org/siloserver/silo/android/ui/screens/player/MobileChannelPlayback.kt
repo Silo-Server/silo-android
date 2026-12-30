@@ -14,8 +14,8 @@ class MobileChannelPlayback(
     val context: ChannelPlaybackContext,
     /** The file played to its end. */
     val onEnded: () -> Unit,
-    /** The play did not start, or broke; [transient] when the same start may work in a moment. */
-    val onStartFailed: (transient: Boolean) -> Unit,
+    /** The play did not start, or broke; [transient] when the same start may work in a moment. [reason] is for the viewer. */
+    val onStartFailed: (transient: Boolean, reason: String?) -> Unit,
     /** Where the player is in the file and whether it plays, once it shows a picture. */
     val onPlayback: (positionSeconds: Double, playing: Boolean) -> Unit,
     /** Hands out "go to live" while this player is mounted, null when it leaves. */

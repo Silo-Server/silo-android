@@ -30,6 +30,7 @@ import org.siloserver.silo.common.player.video.resolveEpisodeAudioIntent
 import org.siloserver.silo.common.player.video.resolveEpisodeSubtitleIntent
 import org.siloserver.silo.common.player.video.resolvedPlaybackDelivery
 import org.siloserver.silo.common.player.video.serverTerminalUserMessage
+import org.siloserver.silo.common.player.video.channelRefusalMessageRes
 import org.siloserver.silo.common.player.video.terminalUserMessageRes
 import org.siloserver.silo.common.player.video.shouldReachServerForPlayback
 import org.siloserver.silo.common.settings.PlayerSettingsStore
@@ -197,8 +198,8 @@ class TvVideoPlaybackStarter(
                 )
             }
             val channel = request.channel
-            // A channel plays the file its schedule was built from.
-            if (channel != null && watchDetail.versions.none { it.fileId == channel.fileId }) {
+            val channelVersion = channel?.choose(watchDetail.versions, watchDetail.playbackVariants, preferredQuality)
+            if (channel != null && channelVersion == null) {
                 return failure(
                     request.contentId,
                     TvPlayerErrors.NO_VERSIONS,
@@ -219,7 +220,7 @@ class TvVideoPlaybackStarter(
             val allowAlternateVersions = request.allowAlternateVersions()
             val resolvedEpisodeSelection = resolveTvPlaybackStartSelection(
                 // A room plays exactly its file; never a preferred or remembered one.
-                preferredFileId = room?.fileId ?: channel?.fileId ?: request.preferredFileId,
+                preferredFileId = room?.fileId ?: channelVersion?.fileId ?: request.preferredFileId,
                 episodeSelectionHandoff = request.episodeSelectionHandoff,
                 targetVersions = watchDetail.versions,
                 targetLastFileId = watchDetail.userData?.lastFileId,
@@ -379,7 +380,7 @@ class TvVideoPlaybackStarter(
                 )
             ) {
                 is ApiResult.Success -> r.data
-                is ApiResult.Error -> return failure(
+                is ApiResult.Error -> if (r.code == 404 && channel?.fallBackToSchedule() == true) return start(request) else return failure(
                     request.contentId,
                     // direct_unavailable keeps the English it was answered with for the logs;
                     // the screen shows the Direct-unavailable stop.
@@ -407,7 +408,8 @@ class TvVideoPlaybackStarter(
                     serverTerminalUserMessage(v3Start.message),
                     diagnosticsCode = PlaybackDiagnosticsCode.serverTerminal(v3Start.reason),
                     terminalReason = v3Start.reason,
-                    messageRes = terminalUserMessageRes(v3Start),
+                    messageRes = channelRefusalMessageRes(channel, v3Start.reason, watchDetail.versions)
+                        ?: terminalUserMessageRes(v3Start),
                     retryable = v3Start.retryable,
                 )
                 VideoSessionStartV3.ServerUpgradeRequired -> return failure(
@@ -427,15 +429,7 @@ class TvVideoPlaybackStarter(
             val effectiveFileId = resolved.mediaFileId.takeIf { it > 0 }
                 ?: readyV3.plan.effectiveMediaFileId
                 ?: version.fileId
-            if (channel != null && effectiveFileId != channel.fileId) {
-                discardUnpublishedSession(unpublishedSessionId, lifecycleAdopted)
-                unpublishedSessionId = null
-                return failure(
-                    request.contentId,
-                    TvPlayerErrors.NO_VERSIONS,
-                    diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
-                )
-            }
+            channel?.play(effectiveFileId)
             if ((room != null && effectiveFileId != room.fileId) ||
                 (request.remoteAttempt != null && effectiveFileId != request.preferredFileId)
             ) {

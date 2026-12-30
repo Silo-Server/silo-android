@@ -73,8 +73,8 @@ data class VideoPlaybackStartRequest(
     val carriedTrackChoices: org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? = null,
     /**
      * Live TV channel playback: the tuned file and the channel's position.
-     * Channel starts never use a downloaded copy, personal resume, or another
-     * version, and write no progress.
+     * Channel starts never use a downloaded copy or personal resume, and
+     * write no progress.
      */
     val channel: ChannelPlaybackContext? = null,
     /**
@@ -88,12 +88,12 @@ data class VideoPlaybackStartRequest(
 
     /**
      * `allow_alternate_versions` for this start. False pins the file: a Watch
-     * Party room, a Live TV channel, or a version the viewer chose. A renewal keeps what its
+     * Party room, or a version the viewer chose. A renewal keeps what its
      * original start sent. Null leaves a default play free to move to another
      * version, as Auto does under a bandwidth budget.
      */
     fun allowAlternateVersions(): Boolean? =
-        if (room != null || channel != null || versionChosen) false else recoveryStartParams?.allowAlternateVersions
+        if (room != null || versionChosen) false else recoveryStartParams?.allowAlternateVersions
 
     /**
      * Where a channel start begins: the channel's position now, or the
