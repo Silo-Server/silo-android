@@ -507,7 +507,7 @@ private fun TvPlayerTimeline(
         source.clock.map { it }.distinctUntilChanged { old, new ->
             old.position.toLong() == new.position.toLong() && old.duration == new.duration
         }
-    }.collectAsState(source.clock.value)
+    }.collectAsState(remember(source.clock) { source.clock.value })
     val position = source.pendingSeekSec ?: clock.position
     val shown = if (isScrubbing) scrubPreviewSec else position
     val ticks = remember(source.chapters) {
@@ -612,7 +612,7 @@ private fun TvPlayerShelfRows(
 ) {
     val currentChapter by remember(shelf.chapters, clock) {
         clock.map { chapterIndexAt(shelf.chapters, it.position) }.distinctUntilChanged()
-    }.collectAsState(chapterIndexAt(shelf.chapters, clock.value.position))
+    }.collectAsState(remember(shelf.chapters, clock) { chapterIndexAt(shelf.chapters, clock.value.position) })
     // Without a single picture, a row of empty frames says less than the names.
     val hasPictures by produceState(shelf.chapters.any { it.thumbnailUrl != null }, shelf.chapters) {
         value = shelf.chapters.any { it.thumbnailUrl != null } ||
