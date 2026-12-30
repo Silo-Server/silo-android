@@ -119,7 +119,7 @@ fun createSiloClient(
 fun interface NetworkDiagnosticsObserver {
     fun completed(method: String, rawPath: String, status: Int, durationMs: Long)
 
-    /** A request that got no response. [errorCode] names the kind of failure, never its message, which can hold the server's address. */
+    /** A request that failed before or while reading its response, including one the app refused to send. [errorCode] names the kind of failure, never its message, which can hold the server's address. */
     fun failed(method: String, rawPath: String, errorCode: String) = Unit
 
     fun authRefresh(state: String) = Unit

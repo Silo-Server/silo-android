@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import org.siloserver.silo.android.ui.screens.reader.readerNetworkErrorMessage
 import org.siloserver.silo.android.ui.screens.reader.resolveReaderFile
 import org.siloserver.silo.common.ebook.ReaderDisplaySettings
 import org.siloserver.silo.common.ebook.ReaderSection
@@ -99,7 +100,12 @@ fun ReflowableReader(
                 .toggleChromeOnTap(onToggleChrome),
             contentAlignment = Alignment.Center,
         ) {
-            Text(throwable.message ?: stringResource(CommonR.string.reader_error_openFailed), modifier = Modifier.padding(32.dp))
+            Text(
+                readerNetworkErrorMessage(throwable)
+                    ?: throwable.message
+                    ?: stringResource(CommonR.string.reader_error_openFailed),
+                modifier = Modifier.padding(32.dp),
+            )
         }
         return
     }

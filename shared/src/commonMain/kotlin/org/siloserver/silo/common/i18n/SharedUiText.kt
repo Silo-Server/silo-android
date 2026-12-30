@@ -99,6 +99,6 @@ fun ApiResult<*>.errorTextOrNull(): UiText? = when (this) {
 /** [errorText] with a shared catalog string as the fallback. */
 fun ApiResult<*>.errorText(fallback: SharedString): UiText = errorText(UiText.Key(fallback))
 
-/** [errorText] for a request the server didn't answer. The exception's own message names the server's address, so no screen shows it. */
+/** [errorText] for a request the server didn't answer. The exception's own message can name the server's address: keep it off screens. */
 fun ApiResult.NetworkError.errorText(): UiText =
     UiText.Key(if (isTimeout) SharedString.RequestTimeout else SharedString.NetworkError)
