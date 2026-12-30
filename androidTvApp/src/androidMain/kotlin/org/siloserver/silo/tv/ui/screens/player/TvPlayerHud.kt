@@ -830,6 +830,8 @@ private fun HudInfoPanel(onSelect: () -> Unit, content: @Composable () -> Unit) 
     Box(
         modifier = Modifier
             .fillMaxSize()
+            // It stands alone over the picture, under an even shade.
+            .background(Color.Black.copy(alpha = 0.55f))
             .padding(vertical = HudInfoTop),
         contentAlignment = Alignment.TopCenter,
     ) {

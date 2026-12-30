@@ -27,6 +27,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -183,6 +185,8 @@ internal fun TvPlayerButton(
     isProminent: Boolean = false,
     /** Drawn as the target of OK while the picture has the remote. */
     isLit: Boolean = false,
+    /** For a button that leaves by itself: how much of its time is over. Drawn like the skip pills' fill. */
+    progress: (() -> Float)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val hasFocus by interactionSource.collectIsFocusedAsState()
@@ -193,19 +197,29 @@ internal fun TvPlayerButton(
     // The color changes at once. Animated, it would trail behind the row as
     // the rows open, and look as if the button slid.
     val fill = when {
-        isFocused -> TvPlayerChrome.Paper
+        isFocused && progress == null -> TvPlayerChrome.Paper
         isOpen -> OpenMenuFill
         isProminent -> Color.Black.copy(alpha = 0.8f)
         else -> TvPlayerChrome.ButtonRest
     }
-    val tint = if (isFocused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
+    val tint = if (isFocused && progress == null) TvPlayerChrome.Ink else TvPlayerChrome.Paper
     val shape = RoundedCornerShape(percent = 50)
     Row(
         modifier = modifier
             .height(TvPlayerMetrics.ButtonHeight)
             .background(fill, shape)
             .then(
-                if (isFocused) Modifier else Modifier.border(1.dp, if (isProminent) Color.White.copy(alpha = 0.6f) else TvPlayerChrome.ButtonRing, shape),
+                if (progress == null) Modifier else Modifier.clip(shape).drawBehind {
+                    drawRect(
+                        Color.White.copy(alpha = if (isFocused) 0.40f else 0.14f),
+                        size = size.copy(width = size.width * progress().coerceIn(0f, 1f)),
+                    )
+                },
+            )
+            .then(
+                if (isFocused) {
+                    if (progress == null) Modifier else Modifier.border(2.dp, Color.White, shape)
+                } else Modifier.border(1.dp, if (isProminent) Color.White.copy(alpha = 0.6f) else TvPlayerChrome.ButtonRing, shape),
             )
             .focusRequester(focus.requester(target))
             .focusable(enabled = enabled, interactionSource = interactionSource)
