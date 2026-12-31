@@ -701,7 +701,7 @@ fun PlayerScreen(
     val roomStatus: String? = roomSnapshot?.let { room ->
         val waitingFor = watchPartyWaitingNames(room)
         when {
-            showRoomReconnect -> if (roomConnection.disconnectedAtMs == null) {
+            showRoomReconnect -> if (!roomConnection.everConnected) {
                 stringResource(CommonR.string.player_watchParty_connecting)
             } else {
                 stringResource(CommonR.string.watchParty_player_reconnecting)
