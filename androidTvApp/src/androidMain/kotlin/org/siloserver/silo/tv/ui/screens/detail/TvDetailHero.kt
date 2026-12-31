@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
@@ -53,6 +55,7 @@ import org.siloserver.silo.tv.ui.components.bidiIsolated
 import org.siloserver.silo.tv.ui.components.hasRightToLeftScript
 import org.siloserver.silo.tv.ui.theme.fromLayoutStart
 import org.siloserver.silo.tv.ui.theme.mirrored
+import org.siloserver.silo.tv.ui.theme.tvTextGrowth
 
 /**
  * Approved tvOS detail hero, mapped onto Android TV's half-scale layout
@@ -118,13 +121,16 @@ internal fun TvDetailHero(
     } else {
         0.dp
     }
-    val heroHeight = screenHeight * HERO_HEIGHT_FRACTION + extraHeight - seriesLift
+    val textGrowth = tvTextGrowth()
+    val seriesGrowth = if (compactSeries) seriesHeroTextGrowth() else 0.dp
+    val heroHeight = screenHeight * HERO_HEIGHT_FRACTION + extraHeight - seriesLift + seriesGrowth
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(heroHeight)
-            .then(if (compactSeries) Modifier else Modifier.clipToBounds()),
+            // Large text needs more than the hero's usual height. A series hero
+            // keeps one height as episodes change; the others follow their text.
+            .then(if (compactSeries) Modifier.height(heroHeight) else Modifier.heightIn(min = heroHeight).clipToBounds()),
     ) {
         val artworkWidth = maxWidth * ARTWORK_WIDTH_FRACTION
         val artworkHeight = maxWidth * 9f / 16f * ARTWORK_HEIGHT_FRACTION
@@ -140,7 +146,10 @@ internal fun TvDetailHero(
                 // Keeps the opening card's artwork until the full-size image loads.
                 holdPreviousImage = true,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    // The artwork can be taller than the hero, so it must not
+                    // take part in sizing one that grows with its text.
+                    .matchParentSize()
+                    .wrapContentSize(Alignment.TopEnd)
                     // Movie and Series artwork share the same top edge. A
                     // layout offset here exposed the sampled page tint as a
                     // grey strip above only the Series image.
@@ -178,7 +187,14 @@ internal fun TvDetailHero(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = HERO_TOP_INSET - seriesLift, start = TvDetailHorizontalInset, end = TvDetailHorizontalInset),
+                .padding(
+                    top = HERO_TOP_INSET - seriesLift,
+                    start = TvDetailHorizontalInset,
+                    end = TvDetailHorizontalInset,
+                    // A hero that large text grows would otherwise end at the
+                    // actions. A series hero has a set height, with room of its own.
+                    bottom = if (compactSeries || textGrowth <= 1f) 0.dp else HERO_HINT_GAP + HERO_HINT_LINE_HEIGHT * textGrowth,
+                ),
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(if (compactSeries) 2.dp else HERO_CONTENT_SPACING),
         ) {
@@ -258,7 +274,7 @@ private fun EditorialColumn(
     Column(
         modifier = Modifier.widthIn(max = contentMaxWidth)
             // tvOS reserves 435pt for Series editorial content and its disclosure block.
-            .then(if (compactSeries) Modifier.height(217.5.dp) else Modifier),
+            .then(if (compactSeries) Modifier.height(217.5.dp + seriesHeroTextGrowth()) else Modifier),
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(if (compactSeries) 2.dp else verticalSpacing),
     ) {
@@ -280,7 +296,7 @@ private fun EditorialColumn(
             val hasMetadata = factsLine.isNotEmpty() || !ratingChip.isNullOrBlank() || !advisoryAgeChip.isNullOrBlank() || metadataSourceTokens.isNotEmpty()
             if (compactSeries || hasMetadata) {
                 Box(
-                    modifier = Modifier.height(SERIES_METADATA_SLOT_HEIGHT).clipToBounds(),
+                    modifier = Modifier.height(SERIES_METADATA_SLOT_HEIGHT * tvTextGrowth()).clipToBounds(),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (hasMetadata) {
@@ -301,7 +317,7 @@ private fun EditorialColumn(
                 // synopsis; episode tabs below take the third.
                 Box(
                     modifier = Modifier
-                        .height(if (episodeTabs != null) SERIES_EPISODE_SYNOPSIS_TABS_HEIGHT else SERIES_EPISODE_SYNOPSIS_HEIGHT)
+                        .height((if (episodeTabs != null) SERIES_EPISODE_SYNOPSIS_TABS_HEIGHT else SERIES_EPISODE_SYNOPSIS_HEIGHT) * tvTextGrowth())
                         .clipToBounds(),
                 ) {
                     overview?.takeIf { it.isNotBlank() }?.let { line ->
@@ -348,7 +364,7 @@ private fun EditorialColumn(
         }
         // Outside the clipped slot above, so a focused tab's ring is not cut.
         if (compactSeries && episodeTabs != null) {
-            Box(Modifier.height(SERIES_EPISODE_TABS_HEIGHT), contentAlignment = Alignment.CenterStart) { episodeTabs() }
+            Box(Modifier.height(SERIES_EPISODE_TABS_HEIGHT * tvTextGrowth()), contentAlignment = Alignment.CenterStart) { episodeTabs() }
         }
         // Bottom-lock the credit and playback readout independently of synopsis length.
         Column(verticalArrangement = Arrangement.spacedBy(if (compactSeries) 4.dp else verticalSpacing)) {
@@ -358,7 +374,7 @@ private fun EditorialColumn(
                 Box(
                     modifier = Modifier
                         // The link is a focus stop, so it takes a tab's height.
-                        .height(if (partOfLink != null) SERIES_PART_OF_SLOT_HEIGHT else SERIES_CREDIT_SLOT_HEIGHT)
+                        .height((if (partOfLink != null) SERIES_PART_OF_SLOT_HEIGHT else SERIES_CREDIT_SLOT_HEIGHT) * tvTextGrowth())
                         .then(if (partOfLink != null) Modifier else Modifier.clipToBounds()),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -604,6 +620,9 @@ private const val HERO_HEIGHT_FRACTION = 690f / 1080f
 private const val ARTWORK_WIDTH_FRACTION = 0.64f
 private const val ARTWORK_HEIGHT_FRACTION = 0.70f
 private val HERO_TOP_INSET = 58.dp
+/** Room under the actions for the rating button's hint. */
+private val HERO_HINT_GAP = 7.dp
+private val HERO_HINT_LINE_HEIGHT = 15.dp
 private val SERIES_LARGE_CARD_LIFT = 16.dp
 private val HERO_CONTENT_MAX_WIDTH = 540.dp
 private val HERO_CONTENT_SPACING = 9.dp
@@ -614,6 +633,14 @@ private val SERIES_EPISODE_SYNOPSIS_TABS_HEIGHT = 38.dp
 private val SERIES_EPISODE_TABS_HEIGHT = 28.dp
 private val SERIES_CREDIT_SLOT_HEIGHT = 14.dp
 private val SERIES_PART_OF_SLOT_HEIGHT = 30.dp
+
+/** The tallest set of text slots a Series hero shows: metadata, synopsis, "Part of" link and playback readout. */
+private val SERIES_TEXT_SLOTS_HEIGHT =
+    SERIES_METADATA_SLOT_HEIGHT + SERIES_EPISODE_SYNOPSIS_HEIGHT + SERIES_PART_OF_SLOT_HEIGHT + TV_PLAYBACK_SUMMARY_HEIGHT
+
+/** How much taller a Series hero, and the text column in it, is at the viewer's font size. */
+@Composable
+internal fun seriesHeroTextGrowth(): Dp = SERIES_TEXT_SLOTS_HEIGHT * (tvTextGrowth() - 1f)
 
 /**
  * Condensed family for the hero display title. tvOS renders the title in SF
