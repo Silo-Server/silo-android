@@ -7570,9 +7570,13 @@ class PlayerViewModel(
     /** Starts this phone's playback again after [handOffToCast] ended it. */
     private var loadAfterCast: LoadArgs? = null
 
-    /** Whether [state] plays [fileId] from a session of this phone's own that [handOffToCast] can end. */
+    /**
+     * Whether [state] plays [fileId] from a session of this phone's own that
+     * [handOffToCast] can end. A Live TV channel plays on this phone only, also
+     * while a receiver has the same file.
+     */
     internal fun canHandOffToCast(state: PlayerUiState, fileId: Int): Boolean =
-        !inRoom && state.sessionId != null && state.mediaFileId == fileId && !state.isLoading &&
+        !inRoom && !isChannelPlayback && state.sessionId != null && state.mediaFileId == fileId && !state.isLoading &&
             state.error == null && !state.showUpNext && !state.isNextUpTransitioning
 
     /**
