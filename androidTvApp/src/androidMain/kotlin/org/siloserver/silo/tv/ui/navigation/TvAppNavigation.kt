@@ -2505,6 +2505,7 @@ fun TvAppNavigation(
     )
 
     org.siloserver.silo.tv.ui.screens.profiles.TvHouseholdReverifyHost(profileRepository)
+    org.siloserver.silo.tv.ui.screens.auth.TvSecondFactorHost()
     siloCastStandby?.let { state ->
         TvSiloCastStandbyView(
             state = state,

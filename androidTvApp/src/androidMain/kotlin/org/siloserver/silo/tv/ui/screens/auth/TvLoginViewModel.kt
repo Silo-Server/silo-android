@@ -12,6 +12,9 @@ import org.siloserver.silo.model.auth.DeviceLoginPollResponse
 import org.siloserver.silo.model.auth.DeviceLoginStartResponse
 import org.siloserver.silo.model.auth.LoginResponse
 import org.siloserver.silo.model.auth.NetworkSignInFailure
+import org.siloserver.silo.model.auth.SECOND_FACTOR_REQUIRED
+import org.siloserver.silo.model.auth.SecondFactorMethod
+import org.siloserver.silo.model.auth.SecondFactorStep
 import org.siloserver.silo.model.auth.SignInProvider
 import org.siloserver.silo.network.AccountSessionChangedException
 import org.siloserver.silo.network.AccountSessionExpectation
@@ -43,6 +46,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorTextOrNull
+import org.siloserver.silo.common.i18n.uiText
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.util.wallClockMillis
 
 /** The form's error for a refused password sign-in. */
 internal fun tvLoginError(result: ApiResult.Error): TvLoginError = when {
@@ -59,6 +65,9 @@ internal fun tvLoginError(result: ApiResult.Error): TvLoginError = when {
         PasswordLoginFailure.IdentityLinkedElsewhere -> TvLoginError.IdentityLinkedElsewhere
         PasswordLoginFailure.RateLimited -> TvLoginError.RateLimited
         PasswordLoginFailure.AccountRequired -> TvLoginError.AccountRequired
+        PasswordLoginFailure.NoSecondFactorMethod -> TvLoginError.Server(uiText(CommonR.string.signIn_twoStep_noMethod))
+        PasswordLoginFailure.SecondFactorUnavailable -> TvLoginError.Server(uiText(CommonR.string.error_second_factor_unavailable))
+        PasswordLoginFailure.SecondFactorEnded -> TvLoginError.Server(uiText(CommonR.string.signIn_twoStep_startAgain))
         PasswordLoginFailure.Other -> TvLoginError.Server(result.errorTextOrNull())
     }
 }
@@ -171,6 +180,10 @@ data class TvLoginUiState(
     val networkBusy: Boolean = false,
     /** Why the last "Continue as …" was refused; shown with that button. */
     val networkError: TvLoginError? = null,
+    /** The password was right and the server wants a code: the screen asks for it instead of the form. */
+    val secondFactor: SecondFactorStep? = null,
+    /** Signed in with a recovery code: the screen says it is used up before going on. */
+    val recoveryCodeUsed: Boolean = false,
 ) {
     /**
      * A password was refused because password sign-in is off, and the form
@@ -184,7 +197,7 @@ data class TvLoginUiState(
      * button takes another press until it answers, so the password form's
      * fields and Sign in are disabled with it.
      */
-    val signingIn: Boolean get() = isLoading || networkBusy
+    val signingIn: Boolean get() = isLoading || networkBusy || secondFactor?.submitting == true
 }
 
 /** What the device-code panel shows. */
@@ -304,6 +317,9 @@ class TvLoginViewModel(
     private var credentialLoginJob: Job? = null
     private var signInOptionsJob: Job? = null
 
+    /** The sign-in context of the login whose code the step asks for. */
+    private var secondFactorExpectation: AccountSessionExpectation? = null
+
     /** Saves an approval's tokens and routes on; [onStop] never cancels it. */
     private var approvalJob: Job? = null
     private var authCompleted = false
@@ -359,8 +375,56 @@ class TvLoginViewModel(
         }
     }
 
+    /** The password was right and the server wants a code this TV can ask for: show the step. */
+    private fun startSecondFactor(refused: ApiResult.Error, expected: AccountSessionExpectation): Boolean {
+        if (refused.error != SECOND_FACTOR_REQUIRED) return false
+        val step = SecondFactorStep.of(refused.secondFactor)?.takeIf { it.challenge != null } ?: return false
+        secondFactorExpectation = expected
+        // The challenge stands in for the password from here on.
+        _uiState.update { it.copy(isLoading = false, password = "", secondFactor = step) }
+        return true
+    }
+
+    /** Shows why a code wasn't taken, or false when the step is over. */
+    private fun keepSecondFactor(result: ApiResult<*>): Boolean {
+        val next = _uiState.value.secondFactor?.after(result, wallClockMillis()) ?: return false
+        _uiState.update { it.copy(secondFactor = next) }
+        return true
+    }
+
+    fun onSecondFactorCodeChanged(code: String) = _uiState.update { it.copy(secondFactor = it.secondFactor?.typed(code)) }
+
+    fun onSecondFactorMethod(method: SecondFactorMethod) =
+        _uiState.update { it.copy(secondFactor = it.secondFactor?.using(method)) }
+
+    fun onSecondFactorSubmit() {
+        val step = _uiState.value.secondFactor?.takeIf { !it.submitting }?.submitted() ?: return
+        _uiState.update { it.copy(secondFactor = step) }
+        if (!step.submitting) return
+        // Under the login's own context: a code never signs in to a server chosen since.
+        signInWithTokens(TokenSignIn.SecondFactor, secondFactorExpectation) { expected ->
+            authRepository.completeSecondFactorForTokens(step.answer, expected)
+        }
+    }
+
+    /**
+     * Back from the code step, also while a code is being checked: that answer
+     * no longer signs in. Not once a session is being saved, which finishes.
+     */
+    fun onSecondFactorLeave() {
+        if (authCompleted) return
+        credentialLoginJob?.cancel()
+        secondFactorExpectation = null
+        _uiState.update { it.copy(secondFactor = null, error = null) }
+    }
+
+    /** The person read that their recovery code is used up. */
+    fun onRecoveryCodeUsedSeen() = _uiState.update {
+        if (it.recoveryCodeUsed) it.copy(recoveryCodeUsed = false, loginSuccess = true) else it
+    }
+
     /** Which button started a [signInWithTokens]: its busy state and errors show there. */
-    private enum class TokenSignIn { Password, Network }
+    private enum class TokenSignIn { Password, SecondFactor, Network }
 
     /**
      * [attempt]'s button is free again, with [error], when given, shown where
@@ -371,7 +435,9 @@ class TvLoginViewModel(
     private fun TvLoginUiState.settled(attempt: TokenSignIn?, error: TvLoginError? = null): TvLoginUiState = when (attempt) {
         TokenSignIn.Password -> copy(isLoading = false, error = error ?: this.error)
         TokenSignIn.Network -> copy(networkBusy = false, networkError = error ?: networkError)
-        null -> copy(isLoading = false, networkBusy = false, error = error ?: this.error)
+        // Its challenge is spent or refused: back to the form.
+        TokenSignIn.SecondFactor -> copy(secondFactor = null, error = error ?: this.error)
+        null -> copy(isLoading = false, networkBusy = false, secondFactor = null, error = error ?: this.error)
     }
 
     /**
@@ -381,11 +447,13 @@ class TvLoginViewModel(
      */
     private fun signInWithTokens(
         attempt: TokenSignIn,
+        /** The sign-in context to save under; null for the one there is now. */
+        startedUnder: AccountSessionExpectation? = null,
         fetch: suspend (AccountSessionExpectation) -> ApiResult<LoginResponse>,
     ) {
         credentialLoginJob?.cancel()
         credentialLoginJob = viewModelScope.launch {
-            val expected = captureExpectation()
+            val expected = startedUnder ?: captureExpectation()
             if (expected == null) {
                 _uiState.update { it.settled(attempt, TvLoginError.IdentityChanged) }
                 return@launch
@@ -440,15 +508,21 @@ class TvLoginViewModel(
                         return@launch
                     }
                     tokenSignInWon()
-                    _uiState.update { it.settled(attempt).copy(loginSuccess = true) }
+                    val recoveryCodeUsed = attempt == TokenSignIn.SecondFactor &&
+                        _uiState.value.secondFactor?.method == SecondFactorMethod.RecoveryCode
+                    _uiState.update {
+                        it.settled(attempt).copy(loginSuccess = !recoveryCodeUsed, recoveryCodeUsed = recoveryCodeUsed)
+                    }
                 }
                 is ApiResult.Error -> {
                     if (authCompleted) {
                         _uiState.update { it.settled(attempt) }
                         return@launch
                     }
+                    if (attempt == TokenSignIn.Password && startSecondFactor(result, expected)) return@launch
+                    if (attempt == TokenSignIn.SecondFactor && keepSecondFactor(result)) return@launch
                     val error = when (attempt) {
-                        TokenSignIn.Password -> tvLoginError(result)
+                        TokenSignIn.Password, TokenSignIn.SecondFactor -> tvLoginError(result)
                         TokenSignIn.Network -> tvNetworkSignInError(result)
                     }
                     _uiState.update { it.settled(attempt, error) }
@@ -461,6 +535,7 @@ class TvLoginViewModel(
                         _uiState.update { it.settled(attempt) }
                         return@launch
                     }
+                    if (attempt == TokenSignIn.SecondFactor && keepSecondFactor(result)) return@launch
                     _uiState.update { it.settled(attempt, TvLoginError.Network) }
                 }
             }

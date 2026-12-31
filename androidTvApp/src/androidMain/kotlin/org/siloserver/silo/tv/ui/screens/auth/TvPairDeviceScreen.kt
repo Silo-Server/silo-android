@@ -176,7 +176,11 @@ fun TvPairDeviceScreen(
                 Text(
                     text = error.message(),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
+                    color = if (error == DevicePairingError.NotConfirmed) {
+                        MaterialTheme.colorScheme.onBackground
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
                     textAlign = TextAlign.Center,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -328,5 +332,7 @@ private fun DevicePairingError.message(): String = when (this) {
     DevicePairingError.Canceled -> stringResource(CommonR.string.tvPair_error_canceled)
     DevicePairingError.Network -> stringResource(CommonR.string.tvPair_error_network)
     DevicePairingError.ProviderUnavailable -> stringResource(CommonR.string.tvPair_error_providerUnavailable)
+    DevicePairingError.NotConfirmed -> stringResource(CommonR.string.signIn_twoStep_fresh_canceled)
+    DevicePairingError.NoSecondFactorMethod -> stringResource(CommonR.string.signIn_twoStep_noMethod)
     is DevicePairingError.Server -> message ?: stringResource(CommonR.string.tvPair_error_generic)
 }

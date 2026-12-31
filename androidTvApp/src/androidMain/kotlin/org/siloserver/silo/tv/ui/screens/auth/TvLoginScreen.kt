@@ -235,6 +235,8 @@ fun TvLoginScreen(
         enabled = passwordFormVisible && !device.passwordOnly && !isActivePairing && prefillUsername.isNullOrBlank(),
         onBack = backToPhone,
     )
+    BackHandler(enabled = state.secondFactor != null, onBack = viewModel::onSecondFactorLeave)
+    BackHandler(enabled = state.recoveryCodeUsed, onBack = viewModel::onRecoveryCodeUsedSeen)
     BackHandler(enabled = isActivePairing, onBack = pairingReceiver::cancelActiveSession)
 
     // A server without device sign-in opens on the password form, so
@@ -254,7 +256,10 @@ fun TvLoginScreen(
     // when only that helps, otherwise to the one local action, "Sign in with a
     // password". "Can't reach" and "Too many requests" keep retrying by
     // themselves, so their "Try again" doesn't take focus (Apple TV parity).
+    val asksForCode = state.secondFactor != null || state.recoveryCodeUsed
     val focusTarget = when {
+        // The code step places its own focus.
+        asksForCode -> null
         passwordFormVisible -> if (networkInForm && networkLeads) networkKey else "username"
         networkLeads -> networkKey
         device.status.actionTakesFocus() -> "action"
@@ -364,7 +369,24 @@ fun TvLoginScreen(
             )
         }
 
+        val step = state.secondFactor
         when {
+            step != null -> TvSecondFactorScreen(
+                step = step,
+                serverName = displayName,
+                notices = notices,
+                onCodeChanged = viewModel::onSecondFactorCodeChanged,
+                onUseMethod = viewModel::onSecondFactorMethod,
+                onSubmit = viewModel::onSecondFactorSubmit,
+                onLeave = viewModel::onSecondFactorLeave,
+            )
+
+            state.recoveryCodeUsed -> TvRecoveryCodeUsedScreen(
+                serverName = displayName,
+                notices = notices,
+                onContinue = viewModel::onRecoveryCodeUsedSeen,
+            )
+
             passwordFormVisible -> PasswordScreen(
                 state = state,
                 passwordOnly = device.passwordOnly,
