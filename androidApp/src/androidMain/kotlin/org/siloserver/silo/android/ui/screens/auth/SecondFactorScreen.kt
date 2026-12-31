@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.ui.components.SiloDialog
@@ -163,10 +164,9 @@ private fun CodeField(step: SecondFactorStep, onCodeChanged: (String) -> Unit, o
 private fun OtherMethodButton(step: SecondFactorStep, onUseMethod: (SecondFactorMethod) -> Unit) {
     val other = step.otherMethod ?: return
     MarqueeButton(
-        text = other.useLabel(),
         onClick = { onUseMethod(other) },
         kind = MarqueeButtonKind.Plain,
         enabled = !step.submitting,
         modifier = Modifier.padding(top = 6.dp),
-    )
+    ) { Text(other.useLabel(), textAlign = TextAlign.Center) }
 }
