@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import org.siloserver.silo.common.player.trickplay.trickplayTarget
 import org.siloserver.silo.common.remote.RemoteControls
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.R as CommonR
@@ -104,12 +105,16 @@ internal fun BoxScope.TvPlayerControlsLayer(
             next = contentId,
         )
     }
+    val chapterSource = trickplayTarget(
+        state.contentId, state.mediaFileId, state.fileVersions, streaming = !state.sessionId.isNullOrEmpty(),
+    )
     // One object while its rows are the same, so the rows are left alone.
     val shelfContent = remember(
-        viewModel, solo, canSeek, state.chapters, state.upcomingEpisodes, state.onDeckItems, state.overview, state.seasonNumber,
+        viewModel, solo, canSeek, state.chapters, chapterSource, state.upcomingEpisodes, state.onDeckItems, state.overview, state.seasonNumber,
     ) {
         TvShelfContent(
             chapters = if (canSeek) state.chapters else emptyList(),
+            chapterSource = chapterSource,
             chapterStill = viewModel::chapterThumbnail,
             onSelectChapter = { latestActions.selectChapter(it) },
             upcoming = if (solo) state.upcomingEpisodes else emptyList(),

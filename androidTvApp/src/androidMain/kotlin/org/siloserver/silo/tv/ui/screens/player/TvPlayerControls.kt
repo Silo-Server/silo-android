@@ -55,7 +55,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
@@ -68,8 +67,8 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.domain.player.MarkerTimeline
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.EpisodeLabel
-import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.model.catalog.VersionChapter
+import org.siloserver.silo.playback.trickplay.TrickplayTarget
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
@@ -117,6 +116,8 @@ internal class TvTimelineSource(
 /** The rows under the buttons. */
 internal class TvShelfContent(
     val chapters: List<VersionChapter>,
+    /** The file [chapterStill] takes its pictures from. Null when it has none. */
+    val chapterSource: TrickplayTarget?,
     val chapterStill: suspend (Double) -> ImageBitmap?,
     val onSelectChapter: (Int) -> Unit,
     /** The next episodes in order, or else what is on deck. */
@@ -730,17 +731,27 @@ private fun TvPlayerShelfRows(
     val playing by followed(clock, active) { chapterIndexAt(shelf.chapters, it.position) }
     val currentChapter = chapterIndexAt(shelf.chapters, playing.position)
     // Without a single picture, a row of empty frames says less than the names.
-    val offersPictures by produceState(shelf.chapters.any { it.thumbnailUrl != null }, shelf.chapters) {
+    val offersPictures by produceState(shelf.chapters.any { it.thumbnailUrl != null }, shelf.chapters, shelf.chapterSource) {
         value = shelf.chapters.any { it.thumbnailUrl != null } ||
-            shelf.chapters.firstOrNull()?.let { shelf.chapterStill(it.startSeconds) } != null
+            shelf.chapterSource != null && shelf.chapters.firstOrNull()?.let { shelf.chapterStill(it.startSeconds) } != null
     }
     // The server makes pictures while a title plays. The cards don't change size under the viewer's focus.
     var hasPictures by remember { mutableStateOf(offersPictures) }
     val inUse = state.focused != null
     LaunchedEffect(offersPictures, inUse) { if (!inUse) hasPictures = offersPictures }
     val upNextTitle = stringResource(if (shelf.upcoming.isEmpty()) CommonR.string.upNext_onDeck else CommonR.string.tv_player_nextEpisodes)
+    val cards = remember(shelf) {
+        shelf.rows.associateWith { row ->
+            when (row) {
+                // Their pictures come later, and names can repeat.
+                TvShelfRow.Chapters -> shelf.chapters.indices.toList()
+                TvShelfRow.UpNext -> shelf.upcoming.map { it.contentId }.ifEmpty { shelf.onDeck.map { it.contentId } }
+                else -> listOf(row.name)
+            }
+        }
+    }
     TvPlayerShelf(
-        rows = shelf.rows,
+        cards = cards,
         state = state,
         enabled = enabled,
         title = { row ->
@@ -750,13 +761,7 @@ private fun TvPlayerShelfRows(
                 else -> stringResource(CommonR.string.options_tabInfo)
             }
         },
-        count = { row ->
-            when (row) {
-                TvShelfRow.Chapters -> shelf.chapters.size
-                TvShelfRow.UpNext -> shelf.upcoming.size.takeIf { it > 0 } ?: shelf.onDeck.size
-                else -> 1
-            }
-        },
+        cardWidth = { row -> (if (row == TvShelfRow.Chapters && !hasPictures) TextCardSize else PictureCardSize).width },
         entry = entry,
         onLeave = onLeave,
         modifier = modifier,
@@ -768,8 +773,8 @@ private fun TvPlayerShelfRows(
                 val time = formatScrubberTime(chapter.startSeconds)
                 val playing = tvNowPlayingLabel().takeIf { isCurrent }
                 if (hasPictures) {
-                    TvPlayerPictureCard(name, null, time, isCurrent, { shelf.onSelectChapter(index) }, focus, tag = playing) {
-                        ChapterPicture(chapter, index + 1, shelf.chapterStill)
+                    TvPlayerPictureCard(name, playing, time, isCurrent, { shelf.onSelectChapter(index) }, focus) {
+                        ChapterPicture(chapter, shelf.chapterSource, shelf.chapterStill)
                     }
                 } else {
                     TvPlayerTextCard(name, time, playing, { shelf.onSelectChapter(index) }, focus)
@@ -785,7 +790,6 @@ private fun TvPlayerShelfRows(
                 facts = shelf.facts(),
                 onClick = shelf.onOpenInfo,
                 focus = focus,
-                // The text lines up with the row's title; the wash reaches out past it.
                 modifier = Modifier.fillParentCardWidth(),
             )
         }
@@ -798,9 +802,9 @@ internal fun Modifier.fillParentCardWidth(): Modifier =
     widthIn(min = LocalConfiguration.current.screenWidthDp.dp - TvPlayerChrome.SideInset * 2)
         .widthIn(max = LocalConfiguration.current.screenWidthDp.dp - TvPlayerChrome.SideInset * 2)
 
-/** The server's own still, else one from the scrub previews, else the chapter's number. */
+/** The server's own still, else one from the scrub previews of [source], once there is one. */
 @Composable
-private fun BoxScope.ChapterPicture(chapter: VersionChapter, number: Int, still: suspend (Double) -> ImageBitmap?) {
+private fun BoxScope.ChapterPicture(chapter: VersionChapter, source: TrickplayTarget?, still: suspend (Double) -> ImageBitmap?) {
     if (chapter.thumbnailUrl != null) {
         ThumbhashImage(
             url = chapter.thumbnailUrl,
@@ -811,15 +815,17 @@ private fun BoxScope.ChapterPicture(chapter: VersionChapter, number: Int, still:
         )
         return
     }
-    val picture by produceState<ImageBitmap?>(null, chapter.startSeconds) { value = still(chapter.startSeconds) }
-    picture?.let {
-        Image(bitmap = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
-    } ?: Text(
-        text = LocaleFormat.integer(number, currentNumberLocale()),
-        style = TvPlayerType.Title,
-        modifier = Modifier.align(Alignment.Center),
-    )
+    // Another file has its own pictures, also where its chapters start at the same times.
+    var picture by remember(source, chapter.startSeconds) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(source, chapter.startSeconds) { if (source != null) picture = still(chapter.startSeconds) }
+    Box(Modifier.matchParentSize().background(MissingPicture)) {
+        picture?.let {
+            Image(bitmap = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+    }
 }
+
+private val MissingPicture = Brush.verticalGradient(listOf(Color(0xFF333333), Color(0xFF1A1A1A)))
 
 @Composable
 private fun UpcomingCard(episode: NextEpisodeState, playingSeason: Int?, onClick: () -> Unit, focus: Modifier) {
@@ -827,19 +833,24 @@ private fun UpcomingCard(episode: NextEpisodeState, playingSeason: Int?, onClick
     val hidden = episode.isEpisode && spoilers.hidesImage(episode.isUnwatched, episode.stillIsEpisodeStill)
     TvPlayerEpisodeCard(
         mark = if (!episode.isEpisode) null else {
-            tvEpisodeMark(episode.seasonNumber, episode.episodeNumber, playingSeason, episode.episodeLabels, episode.airDate)
+            tvEpisodeMark(
+                episode.seasonNumber, episode.episodeNumber, playingSeason, episode.episodeLabels, episode.airDate, episode.episodeNumberEnd,
+            )
         },
-        title = episode.title.orEmpty().ifBlank { episode.seriesTitle.orEmpty() },
-        runtime = episode.runtimeMinutes.takeIf { it > 0 }?.let { hoursMinutesLabel(it) },
+        title = episode.title.orEmpty().ifBlank {
+            // The date an episode is named by stands in for its made-up number.
+            if (!episode.isEpisode || EpisodeLabel.airDate(episode.episodeLabels, episode.airDate) != null) ""
+            else stringResource(CommonR.string.detail_episode, LocaleFormat.integer(episode.episodeNumber, currentNumberLocale()))
+        },
+        runtime = episode.runtimeMinutes.takeIf { it > 0 }?.let { hoursMinutesLabel(it, showZeroMinutes = true) },
         onClick = onClick,
         focus = focus,
     ) {
-        if (!hidden) {
-            ThumbhashImage(
-                url = episode.stillUrl, thumbhash = null, contentDescription = null, crossfadeMillis = 0,
-                modifier = Modifier.matchParentSize(),
-            )
-        }
+        ThumbhashImage(
+            // A spoiler stays a blur.
+            url = episode.stillUrl.takeUnless { hidden }, thumbhash = episode.stillThumbhash, contentDescription = null, crossfadeMillis = 0,
+            modifier = Modifier.matchParentSize(),
+        )
     }
 }
 
@@ -851,7 +862,7 @@ private fun OnDeckCard(item: TvOnDeckItem, onClick: () -> Unit, focus: Modifier)
         // Of another series, so "E3" alone would say too little.
         mark = tvEpisodeMark(item.seasonNumber, item.episodeNumber, null, item.episodeLabels, item.airDate),
         title = item.title,
-        runtime = item.runtimeMinutes.takeIf { it > 0 }?.let { hoursMinutesLabel(it) },
+        runtime = item.runtimeMinutes.takeIf { it > 0 }?.let { hoursMinutesLabel(it, showZeroMinutes = true) },
         onClick = onClick,
         focus = focus,
     ) {

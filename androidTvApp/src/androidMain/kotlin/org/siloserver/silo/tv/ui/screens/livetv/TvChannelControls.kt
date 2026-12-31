@@ -76,6 +76,7 @@ import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.livetv.OnNowEntry
 import org.siloserver.silo.livetv.OnNowProgram
 import org.siloserver.silo.livetv.PlayerRows
+import org.siloserver.silo.livetv.earliestChangeMs
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.livetv.ProgramMark
 import org.siloserver.silo.network.ApiResult
@@ -139,7 +140,7 @@ internal class TvChannelPicture {
 private sealed interface Place {
     data object Timeline : Place
     data class Button(val target: TvTransportTarget) : Place
-    data class Row(val row: TvShelfRow, val index: Int) : Place
+    data class Row(val row: TvShelfRow, val index: Int, val key: Any? = null) : Place
 }
 
 private data class Landing(val place: Place, val nonce: Int)
@@ -272,6 +273,16 @@ internal fun BoxScope.TvChannelControls(
             add(TvShelfRow.Info)
         }
     }
+    val cards = remember(shelfRows) {
+        shown.associateWith { row ->
+            when (row) {
+                TvShelfRow.RecentChannels -> shelfRows.recent.map { it.channel.id }
+                TvShelfRow.Neighbours -> neighbours?.items.orEmpty().map { it.channel.id }
+                    .let { ids -> (if (neighbours?.hasEarlier == true) listOf(ALL_EARLIER) else emptyList()) + ids + ALL_LATER }
+                else -> listOf(row.name)
+            }
+        }
+    }
     fun entryOf(row: TvShelfRow): Int = if (row != TvShelfRow.Neighbours || neighbours == null) 0 else {
         neighbours.items.indexOfFirst { it.channel.id == controls.station.id }.coerceAtLeast(0) +
             if (neighbours.hasEarlier) 1 else 0
@@ -313,7 +324,7 @@ internal fun BoxScope.TvChannelControls(
         panel = null
         panelReady = false
         actions.interact()
-        land(if (closing.row in shown) Place.Row(closing.row, closing.index) else Place.Button(lastButton))
+        land(if (closing.row in shown) Place.Row(closing.row, closing.index, closing.channelId) else Place.Button(lastButton))
     }
     fun cancelPick() {
         picking = false
@@ -327,8 +338,8 @@ internal fun BoxScope.TvChannelControls(
             ?: TvTransportTarget.PlayPause,
     )
     fun move(up: Boolean) {
-        // Also the row that focus is still on its way to.
-        val row = shelfState.focused ?: shelfState.current.takeIf { shelfState.isEntering }
+        // Also the row that focus is still on its way to, from the buttons or from another row.
+        val row = if (shelfState.isEntering) shelfState.current else shelfState.focused
         val awaited = awaited()
         when {
             awaited is Place.Button -> if (!up) land(Place.Row(shown.first(), entryOf(shown.first()))) else if (canSeek) land(Place.Timeline)
@@ -340,7 +351,11 @@ internal fun BoxScope.TvChannelControls(
             timelineHasFocus -> if (!up) land(buttonLeft())
             row != null -> {
                 val to = shown.indexOf(row) + if (up) -1 else 1
-                if (to < 0) land(buttonLeft()) else shown.getOrNull(to)?.let(::enterRow)
+                if (to < 0) {
+                    // The button may never have lost focus, and then it says nothing.
+                    if (shelfState.isEntering) shelfState.onLeft()
+                    land(buttonLeft())
+                } else shown.getOrNull(to)?.let(::enterRow)
             }
             !up -> enterRow(shown.first())
             canSeek -> land(Place.Timeline)
@@ -377,7 +392,7 @@ internal fun BoxScope.TvChannelControls(
             val place = awaited()
             if (place is Place.Row) {
                 val last = (shelfState.counts[place.row] ?: Int.MAX_VALUE) - 1
-                land(place.copy(index = (place.index + by).coerceIn(0, last.coerceAtLeast(0))))
+                land(Place.Row(place.row, (place.index + by).coerceIn(0, last.coerceAtLeast(0))))
             } else {
                 val at = buttons.indexOf((place as? Place.Button)?.target).coerceAtLeast(0)
                 land(Place.Button(buttons[(at + by).coerceIn(buttons.indices)]))
@@ -448,6 +463,15 @@ internal fun BoxScope.TvChannelControls(
         }
     }
     LaunchedEffect(visible, controls.station.id) { if (visible) rows.refresh(controls.station) }
+    // A program that ends makes way for the next one, also while the rows stay open.
+    LaunchedEffect(visible, controls.station.id, shelfRows) {
+        while (visible) {
+            val change = (shelfRows.recent + shelfRows.neighbours?.items.orEmpty()).earliestChangeMs() ?: break
+            // One that has passed already is asked for again in a while.
+            delay((change + 1_000 - controls.serverNow()).coerceAtLeast(15_000))
+            rows.refresh(controls.station)
+        }
+    }
     LaunchedEffect(visible, link.entryNonce) {
         if (!visible) return@LaunchedEffect
         enteredEntry = link.entryNonce
@@ -479,7 +503,7 @@ internal fun BoxScope.TvChannelControls(
         if (place is Place.Row) {
             // Focus can be nowhere yet, as after a panel.
             withFrameNanos { }
-            if (place.row in shown) shelfState.returnTo(place.row, place.index) else enterRow(TvShelfRow.Info)
+            if (place.row in shown) shelfState.returnTo(place.row, place.index, place.key) else enterRow(TvShelfRow.Info)
             // Until a card has focus a press would go to whatever Compose finds first.
             withTimeoutOrNull(ROW_FOCUS_MS) { snapshotFlow { shelfState.focused }.first { it != null } }
             landed = nonce
@@ -608,7 +632,7 @@ internal fun BoxScope.TvChannelControls(
                 }
                 Spacer(Modifier.height(TvPlayerMetrics.ShelfSpacing))
                 TvPlayerShelf(
-                    rows = shown,
+                    cards = cards,
                     state = shelfState,
                     enabled = visible && menu == null && !panelReady && !picking,
                     title = { row ->
@@ -618,13 +642,7 @@ internal fun BoxScope.TvChannelControls(
                             else -> stringResource(R.string.options_tabInfo)
                         }
                     },
-                    count = { row ->
-                        when (row) {
-                            TvShelfRow.RecentChannels -> shelfRows.recent.size
-                            TvShelfRow.Neighbours -> neighbours?.let { it.items.size + 1 + if (it.hasEarlier) 1 else 0 } ?: 0
-                            else -> 1
-                        }
-                    },
+                    cardWidth = { ChannelCardSize.width },
                     entry = ::entryOf,
                     onLeave = { land(buttonLeft()) },
                     modifier = Modifier
@@ -637,14 +655,14 @@ internal fun BoxScope.TvChannelControls(
                             onClick = { openMenu(TvPlayerMenu.Info) },
                             focus = focus.onFocusChanged { if (it.hasFocus) lastPlace = Place.Row(row, index) },
                             modifier = Modifier.fillParentCardWidth(),
-                            time = program?.let { format.timeRange(it.startMs, it.endMs) },
+                            time = program?.let { format.zonedTimeRange(it.startMs, it.endMs) },
                         )
                         return@TvPlayerShelf
                     }
                     val first = if (row == TvShelfRow.Neighbours && neighbours?.hasEarlier == true) 1 else 0
                     val entries = if (row == TvShelfRow.RecentChannels) shelfRows.recent else neighbours?.items.orEmpty()
                     val entry = entries.getOrNull(index - first)
-                    val noted = focus.onFocusChanged { if (it.hasFocus) lastPlace = Place.Row(row, index) }
+                    val noted = focus.onFocusChanged { if (it.hasFocus) lastPlace = Place.Row(row, index, cards[row]?.getOrNull(index)) }
                     if (entry == null) {
                         neighbours?.scope?.let { scope ->
                             TvAllChannelsCard(scope.name, noted) {
@@ -767,6 +785,10 @@ internal fun LiveTvStore.isFavorite(entry: OnNowEntry, marks: Map<String, Favori
 
 private const val NOTE_MS = 3_000L
 private const val ROW_FOCUS_MS = 1_000L
+
+/** The cards that open the list, before the first channel and after the last. */
+private const val ALL_EARLIER = "all.earlier"
+private const val ALL_LATER = "all.later"
 
 /** What reaches the screen, and what comes next. */
 @Composable

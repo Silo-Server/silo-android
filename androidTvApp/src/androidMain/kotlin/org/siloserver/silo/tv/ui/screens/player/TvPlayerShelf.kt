@@ -10,6 +10,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -24,20 +25,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.tv.material3.Icon
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -47,17 +50,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -69,11 +82,19 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
+import org.siloserver.silo.tv.ui.theme.endTextAlign
 
 /**
  * Where everything stands in the TV player, measured from the edges of the
@@ -122,7 +143,8 @@ internal object TvPlayerMetrics {
 internal enum class TvShelfRow { Chapters, UpNext, RecentChannels, Neighbours, Info }
 
 /**
- * Which row and card has focus, and where each row was left. Focus moves
+ * Which row and card has focus, and where each row was left. A card is known by
+ * what it stands for, so focus stays with it when others come or go. Focus moves
  * between rows by request: a row further down is not built until it is near.
  */
 @Stable
@@ -132,54 +154,105 @@ internal class TvShelfState {
         internal set
     internal var request by mutableStateOf<Request?>(null)
         private set
-    private val left = mutableStateMapOf<TvShelfRow, Int>()
+    private var requests = 0
+
+    /** The request that is over, whether or not focus has come. */
+    private var answered by mutableIntStateOf(0)
+
+    /** What the cards of each row stand for. */
+    private var cards: Map<TvShelfRow, List<Any>> = emptyMap()
+    private val left = mutableMapOf<TvShelfRow, Place>()
+    private val requesters = mutableMapOf<Pair<TvShelfRow, Any?>, FocusRequester>()
+
+    /** The focus of the card that stands for [key]. */
+    internal fun requester(row: TvShelfRow, key: Any?): FocusRequester = requesters.getOrPut(row to key) { FocusRequester() }
 
     /** Counts the closings, after which each row stands at its start again. */
     internal var closings by mutableIntStateOf(0)
         private set
 
-    internal data class Request(val row: TvShelfRow, val index: Int, val nonce: Int)
+    /** A card, and where it stood: if it goes, the one in its place stands in for it. */
+    internal data class Place(val key: Any?, val index: Int) {
+        fun among(cards: List<Any>): Int =
+            cards.indexOf(key).takeIf { it >= 0 } ?: index.coerceIn(0, cards.lastIndex.coerceAtLeast(0))
+    }
+
+    internal data class Request(val row: TvShelfRow, val place: Place, val nonce: Int)
+
+    /** A row was asked for, and focus is not there yet. */
+    internal val isEntering: Boolean get() = request.let { it != null && it.nonce != answered }
 
     /**
-     * The row in view: the one with focus, or the one focus is on its way to.
+     * The row in view: the one focus is on its way to, or the one that has it.
      * A menu that opened from a row takes focus from it, and that row must
      * still be there to come back to.
      */
-    internal val current: TvShelfRow? get() = focused ?: request?.row
+    internal val current: TvShelfRow? get() = if (isEntering) request?.row else focused ?: request?.row
 
-    /** Focus is back on the buttons or the timeline: the rows start from the first again. */
-    internal fun onLeft() {
-        request = null
+    /** How many cards each row has, for presses that come before the row does. */
+    internal val counts: Map<TvShelfRow, Int> get() = cards.mapValues { it.value.size }
+
+    private fun ask(row: TvShelfRow, index: Int) {
+        request = Request(row, Place(cards[row]?.getOrNull(index), index), ++requests)
     }
 
-    /** Focuses the card at [index] of [row]. */
-    fun returnTo(row: TvShelfRow, index: Int) {
-        left[row] = index
+    /** Focuses the card at [index] of [row], or the one that stands for [key] where that has moved. */
+    fun returnTo(row: TvShelfRow, index: Int, key: Any? = null) {
+        left[row] = Place(key ?: cards[row]?.getOrNull(index), index)
         enter(row, index)
     }
 
     /** Focuses [row] at the card it was left from, the first time at [entry]. */
     fun enter(row: TvShelfRow, entry: Int) {
-        request = Request(row, left[row] ?: entry, (request?.nonce ?: 0) + 1)
+        val place = left[row]
+        ask(row, if (place == null) entry else cards[row]?.let(place::among) ?: place.index)
     }
-
-    /** A row was asked for and has no focus yet. */
-    internal val isEntering: Boolean get() = request != null && focused == null
 
     /** Left or Right came that early: it counts from the card focus is on its way to. */
     internal fun nudge(by: Int) {
-        request = request?.let { asked ->
-            val last = (counts[asked.row] ?: Int.MAX_VALUE) - 1
-            asked.copy(index = (asked.index.coerceAtMost(last) + by).coerceIn(0, last.coerceAtLeast(0)), nonce = asked.nonce + 1)
+        val asked = request ?: return
+        val cards = cards[asked.row]
+        val last = cards?.lastIndex?.coerceAtLeast(0) ?: Int.MAX_VALUE
+        ask(asked.row, ((cards?.let(asked.place::among) ?: asked.place.index) + by).coerceIn(0, last))
+    }
+
+    /** Whether focus has been in [row] since the controls opened. */
+    internal fun wasIn(row: TvShelfRow): Boolean = row in left
+
+    /** The cards as they are now. Where the one with focus has gone, or its whole row, the nearest one takes it. */
+    internal fun show(now: Map<TvShelfRow, List<Any>>, enabled: Boolean, entry: (TvShelfRow) -> Int) {
+        if (now == cards) return
+        cards = now
+        for (place in left) {
+            val index = now[place.key]?.indexOf(place.value.key) ?: -1
+            if (index >= 0) place.setValue(place.value.copy(index = index))
+        }
+        val row = request?.row ?: return
+        if (!enabled) return
+        val place = left[row]
+        if (row !in now) {
+            (now.keys.firstOrNull { it > row } ?: now.keys.lastOrNull())?.let { enter(it, entry(it)) }
+        } else if (!isEntering && place != null && place.key !in now.getValue(row)) {
+            enter(row, place.index)
+            // At once, while the old card is still laid out. Without anything in focus Android goes to the first button.
+            val next = now.getValue(row).let { cards -> cards.getOrNull(place.among(cards)) }
+            requester(row, next).claimFocusOrReport(target = "player_shelf", action = "card_is_gone")
         }
     }
 
-    /** How many cards each row has, for presses that come before the row does. */
-    internal val counts = mutableMapOf<TvShelfRow, Int>()
-
-    internal fun onCardFocused(row: TvShelfRow, index: Int) {
+    internal fun onCardFocused(row: TvShelfRow, key: Any) {
         focused = row
-        left[row] = index
+        left[row] = Place(key, cards[row]?.indexOf(key) ?: 0)
+    }
+
+    /** [asked] is over. */
+    internal fun onAnswered(asked: Request) {
+        answered = asked.nonce
+    }
+
+    /** Focus is back on the buttons or the timeline: the rows start from the first again. */
+    internal fun onLeft() {
+        request = null
     }
 
     /** The controls closed: the next opening starts afresh. */
@@ -193,7 +266,7 @@ internal class TvShelfState {
 
 /**
  * Quick presses after Down belong to the row that is being entered, not to the
- * buttons above it. [onVertical] goes on from that row.
+ * button or the card it was entered from. [onVertical] goes on from that row.
  */
 @Composable
 internal fun Modifier.shelfEntryKeys(
@@ -202,18 +275,33 @@ internal fun Modifier.shelfEntryKeys(
     onVertical: (from: TvShelfRow, down: Boolean, pressedAt: Long) -> Unit,
 ): Modifier {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // A press of OK that came too early, by when it went down.
+    val spent = remember { longArrayOf(-1L) }
     return onPreviewKeyEvent { event ->
+        val isSelect = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+        // The rest of it is spent as well: the card that has focus by now would take the release.
+        if (isSelect && event.nativeKeyEvent.downTime == spent[0]) return@onPreviewKeyEvent true
         val row = state.request?.row
         if (!enabled || row == null || event.type != KeyEventType.KeyDown || !state.isEntering) return@onPreviewKeyEvent false
-        when (event.key) {
-            Key.DirectionLeft, Key.DirectionRight -> state.nudge(if ((event.key == Key.DirectionRight) != rtl) 1 else -1)
-            Key.DirectionUp, Key.DirectionDown ->
-                if (event.nativeKeyEvent.repeatCount == 0) onVertical(row, event.key == Key.DirectionDown, event.nativeKeyEvent.downTime)
+        when {
+            // Nobody has seen yet which card it would take.
+            isSelect -> spent[0] = event.nativeKeyEvent.downTime
+            event.key == Key.DirectionLeft || event.key == Key.DirectionRight ->
+                state.nudge(if ((event.key == Key.DirectionRight) != (rtl && !row.runsLeftToRight)) 1 else -1)
+            event.key == Key.DirectionUp || event.key == Key.DirectionDown -> if (event.nativeKeyEvent.repeatCount == 0) {
+                val asked = state.request
+                onVertical(row, event.key == Key.DirectionDown, event.nativeKeyEvent.downTime)
+                // Back to a button that never lost focus, which therefore says nothing.
+                if (event.key == Key.DirectionUp && state.request == asked) state.onLeft()
+            }
             else -> return@onPreviewKeyEvent false
         }
         true
     }
 }
+
+/** Time runs left to right in every language, as on the timeline. */
+private val TvShelfRow.runsLeftToRight: Boolean get() = this == TvShelfRow.Chapters
 
 /**
  * Rows one above the other, one at a time in view. It always has the height of
@@ -222,11 +310,12 @@ internal fun Modifier.shelfEntryKeys(
  */
 @Composable
 internal fun TvPlayerShelf(
-    rows: List<TvShelfRow>,
+    /** The rows, and what each of their cards stands for, such as a channel's id. */
+    cards: Map<TvShelfRow, List<Any>>,
     state: TvShelfState,
     enabled: Boolean,
     title: @Composable (TvShelfRow) -> String,
-    count: (TvShelfRow) -> Int,
+    cardWidth: (TvShelfRow) -> Dp,
     entry: (TvShelfRow) -> Int,
     /** Up from the first row, back to the buttons. */
     onLeave: (pressedAt: Long) -> Unit,
@@ -234,7 +323,10 @@ internal fun TvPlayerShelf(
     /** One card; [focus] belongs on its focusable. */
     card: @Composable (row: TvShelfRow, index: Int, focus: Modifier) -> Unit,
 ) {
-    SideEffect { rows.forEach { state.counts[it] = count(it) } }
+    // Compose stops at a key that comes twice, should a server ever send one.
+    val keys = remember(cards) { cards.mapValues { (_, keys) -> if (keys.toSet().size == keys.size) keys else keys.indices.toList() } }
+    val rows = remember(keys) { keys.keys.toList() }
+    SideEffect { state.show(keys, enabled, entry) }
     val shownIndex = rows.indexOf(state.current).coerceAtLeast(0)
     val scrolled by animateFloatAsState(
         targetValue = shownIndex.toFloat(),
@@ -249,8 +341,9 @@ internal fun TvPlayerShelf(
             .onFocusChanged { if (!it.hasFocus) state.focused = null },
     ) {
         rows.forEachIndexed { index, row ->
-            // The next row is there to go to; the others cost nothing until then.
-            if (index !in shownIndex - 1..shownIndex + 1) return@forEachIndexed
+            // The next row is there to go to; the others cost nothing until then. The one with
+            // focus stays until the row it goes to has it.
+            if (index !in shownIndex - 1..shownIndex + 1 && row != state.focused) return@forEachIndexed
             key(row) {
                 Column(
                     modifier = Modifier
@@ -268,21 +361,25 @@ internal fun TvPlayerShelf(
                             .semantics { heading() },
                     )
                     Spacer(Modifier.height(4.dp))
-                    ShelfCards(
-                        row = row,
-                        state = state,
-                        enabled = enabled,
-                        count = count(row),
-                        entry = entry(row),
-                        onMove = { down, pressedAt ->
-                            val next = index + if (down) 1 else -1
-                            when {
-                                next < 0 -> onLeave(pressedAt)
-                                next < rows.size -> state.enter(rows[next], entry(rows[next]))
-                            }
-                        },
-                        card = card,
-                    )
+                    val direction = if (row.runsLeftToRight) LayoutDirection.Ltr else LocalLayoutDirection.current
+                    CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                        ShelfCards(
+                            row = row,
+                            state = state,
+                            enabled = enabled,
+                            keys = keys.getValue(row),
+                            cardWidth = cardWidth(row),
+                            entry = entry(row),
+                            onMove = { down, pressedAt ->
+                                val next = index + if (down) 1 else -1
+                                when {
+                                    next < 0 -> onLeave(pressedAt)
+                                    next < rows.size -> state.enter(rows[next], entry(rows[next]))
+                                }
+                            },
+                            card = card,
+                        )
+                    }
                 }
             }
         }
@@ -294,35 +391,44 @@ private fun ShelfCards(
     row: TvShelfRow,
     state: TvShelfState,
     enabled: Boolean,
-    count: Int,
+    keys: List<Any>,
+    cardWidth: Dp,
     entry: Int,
     onMove: (down: Boolean, pressedAt: Long) -> Unit,
     card: @Composable (row: TvShelfRow, index: Int, focus: Modifier) -> Unit,
 ) {
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = (entry - 1).coerceAtLeast(0))
-    // The rows stay built while the controls are hidden, and their place with them.
-    val start by rememberUpdatedState((entry - 1).coerceAtLeast(0))
-    LaunchedEffect(state.closings) { if (state.closings > 0) list.scrollToItem(start) }
-    val target = remember { FocusRequester() }
+    val list = rememberLazyListState()
     val request = state.request?.takeIf { it.row == row }
-    var focusedCard by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(request, count) {
-        if (request == null || count == 0) return@LaunchedEffect
-        val index = request.index.coerceIn(0, count - 1)
-        if (list.layoutInfo.visibleItemsInfo.none { it.index == index }) list.scrollToItem((index - 1).coerceAtLeast(0))
+    val target = request?.place?.among(keys) ?: entry
+    // Puts a card in the middle, as far as the ends of the row allow.
+    val centered = with(LocalDensity.current) {
+        (TvPlayerChrome.SideInset - (LocalConfiguration.current.screenWidthDp.dp - cardWidth) / 2).roundToPx()
+    }
+    // The rows stay built while the controls are hidden. Until focus has been in one it stands at the card
+    // it opens at, which moves on with the title. Before it is laid out, or it would jump there on screen.
+    DisposableEffect(target, keys, centered, state.closings) {
+        if (!state.wasIn(row)) list.requestScrollToItem(target, centered)
+        onDispose { }
+    }
+    var focusedCard by remember { mutableStateOf<Any?>(null) }
+    val awaited by rememberUpdatedState(keys.getOrNull(target))
+    LaunchedEffect(request, keys.isEmpty()) {
+        if (request == null || keys.isEmpty() || !state.isEntering) return@LaunchedEffect
+        if (list.layoutInfo.visibleItemsInfo.none { it.index == target }) list.scrollToItem(target, centered)
         requestFocusUntilObserved(
             maxAttempts = SHELF_FOCUS_ATTEMPTS,
             awaitAttempt = { withFrameNanos { } },
-            requestFocus = target::requestFocus,
-            isFocused = { focusedCard != null },
+            requestFocus = { state.requester(row, awaited).requestFocus() },
+            isFocused = { focusedCard != null && focusedCard == awaited },
         )
+        state.onAnswered(request)
     }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    CompositionLocalProvider(LocalBringIntoViewSpec provides org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec) {
+    CompositionLocalProvider(LocalBringIntoViewSpec provides TvSmoothBringIntoViewSpec) {
         LazyRow(
             state = list,
             contentPadding = PaddingValues(horizontal = TvPlayerChrome.SideInset, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .focusGroup()
@@ -336,20 +442,19 @@ private fun ShelfCards(
                         // A row ends where it ends: focus must not wander to the buttons above.
                         Key.DirectionLeft, Key.DirectionRight -> {
                             val onward = (event.key == Key.DirectionRight) != rtl
-                            focusedCard == if (onward) count - 1 else 0
+                            focusedCard == if (onward) keys.lastOrNull() else keys.firstOrNull()
                         }
                         else -> false
                     }
                 },
         ) {
-            items(count, key = { it }) { index ->
-                val isTarget = index == (request?.index?.coerceIn(0, count - 1) ?: entry)
+            itemsIndexed(keys, key = { _, key -> key }) { index, key ->
                 Box(
                     Modifier.onFocusChanged {
                         if (it.hasFocus) {
-                            focusedCard = index
-                            state.onCardFocused(row, index)
-                        } else if (focusedCard == index) {
+                            focusedCard = key
+                            state.onCardFocused(row, key)
+                        } else if (focusedCard == key) {
                             focusedCard = null
                         }
                     },
@@ -357,7 +462,7 @@ private fun ShelfCards(
                     // Out of focus under a menu, but still laid out. Focus only comes when a row is entered:
                     // when a button goes, it would look for a card by itself and scroll the row.
                     val gate = Modifier.focusProperties { canFocus = enabled && state.request != null }
-                    card(row, index, if (isTarget) gate.focusRequester(target) else gate)
+                    card(row, index, gate.focusRequester(state.requester(row, key)))
                 }
             }
         }
@@ -365,7 +470,38 @@ private fun ShelfCards(
 }
 
 private const val SHELF_FOCUS_ATTEMPTS = 30
-private val PictureInset = 4.dp
+
+/** A card gives way a little while OK is down on it. */
+internal fun Modifier.givesWay(pressed: State<Boolean>): Modifier = graphicsLayer {
+    val scale = if (pressed.value) 0.98f else 1f
+    scaleX = scale
+    scaleY = scale
+}
+
+/** The surface of a card that turns white with focus, as every control of the player does. */
+internal fun Modifier.playerCard(isFocused: Boolean, isCurrent: Boolean, focusBorder: Dp = 0.dp): Modifier = this
+    .clip(CardShape)
+    .background(if (isFocused) Color.White else if (isCurrent) Color.White.copy(alpha = 0.2f) else CardRest)
+    .border(
+        if (isFocused) focusBorder else 0.5.dp,
+        Color.White.copy(alpha = if (isFocused) 1f else if (isCurrent) 0.4f else 0.14f),
+        CardShape,
+    )
+
+private val CardShape = RoundedCornerShape(10.dp)
+private val CardRest = Color(0xFF262626)
+
+/** What stands beside a card's title. */
+private const val DETAIL_ALPHA = 0.74f
+
+/** Behind a picture that is still loading. */
+private val PictureRest = Color(0xFF212121)
+private val PictureShape = RoundedCornerShape(7.dp)
+
+/** A chapter's or an episode's card. */
+internal val PictureCardSize = DpSize(150.dp, 137.dp)
+internal val ChapterPictureSize = DpSize(150.dp, 84.5.dp)
+internal val TextCardSize = DpSize(165.dp, 96.dp)
 
 /** A 16:9 picture with a title and a line under it. Focus rings the picture; the text stays on the shade. */
 @Composable
@@ -376,73 +512,91 @@ internal fun TvPlayerPictureCard(
     isCurrent: Boolean,
     onClick: () -> Unit,
     focus: Modifier,
-    /** Says which card this is, over its picture. */
-    tag: String? = null,
+    size: DpSize = ChapterPictureSize,
+    titleLines: Int = 2,
+    /** A play mark beside the title. */
+    plays: Boolean = false,
+    /** Why it can't be chosen, over the picture. */
+    note: String? = null,
     picture: @Composable BoxScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val isFocused by interaction.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(8.dp)
     Column(
         modifier = focus
-            .width(PictureWidth)
+            .width(size.width)
+            .givesWay(interaction.collectIsPressedAsState())
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .semantics {
-                contentDescription = listOfNotNull(title, badge, tag, caption).joinToString(", ")
+                contentDescription = listOfNotNull(title, badge, note, caption).joinToString(", ")
                 selected = isCurrent
             },
     ) {
         Box(
             modifier = Modifier
-                .size(PictureWidth, PictureHeight)
+                .size(size)
                 .clearAndSetSemantics {}
-                .then(
-                    when {
-                        isFocused -> Modifier.border(3.dp, TvPlayerChrome.Paper, RoundedCornerShape(11.dp))
-                        isCurrent -> Modifier.border(1.5.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(11.dp))
-                        else -> Modifier
-                    },
-                )
-                .padding(PictureInset)
-                .clip(shape)
-                .background(Color(0xFF212121)),
+                .drawWithContent {
+                    drawContent()
+                    // Around the picture with a gap, or right on its edge.
+                    if (isFocused) drawRing(outset = 4.5.dp, width = 3.dp, corner = 11.5.dp, alpha = 1f)
+                    else if (isCurrent) drawRing(outset = 0.dp, width = 1.5.dp, corner = 7.dp, alpha = 0.65f)
+                }
+                .clip(PictureShape)
+                .background(PictureRest),
         ) {
             picture()
-            if (tag != null) PictureLabel(tag, Modifier.align(Alignment.TopStart))
+            if (note != null) PictureLabel(note, Modifier.align(Alignment.TopStart), Icons.Rounded.Schedule)
             if (badge != null) PictureLabel(badge, Modifier.align(Alignment.BottomEnd))
         }
-        TvRollingText(
-            text = title,
-            style = TvPlayerType.ButtonLabel,
-            // The room of the line under it, where there is none.
-            lines = if (caption == null) 2 else 1,
-            rolling = isFocused,
-            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 5.dp).clearAndSetSemantics {},
-        )
+        Row(Modifier.padding(top = 6.dp).clearAndSetSemantics {}, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (plays) Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+            TvRollingText(text = title, style = TvPlayerType.CardTitle.copy(color = Color.White), lines = titleLines, rolling = isFocused)
+        }
         if (caption != null) {
             Text(
                 text = caption,
-                style = TvPlayerType.RowDetail,
+                style = TvPlayerType.CardDetail.copy(color = Color.White.copy(alpha = 0.7f), fontWeight = FontWeight.Normal),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 4.dp).clearAndSetSemantics {},
+                modifier = Modifier.padding(top = 1.5.dp).clearAndSetSemantics {},
             )
         }
     }
 }
 
-@Composable
-private fun PictureLabel(text: String, modifier: Modifier) {
-    Text(
-        text = text,
-        style = TvPlayerType.Figures.copy(fontWeight = FontWeight.SemiBold, color = TvPlayerChrome.Paper),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .padding(4.dp)
-            .background(Color.Black.copy(alpha = 0.76f), RoundedCornerShape(4.dp))
-            .padding(horizontal = 5.dp, vertical = 1.dp),
+private fun DrawScope.drawRing(outset: Dp, width: Dp, corner: Dp, alpha: Float) {
+    // A stroke is drawn to both sides of its line.
+    val inset = (width / 2 - outset).toPx()
+    drawRoundRect(
+        color = Color.White.copy(alpha = alpha),
+        topLeft = Offset(inset, inset),
+        size = Size(size.width - inset * 2, size.height - inset * 2),
+        cornerRadius = CornerRadius((corner - width / 2).toPx()),
+        style = Stroke(width.toPx()),
     )
+}
+
+@Composable
+private fun PictureLabel(text: String, modifier: Modifier, icon: ImageVector? = null) {
+    Row(
+        modifier = modifier
+            .padding(5.dp)
+            .background(Color.Black.copy(alpha = 0.76f), RoundedCornerShape(3.5.dp))
+            .padding(horizontal = 4.5.dp, vertical = 1.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        if (icon != null) Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
+        Text(
+            text = text,
+            style = TvPlayerType.CardDetail.copy(
+                fontSize = 11.6.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /**
@@ -461,56 +615,40 @@ internal fun TvPlayerEpisodeCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val isFocused by interaction.collectIsFocusedAsState()
-    val ink = if (isFocused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
-    val shape = RoundedCornerShape(10.dp)
+    val ink = if (isFocused) Color.Black else Color.White
     Column(
         modifier = focus
-            .size(PictureWidth, EpisodeCardHeight)
-            .clip(shape)
-            .background(if (isFocused) TvPlayerChrome.Paper else EpisodeStrip)
-            .border(if (isFocused) 3.dp else 0.5.dp, if (isFocused) TvPlayerChrome.Paper else TvPlayerChrome.GlassStroke, shape)
+            .size(PictureCardSize)
+            .givesWay(interaction.collectIsPressedAsState())
+            // Around the picture too, which the white behind it doesn't reach.
+            .playerCard(isFocused, isCurrent = false, focusBorder = 2.5.dp)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = listOfNotNull(mark, title, runtime).joinToString(", ") },
+            .semantics { contentDescription = listOfNotNull(mark, title.ifBlank { null }, runtime).joinToString(", ") },
     ) {
-        Box(
-            Modifier.fillMaxWidth().height(EpisodePictureHeight).clearAndSetSemantics {}.background(Color(0xFF212121)),
-            content = picture,
-        )
+        Box(Modifier.fillMaxWidth().height(80.dp).clearAndSetSemantics {}.background(PictureRest), content = picture)
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(start = 8.dp, end = 10.dp, top = 6.dp).clearAndSetSemantics {},
+            modifier = Modifier.padding(start = 5.5.dp, end = 8.dp, top = 4.5.dp).height(15.dp).clearAndSetSemantics {},
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = ink, modifier = Modifier.size(14.dp))
             Text(
                 text = mark.orEmpty(),
-                style = TvPlayerType.Figures.copy(color = ink, fontWeight = FontWeight.Bold),
+                style = TvPlayerType.CardTitle.copy(color = ink, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).padding(start = 3.dp, end = 4.dp),
             )
-            if (runtime != null) Text(text = runtime, style = TvPlayerType.Figures.copy(color = ink.copy(alpha = 0.74f)), maxLines = 1)
+            if (runtime != null) Text(text = runtime, style = TvPlayerType.CardDetail.copy(color = ink.copy(alpha = DETAIL_ALPHA)), maxLines = 1)
         }
         TvRollingText(
             text = title,
-            style = TvPlayerType.ButtonLabel.copy(color = ink),
+            style = TvPlayerType.CardTitle.copy(color = ink),
             lines = 2,
             rolling = isFocused,
-            modifier = Modifier.padding(horizontal = 10.dp).clearAndSetSemantics {},
+            modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 2.dp).clearAndSetSemantics {},
         )
     }
 }
-
-private val EpisodeStrip = Color(0xFF2B2D33)
-private val EpisodePictureHeight = 76.dp
-private val EpisodeCardHeight = 144.dp
-
-private val PictureWidth = 168.dp
-private val PictureHeight = 96.dp
-
-/** What a chapter's picture takes inside its card. */
-internal val ChapterPictureWidth = PictureWidth - PictureInset * 2
-internal val ChapterPictureHeight = PictureHeight - PictureInset * 2
 
 /** A time and a title, for a title whose server has no chapter pictures. */
 @Composable
@@ -523,41 +661,34 @@ internal fun TvPlayerTextCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val isFocused by interaction.collectIsFocusedAsState()
-    val ink = if (isFocused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
+    val ink = if (isFocused) Color.Black else Color.White
+    val detail = TvPlayerType.CardDetail.copy(color = ink.copy(alpha = DETAIL_ALPHA))
     Column(
         modifier = focus
-            .size(width = 176.dp, height = 113.dp)
-            .background(
-                when {
-                    isFocused -> TvPlayerChrome.Paper
-                    caption != null -> Color.White.copy(alpha = 0.2f)
-                    else -> CardRest
-                },
-                RoundedCornerShape(10.dp),
-            )
+            .size(TextCardSize)
+            .givesWay(interaction.collectIsPressedAsState())
+            .playerCard(isFocused, isCurrent = caption != null)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = listOfNotNull(title, time, caption).joinToString(", ")
                 selected = caption != null
             }
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(Modifier.clearAndSetSemantics {}) {
-            Text(text = time, style = TvPlayerType.Figures.copy(color = ink.copy(alpha = 0.74f)), modifier = Modifier.weight(1f))
-            if (caption != null) Text(text = caption, style = TvPlayerType.RowDetail.copy(color = ink.copy(alpha = 0.74f)), maxLines = 1)
+            Text(text = time, style = detail, maxLines = 1, modifier = Modifier.weight(1f))
+            if (caption != null) Text(text = caption, style = detail, maxLines = 1)
         }
         TvRollingText(
             text = title,
-            style = TvPlayerType.ButtonLabel.copy(color = ink),
+            style = TvPlayerType.CardName.copy(color = ink),
             lines = 4,
             rolling = isFocused,
             modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
-
-private val CardRest = Color(0xFF292929).copy(alpha = 0.9f)
 
 /** What plays in a few lines. Select opens all of it. */
 @Composable
@@ -573,36 +704,41 @@ internal fun TvPlayerInfoCard(
     val interaction = remember { MutableInteractionSource() }
     val isFocused by interaction.collectIsFocusedAsState()
     val hint = stringResource(CommonR.string.player_info_selectForDetails)
+    val detail = TvPlayerType.CardDetail.copy(fontSize = 12.8.sp, lineHeight = 15.3.sp, color = Color.White.copy(alpha = DETAIL_ALPHA))
+    val fact = TvPlayerType.ControlLabel.copy(color = Color.White, fontFeatureSettings = "tnum")
     Row(
         modifier = focus
             .then(modifier)
-            .background(if (isFocused) Color.White.copy(alpha = 0.13f) else Color.Transparent, RoundedCornerShape(10.dp))
+            .reachesOut(InfoReach)
+            .background(if (isFocused) Color.White.copy(alpha = 0.13f) else Color.Transparent, CardShape)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClickLabel = hint, onClick = onClick)
             .semantics(mergeDescendants = true) { role = Role.Button }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = InfoReach, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(35.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             if (!overview.isNullOrBlank()) {
                 Text(
                     text = overview,
-                    style = TvPlayerType.Body.copy(color = TvPlayerChrome.Paper.copy(alpha = 0.86f), lineHeight = TvPlayerType.Row.lineHeight),
+                    style = TvPlayerType.CardName.copy(
+                        color = Color.White.copy(alpha = 0.86f), lineHeight = 21.sp, fontWeight = FontWeight.Normal,
+                    ),
                     maxLines = 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (time != null) Text(text = time, style = TvPlayerType.RowDetail, maxLines = 1)
-                Text(text = hint, style = TvPlayerType.RowDetail, modifier = Modifier.graphicsLayer { alpha = if (isFocused) 1f else 0f })
+                if (time != null) Text(text = time, style = detail, maxLines = 1)
+                Text(text = hint, style = detail, modifier = Modifier.graphicsLayer { alpha = if (isFocused) 1f else 0f })
             }
         }
-        Column(modifier = Modifier.width(380.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(modifier = Modifier.width(380.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             facts.forEach { (label, value) ->
                 Row(horizontalArrangement = Arrangement.spacedBy(15.dp)) {
-                    Text(text = label, style = TvPlayerType.RowDetail, maxLines = 1)
+                    Text(text = label, style = fact.copy(color = Color.White.copy(alpha = 0.66f), fontWeight = FontWeight.Normal), maxLines = 1)
                     Text(
                         text = value,
-                        style = TvPlayerType.ButtonValue.copy(textAlign = androidx.compose.ui.text.style.TextAlign.End),
+                        style = fact.copy(fontWeight = FontWeight.Medium, textAlign = LocalLayoutDirection.current.endTextAlign),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -611,6 +747,15 @@ internal fun TvPlayerInfoCard(
             }
         }
     }
+}
+
+private val InfoReach = 10.dp
+
+/** Wider than its place by [reach] on either side: the text lines up with the row's title, and the wash goes past it. */
+private fun Modifier.reachesOut(reach: Dp): Modifier = layout { measurable, constraints ->
+    val by = reach.roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = by * 2))
+    layout(placeable.width - by * 2, placeable.height) { placeable.place(-by, 0) }
 }
 
 /** "Now playing" for the chapter under the playhead, as TalkBack says it. */

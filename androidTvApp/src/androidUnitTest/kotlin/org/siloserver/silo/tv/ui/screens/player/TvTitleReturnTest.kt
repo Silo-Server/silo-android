@@ -38,8 +38,8 @@ class TvTitleReturnTest {
     @Test
     fun theChaptersReadyAreTheOnesTheRowOpensWith() {
         assertEquals(0..6, chaptersOnScreen(0, 30))
-        assertEquals(9..15, chaptersOnScreen(10, 30))
-        assertEquals(28..29, chaptersOnScreen(29, 30))
+        assertEquals(7..13, chaptersOnScreen(10, 30))
+        assertEquals(23..29, chaptersOnScreen(29, 30))
         assertEquals(0..0, chaptersOnScreen(-1, 1))
     }
 }
