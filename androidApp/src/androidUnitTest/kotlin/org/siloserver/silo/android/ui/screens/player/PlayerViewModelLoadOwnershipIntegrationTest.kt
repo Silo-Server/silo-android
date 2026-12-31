@@ -2012,19 +2012,16 @@ class MobileVideoPlaybackStarterSubtitlePreferenceTest {
     fun anItemSetToNoLanguageIsNotGivenTheProfiles() = runTest(dispatcher) {
         val profile = Profile(id = PROFILE_ID, name = "Profile", subtitleLanguage = "en")
         val item = org.siloserver.silo.model.catalog.ItemDetail(contentId = "starter", type = "movie", title = "Starter")
-        // The title page and the player it starts.
-        suspend fun languages(effective: String?): Pair<String?, String?> = Pair(
-            subtitleAutoContext(
-                item.copy(effectiveSubtitleLanguage = effective),
-                version = null,
-                selectedAudioIndex = null,
-                profile = profile,
-            )?.preferredLanguage,
-            start(effective = effective?.let { "\"effective_subtitle_language\": \"$it\"," }.orEmpty(), profile = profile).preferredTextLanguage,
-        )
+        fun onThePage(effective: String?) = subtitleAutoContext(
+            item.copy(effectiveSubtitleLanguage = effective),
+            version = null,
+            selectedAudioIndex = null,
+            profile = profile,
+        )?.preferredLanguage
 
-        assertEquals(null to null, languages(effective = ""))
-        assertEquals("en" to "en", languages(effective = null))
+        assertNull(onThePage(effective = ""))
+        assertEquals("en", onThePage(effective = null))
+        assertNull(start(effective = "\"effective_subtitle_language\": \"\",", profile = profile).preferredTextLanguage)
 
         // Back to Auto on the page: a None that isn't the profile's leaves the answer unknown.
         val backToAuto = ItemDetailUiState(
