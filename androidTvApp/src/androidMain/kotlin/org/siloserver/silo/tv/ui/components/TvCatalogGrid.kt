@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.LazyGridLayoutInfo
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -140,8 +141,8 @@ fun TvCatalogGrid(
     playLibraryId: Int? = null,
     header: (@Composable () -> Unit)? = null,
     /**
-     * Stay at the top while the focused element and everything above it fit on
-     * screen, so [header] isn't pushed part-way under the top bar.
+     * Stay at the top while focus is in [header] and the focused element fits
+     * on screen, so the header isn't pushed part-way under the top bar.
      */
     keepHeaderInView: Boolean = false,
     footer: (@Composable () -> Unit)? = null,
@@ -240,12 +241,8 @@ fun TvCatalogGrid(
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides rememberTvGridBringIntoViewSpec(
             contentPadding.calculateTopPadding(),
-        ) {
-            if (keepHeaderInView) {
-                resolvedGridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }?.offset?.y?.toFloat()
-            } else {
-                null
-            }
+        ) { offset ->
+            if (keepHeaderInView) resolvedGridState.layoutInfo.headerFromTop(offset) else null
         },
     ) {
     LazyVerticalGrid(
@@ -515,4 +512,15 @@ fun TvCatalogEmptyState(message: String, modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/**
+ * How far to scroll to put the grid back at its top, when the element at
+ * [offset] is in the header. Null for a card: only its artwork is measured, so
+ * holding the grid there could leave its title below the screen.
+ */
+private fun LazyGridLayoutInfo.headerFromTop(offset: Float): Float? {
+    val header = visibleItemsInfo.firstOrNull { it.index == 0 } ?: return null
+    val headerBottom = header.offset.y + beforeContentPadding + header.size.height
+    return if (offset < headerBottom) header.offset.y.toFloat() else null
 }
