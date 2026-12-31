@@ -163,14 +163,19 @@ class CreateProfileViewModel(
         _uiState.update { it.copy(language = language) }
     }
 
-    fun onSubtitleLanguageSelected(language: String?) {
-        _uiState.update { it.copy(subtitleLanguage = language) }
+    /** Always on, with the preferred subtitle [language] it needs. */
+    fun onAlwaysOnWithLanguageSelected(language: String) {
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = "always") }
     }
 
     fun onSubtitleModeSelected(mode: String) {
         _uiState.update {
             // "Off" goes out as "off": for a missing mode the server applies its own default.
-            it.copy(subtitleMode = mode.lowercase().replace(" ", "_"))
+            it.copy(
+                subtitleMode = mode.lowercase().replace(" ", "_"),
+                // Only chosen for Always, so it goes with it.
+                subtitleLanguage = it.subtitleLanguage.takeIf { mode == "Always" },
+            )
         }
     }
 

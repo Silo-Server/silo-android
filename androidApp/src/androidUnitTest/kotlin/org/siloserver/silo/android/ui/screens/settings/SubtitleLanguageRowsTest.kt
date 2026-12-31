@@ -38,6 +38,7 @@ class SubtitleLanguageRowsTest {
                 onLanguageChanged = {},
                 onFallbackLanguageChanged = {},
                 onModeChanged = {},
+                onAlwaysOnWithLanguage = {},
                 onForcedSubtitlesChanged = {},
             )
         }

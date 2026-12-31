@@ -758,6 +758,28 @@ class TvSettingsViewModel(
         }
     }
 
+    /** Always on and the preferred [language] it needs, saved together. */
+    fun onAlwaysOnWithLanguage(language: String) {
+        val mode = SubtitleMode.Always
+        val previous = _uiState.value
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = mode) }
+        viewModelScope.launch {
+            val result = profileSettings.setAlwaysOnWithLanguage(language)
+            if (result.waiting) return@launch
+            if (!result.succeeded) {
+                _uiState.update {
+                    it.copy(
+                        subtitleLanguage = if (it.subtitleLanguage == language) previous.subtitleLanguage else it.subtitleLanguage,
+                        subtitleMode = if (it.subtitleMode == mode) previous.subtitleMode else it.subtitleMode,
+                    )
+                }
+            } else {
+                applyResolved(result.snapshot, edited = language) { it.subtitleLanguage }
+                applyResolved(result.snapshot, edited = mode.wireValue) { it.subtitleMode }
+            }
+        }
+    }
+
     fun onMetadataLanguageChanged(value: String) {
         val previous = _uiState.value.metadataLanguage
         _uiState.update { it.copy(metadataLanguage = value) }

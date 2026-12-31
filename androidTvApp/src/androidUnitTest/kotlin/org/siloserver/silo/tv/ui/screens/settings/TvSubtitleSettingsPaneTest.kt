@@ -53,6 +53,7 @@ class TvSubtitleSettingsPaneTest {
                 state = state,
                 firstFocusRequester = firstFocus,
                 onSubtitleModeChanged = { chosenModes += it },
+                onAlwaysOnWithLanguage = {},
                 onSubtitleLanguageChanged = {},
                 onSubtitleFallbackLanguageChanged = {},
                 onShowForcedSubtitlesChanged = {},

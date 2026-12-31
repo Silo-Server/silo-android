@@ -134,6 +134,8 @@ class ProfileSettingsControllerTest {
         val queue = object : ProfileSettingsQueue {
             override suspend fun save(key: String, value: String, clearDevice: Boolean, owner: AuthScopeSnapshot) =
                 ProfileSettingsQueue.Save.SAVED
+            override suspend fun saveTogether(values: Map<String, String>, clearDevice: Boolean, owner: AuthScopeSnapshot) =
+                error("not used here")
             override fun unsavedValues(owner: AuthScopeSnapshot, keys: Collection<String>) = emptyMap<String, String>()
             override suspend fun stores(owner: AuthScopeSnapshot, key: String) = when (owner) {
                 newer -> true
@@ -183,6 +185,8 @@ class ProfileSettingsControllerTest {
                 saved += key to value
                 return ProfileSettingsQueue.Save.WAITING
             }
+            override suspend fun saveTogether(values: Map<String, String>, clearDevice: Boolean, owner: AuthScopeSnapshot) =
+                error("not used here")
             override fun unsavedValues(owner: AuthScopeSnapshot, keys: Collection<String>) = emptyMap<String, String>()
             override suspend fun stores(owner: AuthScopeSnapshot, key: String) = true
         }

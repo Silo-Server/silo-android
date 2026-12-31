@@ -689,6 +689,7 @@ private fun SettingsSubtitlesHost(
                 onLanguageChanged = viewModel::setSubtitleLanguage,
                 onFallbackLanguageChanged = viewModel::setSubtitleFallbackLanguage,
                 onModeChanged = viewModel::setSubtitleMode,
+                onAlwaysOnWithLanguage = viewModel::setAlwaysOnWithLanguage,
                 onForcedSubtitlesChanged = viewModel::setShowForcedSubtitles,
             )
         }

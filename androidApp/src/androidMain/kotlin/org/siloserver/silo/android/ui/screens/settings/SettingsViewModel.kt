@@ -1010,6 +1010,43 @@ class SettingsViewModel(
         }
     }
 
+    /** Always on and the preferred [language] it needs, saved together. */
+    fun setAlwaysOnWithLanguage(language: String) {
+        val languageGeneration = ++subtitleLanguageEditGeneration
+        val modeGeneration = ++subtitleModeEditGeneration
+        val mode = SubtitleMode.ALWAYS
+        val previous = _uiState.value
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = mode) }
+        viewModelScope.launch {
+            val result = profileSettings.setAlwaysOnWithLanguage(language)
+            if (result.waiting) {
+                activeProfileStore.update { it.copy(subtitleLanguage = language, subtitleMode = mode.wire) }
+                return@launch
+            }
+            if (!result.succeeded) {
+                _uiState.update {
+                    it.copy(
+                        subtitleLanguage = if (it.subtitleLanguage == language) previous.subtitleLanguage else it.subtitleLanguage,
+                        subtitleMode = if (it.subtitleMode == mode) previous.subtitleMode else it.subtitleMode,
+                    )
+                }
+                return@launch
+            }
+            if (languageGeneration > subtitleLanguageConfirmedGeneration) {
+                applyResolved(result.snapshot, edited = language) { it.subtitleLanguage }
+                subtitleLanguageConfirmedGeneration = languageGeneration
+                val confirmed = result.snapshot?.subtitleLanguage ?: language
+                activeProfileStore.update { it.copy(subtitleLanguage = confirmed) }
+            }
+            if (modeGeneration > subtitleModeConfirmedGeneration) {
+                applyResolved(result.snapshot, edited = mode.wire) { it.subtitleMode }
+                subtitleModeConfirmedGeneration = modeGeneration
+                val confirmed = result.snapshot?.subtitleMode ?: mode.wire
+                activeProfileStore.update { it.copy(subtitleMode = confirmed) }
+            }
+        }
+    }
+
     fun setShowForcedSubtitles(enabled: Boolean) {
         val editGeneration = ++forcedSubtitlesEditGeneration
         val previous = _uiState.value.showForcedSubtitles
