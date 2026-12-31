@@ -780,12 +780,13 @@ internal fun BoxScope.TvChannelControls(
         }
     }
 
-    if (controls.banner) {
+    // The timeline alone says where the viewer is, and what plays is no news then.
+    if (controls.banner && !peeks) {
         Box(
             Modifier.fillMaxWidth().height(140.dp)
                 .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.66f), Color.Transparent)))
                 .padding(horizontal = TvPlayerChrome.SideInset).padding(top = TvPlayerMetrics.Top),
-        ) { TvChannelHeader(controls, behind = { null }) }
+        ) { TvChannelHeader(controls, behind = { actions.span()?.takeIf { it.isBehind }?.behind }) }
     }
     AnimatedVisibility(
         visible = peeks,
