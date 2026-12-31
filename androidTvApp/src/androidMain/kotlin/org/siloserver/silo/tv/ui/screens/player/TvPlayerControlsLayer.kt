@@ -24,6 +24,7 @@ internal class TvControlsActions(
     val lastButton: () -> TvTransportTarget,
     val focusLanded: (nonce: Int) -> Unit,
     val skip: (direction: Int) -> Unit,
+    val seekDenied: () -> Unit,
     val commitScrub: () -> Unit,
     val selectChapter: (Int) -> Unit,
     /** Leaves this player for another title, in its library where that is known. */
@@ -188,6 +189,8 @@ internal fun TvPlayerControlsLayer(
             // target, where the overlay already shows the playhead.
             if (canSeek) {
                 viewModel.beginScrub(watchParty?.playback?.relativeSeekOrigin(viewModel.uiState.value.position))
+            } else {
+                latestActions.seekDenied()
             }
             canSeek
         },

@@ -1270,10 +1270,19 @@ fun TvPlayerScreen(
         }
     }
 
+    /** A party member who may not seek is told so, whichever way they try. */
+    fun tellSeekDenied() {
+        val denied = org.siloserver.silo.watchtogether.RoomPlaybackNotice.Denied(RoomTransportIntent.Seek)
+        viewModel.showPlayerMessage(
+            org.siloserver.silo.common.player.watchparty.watchPartyNoticeText(denied),
+            textRes = org.siloserver.silo.common.player.watchparty.watchPartyNoticeRes(denied),
+        )
+    }
+
     // The scrubber's tap skip, shared with the skip pills.
     fun overlaySkip(direction: Int) {
         // The remote's handler keeps the function of its first frame: ask the room, not that frame.
-        if (watchParty?.canSeek() == false) return
+        if (watchParty?.canSeek() == false) return tellSeekDenied()
         performRelativeSeek(
             if (direction < 0) -resolvedSkipBackMs() else resolvedSkipForwardMs(),
             watchParty?.playback?.room?.value,
@@ -1304,12 +1313,8 @@ fun TvPlayerScreen(
         pendingCleanSeekBecameHold = true
         if (cleanSeekRate != 0 || mediaController == null) return
         if (watchParty != null && !watchParty.canSeek()) {
-            // Guests never seek: say so instead of scanning a preview nobody can commit.
-            val denied = org.siloserver.silo.watchtogether.RoomPlaybackNotice.Denied(RoomTransportIntent.Seek)
-            viewModel.showPlayerMessage(
-                org.siloserver.silo.common.player.watchparty.watchPartyNoticeText(denied),
-                textRes = org.siloserver.silo.common.player.watchparty.watchPartyNoticeRes(denied),
-            )
+            // Say so instead of scanning a preview nobody can commit.
+            tellSeekDenied()
             return
         }
 
@@ -3234,6 +3239,7 @@ fun TvPlayerScreen(
                         lastButton = { lastTransportTarget },
                         focusLanded = { landedFocusRequest[0] = it },
                         skip = ::overlaySkip,
+                        seekDenied = ::tellSeekDenied,
                         commitScrub = ::commitTimelineScrub,
                         selectChapter = ::selectChapter,
                         playInstead = { contentId, type, library ->
