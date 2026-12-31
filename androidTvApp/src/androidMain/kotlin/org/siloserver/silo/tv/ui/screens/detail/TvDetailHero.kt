@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -124,8 +125,9 @@ internal fun TvDetailHero(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(heroHeight)
-            .then(if (compactSeries) Modifier else Modifier.clipToBounds()),
+            // Large text needs more than the hero's usual height. A series page
+            // pins its first screen, so only the others can grow to keep Play.
+            .then(if (compactSeries) Modifier.height(heroHeight) else Modifier.heightIn(min = heroHeight).clipToBounds()),
     ) {
         val artworkWidth = maxWidth * ARTWORK_WIDTH_FRACTION
         val artworkHeight = maxWidth * 9f / 16f * ARTWORK_HEIGHT_FRACTION
