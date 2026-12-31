@@ -257,7 +257,9 @@ fun EditProfileScreen(
                     SiloTextField(
                         value = state.pin,
                         onValueChange = viewModel::onPinChanged,
-                        label = stringResource(CommonR.string.profiles_edit_pinLabel),
+                        label = stringResource(
+                            if (state.hasPin) CommonR.string.profiles_edit_pinLabel else CommonR.string.profiles_form_pin,
+                        ),
                         keyboardType = KeyboardType.NumberPassword,
                         isSecure = true,
                     )
