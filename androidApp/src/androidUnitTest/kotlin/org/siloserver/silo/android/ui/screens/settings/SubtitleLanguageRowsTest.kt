@@ -18,21 +18,22 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
-class SubtitleFallbackRowTest {
+class SubtitleLanguageRowsTest {
     @get:Rule
     val composeRule = createComposeRule()
 
     @Test
-    fun theFallbackIsDisabledWithoutAPreferredLanguageAndStillShown() {
+    fun languagesThatDoNothingAreDisabledAndStillShown() {
         var language by mutableStateOf("")
         var known by mutableStateOf(false)
+        var mode by mutableStateOf(SubtitleMode.AUTO)
         composeRule.setContent {
             SubtitleTracksSection(
                 subtitleLanguage = language,
                 subtitleLanguageKnown = known,
                 subtitleLanguageSuggestions = emptyList(),
                 subtitleFallbackLanguage = "en",
-                subtitleMode = SubtitleMode.AUTO,
+                subtitleMode = mode,
                 showForcedSubtitles = true,
                 onLanguageChanged = {},
                 onFallbackLanguageChanged = {},
@@ -55,5 +56,16 @@ class SubtitleFallbackRowTest {
         composeRule.onNodeWithText("French").assertExists()
         language = ""
         composeRule.onNodeWithText("French").assertDoesNotExist()
+
+        // Off uses neither language, but both stay shown.
+        language = "nl"
+        val preferred = composeRule.onNode(hasText("Language") and hasText("Dutch"))
+        preferred.assertIsEnabled()
+        mode = SubtitleMode.OFF
+        preferred.assertIsNotEnabled()
+        fallback.assertIsNotEnabled()
+        mode = SubtitleMode.ALWAYS
+        preferred.assertIsEnabled()
+        fallback.assertIsEnabled()
     }
 }

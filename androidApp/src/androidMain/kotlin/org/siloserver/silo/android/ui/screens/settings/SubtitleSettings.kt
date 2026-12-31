@@ -172,8 +172,8 @@ fun PinnedSubtitlePreview(
 }
 
 /**
- * Subtitles → Tracks: Subtitle language, inline Subtitle mode (`Off | Auto | Always`),
- * and Forced subtitles. Edits write at `profile` scope and clear any stale
+ * Subtitles → Tracks: inline Subtitle mode (`Off | Auto | Always`), Subtitle language,
+ * its fallback, and Forced subtitles. Edits write at `profile` scope and clear any stale
  * `profile_device` override automatically (`gpt-4`).
  */
 @Composable
@@ -202,6 +202,16 @@ fun SubtitleTracksSection(
         title = stringResource(CommonR.string.settings_subtitles_profile),
         modifier = modifier,
     ) {
+        SettingsSegmentedRow(
+            label = stringResource(CommonR.string.settings_control_behavior),
+            options = SubtitleMode.entries.map { stringResource(it.label) },
+            selectedIndex = subtitleMode.ordinal,
+            onIndexSelected = { onModeChanged(SubtitleMode.entries[it]) },
+            showDivider = false,
+        )
+
+        // Off uses neither language. They stay stored for when it is left.
+        val languagesUsed = subtitleMode != SubtitleMode.OFF
         val languageValue = LanguageOptions.label(subtitleLanguage, SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE)
         val languageLabels = subtitleLanguageOptions.map { it.second }
         SettingsIndexedDropdownRow(
@@ -210,7 +220,7 @@ fun SubtitleTracksSection(
             options = languageLabels.map { it.text() },
             selectedIndex = languageLabels.indexOf(languageValue),
             onIndexSelected = { onLanguageChanged(subtitleLanguageOptions[it].first) },
-            showDivider = false,
+            enabled = languagesUsed,
         )
         if (subtitleFallbackLanguage != null) {
             val fallbackOptions = remember(subtitleFallbackLanguage, subtitleLanguageSuggestions) {
@@ -227,17 +237,10 @@ fun SubtitleTracksSection(
                 options = fallbackOptions.map { it.second.text() },
                 selectedIndex = fallbackOptions.indexOfFirst { it.first == subtitleFallbackLanguage },
                 onIndexSelected = { onFallbackLanguageChanged(fallbackOptions[it].first) },
-                // It does nothing without a preferred language, but stays stored.
-                enabled = !(subtitleLanguageKnown && subtitleLanguage.isEmpty()),
+                // Nor does it do anything without a preferred language.
+                enabled = languagesUsed && !(subtitleLanguageKnown && subtitleLanguage.isEmpty()),
             )
         }
-
-        SettingsSegmentedRow(
-            label = stringResource(CommonR.string.settings_control_behavior),
-            options = SubtitleMode.entries.map { stringResource(it.label) },
-            selectedIndex = subtitleMode.ordinal,
-            onIndexSelected = { onModeChanged(SubtitleMode.entries[it]) },
-        )
 
         SettingsSwitchRow(
             label = stringResource(CommonR.string.settings_control_forced),

@@ -2041,7 +2041,7 @@ private enum class SeekGroupAction { Import, Retry }
 // =============================================================================
 
 @Composable
-private fun TvSubtitleSettingsPane(
+internal fun TvSubtitleSettingsPane(
     state: TvSettingsViewModel.UiState,
     firstFocusRequester: FocusRequester,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
@@ -2091,19 +2091,28 @@ private fun TvSubtitleSettingsPane(
         )
     }
 
-    // Without a preferred language the fallback does nothing, but stays stored.
-    val fallbackEnabled = !(state.subtitleLanguageKnown && state.subtitleLanguage.isEmpty())
-    val latestFallbackEnabled by rememberUpdatedState(fallbackEnabled)
-    var fallbackRowFocused by remember { mutableStateOf(false) }
-    // A refused save can put the language back to None while the row is in use.
-    LaunchedEffect(fallbackEnabled) {
-        if (fallbackEnabled) return@LaunchedEffect
-        val pickerOpen = activePicker == SubtitlePicker.FallbackLanguage
-        if (!pickerOpen && !fallbackRowFocused) return@LaunchedEffect
-        if (pickerOpen) activePicker = null
-        fallbackRowFocused = false
+    // Off uses neither language, and the fallback does nothing without a
+    // preferred one. They stay stored for when that changes.
+    val languageEnabled = state.subtitleMode != SubtitleMode.Off
+    val fallbackEnabled = languageEnabled && !(state.subtitleLanguageKnown && state.subtitleLanguage.isEmpty())
+    val latestEnabled by rememberUpdatedState(mapOf(SubtitlePicker.Language to languageEnabled, SubtitlePicker.FallbackLanguage to fallbackEnabled))
+    val languageFocus = remember { FocusRequester() }
+    var focusedLanguageRow by remember { mutableStateOf<SubtitlePicker?>(null) }
+    fun trackFocus(row: SubtitlePicker) = Modifier.onFocusChanged {
+        when {
+            it.isFocused -> focusedLanguageRow = row
+            // Losing focus because the row was disabled doesn't count.
+            focusedLanguageRow == row && latestEnabled[row] == true -> focusedLanguageRow = null
+        }
+    }
+    // A refused save can disable the row in use, or the one whose list is open.
+    LaunchedEffect(languageEnabled, fallbackEnabled) {
+        if (latestEnabled[activePicker ?: focusedLanguageRow] != false) return@LaunchedEffect
+        activePicker = null
+        focusedLanguageRow = null
         withFrameNanos { }
-        firstFocusRequester.claimFocusOrReport(target = "settings_subtitle_language", action = "fallback_row_disabled")
+        (if (languageEnabled) languageFocus else firstFocusRequester)
+            .claimFocusOrReport(target = "settings_subtitles", action = "language_row_disabled")
     }
 
     val subtitleModeOptions = listOf(
@@ -2149,6 +2158,14 @@ private fun TvSubtitleSettingsPane(
         ) {
             item {
                 SettingsGroup(title = stringResource(CommonR.string.player_hud_tracks)) {
+                    TvSettingsSegmentedRow(
+                        label = stringResource(CommonR.string.settings_control_behavior),
+                        options = subtitleModeOptions,
+                        selected = state.subtitleMode,
+                        onSelect = onSubtitleModeChanged,
+                        caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
+                        focusRequester = firstFocusRequester,
+                    )
                     SettingsValueRow(
                         label = stringResource(CommonR.string.settings_control_language),
                         value = LanguageOptions.label(
@@ -2157,7 +2174,9 @@ private fun TvSubtitleSettingsPane(
                         ).text(),
                         onClick = { activePicker = SubtitlePicker.Language },
                         caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
-                        focusRequester = firstFocusRequester,
+                        focusRequester = languageFocus,
+                        enabled = languageEnabled,
+                        modifier = trackFocus(SubtitlePicker.Language),
                     )
                     if (state.subtitleFallbackSupported) {
                         SettingsValueRow(
@@ -2169,17 +2188,9 @@ private fun TvSubtitleSettingsPane(
                             onClick = { activePicker = SubtitlePicker.FallbackLanguage },
                             caption = stringResource(CommonR.string.settingsManifest_playback_subtitle_fallback_language_description),
                             enabled = fallbackEnabled,
-                            // Losing focus because the row was disabled doesn't count.
-                            modifier = Modifier.onFocusChanged { if (latestFallbackEnabled) fallbackRowFocused = it.isFocused },
+                            modifier = trackFocus(SubtitlePicker.FallbackLanguage),
                         )
                     }
-                    TvSettingsSegmentedRow(
-                        label = stringResource(CommonR.string.settings_control_behavior),
-                        options = subtitleModeOptions,
-                        selected = state.subtitleMode,
-                        onSelect = onSubtitleModeChanged,
-                        caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
-                    )
                     SettingsToggleRow(
                         label = stringResource(CommonR.string.settings_control_forced),
                         checked = state.showForcedSubtitles,
