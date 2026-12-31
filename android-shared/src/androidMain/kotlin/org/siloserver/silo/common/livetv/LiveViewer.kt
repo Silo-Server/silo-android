@@ -357,6 +357,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         }
         if (docked || launchView == null) launchView = guide.view
         drawer = false
+        listStart = null
         docked = false
         returnToPlayer = false
     }

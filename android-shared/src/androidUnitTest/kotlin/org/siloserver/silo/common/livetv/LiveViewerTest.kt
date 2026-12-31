@@ -407,4 +407,11 @@ class LiveViewerTest {
             assertTrue(viewer.drawer)
         }
     }
+
+    @Test
+    fun aPickForgetsWhereACardOpenedTheList() = withViewer { viewer, _, _, guide ->
+        viewer.listStart = "edge"
+        viewer.watch(TvChannel("1", "One"), guide.state.value) { it() }
+        assertNull(viewer.listStart)
+    }
 }
