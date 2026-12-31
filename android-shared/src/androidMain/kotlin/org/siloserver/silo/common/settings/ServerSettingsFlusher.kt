@@ -702,15 +702,19 @@ class DefaultServerSettingsFlusher(
                     }
                 }
                 // What failed earlier goes out again beside a newer change to
-                // a setting it was saved together with.
-                val groups = snapshot.mapNotNullTo(HashSet()) { (slot, queued) -> (takingOver(slot, queued) as? PendingOp.Set)?.group?.id }
+                // a setting it was saved together with, and after what the
+                // device wrote before that change.
                 val sending = LinkedHashMap<PendingKey, PendingOp>()
-                for ((slot, failed) in retryable) {
-                    if (slot in snapshot || (failed as? PendingOp.Set)?.group?.id !in groups) continue
-                    val left = if (deviceWroteSinceFailure(slot)) failed.supersededByDeviceIntent(slot.key) else failed
-                    if (left != null) sending[slot] = left
+                for ((composite, queued) in snapshot) {
+                    val group = (takingOver(composite, queued) as? PendingOp.Set)?.group
+                    for ((slot, failed) in retryable) {
+                        if (group == null || slot in snapshot || (failed as? PendingOp.Set)?.group?.id != group.id) continue
+                        val deviceWrote = deviceWroteSinceFailure(slot) || slot.copy(profileLevel = false) in sending
+                        val left = if (deviceWrote) failed.supersededByDeviceIntent(slot.key) else failed
+                        if (left != null) sending[slot] = left
+                    }
+                    sending[composite] = queued
                 }
-                sending += snapshot
                 val sentTogether = HashMap<PendingKey, Sent>()
                 sending.forEach { (composite, queued) ->
                     sequence += 1

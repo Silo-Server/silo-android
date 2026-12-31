@@ -774,31 +774,61 @@ class ServerSettingsFlusherTest {
     }
 
     @Test
-    fun `a change made while settings are sent together goes out again with the rest`() = runTest {
+    fun `a change made while settings are sent together goes out again with the rest, saved or refused`() = runTest {
+        for (answer in listOf(ApiResult.Success(Unit), ApiResult.Error(400, "invalid_value", "no"))) {
+            val owner = signedIn()
+            lateinit var flusher: DefaultServerSettingsFlusher
+            val api = RecordingSettingsApi().apply {
+                batchesWrites()
+                batchAnswers += listOf(offline, answer)
+                onBatch = {
+                    if (batches.size == 1) {
+                        flusher.enqueue(
+                            "p1", SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, "fr", owner.serverUrl, owner, SettingWriteScope.Profile(clearDevice = false),
+                        )
+                    }
+                }
+            }
+            flusher = flusher(api, MemoryJournal(), { owner })
+
+            flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
+            flusher.flushNow()
+
+            assertTrue(api.calls.isEmpty())
+            assertEquals(
+                listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr"), mode to JsonPrimitive("always")),
+                api.batches.last().map { it.key to it.value },
+            )
+            assertEquals(2, api.batches.size)
+            assertTrue(flusher.unsavedValues(owner, alwaysOnInEnglish.keys).isEmpty())
+        }
+        coroutineContext.cancelChildren()
+    }
+
+    @Test
+    fun `settings sent again together leave a device value written since alone`() = runTest {
         val owner = signedIn()
         lateinit var flusher: DefaultServerSettingsFlusher
+        val language = SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE
         val api = RecordingSettingsApi().apply {
             batchesWrites()
-            batchAnswers += offline
+            batchAnswers += listOf(offline, offline)
             onBatch = {
                 if (batches.size == 1) {
-                    flusher.enqueue(
-                        "p1", SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, "fr", owner.serverUrl, owner, SettingWriteScope.Profile(clearDevice = false),
-                    )
+                    flusher.enqueue("p1", language, "de", owner.serverUrl, owner)
+                    flusher.enqueue("p1", language, "fr", owner.serverUrl, owner, SettingWriteScope.Profile(clearDevice = false))
                 }
             }
         }
         flusher = flusher(api, MemoryJournal(), { owner })
 
-        flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
+        flusher.saveTogether(alwaysOnInEnglish, clearDevice = true, owner)
+        flusher.flushNow()
 
-        assertTrue(api.calls.isEmpty())
-        assertEquals(
-            listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr"), mode to JsonPrimitive("always")),
-            api.batches.last().map { it.key to it.value },
-        )
-        assertEquals(2, api.batches.size)
-        assertTrue(flusher.unsaved.value.isEmpty())
+        assertEquals(listOf(JsonPrimitive("de")), api.calls.map { it.value })
+        assertEquals(3, api.batches.size)
+        assertFalse(SettingValueChange(language, SettingScope.PROFILE_DEVICE, null) in api.batches.last())
+        assertTrue(SettingValueChange(mode, SettingScope.PROFILE_DEVICE, null) in api.batches.last())
         coroutineContext.cancelChildren()
     }
 
