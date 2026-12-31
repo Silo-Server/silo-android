@@ -1024,7 +1024,11 @@ class TvItemDetailViewModel(
         // a pick; the series refresh keeps the loaded episode detail, so
         // re-read it.
         if (nextUpPlayed || pickedBefore.isNotEmpty()) refreshNextUpPlaybackDetail()
+        // Play's season, which a focused gap leaves behind. The return can move
+        // the page on, and the refresh below reads only the season it is on.
+        val playedSeason = _uiState.value.run { nextUpEpisode?.seasonNumber ?: selectedSeason }
         val seriesReturned = applySeriesPlaybackReturn()
+        if (nextUpPlayed || seriesReturned) playedSeason?.let(playedSeasons::add)
         routePaused = false
         quietRefresh(afterPlayback = nextUpPlayed || seriesReturned)
         resumeTranslations()
@@ -1287,6 +1291,7 @@ class TvItemDetailViewModel(
                 while (episodeLoadJob?.isActive == true) episodeLoadJob?.join()
                 if (identityTransitions.generation.value == identityGeneration && _uiState.value.detail != null) {
                     refreshEpisodeRails(current, fresh = true)
+                    playedSeasons.toList().forEach { refreshPlayedSeason(it) }
                 }
             }
         }
@@ -2251,6 +2256,60 @@ class TvItemDetailViewModel(
                 carouselLoads.remove(season)
             }
         }
+    }
+
+    /** Seasons playback started from that still show the rows from before it. */
+    private val playedSeasons = mutableSetOf<Int>()
+
+    /**
+     * Re-reads a season playback started from, wherever focus has moved since.
+     * If this read fails, the rows stay and the next return from the player
+     * tries again.
+     */
+    private suspend fun refreshPlayedSeason(season: Int) {
+        val series = _uiState.value.detail?.takeIf { it.type.lowercase() == "series" } ?: return
+        // A selected season is left to its own reads, unless focus leaves it first.
+        if (season == _uiState.value.selectedSeason) episodeLoadJob?.join()
+        val before = episodeWindow.get(season)
+        if (before == null || season == _uiState.value.selectedSeason) {
+            playedSeasons -= season
+            return
+        }
+        // The answer can lack a watched mark that is still being saved.
+        val unsaved = before.map { it.contentId }
+            .filter { season in seasonWatchMutationGenerations || it in episodeWatchMutationGenerations }
+            .toSet()
+        val identityGeneration = identityTransitions.generation.value
+        val descriptionRevision = episodeDescriptionRevisions[season] ?: 0L
+        val result = catalogRepository.getEpisodes(series.contentId, season, libraryId = libraryId, fresh = true, surface = episodeArtwork)
+        if (result !is ApiResult.Success) return
+        val episodes = withLocalProgress(result.data.episodes)
+        if (identityTransitions.generation.value != identityGeneration) return
+        val shown = episodeWindow.get(season).orEmpty()
+        // A watched mark made meanwhile is newer than this answer.
+        if (shown.isNotEmpty() && shown.map { it.userData } != before.map { it.userData }) return refreshPlayedSeason(season)
+        playedSeasons -= season
+        if (shown.isEmpty()) return
+        val translated = descriptionRevision != (episodeDescriptionRevisions[season] ?: 0L)
+        val shownById = shown.associateBy { it.contentId }
+        val rows = episodes.map { row ->
+            val current = shownById[row.contentId]
+            when {
+                current == null -> row
+                row.contentId in unsaved -> current
+                translated -> row.withTranslatedDescription(current)
+                else -> row
+            }
+        }
+        episodeWindow.put(season, rows)
+        val state = _uiState.value
+        // Selected meanwhile. A season still loading has a read of its own.
+        if (season == state.selectedSeason && !state.episodesLoading) {
+            _uiState.update { it.copy(episodes = rows) }
+            // A focused gap leaves Play on another season's episode.
+            if (state.nextUpEpisode?.seasonNumber == season) refreshNextUp(rows)
+        }
+        publishCarousel()
     }
 
     private fun loadSeasons(
