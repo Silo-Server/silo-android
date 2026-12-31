@@ -310,7 +310,11 @@ class OnboardingTourViewModel(
     /** Always on, with the preferred subtitle [language] it needs. */
     fun onAlwaysOnWithLanguage(step: OnboardingStep, language: String) = choose(step, ALWAYS_ON, language)
 
+    /** Counts the choices made, so a save that finishes late can't clear what a newer one still has to send. */
+    private var choices = 0
+
     private fun choose(step: OnboardingStep, value: String, subtitleLanguage: String?) {
+        choices++
         _uiState.update {
             it.copy(
                 pendingChoices = it.pendingChoices + (step.id to value),
@@ -341,6 +345,7 @@ class OnboardingTourViewModel(
             "auto_skip_credits" -> UpdateProfileRequest(autoSkipCredits = value.toBoolean())
             else -> return
         }
+        val sentChoices = choices
         viewModelScope.launch {
             withContext(NonCancellable) {
                 if (!scopeCurrent(scope)) return@withContext
@@ -369,7 +374,7 @@ class OnboardingTourViewModel(
                     _uiState.update {
                         it.copy(
                             profileSubtitleLanguage = language,
-                            pendingSubtitleLanguage = it.pendingSubtitleLanguage.takeIf { pending -> pending != language },
+                            pendingSubtitleLanguage = it.pendingSubtitleLanguage.takeIf { choices != sentChoices },
                         )
                     }
                 }
