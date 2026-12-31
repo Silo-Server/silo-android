@@ -4023,8 +4023,10 @@ class TvPlayerViewModel(
                                     )
                                 }
                                 // A restored preference is a pick the viewer made before.
+                                // Until it commits, the plan's own subtitle is not: a restore
+                                // that fails must not save that one over it.
                                 autoSelectedSubtitleIdentity = committedIdentity
-                                    .takeIf { freshRestore.resolution == null }
+                                    .takeIf { freshRestore.resolution?.identity?.playsAs(it) != true }
                                 subtitleTransactions.resetContent(
                                     context = publishedSubtitleContext,
                                     committedIdentity = committedIdentity,

@@ -253,7 +253,7 @@ class TvChannelPlayerViewModelTest {
     }
 
     @Test
-    fun autoDoesNotDecideOverARememberedSubtitleOff() = runTest(dispatcher) {
+    fun autoDoesNotDecideOverARememberedSubtitle() = runTest(dispatcher) {
         suspend fun autoPick(remembered: org.siloserver.silo.model.playback.SubtitleIdentity?): Any? {
             val rig = rig(
                 backgroundScope,
@@ -280,6 +280,8 @@ class TvChannelPlayerViewModelTest {
         val decided = autoPick(remembered = null)
         assertTrue(decided is org.siloserver.silo.model.playback.SubtitleIdentity.LocalMedia3, "Auto picks English, not $decided")
         assertNull(autoPick(remembered = org.siloserver.silo.model.playback.SubtitleIdentity.Off))
+        // Until the remembered track plays, the plan's Off is no pick to save over it.
+        assertEquals(org.siloserver.silo.model.playback.SubtitleIdentity.Off, autoPick(remembered = decided))
     }
 
     /**
