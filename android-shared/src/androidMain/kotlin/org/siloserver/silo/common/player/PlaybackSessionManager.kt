@@ -85,6 +85,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -124,15 +125,24 @@ data class StagedVideoReplan(
  * it as a consequence of remounting the player. A callback that changes only
  * those fields must not erase the failed-plan history and reopen a fallback
  * route that just failed.
+ *
+ * Nor is a move between outputs that only play decoded audio, such as
+ * headphones and the speaker: the server reads the sink type only to recognize
+ * a cast, so the plan stays the same and the video must not reload. A sink that
+ * takes passthrough can fail where another works, so changing it still counts.
  */
 internal fun PlaybackOutputContext.hasSamePlanningRouteAs(other: PlaybackOutputContext): Boolean =
     copy(
+        sinkType = if (playsOnlyDecodedAudio() && other.playsOnlyDecodedAudio()) other.sinkType else sinkType,
         outputContextId = null,
         audioPassthrough = audioPassthrough?.copy(spatializerEnabled = false),
     ) == other.copy(
         outputContextId = null,
         audioPassthrough = other.audioPassthrough?.copy(spatializerEnabled = false),
     )
+
+private fun PlaybackOutputContext.playsOnlyDecodedAudio(): Boolean =
+    audioPassthrough?.let { it.passthroughCodecs.isEmpty() && it.entries.isEmpty() } == true
 
 /**
  * Manages the playback session lifecycle: creation, progress reporting,
@@ -688,6 +698,8 @@ open class PlaybackSessionManager(
         val route: PlaybackRoute,
         val transport: String,
         val requireHttp11: Boolean,
+        /** The route still serves the plan: the screen's recovery waits for its buffer to run low. */
+        @Volatile var whenBufferLow: Boolean,
     ) {
         /** A failure-recovery replan is sending it now. */
         val carried = AtomicBoolean(false)
@@ -710,14 +722,27 @@ open class PlaybackSessionManager(
 
     override fun isPlaying(route: PlaybackRoute): Boolean = sessionOf(route) != null
 
-    override suspend fun replanForDirect(route: PlaybackRoute, mediaTransport: String, requireHttp11: Boolean): DirectReplanOutcome {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class) // select's onTimeout
+    override suspend fun replanForDirect(
+        route: PlaybackRoute,
+        mediaTransport: String,
+        requireHttp11: Boolean,
+        whenBufferLow: Boolean,
+    ): DirectReplanOutcome {
         val sessionId = sessionOf(route) ?: return DirectReplanOutcome.NOT_PLAYING
-        val order = DirectReplanOrder(sessionId, route, mediaTransport, requireHttp11)
+        val order = DirectReplanOrder(sessionId, route, mediaTransport, requireHttp11, whenBufferLow)
         var superseded: DirectReplanOrder? = null
         val placed = directReplanOrders.compute(sessionId) { _, existing ->
             if (existing != null && existing.route === route) existing else order.also { superseded = existing }
         }
-        if (placed !== order) return DirectReplanOutcome.BUSY
+        if (placed !== order) {
+            // The path that was only slow is gone now: the order kept for it waits no longer.
+            if (!whenBufferLow && placed != null) {
+                placed.whenBufferLow = false
+                placed.ready.trySend(Unit)
+            }
+            return DirectReplanOutcome.BUSY
+        }
         // An order for a route the session no longer plays: closing that route answered its action.
         superseded?.outcome?.complete(DirectReplanOutcome.ENDED)
         try {
@@ -728,6 +753,9 @@ open class PlaybackSessionManager(
                 select<Unit> {
                     order.outcome.onAwait { }
                     order.ready.onReceive { offerDirectRecovery(order) }
+                    if (order.whenBufferLow && order.startOwed.get()) {
+                        onTimeout(SLOW_PATH_BUFFER_CHECK_MS) { offerDirectRecovery(order) }
+                    }
                 }
             }
             return order.outcome.await()
@@ -746,9 +774,13 @@ open class PlaybackSessionManager(
         if (!order.startOwed.compareAndSet(true, false)) return
         var started = false
         try {
-            if (order.outcome.isCompleted || order.carried.get()) return
             started = try {
-                directRecoveryTarget?.recoverForDirect(order.sessionId) == true
+                val target = directRecoveryTarget
+                if (order.whenBufferLow && target?.playsOnFromBuffer(order.sessionId) == true) return
+                // Checked after the screen's answer: another replan may have carried the order meanwhile.
+                if (order.outcome.isCompleted || order.carried.get()) return
+                if (order.whenBufferLow && isDirectOnly) return // No other path to leave for.
+                target?.recoverForDirect(order.sessionId) == true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -802,6 +834,8 @@ open class PlaybackSessionManager(
         if (sessionId == null || !carriesDirectReplanOrder(operation, userIntent)) return null
         val order = directReplanOrders[sessionId] ?: return null
         if (order.outcome.isCompleted) return null
+        // Direct only, chosen while a slow path's order waits, leaves no path to name.
+        if (order.whenBufferLow && isDirectOnly) return null
         return order.takeIf { it.carried.compareAndSet(false, true) }
     }
 
@@ -1134,9 +1168,28 @@ open class PlaybackSessionManager(
      *
      * So nothing moves a session that went regular back to Direct but a
      * user-intent replan or a new start; this is left as it is on purpose.
+     *
+     * A replan the app starts while a slow path's order waits for the buffer
+     * rebuilds the source anyway, so it leaves that path: it sends the
+     * order's transport and holds the attempt to the order's HTTP/1.1.
      */
-    private fun replanTransport(active: ActiveVideoAttempt, userIntent: Boolean, actionTransport: String? = null) =
-        ReplanTransportContext(userIntent, active.plan.mediaTransport ?: MEDIA_TRANSPORT_REGULAR, actionTransport)
+    private fun replanTransport(active: ActiveVideoAttempt, userIntent: Boolean, actionTransport: String? = null): ReplanTransportContext {
+        val slowPath = directReplanOrders[active.sessionId]
+            ?.takeIf { !userIntent && it.whenBufferLow && !it.outcome.isCompleted && !isDirectOnly }
+            // An order can be placed just after its route was replaced, before it is found to have ended.
+            ?.takeIf { sessionRoutes[active.sessionId]?.route === it.route }
+        if (slowPath?.requireHttp11 == true) pinHttp11(active.sessionId)
+        return ReplanTransportContext(
+            userIntent,
+            active.plan.mediaTransport ?: MEDIA_TRANSPORT_REGULAR,
+            actionTransport ?: slowPath?.transport,
+        )
+    }
+
+    /** Holds the rest of [sessionId]'s attempt to HTTP/1.1, as a `replan` action asks. */
+    private fun pinHttp11(sessionId: String) {
+        activeVideoAttempt.updateAndGet { live -> if (live?.sessionId == sessionId) live.copy(http11Only = true) else live }
+    }
 
     private fun rememberPlan(attempt: ActiveVideoAttempt, bandwidthEstimateKbps: Int?) {
         if (attempt.plan.bandwidthLimit != null) {
@@ -1631,6 +1684,8 @@ open class PlaybackSessionManager(
          * phone and TV video players do; Cast and audiobook starts keep false.
          */
         pausedTimeout: Boolean = false,
+        /** `tv` for a Live TV channel play, which also needs client-owned progress; null is a library play. */
+        origin: String? = null,
         /**
          * Ask for credential-free media URLs
          * ([org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE]
@@ -1752,6 +1807,7 @@ open class PlaybackSessionManager(
                 capabilities = capabilities,
                 clientPlaybackContext = clientPlaybackContext,
                 allowAlternateVersions = allowAlternateVersions,
+                origin = origin,
                 watchPartyPreparation = watchPartyPreparation,
                 watchParty = watchParty,
             )
@@ -2286,9 +2342,7 @@ open class PlaybackSessionManager(
         // A Silo Direct `replan` action waiting on this session's failure recovery: this
         // replan sends the action's transport and answers it.
         val order = takeDirectReplanOrder(activeVideoAttempt.get()?.sessionId, operation, userIntent)
-        if (order?.requireHttp11 == true) {
-            activeVideoAttempt.updateAndGet { live -> if (live?.sessionId == order.sessionId) live.copy(http11Only = true) else live }
-        }
+        if (order?.requireHttp11 == true) pinHttp11(order.sessionId)
         suspend fun send(transport: String?): ApiResult<VideoSessionStartV3> = when (
             val prepared = prepareActiveVideoSessionReplanLocked(
                 classification = classification,
@@ -4790,6 +4844,9 @@ open class PlaybackSessionManager(
 
     companion object {
         private const val TAG = "PlaybackSessionMgr"
+
+        /** How often a play on a slow direct path is asked whether its buffer still lasts. */
+        private const val SLOW_PATH_BUFFER_CHECK_MS = 1_000L
         private const val COMMITTED_SESSION_CLEANUP_ATTEMPTS = 2
 
         /**

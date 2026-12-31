@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.collect
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.network.apiv2.CATALOG_ITEMS_BATCH_LIMIT
+import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.repository.port.MembershipPort
 
 /** Shared per-field intent ownership. No transport bypasses the durable port. */
@@ -125,23 +127,54 @@ class MembershipActions(private val port: MembershipPort?, private val identity:
     suspend fun read(itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> {
         val activePort = port ?: return ApiResult.Error(0, "unavailable", "Membership storage is unavailable")
         val key = Key(itemId, kind)
-        val witness = mutableActions.value[key]?.intent
-        val baselineWitness = mutableActions.value[key]?.baseline
+        val witness = mutableActions.value[key]
         val authority = activePort.captureAuthority() ?: return ApiResult.Error(0, "identity_changed", "Sign in to read membership")
         val result = activePort.read(authority, itemId, kind)
-        if (generation.value != authority.scope.identityGeneration || mutableActions.value[key]?.intent != witness ||
-            mutableActions.value[key]?.baseline != baselineWitness) {
+        if (!acceptRead(key, witness, authority.scope.identityGeneration, result.getOrNull())) {
             return ApiResult.Error(0, "state_changed", "Membership changed while loading")
         }
-        if (result is ApiResult.Success && witness != null && baselineWitness != null) {
-            // Publish newer server truth to every observer of this field (including
-            // detail, card menus and episode rows), without changing pending intent.
-            update(witness) { action ->
-                if (action.baseline != baselineWitness) action else action.copy(baseline = baselineWitness.copy(
-                    present = result.data, revision = kotlin.random.Random.nextLong()))
-            }
-        }
         return result
+    }
+
+    /**
+     * One owner and one snapshot of pending choices for the entire read, including later chunks.
+     * True when the server answered every chunk, even if a newer choice won over some flags.
+     */
+    suspend fun readFavorites(
+        itemIds: List<String>,
+        stillCurrent: () -> Boolean,
+        onResolved: (Map<String, Boolean>) -> Unit,
+    ): Boolean {
+        val activePort = port ?: return false
+        val witnesses = mutableActions.value
+        val authority = activePort.captureAuthority() ?: return false
+        val owner = authority.scope.identityGeneration
+        for (ids in itemIds.chunked(CATALOG_ITEMS_BATCH_LIMIT)) {
+            coroutineContext.ensureActive()
+            if (generation.value != owner || !stillCurrent()) return false
+            val flags = activePort.readFavorites(authority, ids).getOrNull() ?: return false
+            coroutineContext.ensureActive()
+            if (!stillCurrent()) return false
+            val accepted = flags.filter { (id, present) ->
+                val key = Key(id, MembershipPort.Kind.FAVORITE)
+                acceptRead(key, witnesses[key], owner, present)
+            }
+            if (accepted.isNotEmpty()) onResolved(accepted)
+        }
+        return true
+    }
+
+    /** Reconcile every observer's baseline without replacing a newer read, acknowledgement or intent. */
+    private fun acceptRead(key: Key, witness: Action?, owner: Long, present: Boolean?): Boolean {
+        while (true) {
+            val states = mutableActions.value
+            val action = states[key]
+            if (generation.value != owner || action?.intent != witness?.intent || action?.baseline != witness?.baseline) return false
+            val baseline = action?.baseline ?: return true
+            if (present == null) return true
+            val next = action.copy(baseline = baseline.copy(present = present, revision = kotlin.random.Random.nextLong()))
+            if (mutableActions.compareAndSet(states, states + (key to next))) return true
+        }
     }
 
     suspend fun observeChanges() {

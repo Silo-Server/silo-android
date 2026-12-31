@@ -9,11 +9,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -151,15 +153,23 @@ internal class TvMarqueeTranslationState(
     }
 
     fun presentation(item: SectionItem, phase: DescriptionTranslationPhase, runningId: String?): TvMarqueeTranslation {
+        val asSent = item.asSent()
         val update = landed[item.contentId]
-        return TvMarqueeTranslation(
-            contentId = item.contentId,
-            synopsis = update?.overview ?: item.overview?.takeIf { it.isNotBlank() },
-            machineTranslated = update?.machineTranslated ?: hasMachineTranslatedOverview(item.machineTranslatedFields),
+        return asSent.copy(
+            synopsis = update?.overview ?: asSent.synopsis,
+            machineTranslated = update?.machineTranslated ?: asSent.machineTranslated,
             translating = phase == DescriptionTranslationPhase.Translating && runningId == item.contentId,
         )
     }
 }
+
+/** The description the item arrived with, before any translation of it here. */
+internal fun SectionItem.asSent() = TvMarqueeTranslation(
+    contentId = contentId,
+    synopsis = overview?.takeIf { it.isNotBlank() },
+    machineTranslated = hasMachineTranslatedOverview(machineTranslatedFields),
+    translating = false,
+)
 
 /**
  * Whether the marquee's item came from a Featured section (the section's
@@ -176,18 +186,31 @@ internal fun isFeaturedMarqueeContent(content: TvMarqueeContent?, sections: List
 /** How long focus rests on a card before `auto` mode counts it as viewed. */
 private const val TvMarqueeTranslateDwellMs = 1_000L
 
+/** What decides whether the marquee's item translates now. */
+private data class TvMarqueeOnView(
+    val contentId: String?,
+    val pending: String?,
+    val onView: MetadataAiOnView,
+    val busy: Boolean,
+    val autoTranslate: Boolean,
+)
+
 /**
- * Drives [TvMarqueeTranslationState] for the item the marquee shows and
- * returns what the marquee should render for it.
+ * Drives [TvMarqueeTranslationState] for the item the marquee shows and returns
+ * what the marquee should render for an item. [item] and [autoTranslate] are
+ * read outside composition, so the frame that shows a new card doesn't compose
+ * this again.
  */
 @Composable
 internal fun rememberTvMarqueeTranslation(
-    item: SectionItem?,
+    item: () -> SectionItem?,
     /** Start on-view translation for this item; false only displays it. */
-    autoTranslate: Boolean,
+    autoTranslate: () -> Boolean,
     /** Called once a translation lands, to re-read the rows that hold the card. */
     onTranslated: () -> Unit = {},
-): TvMarqueeTranslation? {
+): (SectionItem) -> TvMarqueeTranslation {
+    val latestItem by rememberUpdatedState(item)
+    val latestAutoTranslate by rememberUpdatedState(autoTranslate)
     val latestOnTranslated by rememberUpdatedState(onTranslated)
     val repository: MetadataAiRepository = koinInject()
     val metadataAiStore: MetadataAiFeatureStore = koinInject()
@@ -198,22 +221,33 @@ internal fun rememberTvMarqueeTranslation(
     val state = remember(repository, scope, languageRevision) { TvMarqueeTranslationState(repository, scope) }
     LifecycleResumeEffect(state) { onPauseOrDispose { state.close() } }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val phase by state.phase.collectAsState()
-    val runningId by state.runningContentId.collectAsState()
-    val pending = item?.let(state::pendingLanguage)
+    val phase = state.phase.collectAsState()
+    val runningId = state.runningContentId.collectAsState()
     val working by state.working.collectAsState()
-    val busy = working || phase == DescriptionTranslationPhase.Translating
-    // Re-run when a running translation ends, so an item skipped meanwhile
-    // gets its turn while the viewer is still resting on it.
-    LaunchedEffect(state, item?.contentId, pending, status.onView, busy, autoTranslate) {
-        state.onFocusChanged(item?.contentId)
-        if (!autoTranslate || item == null || pending == null || status.onView != MetadataAiOnView.Auto) {
-            return@LaunchedEffect
-        }
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            delay(TvMarqueeTranslateDwellMs)
-            state.translateOnView(item) { latestOnTranslated() }
+    LaunchedEffect(state, lifecycle) {
+        // Starts over when a running translation ends, so an item skipped
+        // meanwhile gets its turn while the viewer is still resting on it.
+        snapshotFlow {
+            val shown = latestItem()
+            TvMarqueeOnView(
+                contentId = shown?.contentId,
+                pending = shown?.let(state::pendingLanguage),
+                onView = status.onView,
+                busy = working || phase.value == DescriptionTranslationPhase.Translating,
+                autoTranslate = latestAutoTranslate(),
+            )
+        }.collectLatest { view ->
+            state.onFocusChanged(view.contentId)
+            if (!view.autoTranslate || view.pending == null || view.onView != MetadataAiOnView.Auto) {
+                return@collectLatest
+            }
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(TvMarqueeTranslateDwellMs)
+                // Focus may have moved on in this very frame.
+                val shown = latestItem()?.takeIf { it.contentId == view.contentId && latestAutoTranslate() } ?: return@repeatOnLifecycle
+                state.translateOnView(shown) { latestOnTranslated() }
+            }
         }
     }
-    return item?.let { state.presentation(it, phase, runningId) }
+    return remember(state) { { shown -> state.presentation(shown, phase.value, runningId.value) } }
 }

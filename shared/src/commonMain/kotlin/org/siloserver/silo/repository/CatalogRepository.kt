@@ -339,16 +339,35 @@ class CatalogRepository(
      *
      * [fresh] reads the server only: it neither joins a warm-up nor falls back
      * to the cache, both of which can still hold the state from before a write.
+     *
+     * [surface] is the screen to size the artwork for. Another than the detail
+     * page always reads the server. A cached copy, which is sized for that
+     * page, keeps its artwork and takes over what the profile has watched.
      */
     suspend fun getItemDetail(
         contentId: String,
         libraryId: Int? = null,
         joinWarmup: Boolean = true,
         fresh: Boolean = false,
+        surface: ArtworkSurface = ArtworkSurface.DETAIL,
     ): ApiResult<ItemDetail> {
-        if (libraryId != null) return catalogApi.getItemDetail(contentId, libraryId, artwork.request(ArtworkSurface.DETAIL))
+        if (libraryId != null) return catalogApi.getItemDetail(contentId, libraryId, artwork.request(surface))
         val requestIdentityGeneration = identityTransitions.generation.value
         val requestLanguageRevision = currentLanguageRevision
+        if (surface != ArtworkSurface.DETAIL) {
+            val sized = artwork.sizedRead(surface)
+            val artworkFingerprint = artwork.cacheFingerprint(ArtworkSurface.DETAIL)
+            return catalogApi.getItemDetail(contentId, widths = sized.widths).also { result ->
+                if (result !is ApiResult.Success) return@also
+                writeLocalizedCache(requestIdentityGeneration, requestLanguageRevision, artworkFingerprint) { cacheWriteLease ->
+                    // Spoiler protection reads it from there while the server is out of reach.
+                    catalogCache.updateItemDetail(contentId, cacheWriteLease) { it.copy(userData = result.data.userData) }
+                    if (sized.cacheable && catalogCache.getCachedItemDetail(contentId) == null) {
+                        catalogCache.cacheItemDetail(contentId, result.data, cacheWriteLease)
+                    }
+                }
+            }
+        }
         if (fresh) return fetchItemDetail(contentId, requestIdentityGeneration, requestLanguageRevision, serveCacheOnFailure = false)
         val warmRequest = if (!joinWarmup) null else detailRequestMutex.withLock {
             itemDetailInFlight[DetailRequestKey(requestIdentityGeneration, requestLanguageRevision, contentId)]

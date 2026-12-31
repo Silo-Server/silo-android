@@ -13,14 +13,17 @@ import org.siloserver.silo.common.settings.EpisodeSpoilerSetting
 import org.siloserver.silo.common.settings.EpisodeSpoilerState
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.LibraryPlaybackPrefsStore
+import org.siloserver.silo.common.settings.LiveBuffer
 import org.siloserver.silo.common.settings.OverlayPrefsStore
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.common.settings.liveBufferFlow
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.domain.settings.ProfileSettingsController
+import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.download.DownloadQuality
@@ -109,6 +112,8 @@ data class SettingsUiState(
     val bufferingQualityMode: BufferingQualityMode = BufferingQualityMode.Default,
     /** The server's settings manifest is known to define the buffering mode: its row shows only then. */
     val bufferingQualityModeSupported: Boolean = false,
+    /** Null where the server has no such setting or no live channels: its row shows only otherwise. */
+    val liveBuffer: LiveBuffer? = null,
     /**
      * The limit the server learned for this device on this connection after
      * buffering, or null when there is none or the server does not advertise
@@ -235,6 +240,7 @@ class SettingsViewModel(
     private val playbackConnection: PlaybackConnectionRepository? = null,
     bandwidthProbe: BandwidthProbeScheduler? = null,
     private val advisoryAgeStore: AdvisoryAgeStore? = null,
+    private val liveTvStore: LiveTvStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -483,6 +489,9 @@ class SettingsViewModel(
         playerSettingsStore.subtitleTextOpacitySupportedFlow.onEach { supported ->
             _uiState.update { it.copy(subtitleTextOpacitySupported = supported) }
         }.launchIn(viewModelScope)
+        liveTvStore?.let(playerSettingsStore::liveBufferFlow)?.onEach { buffer ->
+            _uiState.update { it.copy(liveBuffer = buffer) }
+        }?.launchIn(viewModelScope)
         playerSettingsStore.deviceOverrideKeysFlow.onEach { keys ->
             _uiState.update { it.copy(deviceOverrides = keys) }
         }.launchIn(viewModelScope)
@@ -769,6 +778,10 @@ class SettingsViewModel(
 
     fun setBufferingQualityMode(mode: BufferingQualityMode) {
         viewModelScope.launch { playerSettingsStore.setBufferingQualityMode(mode) }
+    }
+
+    fun setLiveBuffer(seconds: Int?) {
+        viewModelScope.launch { playerSettingsStore.setLiveBufferSeconds(seconds) }
     }
 
     /**

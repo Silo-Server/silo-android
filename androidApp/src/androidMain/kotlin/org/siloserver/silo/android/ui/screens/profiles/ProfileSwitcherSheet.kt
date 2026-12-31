@@ -73,6 +73,7 @@ import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.server.AccountCard
 import org.siloserver.silo.model.server.AccountServerGroup
 import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.util.firstInitial
 
 private val AvatarSize = 60.dp
 private val TileMinWidth = 76.dp
@@ -305,7 +306,7 @@ private fun AccountRow(card: AccountCard, serverName: String, isOpening: Boolean
     val isCurrent = card.isCurrent && !account.needsSignIn
     SheetRow(enabled = enabled, onClick = onClick, isSelected = isCurrent) {
         Box(Modifier.size(RowGlyph).background(Color.White.copy(alpha = 0.16f), CircleShape), contentAlignment = Alignment.Center) {
-            Text(name.trim().take(1).uppercase(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(name.firstInitial().orEmpty(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         }
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)

@@ -703,6 +703,22 @@ class PlaybackSessionManagerDirectRouteTest {
             return true
         }
 
+        /** The player holds plenty of media. */
+        @Volatile
+        var buffered = true
+
+        /** What happens while the manager waits for the answer. */
+        var whileAsked: suspend () -> Unit = {}
+
+        /** How often the manager asked. */
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+
+        override suspend fun playsOnFromBuffer(sessionId: String): Boolean {
+            asked.incrementAndGet()
+            whileAsked()
+            return buffered
+        }
+
         override suspend fun stopForDirect(sessionId: String): Boolean {
             stops += sessionId
             return shows == null || shows == sessionId
@@ -806,6 +822,97 @@ class PlaybackSessionManagerDirectRouteTest {
         harness.manager.directRecoveryMayStart()
         onDefault { kotlinx.coroutines.delay(50) }
         assertEquals(2, screen.recoveries.size)
+    }
+
+    /** Nothing announces a buffer that runs low, so the manager looks for itself. */
+    @Test
+    fun `a slow path is left only once the buffer runs low, and a lost one at once`() = runTest {
+        val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)))
+        harness.ready()
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        val waiting = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+            harness.manager.replanForDirect(
+                harness.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = false, whenBufferLow = true,
+            )
+        }
+        // By the time it asks again, it has acted on the answer before.
+        suspend fun askedTwiceMore() = screen.asked.get().let { before -> until { screen.asked.get() >= before + 2 } }
+        until { screen.asked.get() > 0 }
+        // Other work of the screen ends: still nothing to leave for.
+        harness.manager.directRecoveryMayStart()
+        askedTwiceMore()
+        assertEquals(emptyList(), screen.recoveries.snapshot())
+
+        // Direct only leaves no path to go to, until the viewer changes it back.
+        harness.opener.directOnly = true
+        screen.buffered = false
+        askedTwiceMore()
+        assertEquals(emptyList(), screen.recoveries.snapshot())
+        harness.opener.directOnly = false
+        assertEquals(DirectReplanOutcome.OPENED, waiting.within())
+        assertEquals(listOf("s1"), screen.recoveries.snapshot())
+
+        // The path that was only slow is gone: the order that waits goes ahead.
+        val gone = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)))
+        gone.ready()
+        val goneScreen = Screen(gone.manager).also(gone.manager::attachDirectRecoveryTarget)
+        val slow = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+            gone.manager.replanForDirect(
+                gone.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = false, whenBufferLow = true,
+            )
+        }
+        until { goneScreen.asked.get() > 0 }
+        assertEquals(DirectReplanOutcome.BUSY, waitingReplan(gone).within())
+        assertEquals(DirectReplanOutcome.OPENED, slow.within())
+
+        val lost = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)))
+        lost.ready()
+        Screen(lost.manager).also(lost.manager::attachDirectRecoveryTarget)
+        assertEquals(DirectReplanOutcome.OPENED, waitingReplan(lost).within())
+    }
+
+    /** The engine asks for HTTP/1.1 because UDP is slow, and HTTP/3 is UDP too. */
+    @Test
+    fun `a replan the app starts while a slow path's order waits leaves that path, over HTTP 1_1`() = runTest {
+        val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)))
+        harness.ready()
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        val waiting = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).async {
+            harness.manager.replanForDirect(
+                harness.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = true, whenBufferLow = true,
+            )
+        }
+        until { screen.asked.get() > 0 }
+        val answer = onDefault {
+            harness.manager.replanActiveVideoSession(
+                classification = "quality_changed", positionSeconds = 10.0, audioTrackIndex = null, subtitleTrackIndex = null,
+                bufferingQuality = org.siloserver.silo.domain.player.BufferingQualityReplan("720p"),
+            )
+        }
+        val lowered = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(answer).data)
+        assertEquals(DirectReplanOutcome.OPENED, waiting.within())
+        assertEquals(MEDIA_TRANSPORT_REGULAR, harness.replanBodies.single()["media_transport"]?.jsonPrimitive?.content)
+        assertTrue(harness.manager.requiresHttp11(lowered.plan.stream.url))
+    }
+
+    @Test
+    fun `a slow path left by another replan while the screen is asked for its buffer is not left again`() = runTest {
+        val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)))
+        harness.ready()
+        val screen = Screen(harness.manager).also(harness.manager::attachDirectRecoveryTarget)
+        screen.buffered = false
+        screen.whileAsked = {
+            harness.manager.replanActiveVideoSession(
+                classification = "transport_stall", positionSeconds = 10.0, audioTrackIndex = null, subtitleTrackIndex = null,
+            )
+        }
+        val outcome = onDefault {
+            harness.manager.replanForDirect(
+                harness.opener.live.getValue("s1"), MEDIA_TRANSPORT_REGULAR, requireHttp11 = false, whenBufferLow = true,
+            )
+        }
+        assertEquals(DirectReplanOutcome.OPENED, outcome)
+        assertEquals(emptyList(), screen.recoveries.snapshot())
     }
 
     @Test

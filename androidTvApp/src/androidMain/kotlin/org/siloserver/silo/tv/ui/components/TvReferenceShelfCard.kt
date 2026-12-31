@@ -1,6 +1,5 @@
 package org.siloserver.silo.tv.ui.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,23 +22,16 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Card
-import androidx.tv.material3.CardDefaults
-import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
-import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
-import org.siloserver.silo.tv.ui.theme.siloCardDefaults
 import org.siloserver.silo.common.ui.components.WatchProgressBar
 import org.siloserver.silo.common.ui.components.WatchProgressBarDefaults
+import org.siloserver.silo.common.ui.plainBackground
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun TvReferenceShelfCard(
     title: String,
@@ -66,7 +58,6 @@ fun TvReferenceShelfCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(12.dp)
-    val focus = siloCardDefaults(shape = shape, focusedScale = 1f)
 
     var menuExpanded by remember(contentKey) { mutableStateOf(false) }
 
@@ -75,32 +66,30 @@ fun TvReferenceShelfCard(
             .width(width)
             .aspectRatio(16f / 9f),
     ) {
-        Card(
+        TvFocusCard(
             onClick = onClick,
             onLongClick = onLongClick ?: if (actions.isEmpty) null else { { menuExpanded = true } },
-            shape = CardDefaults.shape(shape = shape),
-            scale = focus.scale,
-            border = focus.border,
-            glow = focus.glow,
+            shape = shape,
+            focusedScale = 1f,
+            description = cardDescription(title = title, overlay = null, userState = null, wide = true, progress = progress, subtitle, detail),
             modifier = cardModifier
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .fillMaxSize(),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                SpoilerImage(
-                    hidden = hideArtwork,
+                TvCardArtwork(
                     url = imageUrl,
                     thumbhash = imageThumbhash,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    hidden = hideArtwork,
+                    width = width,
+                    height = width * 9f / 16f,
                     defaultArtwork = DefaultArtworkKind.forItemType(mediaType),
                 )
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
+                    .plainBackground(
                         Brush.verticalGradient(
                             0f to Color.Transparent,
                             0.55f to Color.Transparent,
@@ -128,7 +117,7 @@ fun TvReferenceShelfCard(
                         bottom = if (progress != null && progress > 0f) WatchProgressBarDefaults.BadgeClearance else 10.dp,
                     ),
             ) {
-                Text(
+                TvText(
                     text = title,
                     style = MaterialTheme.typography.headlineSmall,
                     color = Color.White,
@@ -144,7 +133,7 @@ fun TvReferenceShelfCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (!subtitle.isNullOrBlank()) {
-                            Text(
+                            TvText(
                                 text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.8f),
@@ -154,7 +143,7 @@ fun TvReferenceShelfCard(
                             )
                         }
                         if (!detail.isNullOrBlank()) {
-                            Text(
+                            TvText(
                                 text = detail,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.8f),

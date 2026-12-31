@@ -373,7 +373,7 @@ fun LoginScreen(
                             value = state.username,
                             onValueChange = viewModel::onUsernameChanged,
                             icon = Icons.Outlined.Person,
-                            placeholder = stringResource(CommonR.string.tvSignIn_form_usernamePlaceholder),
+                            placeholder = stringResource(CommonR.string.signIn_forgot_loginPlaceholder),
                             contentType = ContentType.Username,
                             imeAction = ImeAction.Next,
                             focusRequester = usernameFocus,

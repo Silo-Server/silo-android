@@ -4,17 +4,17 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.zip.CRC32;
 
 /**
  * Per-player font and native lifecycle coordinator that fences Media3
- * background extractor callbacks against player teardown and playlist
- * replacement.
+ * background extractor callbacks against player teardown and film changes.
  *
  * Keeps native font loading deduplicated across retries/reprepares, enforces
- * single-font and cumulative byte budgets, clears native fonts only when the
- * playlist is replaced after libass was initialized, and guarantees native
- * release runs at most once after retirement.
+ * single-font and cumulative byte budgets, says when a replaced film leaves
+ * native fonts to clear, and guarantees native release runs at most once after
+ * retirement.
  */
 final class AssFontSession {
     static final int MAX_SINGLE_FONT_BYTES = 16 * 1024 * 1024; // 16 MiB
@@ -28,11 +28,10 @@ final class AssFontSession {
     static final long MAX_BUNDLE_FONT_BYTES = 32L * 1024L * 1024L; // 32 MiB
 
     interface NativeSink {
+        /** Runs {@code add} once the last film's fonts are cleared. */
+        boolean addAfterClearing(BooleanSupplier add);
+
         void addFont(String name, byte[] data);
-
-        boolean isNativeAssInitialized();
-
-        void clearNativeFonts();
 
         void release();
     }
@@ -45,8 +44,8 @@ final class AssFontSession {
     private final Set<FontFingerprint> loadedFonts = new HashSet<>();
     private long loadedFontBytes = 0L;
     private long loadedBundleBytes = 0L;
+    /** The film whose fonts are welcome; 0 is none. */
     private long mediaGeneration = 0L;
-    private boolean hasFonts = false;
 
     AssFontSession(NativeSink sink) {
         this(sink, MAX_SINGLE_FONT_BYTES, MAX_TOTAL_FONT_BYTES);
@@ -60,12 +59,6 @@ final class AssFontSession {
 
     boolean isRetired() {
         return retired.get();
-    }
-
-    long currentMediaGeneration() {
-        synchronized (lock) {
-            return mediaGeneration;
-        }
     }
 
     int maxSingleFontBytes() {
@@ -91,15 +84,16 @@ final class AssFontSession {
     boolean addFontIfCurrent(long expectedGeneration, String name, byte[] data) {
         if (!isLoadable(name, data)) return false;
         FontFingerprint fingerprint = FontFingerprint.of(name, data);
-        synchronized (lock) {
-            if (expectedGeneration != mediaGeneration
-                    || loadedFontBytes + data.length > maxTotalFontBytes
-                    || !addIfNew(fingerprint, name, data)) {
-                return false;
+        return sink.addAfterClearing(() -> {
+            synchronized (lock) {
+                if (loadedFontBytes + data.length > maxTotalFontBytes
+                        || !addIfNew(expectedGeneration, fingerprint, data)) {
+                    return false;
+                }
+                loadedFontBytes += data.length;
+                return true;
             }
-            loadedFontBytes += data.length;
-            return true;
-        }
+        });
     }
 
     /**
@@ -109,15 +103,16 @@ final class AssFontSession {
     boolean addBundleFontIfCurrent(long expectedGeneration, String name, byte[] data) {
         if (!isLoadable(name, data)) return false;
         FontFingerprint fingerprint = FontFingerprint.of(name, data);
-        synchronized (lock) {
-            if (expectedGeneration != mediaGeneration
-                    || loadedBundleBytes + data.length > MAX_BUNDLE_FONT_BYTES
-                    || !addIfNew(fingerprint, name, data)) {
-                return false;
+        return sink.addAfterClearing(() -> {
+            synchronized (lock) {
+                if (loadedBundleBytes + data.length > MAX_BUNDLE_FONT_BYTES
+                        || !addIfNew(expectedGeneration, fingerprint, data)) {
+                    return false;
+                }
+                loadedBundleBytes += data.length;
+                return true;
             }
-            loadedBundleBytes += data.length;
-            return true;
-        }
+        });
     }
 
     private boolean isLoadable(String name, byte[] data) {
@@ -126,32 +121,30 @@ final class AssFontSession {
     }
 
     /** Call with {@link #lock} held. */
-    private boolean addIfNew(FontFingerprint fingerprint, String name, byte[] data) {
-        if (retired.get() || loadedFonts.contains(fingerprint)) return false;
-        sink.addFont(name, data);
+    private boolean addIfNew(long expectedGeneration, FontFingerprint fingerprint, byte[] data) {
+        if (retired.get() || expectedGeneration != mediaGeneration || loadedFonts.contains(fingerprint)) {
+            return false;
+        }
+        sink.addFont(fingerprint.name, data);
         loadedFonts.add(fingerprint);
-        hasFonts = true;
         return true;
     }
 
     /**
-     * Advances the media generation and clears font tracking when the playlist
-     * is replaced or cleared. Native {@code clearFont()} runs only if fonts
-     * were added and libass was already initialized, preserving lazy native
-     * startup for non-ASS media.
+     * Clears font tracking and accepts only the fonts of the film numbered
+     * {@code generation} from now on.
+     *
+     * @return whether the last film added fonts, which the caller then clears
      */
-    void onPlaylistReplaced() {
+    boolean onFilmChanged(long generation) {
         synchronized (lock) {
-            if (retired.get()) return;
-            mediaGeneration += 1L;
-            boolean shouldClearNative = hasFonts && sink.isNativeAssInitialized();
+            if (retired.get()) return false;
+            mediaGeneration = generation;
+            boolean hadFonts = !loadedFonts.isEmpty();
             loadedFonts.clear();
             loadedFontBytes = 0L;
             loadedBundleBytes = 0L;
-            hasFonts = false;
-            if (shouldClearNative) {
-                sink.clearNativeFonts();
-            }
+            return hadFonts;
         }
     }
 
@@ -161,11 +154,9 @@ final class AssFontSession {
     void retire() {
         if (!retired.compareAndSet(false, true)) return;
         synchronized (lock) {
-            mediaGeneration += 1L;
             loadedFonts.clear();
             loadedFontBytes = 0L;
             loadedBundleBytes = 0L;
-            hasFonts = false;
             sink.release();
         }
     }
