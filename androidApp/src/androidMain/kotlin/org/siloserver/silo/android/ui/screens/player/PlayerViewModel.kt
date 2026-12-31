@@ -6814,12 +6814,18 @@ class PlayerViewModel(
      * What a version switch carries to the target file, by identity: the
      * picks made in this player, else the subtitle that plays now — restored
      * from this device's memory, chosen by Auto, or a pick that could not be
-     * described as a series choice. Null when there is nothing to carry.
+     * described as a series choice. The forced track Auto starts without a
+     * preferred language stays behind: carried, its language would count as
+     * wanted, and a file without that forced track would start a full one.
+     * Null when there is nothing to carry.
      */
     private fun versionSwitchTrackChoices(state: PlayerUiState): org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? {
         val picks = sessionTrackChoices?.takeIf { it.seriesKey == trackChoiceKey(state) }
         val playingSubtitle = if (state.pendingSubtitleIdentity == null) {
+            val autoWithoutLanguage = (state.preferredTextLanguage ?: state.offlineSubtitleLanguage) == null &&
+                chosenSubtitles[state.contentId] == null
             org.siloserver.silo.model.playback.SeriesSubtitleChoice.of(state.committedSubtitleIdentity, state.subtitleTracks)
+                ?.takeUnless { autoWithoutLanguage && it.trackSignature?.forced == true }
         } else {
             null
         }

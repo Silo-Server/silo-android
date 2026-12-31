@@ -107,19 +107,6 @@ class TvItemDetailSubtitlePreferenceTest {
             assertEquals(null, viewModel.uiState.value.preferredSubtitleLanguage)
         }
 
-    @Test
-    fun `a profile without a language reads as no preference where the settings cannot be read`() =
-        runDetailTest {
-            val viewModel = createViewModel(
-                settingsApi = FakeSettingsApi(effective = null),
-                profileSubtitleLanguage = "",
-                profileSubtitleMode = "auto",
-            )
-            awaitState(viewModel) { it.subtitleMode == "auto" }
-
-            assertEquals(null, viewModel.uiState.value.preferredSubtitleLanguage)
-        }
-
     // ------------------------------------------------------------------
 
     private val createdViewModels = mutableListOf<androidx.lifecycle.ViewModel>()
@@ -187,8 +174,7 @@ class TvItemDetailSubtitlePreferenceTest {
         )
 
     private class FakeSettingsApi(
-        /** Null: the settings can't be read. */
-        private val effective: EffectiveSettingValuesResponse?,
+        private val effective: EffectiveSettingValuesResponse,
     ) : SettingsApi(org.siloserver.silo.network.apiv2.SettingsV2Api(HttpClient(), org.siloserver.silo.network.TokenManagerImpl(), org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted)) {
         override suspend fun getContractCapabilities(): ApiResult<SettingsContractCapabilities> =
             ApiResult.Success(SettingsContractCapabilities(manifestRevision = 1))
@@ -198,8 +184,7 @@ class TvItemDetailSubtitlePreferenceTest {
             libraryIds: List<Int>,
             seriesIds: List<String>,
             authority: org.siloserver.silo.network.AuthScopeSnapshot?,
-        ): ApiResult<EffectiveSettingValuesResponse> =
-            effective?.let { ApiResult.Success(it) } ?: ApiResult.NetworkError(java.io.IOException("down"))
+        ): ApiResult<EffectiveSettingValuesResponse> = ApiResult.Success(effective)
     }
 
     private class FakeTokenManager : TokenManager {

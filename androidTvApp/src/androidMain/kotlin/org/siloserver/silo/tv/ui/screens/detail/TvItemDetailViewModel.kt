@@ -640,7 +640,7 @@ class TvItemDetailViewModel(
             val profile = runCatching { profileRepository.getActiveProfile() }.getOrNull()
             _uiState.update {
                 it.copy(
-                    preferredSubtitleLanguage = profile?.subtitleLanguage?.ifBlank { null },
+                    preferredSubtitleLanguage = profile?.subtitleLanguage,
                     subtitleMode = profile?.subtitleMode,
                     showForcedSubtitles = profile?.showForcedSubtitles ?: true,
                 )

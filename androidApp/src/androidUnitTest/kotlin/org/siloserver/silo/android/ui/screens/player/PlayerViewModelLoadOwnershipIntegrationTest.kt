@@ -711,6 +711,44 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun aForcedTrackAutoStartedWithoutALanguageIsNotCarried() = runTest(dispatcher) {
+        for ((language, picked, carries) in listOf(Triple(null, false, false), Triple(null, true, true), Triple("ko", false, true))) {
+            val starter = DeferredNonCooperativeStarter()
+            val fixture = playerViewModel(starter, backgroundScope)
+            fixture.manager.sequenced = true
+            val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+            try {
+                val viewModel = fixture.viewModel
+                viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+                starter.awaitRequestCount(1)
+                starter.complete(0, ready(starter.request(0), "session-1").copy(playbackPlan = executionPlan(), preferredTextLanguage = language))
+                viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+                val mount = viewModel.uiState.value.mediaMountGeneration
+                viewModel.onMediaMountApplied(mount)
+                viewModel.onFirstVideoFrameRendered(mount)
+                val forced = PlayerSubtitleInfo(index = 0, language = "ko", codec = "srt", forced = true, url = "")
+                viewModel.mutableUiState().update { it.copy(subtitleTracks = listOf(forced)) }
+                if (picked) viewModel.onSelectSubtitle(0)
+                viewModel.mutableUiState().update {
+                    it.copy(
+                        committedSubtitleIdentity = mobileSubtitleIdentity(forced),
+                        pendingSubtitleIdentity = null,
+                        error = PlayerMessage.Raw("stopped"),
+                        playbackPlan = null,
+                    )
+                }
+
+                viewModel.retry()
+                starter.awaitRequestCount(2)
+
+                assertEquals(carries, starter.request(1).carriedTrackChoices?.subtitle != null, "language=$language picked=$picked")
+            } finally {
+                store.clear()
+            }
+        }
+    }
+
+    @Test
     fun retryWhileChromecastPlaysLeavesThePhonePaused() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)
