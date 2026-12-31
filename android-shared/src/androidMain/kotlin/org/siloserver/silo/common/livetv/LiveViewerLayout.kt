@@ -297,6 +297,8 @@ fun LiveViewerLayout(
     onClosePlayer: () -> Unit = viewer::close,
     onOpenGuide: () -> Unit = { viewer.showGuide(guide) },
     pictureInPicture: LivePictureInPicture? = null,
+    /** Height of the app's own bar at the bottom. The small player rests above it. */
+    bottomBar: Dp = 0.dp,
     /** The profile's own steps back and forward, in seconds. */
     skipSeconds: () -> Pair<Double, Double> = { 10.0 to 30.0 },
     /** The TV's own controls over a channel that plays. */
@@ -696,10 +698,10 @@ fun LiveViewerLayout(
         val keyboard = if (inline) WindowInsets.ime.asPaddingValues().calculateBottomPadding() else 0.dp
         val height = minOf(maxWidth * 9 / 16, (maxHeight - top - keyboard).coerceAtLeast(0.dp) * .45f)
         val dockHeight = 72.dp
-        val bottom = if (tv) 0.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val bottom = if (tv) 0.dp else maxOf(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(), bottomBar)
         if (showListing) {
             val safeListing = if (tv) Modifier else Modifier.navigationBarsPadding()
-            Box(Modifier.fillMaxSize().then(safeListing).padding(bottom = if (dock) dockHeight else 0.dp)) {
+            Box(Modifier.fillMaxSize().then(safeListing).padding(bottom = if (dock) dockHeight + bottomBar else 0.dp)) {
                 holder.SaveableStateProvider("guide") { listing(::watch) }
             }
         }

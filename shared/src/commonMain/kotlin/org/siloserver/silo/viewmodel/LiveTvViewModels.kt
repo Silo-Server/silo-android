@@ -228,7 +228,7 @@ class LiveTvGuideViewModel(
     }
 
     /** Puts the grid at its first channel, at Now. The filter and the search stay. */
-    private fun resetGuide(): Boolean {
+    fun resetGuide(): Boolean {
         beforeSearch = null
         gridAnchor = 0
         val start = guideNowViewStart(serverNow())

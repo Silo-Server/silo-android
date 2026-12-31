@@ -438,6 +438,9 @@ sealed class Route(val route: String) {
     // --- Calendar / upcoming ---
     data object Calendar : Route("calendar")
 
+    /** Calendar as a page of its own, opened from the profile menu while Live has its tab. */
+    data object CalendarPage : Route("calendar_page")
+
     // --- Live TV ---
     /** The Live TV guide. Shows "not available" when this profile has no Live TV. */
     data object LiveTv : Route("live_tv")

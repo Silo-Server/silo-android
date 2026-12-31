@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,15 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -59,10 +55,7 @@ import coil3.request.ImageRequest
 import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.navigation.SmallVideoEndedEffect
-import org.siloserver.silo.android.ui.components.TabContentGap
 import org.siloserver.silo.android.ui.components.TabContentTop
-import org.siloserver.silo.android.ui.components.TabHeaderPillGap
-import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
 import org.siloserver.silo.android.ui.components.TopBarRemoteControl
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -137,7 +130,8 @@ private data class WarmedSeriesArtwork(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    onLiveTvClick: ((TvHomeRow?) -> Unit)?,
+    /** Opens a Live row's channels in the Live tab; null while this profile has no Live TV, which hides the rows. */
+    onLiveRowClick: ((TvHomeRow) -> Unit)?,
     onLiveChannelClick: (TvHomeRow, String) -> Unit,
     /** Opens a title's detail, in the row's library when the row names one ([ResolvedSection.libraryIdInt]). */
     onItemClick: (contentId: String, libraryId: Int?) -> Unit,
@@ -382,11 +376,7 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             item(key = "headerSpace") {
-                                if (onLiveTvClick == null) {
-                                    Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars).height(TabContentTop))
-                                } else {
-                                    HomeLiveTvEntry({ onLiveTvClick(null) }, Modifier.padding(bottom = TabContentGap))
-                                }
+                                Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars).height(TabContentTop))
                             }
 
                             @Composable
@@ -481,11 +471,11 @@ fun HomeScreen(
                             }
 
                             fun liveRowsAfter(anchor: String?) {
-                                if (onLiveTvClick == null) return
+                                if (onLiveRowClick == null) return
                                 liveRows[anchor].orEmpty().forEach { live ->
                                     item(key = "tv-home-${live.row.id}", contentType = "tv-home") {
                                         Box(Modifier.padding(bottom = 24.dp)) {
-                                            HomeOnNowRow(live, { onLiveChannelClick(live.row, it) }, { onLiveTvClick(live.row) })
+                                            HomeOnNowRow(live, { onLiveChannelClick(live.row, it) }, { onLiveRowClick(live.row) })
                                         }
                                     }
                                 }
@@ -524,8 +514,6 @@ fun HomeScreen(
 
         }
 
-        if (emptyHome && onLiveTvClick != null) HomeLiveTvEntry({ onLiveTvClick(null) })
-
         val scrimProgress by rememberTabHeaderScrim(listState)
         MainAppTopBar(
             hazeState = chromeHaze,
@@ -539,21 +527,6 @@ fun HomeScreen(
             onSignOutClick = onSignOutClick,
         )
 
-    }
-}
-
-/** Opens Live TV from the top of Home, just under the pinned header. */
-@Composable
-private fun HomeLiveTvEntry(onClick: () -> Unit, modifier: Modifier = Modifier) {
-    FilledTonalButton(
-        onClick,
-        modifier
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .padding(start = TopBarEdgeMargin, top = TabContentTop - TabContentGap + TabHeaderPillGap),
-    ) {
-        Icon(Icons.Outlined.LiveTv, null, Modifier.size(20.dp))
-        Spacer(Modifier.size(8.dp))
-        Text(stringResource(CommonR.string.tv_title))
     }
 }
 

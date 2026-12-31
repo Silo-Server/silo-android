@@ -75,6 +75,9 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         private set
     var docked by mutableStateOf(false)
         private set
+
+    /** The full player is up, or a channel is about to open in it. The small player and the guide leave room for the app's own bars. */
+    val fillsScreen: Boolean get() = (channel != null && !docked) || linkState == ChannelLinkState.Loading
     var expanded by mutableStateOf(false)
     var drawer by mutableStateOf(false)
     /** What the TV's list was narrowed to. It stays so until the viewer leaves the player. */

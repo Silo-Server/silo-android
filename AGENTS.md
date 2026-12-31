@@ -8,6 +8,9 @@ fixes separate. See `docs/playback/` for playback decisions.
 
 - Reading and ebooks are phone only. Phone navigation includes Home,
   Libraries, For You, Calendar and Downloads when the profile has downloads.
+  Show Live after Calendar only when the server reports it available to the
+  active profile. A phone's bar holds five tabs, so there Live takes Calendar's
+  place and Calendar moves to the profile menu.
   Video, Audio and Reading are library modes.
 - TV keeps search on the left, then Home, the available media tabs, For You
   with Watchlist and Favorites, then Calendar. Show Live TV after Calendar only

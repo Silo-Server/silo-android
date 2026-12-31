@@ -24,6 +24,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -134,6 +137,7 @@ import org.siloserver.silo.android.ui.screens.browse.BrowseScreen
 import org.siloserver.silo.android.ui.screens.browse.BrowseViewModel
 import org.siloserver.silo.android.ui.screens.browse.SectionBrowseScreen
 import org.siloserver.silo.viewmodel.SectionBrowseArgs
+import org.siloserver.silo.android.ui.components.TopBarGlassPill
 import org.siloserver.silo.android.ui.screens.calendar.CalendarScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionDetailScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionsScreen
@@ -2105,17 +2109,17 @@ fun AppNavigation(
             // Publish this destination's visibility scope so poster cards in the
             // home rails can morph into the detail hero on tap.
             CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
-                MainScreen(navController, Tab.Home)
+                MainScreen(navController, Tab.Home, livePlayback)
             }
         }
         composable(Route.Libraries.route) {
-            MainScreen(navController, Tab.Libraries)
+            MainScreen(navController, Tab.Libraries, livePlayback)
         }
         composable(Route.Recommendations.route) {
-            MainScreen(navController, Tab.ForYou)
+            MainScreen(navController, Tab.ForYou, livePlayback)
         }
         composable(Route.Downloads.route) {
-            MainScreen(navController, Tab.Downloads)
+            MainScreen(navController, Tab.Downloads, livePlayback)
         }
         composable(Route.MonitoredSeries.route) {
             org.siloserver.silo.android.ui.screens.downloads.MonitoredSeriesScreen(
@@ -2951,15 +2955,20 @@ fun AppNavigation(
             )
         }
         composable(Route.Calendar.route) {
-            MainScreen(navController, Tab.Calendar)
+            MainScreen(navController, Tab.Calendar, livePlayback)
+        }
+        composable(Route.CalendarPage.route) {
+            val navigationBar = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            CompositionLocalProvider(LocalBottomChromeInset provides navigationBar) {
+                CalendarScreen(
+                    onItemClick = { item -> navController.navigate(calendarDetailRoute(item)) },
+                    headerActions = { glass, pageAction -> TopBarGlassPill(glass) { pageAction() } },
+                    onBackClick = { navController.popBackStack() },
+                )
+            }
         }
         composable(Route.LiveTv.route) {
-            org.siloserver.silo.android.ui.screens.livetv.LiveTvDestination(
-                activePlayback = livePlayback,
-                navController = navController,
-                onExit = { if (!navController.popBackStack()) navController.navigate(Route.Home.route) },
-                onOpenInLibrary = { contentId -> navController.navigate(Route.ItemDetail(contentId).route) },
-            )
+            MainScreen(navController, Tab.LiveTv, livePlayback)
         }
         composable(
             route = Route.LiveTvChannel.ROUTE,
@@ -3052,6 +3061,7 @@ fun AppNavigation(
             Route.Recommendations.route,
             Route.Downloads.route,
             Route.Calendar.route,
+            Route.LiveTv.route,
             Route.SiloCastRemote.route,
             Route.Player.ROUTE,
         )
@@ -3076,7 +3086,10 @@ fun AppNavigation(
                 Route.Recommendations.route,
                 Route.Downloads.route,
                 Route.Calendar.route,
+                Route.LiveTv.route,
             )
+            // The full Live player covers the tab bar.
+            val tabBarShown = currentRoute in tabRoutes && livePlayback.collectAsState().value?.fillsScreen != true
             // Profile-wide video intervals; the mini bar's 30s/30s on older servers.
             val castSeekIntervals = rememberVideoSeekIntervals(GOOGLE_CAST_LEGACY_SEEK_INTERVALS)
             GoogleCastMiniBar(
@@ -3091,7 +3104,7 @@ fun AppNavigation(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = if (currentRoute in tabRoutes) 80.dp else 0.dp),
+                    .padding(bottom = if (tabBarShown) 80.dp else 0.dp),
             )
         }
 

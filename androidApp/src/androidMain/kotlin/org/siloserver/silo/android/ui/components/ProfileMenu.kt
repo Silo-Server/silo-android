@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.components
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -10,6 +11,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.People
@@ -24,6 +26,9 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.network.ServerRegistry
+
+/** Opens Calendar from the profile menu; null while Calendar has its own tab, which hides the entry. */
+val LocalOpenCalendar = compositionLocalOf<(() -> Unit)?> { null }
 
 /**
  * Profile dropdown shared by Home, Libraries and the top bar.
@@ -60,7 +65,8 @@ fun ProfileMenu(
     }
 
     val switchLabel = stringResource(CommonR.string.menu_profileMenu_switchProfileOrAccount)
-    val hasFeatureGroup = onRequestsClick != null || onWatchPartyClick != null
+    val openCalendar = LocalOpenCalendar.current
+    val hasFeatureGroup = openCalendar != null || onRequestsClick != null || onWatchPartyClick != null
 
     SiloDropdownMenu(
         expanded = expanded,
@@ -90,6 +96,17 @@ fun ProfileMenu(
             )
         }
         SiloMenuDivider()
+        if (openCalendar != null) {
+            SiloMenuItem(
+                label = stringResource(CommonR.string.topBar_calendar),
+                icon = Icons.Outlined.CalendarMonth,
+                iconWidth = ProfileMenuAvatarSize,
+                onClick = {
+                    onDismissRequest()
+                    openCalendar()
+                },
+            )
+        }
         if (onRequestsClick != null) {
             SiloMenuItem(
                 label = stringResource(CommonR.string.menu_requests),
