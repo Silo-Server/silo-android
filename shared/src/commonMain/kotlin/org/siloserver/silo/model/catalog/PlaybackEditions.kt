@@ -74,3 +74,7 @@ private fun playbackEdition(
 }
 
 fun List<PlaybackEdition>.hasEditionChoices(): Boolean = size > 1
+
+/** Whether to show the edition at all: there is a choice, or the only one has a name. */
+fun List<PlaybackEdition>.showsEdition(): Boolean =
+    hasEditionChoices() || singleOrNull()?.let { it.raw != null || it.id.isNotEmpty() } == true

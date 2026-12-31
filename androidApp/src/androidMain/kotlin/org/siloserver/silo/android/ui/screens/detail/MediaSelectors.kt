@@ -63,6 +63,7 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.editionLabel
 import org.siloserver.silo.model.catalog.playbackEditions
 import org.siloserver.silo.model.catalog.hasEditionChoices
+import org.siloserver.silo.model.catalog.showsEdition
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.PlaybackVariant
@@ -303,18 +304,14 @@ fun EditionVersionSelectorRows(
 ) {
     val selectedVersion = detail.versions.getOrNull(selectedVersionIndex)
     val editions = playbackEditions(detail.versions, detail.playbackVariants)
-    val showEditions = editions.hasEditionChoices()
+    val hasChoices = editions.hasEditionChoices()
     val currentEdition = editions.firstOrNull { selectedVersion?.fileId in it.fileIds }
         ?: editions.firstOrNull()
-    val versions = if (showEditions) currentEdition?.versions.orEmpty() else detail.versions
+    val versions = if (hasChoices) currentEdition?.versions.orEmpty() else detail.versions
     val resources = localizedResources()
 
-    if (showEditions) {
-        TrackSelectorRow(
-            icon = Icons.Outlined.Layers,
-            label = stringResource(CommonR.string.detail_edition),
-            value = currentEdition?.label.orEmpty(),
-        ) { close ->
+    if (editions.showsEdition()) {
+        val editionMenu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
             editions.forEach { edition ->
                 SiloMenuItem(
                     label = edition.label,
@@ -327,6 +324,12 @@ fun EditionVersionSelectorRows(
                 )
             }
         }
+        TrackSelectorRow(
+            icon = Icons.Outlined.Layers,
+            label = stringResource(CommonR.string.detail_edition),
+            value = currentEdition?.label.orEmpty(),
+            menu = editionMenu.takeIf { hasChoices },
+        )
         PlaybackSelectorDivider()
     }
     val versionMenu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
