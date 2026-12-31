@@ -24,7 +24,9 @@ import org.siloserver.silo.model.auth.SecondFactorStep
 import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.apiv2.identityChanged
+import org.siloserver.silo.network.currentAccountOn
 import org.siloserver.silo.util.wallClockMillis
 
 /**
@@ -155,3 +157,13 @@ suspend fun <T> RecentSecondFactor?.runWithCode(
     abandoned: (suspend () -> Unit)? = null,
     action: suspend () -> ApiResult<T>,
 ): ApiResult<T> = if (this == null) action() else run(scope, abandoned, action)
+
+/** The saved names behind [scope]. Without an account it stands for its server's current one, unless its login isn't saved. */
+internal fun ServerRegistry.secondFactorOwner(scope: AuthScopeSnapshot) = SecondFactorOwner(
+    serverName = entries.value.firstOrNull { it.id == scope.serverId }?.displayName,
+    accountName = when {
+        scope.accountId != null -> accounts.value.firstOrNull { it.localAccountId == scope.accountId }
+        scope.credentialGenerationId != null -> null
+        else -> currentAccountOn(scope.serverId)
+    }?.username,
+)
