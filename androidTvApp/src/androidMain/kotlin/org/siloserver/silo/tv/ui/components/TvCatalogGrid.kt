@@ -7,6 +7,7 @@ import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -145,6 +146,12 @@ fun TvCatalogGrid(
      * on screen, so the header isn't pushed part-way under the top bar.
      */
     keepHeaderInView: Boolean = false,
+    /**
+     * Whether a focus change may scroll the grid. False while the page is
+     * still moving entry focus to [header]: a scroll begun for a card would
+     * outlast that move and leave the header off screen.
+     */
+    scrollToFocus: Boolean = true,
     footer: (@Composable () -> Unit)? = null,
     emptyState: (@Composable () -> Unit)? = null,
 ) {
@@ -238,12 +245,11 @@ fun TvCatalogGrid(
         (loadMoreFailed ?: (loadMoreRequestedSize == uniqueItems.size))
     val retryFocus = remember { TvLoadMoreRetryFocus() }
 
+    val focusScrollSpec = rememberTvGridBringIntoViewSpec(contentPadding.calculateTopPadding()) { offset ->
+        if (keepHeaderInView) resolvedGridState.layoutInfo.headerFromTop(offset) else null
+    }
     CompositionLocalProvider(
-        LocalBringIntoViewSpec provides rememberTvGridBringIntoViewSpec(
-            contentPadding.calculateTopPadding(),
-        ) { offset ->
-            if (keepHeaderInView) resolvedGridState.layoutInfo.headerFromTop(offset) else null
-        },
+        LocalBringIntoViewSpec provides if (scrollToFocus) focusScrollSpec else NoFocusScrollSpec,
     ) {
     LazyVerticalGrid(
         state = resolvedGridState,
@@ -512,6 +518,12 @@ fun TvCatalogEmptyState(message: String, modifier: Modifier = Modifier) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** Leaves the grid where it is when focus moves. */
+@OptIn(ExperimentalFoundationApi::class)
+private val NoFocusScrollSpec = object : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
 }
 
 /**

@@ -142,7 +142,7 @@ fun TvPersonDetailScreen(
 }
 
 @Composable
-private fun TvPersonDetailContent(
+internal fun TvPersonDetailContent(
     person: Person,
     state: TvPersonDetailUiState,
     onFilterSelected: (TvPersonMediaFilter) -> Unit,
@@ -279,6 +279,9 @@ private fun TvPersonDetailContent(
             verticalSpacing = Spacing.sectionSpacing,
             artworkAspectRatioForItem = ::personWorkCardAspectRatio,
             keepHeaderInView = true,
+            // On entry a poster takes focus before the chips do. Hold the page
+            // at its top until they have it.
+            scrollToFocus = initialFocusRequested || restoration.isReturning || state.availableFilters.isEmpty(),
             header = {
                 Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     PersonHeader(person = person, bioFocusRequester = bioFocusRequester)
