@@ -11,7 +11,9 @@ import org.siloserver.silo.common.settings.CardPresentationSupport
 import org.siloserver.silo.common.settings.EpisodeSpoilerSetting
 import org.siloserver.silo.common.settings.EpisodeSpoilerState
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
+import org.siloserver.silo.common.settings.LiveBuffer
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.common.settings.liveBufferFlow
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
@@ -25,6 +27,7 @@ import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.domain.settings.ProfileSettingsController
+import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.model.settings.QualityPresets
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
@@ -92,6 +95,7 @@ class TvSettingsViewModel(
     private val playbackConnection: PlaybackConnectionRepository? = null,
     bandwidthProbe: BandwidthProbeScheduler? = null,
     private val advisoryAgeStore: AdvisoryAgeStore? = null,
+    private val liveTvStore: LiveTvStore? = null,
 ) : ViewModel() {
 
     /**
@@ -174,6 +178,8 @@ class TvSettingsViewModel(
         val bufferingQualityMode: BufferingQualityMode = BufferingQualityMode.Default,
         /** The server's settings manifest is known to define the buffering mode: its row shows only then. */
         val bufferingQualityModeSupported: Boolean = false,
+        /** Null where the server has no such setting or no live channels: its row shows only otherwise. */
+        val liveBuffer: LiveBuffer? = null,
         /**
          * The limit the server learned for this device on this connection
          * after buffering, or null when there is none or the server does not
@@ -518,6 +524,11 @@ class TvSettingsViewModel(
         viewModelScope.launch {
             playerSettingsStore.bufferingQualityModeSupportedFlow.collect { supported ->
                 _uiState.update { it.copy(bufferingQualityModeSupported = supported) }
+            }
+        }
+        viewModelScope.launch {
+            liveTvStore?.let(playerSettingsStore::liveBufferFlow)?.collect { buffer ->
+                _uiState.update { it.copy(liveBuffer = buffer) }
             }
         }
         viewModelScope.launch {
@@ -973,6 +984,10 @@ class TvSettingsViewModel(
 
     fun onBufferingQualityModeChanged(value: BufferingQualityMode) {
         viewModelScope.launch { playerSettingsStore.setBufferingQualityMode(value) }
+    }
+
+    fun onLiveBufferSelected(seconds: Int?) {
+        viewModelScope.launch { playerSettingsStore.setLiveBufferSeconds(seconds) }
     }
 
     /**

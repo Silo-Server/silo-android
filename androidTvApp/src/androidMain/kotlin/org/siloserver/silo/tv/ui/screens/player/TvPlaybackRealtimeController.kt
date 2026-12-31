@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
  * Reuses the shared client + decoder + dispatcher; sends hello on
  * [PlaybackRealtimeEvent.Opened] (R2), acks/results each command, and applies it
  * via the VM's remote-control surface. Socket loss never interrupts playback —
- * the loop reconnects with capped backoff.
+ * the loop reconnects with capped backoff until the server says the session ended.
  */
 class TvPlaybackRealtimeController(
     private val sessionId: String,
@@ -49,6 +49,7 @@ class TvPlaybackRealtimeController(
     fun start() {
         scope.launch {
             var backoff = BACKOFF_START_MS
+            var sessionEnded = false
             while (isActive) {
                 try {
                     client.connect(sessionId).collect { event ->
@@ -59,7 +60,7 @@ class TvPlaybackRealtimeController(
                             }
                             is PlaybackRealtimeEvent.Command -> handleCommand(event)
                             is PlaybackRealtimeEvent.ServerEvent -> handleServerEvent(event)
-                            is PlaybackRealtimeEvent.Closed -> { /* fall through to reconnect */ }
+                            is PlaybackRealtimeEvent.Closed -> sessionEnded = event.sessionEnded
                         }
                     }
                 } catch (e: CancellationException) {
@@ -67,6 +68,7 @@ class TvPlaybackRealtimeController(
                 } catch (_: Throwable) {
                     // A send failed during a close race etc. — reconnect, don't die.
                 }
+                if (sessionEnded) break
                 delay(backoff)
                 backoff = (backoff * 2).coerceAtMost(BACKOFF_MAX_MS)
             }

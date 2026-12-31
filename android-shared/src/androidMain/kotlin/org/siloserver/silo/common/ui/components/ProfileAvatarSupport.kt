@@ -16,6 +16,7 @@ import org.siloserver.silo.model.profile.farmAvatarPath
 import org.siloserver.silo.model.profile.isSignedFarmAvatar
 import org.siloserver.silo.network.ServerRegistry
 import org.koin.core.context.GlobalContext
+import org.siloserver.silo.util.firstInitial
 
 /**
  * Scheme the server uses for an avatar the user uploaded, e.g.
@@ -313,7 +314,7 @@ fun String.profileInitials(): String {
 
     val parts = trimmed.split("\\s+".toRegex())
     return when {
-        parts.size >= 2 -> "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
-        else -> "${trimmed.first().uppercaseChar()}"
+        parts.size >= 2 -> parts.take(2).mapNotNull { it.firstInitial() }.joinToString("")
+        else -> trimmed.firstInitial() ?: "?"
     }
 }

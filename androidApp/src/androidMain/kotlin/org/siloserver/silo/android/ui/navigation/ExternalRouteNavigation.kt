@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.navigation
 
+import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.flow.Flow
@@ -138,6 +139,28 @@ internal fun isSameItemDetail(
         ?.takeIf { it.isNotBlank() }
         ?: return false
     return targetContentId == currentContentId
+}
+
+/** Both Live TV destinations stay mounted when the dock closes. Only playback defers a prompt. */
+internal fun profilePromptRoute(route: String?, livePlayback: Boolean): String? =
+    route?.takeUnless { livePlayback && (it == Route.LiveTv.route || it == Route.LiveTvChannel.ROUTE) }
+
+internal fun requiresSoloPlaybackGuard(route: String): Boolean =
+    route.substringBefore('?') == Route.LiveTvChannel(null).route ||
+        (route.startsWith("player/") && !route.contains("roomId="))
+
+/** A link to a Live TV channel while one is on screen replaces it. */
+internal fun shouldReplaceCurrentChannel(
+    currentDestinationRoute: String?,
+    targetRoute: String,
+): Boolean =
+    currentDestinationRoute == Route.LiveTvChannel.ROUTE && targetRoute.startsWith("live_tv/watch")
+
+/** The channel of a link that the viewer on screen takes itself, because one plays there. Null when the link opens its page. */
+internal fun channelForOpenViewer(currentDestinationRoute: String?, targetRoute: String, livePlayback: Boolean): String? {
+    val onLiveTv = currentDestinationRoute == Route.LiveTv.route || currentDestinationRoute == Route.LiveTvChannel.ROUTE
+    if (!livePlayback || !onLiveTv || !targetRoute.startsWith("live_tv/watch?")) return null
+    return URI(targetRoute).queryParameter("channelId")
 }
 
 /**

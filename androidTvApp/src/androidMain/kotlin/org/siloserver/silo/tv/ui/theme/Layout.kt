@@ -79,10 +79,10 @@ val TvSmoothBringIntoViewSpec: BringIntoViewSpec = object : BringIntoViewSpec {
  * 94dp bar, leaving the first row's posters cut off at the top. Scrolling
  * down is unchanged (trailing gutter as before).
  *
- * A grid that opens with a row of controls passes [firstRowFromTop]: how far a
- * focused card is from where it sits when the grid is at its top, or null when
- * the card is not in the first row. That row then holds the grid at its top as
- * long as the whole card fits on screen, so the controls stay clear of the bar.
+ * A grid that opens with controls or a header passes [firstRowFromTop]: how far
+ * a focused element is from where it sits when the grid is at its top, or null
+ * when it shouldn't hold the grid there. The grid then stays at its top as long
+ * as the whole element fits on screen, so the controls stay clear of the bar.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
