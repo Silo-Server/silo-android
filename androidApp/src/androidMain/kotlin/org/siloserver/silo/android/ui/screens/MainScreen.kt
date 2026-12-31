@@ -579,7 +579,8 @@ fun MainScreen(
                 // chrome.
                 SiloBottomNavBar(
                     currentTab = currentTab,
-                    hazeState = hazeState,
+                    // Below the small Live player there is nothing for the glass to show.
+                    hazeState = hazeState.takeUnless { liveViewer?.docked == true },
                     minimizedToCurrentTab = bottomNavMinimized,
                     onTabSelected = { tab ->
                         if (tab != currentTab) {
