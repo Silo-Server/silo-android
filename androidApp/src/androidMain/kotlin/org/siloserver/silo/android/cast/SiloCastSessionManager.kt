@@ -503,11 +503,17 @@ class SiloCastSessionManager(private val context: Context) {
         listenersAttachedTo = null
     }
 
+    /**
+     * Only while a title is loaded: its plan maps the receiver's time to the
+     * title's. [disconnect] captures and lets go of the title before the session
+     * ends, and a second capture then would store the receiver's own time.
+     */
     private fun captureRemotePosition(session: CastSession) {
+        val spec = pending ?: return
         val position = session.remoteMediaClient?.approximateStreamPosition?.let { it / 1000.0 }
         if (position != null && position >= 0.0) {
             lastPlayerPosition = position
-            lastPosition = pending?.playbackSession?.sourcePositionForPlayer(position) ?: position
+            lastPosition = spec.playbackSession.sourcePositionForPlayer(position)
         }
     }
 
@@ -522,6 +528,8 @@ class SiloCastSessionManager(private val context: Context) {
         if (session != null) {
             captureRemotePosition(session)
             finalizePending("disconnect_requested")
+            // A progress tick after this would store the receiver's own time.
+            detachRemoteListeners()
             sessionManager?.endCurrentSession(true)
         } else {
             finalizePending("disconnect_requested")
