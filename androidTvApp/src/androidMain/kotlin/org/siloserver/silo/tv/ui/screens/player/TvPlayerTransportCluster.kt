@@ -76,7 +76,7 @@ internal class TvTransportFocus {
  * The buttons under the timeline, mirroring
  * `iosApp/.../tvOS/TVPlayerTransportCluster.swift`: Pause, the menus, then Next
  * episode, each with its name. Left and Right skip and Back closes, so nothing
- * here does. Focus inverts a button to Paper with an Ink glyph, never a scale.
+ * here does. Focus inverts a button to white with a black glyph, never a scale.
  * While a menu is open the row stays on screen out of the focus graph, and the
  * open menu's button keeps a light wash.
  */
@@ -110,7 +110,7 @@ internal fun TvPlayerTransportCluster(
     Row(
         modifier = modifier.height(TvPlayerMetrics.ButtonHeight),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         TvPlayerButton(
             label = stringResource(if (isPlaying) CommonR.string.player_controls_pause else CommonR.string.player_controls_play),
@@ -235,12 +235,12 @@ internal fun TvPlayerButton(
     // The color changes at once. Animated, it would trail behind the row as
     // the rows open, and look as if the button slid.
     val fill = when {
-        isFocused && progress == null -> TvPlayerChrome.Paper
+        isFocused && progress == null -> Color.White
         isOpen -> OpenMenuFill
         isProminent -> Color.Black.copy(alpha = 0.8f)
         else -> TvPlayerChrome.ButtonRest
     }
-    val tint = if (isFocused && progress == null) TvPlayerChrome.Ink else TvPlayerChrome.Paper
+    val tint = if (isFocused && progress == null) Color.Black else Color.White
     val shape = RoundedCornerShape(percent = 50)
     Row(
         modifier = modifier
@@ -256,8 +256,8 @@ internal fun TvPlayerButton(
             )
             .then(
                 if (isFocused) {
-                    if (progress == null) Modifier else Modifier.border(2.dp, Color.White, shape)
-                } else Modifier.border(1.dp, if (isProminent) Color.White.copy(alpha = 0.6f) else TvPlayerChrome.ButtonRing, shape),
+                    if (progress == null) Modifier else Modifier.border(1.5.dp, Color.White, shape)
+                } else Modifier.border(0.75.dp, if (isProminent) Color.White.copy(alpha = 0.6f) else TvPlayerChrome.ButtonRing, shape),
             )
             .focusRequester(focus.requester(target))
             .focusable(enabled = enabled, interactionSource = interactionSource)
@@ -280,11 +280,11 @@ internal fun TvPlayerButton(
                     true
                 } else disabled()
             }
-            .padding(horizontal = 15.dp),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-        Text(text = label, style = TvPlayerType.ButtonLabel.copy(color = tint), maxLines = 1)
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+        Text(text = label, style = TvPlayerType.ControlLabel.copy(color = tint), maxLines = 1)
     }
 }

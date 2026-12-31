@@ -268,8 +268,8 @@ private const val PILL_BACK_PRESS_HELD_MS = 10_000L
 
 private val SelectKeys = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)
 
-/** How high the skip pills and Return to stand over the bare picture. */
-private val SkipPillRest = 56.dp
+/** How high the skip pills and Return to stand: at the end of the button row, also while that is hidden. */
+private val SkipPillRest = TvPlayerMetrics.ButtonsBottom
 
 /** The same while the timeline shows by itself. */
 private val SkipPillOverPeek = TvPlayerMetrics.PeekBottom + 60.dp
@@ -2888,7 +2888,7 @@ fun TvPlayerScreen(
     val cueReach = when {
         controlsCoverCues && rowsOpen -> TvPlayerMetrics.DockHeight + TvPlayerMetrics.ShelfRise
         controlsCoverCues -> TvPlayerMetrics.DockHeight
-        timelinePeek != 0 && !state.hudOpen && !state.showNextUp -> TvPlayerMetrics.PeekBottom + 60.dp
+        timelinePeek != 0 && !state.hudOpen && !state.showNextUp -> TvPlayerMetrics.PeekHeight
         else -> 0.dp
     }
     val cueReachPx = with(subtitleDensity) { cueReach.roundToPx() }
@@ -3208,7 +3208,9 @@ fun TvPlayerScreen(
                     !state.showNextUp && !state.awaitingFirstFrame
                 ) {
                     if (timelinePeek != 0) TvPlayerTimelinePeek(timelineSource)
-                    if (state.isPaused) TvPausedLabel()
+                    // The party's or group's own label holds this corner.
+                    val inGroup = devices.state.collectAsState().value.isGrouped(state.sessionId)
+                    if (state.isPaused && !state.isBuffering && watchParty == null && !inGroup) TvPausedLabel()
                     val point = returnPoint
                     if (point != null && !visibleIntroSkipState.isVisible && !visibleSegmentSkipState.isVisible) {
                         // OK takes it, through the remote bridge.
@@ -3495,9 +3497,14 @@ fun TvPlayerScreen(
             introSkipCountdownRun = introSkipCountdownRun,
             introSkipTimerRunning = introSkipTimerRunning,
             introSkipTotalSeconds = viewModel.introSkipTotalSeconds,
-            // The controls always open on Pause, and no prompt takes that focus
-            // away. Over the picture, OK answers it through the remote bridge.
-            introBannerMayTakeFocus = false,
+            // A prompt that appears over open controls takes focus, except from
+            // a menu or a place being picked. One that was up already does not:
+            // the controls always open on Pause. Over the picture it is lit, and
+            // OK answers it through the remote bridge.
+            introBannerMayTakeFocus = state.showControls && !state.isScrubbing && cleanSeekRate == 0,
+            // It has two choices, so it needs focus over the picture as well.
+            bufferingPillMayTakeFocus = !state.isScrubbing && cleanSeekRate == 0,
+            infoOpen = state.hudOpen && hudMenu == TvPlayerMenu.Info,
             videoActive = videoActive,
             // The session request, the player's own buffering, and an outage
             // the player can't see all wait the same way. An error screen
@@ -5028,6 +5035,9 @@ private fun TvPlayerOverlays(
     introSkipTotalSeconds: Int,
     /** False while a scrub owns focus — see TvIntroAutoSkipBanner.mayTakeFocus. */
     introBannerMayTakeFocus: Boolean,
+    bufferingPillMayTakeFocus: Boolean,
+    /** The full Info covers the picture, with nothing else over it. */
+    infoOpen: Boolean,
     /** True only while the video branch is composed — not loading, not errored. */
     videoActive: Boolean,
     /** Playback is waiting on a load, a rebuffer or a reconnect. */
@@ -5074,7 +5084,7 @@ private fun TvPlayerOverlays(
                     bufferingTimerRunning = bufferingTimerRunning,
                     // The same rule as the intro pill: the scrubber commits
                     // its seek on focus loss.
-                    bufferingPillMayTakeFocus = introBannerMayTakeFocus,
+                    bufferingPillMayTakeFocus = bufferingPillMayTakeFocus,
                     onBufferingLower = onBufferingLower,
                     onBufferingKeep = onBufferingKeep,
                     onBufferingRestore = onBufferingRestore,
@@ -5164,16 +5174,14 @@ private fun TvPlayerOverlays(
             }
         }
 
-        // Top-right sleep-timer countdown chip, mirroring tvOS statusColumn.
-        // The sleep countdown is ambient rather than urgent, so it yields the
-        // corner to the HUD and Up Next instead of competing with them.
+        // The sleep countdown under the clock, with the controls and behind
+        // their menus, as on tvOS. The full Info covers it.
         val sleepRemaining = (sleepTimerState as? SleepTimerState.Active)?.remainingSeconds
-        if (!isInPictureInPictureMode && videoActive && sleepRemaining != null && !hudOpen && !showNextUp) {
+        if (!isInPictureInPictureMode && videoActive && sleepRemaining != null && showControls && !infoOpen && !showNextUp) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    // Under the clock while the controls show.
-                    .padding(top = if (showControls) (if (roomActive) 150.dp else 86.dp) else 72.dp, end = TvPlayerChrome.SideInset),
+                    .padding(top = if (roomActive) TvSleepChipTop + 68.dp else TvSleepChipTop, end = TvPlayerChrome.SideInset),
                 contentAlignment = Alignment.TopEnd,
             ) {
                 TvSleepChip(sleepRemaining)
@@ -5225,11 +5233,10 @@ private fun TvPlayerOverlays(
                     targetValue = when {
                         !showControls && timelinePeeks -> SkipPillOverPeek
                         !showControls -> SkipPillRest
-                        // Centered on the buttons, which are lower than the pill.
-                        rowsOpen -> TvPlayerMetrics.ButtonsBottom + TvPlayerMetrics.ShelfRise - 7.dp
-                        else -> TvPlayerMetrics.ButtonsBottom - 7.dp
+                        rowsOpen -> TvPlayerMetrics.ButtonsBottom + TvPlayerMetrics.ShelfRise
+                        else -> TvPlayerMetrics.ButtonsBottom
                     },
-                    animationSpec = tween(durationMillis = TvPlayerMetrics.OPEN_MS),
+                    animationSpec = tween(durationMillis = TvPlayerMetrics.OPEN_MS, easing = TvPlayerMetrics.EaseOut),
                     label = "introSkipBottomInset",
                 )
                 Box(
@@ -5247,6 +5254,7 @@ private fun TvPlayerOverlays(
                         countdownRun = segmentSkipCountdownRun,
                         timerRunning = segmentSkipTimerRunning,
                         mayTakeFocus = introBannerMayTakeFocus,
+                        isLit = !showControls,
                         skipLabel = stringResource(
                             if (segmentSkipKind == ManualMarkerKind.Recap) {
                                 CommonR.string.marker_skipRecap
@@ -5267,6 +5275,7 @@ private fun TvPlayerOverlays(
                         // scrubber commits its seek on focus loss, so taking
                         // focus here would land a seek they never confirmed.
                         mayTakeFocus = introBannerMayTakeFocus,
+                        isLit = !showControls,
                     )
                 }
             }
@@ -5432,24 +5441,8 @@ private fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
 /** What is left of the sleep timer, under the clock. */
 @Composable
 internal fun TvSleepChip(remainingSeconds: Int, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(percent = 50))
-            .background(TvPlayerChrome.PillGlass)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        androidx.tv.material3.Icon(
-            imageVector = Icons.Filled.Bedtime,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.85f),
-            modifier = Modifier.size(16.dp),
-        )
-        androidx.tv.material3.Text(
-            text = formatSleepCountdown(remainingSeconds),
-            color = Color.White.copy(alpha = 0.85f),
-            style = androidx.tv.material3.MaterialTheme.typography.labelLarge,
-        )
-    }
+    TvPlayerCapsule(icon = Icons.Filled.Bedtime, text = formatSleepCountdown(remainingSeconds), modifier = modifier)
 }
+
+/** Under the time of day and when what plays ends. */
+internal val TvSleepChipTop = 76.dp

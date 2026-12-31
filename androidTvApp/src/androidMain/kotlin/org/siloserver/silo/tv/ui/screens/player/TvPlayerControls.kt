@@ -1,7 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.player
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,13 +15,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -53,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -204,7 +208,13 @@ internal fun TvPlayerIdleOverlay(
         latestOnTimelineFocusChanged(false)
         shelfState.reset()
     }
-    LaunchedEffect(visible) { if (!visible) left() }
+    LaunchedEffect(visible) {
+        if (visible) return@LaunchedEffect
+        latestOnTimelineFocusChanged(false)
+        // The rows stay where they are while the controls fade.
+        delay(TvPlayerMetrics.HIDE_MS.toLong())
+        shelfState.reset()
+    }
     DisposableEffect(Unit) { onDispose(::left) }
 
     fun entryOf(row: TvShelfRow): Int = when (row) {
@@ -259,13 +269,13 @@ internal fun TvPlayerIdleOverlay(
     // Read only where it is drawn, so the rows open without a new layout.
     val rise = animateFloatAsState(
         targetValue = if (isShelfOpen) 1f else 0f,
-        animationSpec = tween(TvPlayerMetrics.OPEN_MS, easing = FastOutSlowInEasing),
+        animationSpec = tween(TvPlayerMetrics.OPEN_MS, easing = TvPlayerMetrics.EaseOut),
         label = "shelfRise",
     )
 
     TvPlayerControlsFrame(
         visible = visible,
-        rise = { rise.value },
+        shelfOpen = isShelfOpen,
         menuOpen = menuOpen,
         // Info stands in for the controls.
         replaced = openMenu == TvPlayerMenu.Info,
@@ -311,17 +321,18 @@ internal fun TvPlayerIdleOverlay(
             ) {
                 Text(
                     text = title,
-                    style = TvPlayerType.Title.copy(fontSize = 24.sp, lineHeight = 29.sp),
+                    style = TvPlayerType.HeaderTitle,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 540.dp),
+                    modifier = Modifier.widthIn(max = TvPlayerHeaderWidth),
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        style = TvPlayerType.Row.copy(color = TvPlayerChrome.Paper.copy(alpha = 0.82f)),
+                        style = TvPlayerType.HeaderLine.copy(color = Color.White.copy(alpha = 0.82f)),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = TvPlayerHeaderWidth),
                     )
                 }
             }
@@ -374,7 +385,7 @@ internal fun TvPlayerIdleOverlay(
                             },
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(TvPlayerMetrics.ButtonSpacing))
                 Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = TvPlayerChrome.SideInset)) {
                     TvPlayerTransportCluster(
                         isPlaying = !isPaused,
@@ -400,7 +411,7 @@ internal fun TvPlayerIdleOverlay(
                             .graphicsLayer { alpha = if (isScrubbing) 0f else 1f },
                     )
                     if (isScrubbing) {
-                        Text(text = stringResource(CommonR.string.player_scrubber_hint), style = TvPlayerType.ButtonLabel, maxLines = 1)
+                        Text(text = stringResource(CommonR.string.player_scrubber_hint), style = TvPlayerType.ControlLabel, maxLines = 1)
                     }
                 }
                 Spacer(Modifier.height(TvPlayerMetrics.ShelfSpacing))
@@ -415,7 +426,8 @@ internal fun TvPlayerIdleOverlay(
                     modifier = Modifier.graphicsLayer { alpha = if (menuOpen || isScrubbing) 0f else 1f },
                 )
             }
-            if (visible && returnLabel != null && !isScrubbing) {
+            // A menu reaches over the end of the button row.
+            if (visible && returnLabel != null && !isScrubbing && !menuOpen) {
                 TvReturnButton(
                     label = returnLabel,
                     progress = returnProgress,
@@ -456,14 +468,21 @@ internal fun TvPlayerIdleOverlay(
 @Composable
 internal fun TvPlayerControlsFrame(
     visible: Boolean,
-    /** From 0 to 1 while a row opens. Read only where it is drawn. */
-    rise: () -> Float,
+    /** A row is open, or on its way. The shade is there at once: growing it would draw it anew each frame. */
+    shelfOpen: Boolean,
     menuOpen: Boolean,
     /** Something full size stands in for the controls. */
     replaced: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    // They come at once and fade away.
+    val shown = animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (visible) snap() else tween(TvPlayerMetrics.HIDE_MS),
+        label = "controlsFade",
+    )
+    val stands by remember { derivedStateOf { shown.value > 0f } }
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -471,18 +490,17 @@ internal fun TvPlayerControlsFrame(
             // changes in them draws a frame.
             .layout { measurable, constraints ->
                 val controls = measurable.measure(constraints)
-                layout(controls.width, controls.height) { if (visible) controls.place(0, 0) }
+                layout(controls.width, controls.height) { if (visible || stands) controls.place(0, 0) }
             }
-            .graphicsLayer { alpha = if (replaced) 0f else 1f }
+            .graphicsLayer { alpha = if (replaced) 0f else if (visible) 1f else shown.value }
             .then(if (menuOpen || !visible) Modifier.clearAndSetSemantics {} else Modifier)
             .drawBehind {
                 // Only as tall as they darken: less to blend over the video.
-                val open = rise()
-                val from = size.height * (0.45f - 0.21f * open)
-                val to = size.height * (0.88f - 0.26f * open)
+                val from = size.height * if (shelfOpen) 0.24f else 0.45f
+                val to = size.height * if (shelfOpen) 0.62f else 0.88f
                 drawRect(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f + 0.08f * open)), startY = from, endY = to,
+                        listOf(Color.Transparent, Color.Black.copy(alpha = if (shelfOpen) 0.86f else 0.78f)), startY = from, endY = to,
                     ),
                     topLeft = Offset(0f, from),
                 )
@@ -673,13 +691,13 @@ internal fun TvClockTexts(time: String, ends: String?, modifier: Modifier = Modi
     Column(modifier = modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = time,
-            style = TvPlayerType.Time.copy(fontSize = 18.sp, lineHeight = 22.sp),
+            style = TvPlayerType.Clock,
             maxLines = 1,
         )
         if (ends != null) {
             Text(
                 text = stringResource(CommonR.string.player_scrubber_endsAt, ends),
-                style = TvPlayerType.Time.copy(fontWeight = FontWeight.Medium, color = TvPlayerChrome.Paper.copy(alpha = 0.8f)),
+                style = TvPlayerType.TimeRow.copy(fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.8f)),
                 maxLines = 1,
             )
         }
@@ -848,13 +866,27 @@ private fun OnDeckCard(item: TvOnDeckItem, onClick: () -> Unit, focus: Modifier)
 /** "Paused" in the corner while the picture stands still without its controls. */
 @Composable
 internal fun BoxScope.TvPausedLabel() {
-    Text(
+    TvPlayerCapsule(
+        icon = Icons.Rounded.Pause,
         text = stringResource(CommonR.string.player_seek_paused),
-        style = TvPlayerType.ButtonLabel,
-        modifier = Modifier
-            .align(Alignment.TopEnd)
-            .padding(top = TvPlayerMetrics.Top, end = TvPlayerChrome.SideInset)
-            .background(TvPlayerChrome.PillGlass, androidx.compose.foundation.shape.RoundedCornerShape(percent = 50))
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+        modifier = Modifier.align(Alignment.TopEnd).padding(top = TvPlayerMetrics.Top, end = TvPlayerChrome.SideInset),
     )
 }
+
+/** A word over the picture, or under the clock. */
+@Composable
+internal fun TvPlayerCapsule(icon: ImageVector, text: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .background(TvPlayerChrome.CapsuleFill, androidx.compose.foundation.shape.RoundedCornerShape(percent = 50))
+            .padding(horizontal = 11.dp, vertical = 5.5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+        Text(text = text, style = TvPlayerType.ControlLabel.copy(color = Color.White, fontFeatureSettings = "tnum"), maxLines = 1)
+    }
+}
+
+/** What plays never runs into the clock. */
+internal val TvPlayerHeaderWidth = 540.dp

@@ -1,6 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.player
 
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -77,17 +77,19 @@ import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 
 /**
  * Where everything stands in the TV player, measured from the edges of the
- * screen. Apple TV's `TVPlayerMetrics` at half scale, with the TV app's 14sp
- * text.
+ * screen: Apple TV's `TVPlayerMetrics` at half scale.
  */
 internal object TvPlayerMetrics {
     val Top = 30.dp
-    val ButtonHeight = 40.dp
+    val ButtonHeight = 33.dp
+
+    /** Between the times under the timeline and the buttons. */
+    val ButtonSpacing = 9.dp
 
     /** What shows of the rows under the buttons, and their room while one has focus. */
-    val ShelfPeek = 56.dp
-    val ShelfOpen = 190.dp
-    val RowHeight = 178.dp
+    val ShelfPeek = 59.dp
+    val ShelfOpen = 188.dp
+    val RowHeight = 175.dp
     val ShelfSpacing = 10.dp
 
     /** How far the controls rise when a row takes focus. */
@@ -96,14 +98,24 @@ internal object TvPlayerMetrics {
     /** The bottom of the button row while no row has focus. */
     val ButtonsBottom = ShelfPeek + ShelfSpacing
 
-    /** What subtitles rise above, and what the menus stand on. */
-    val DockHeight = 176.dp
+    /** What subtitles rise above. */
+    val DockHeight = 155.dp
+
+    /** The bottom of a menu, which stands over the timeline, and how tall one gets. */
+    val MenuBottom = 163.dp
+    val MenuMaxHeight = 290.dp
 
     /** The timeline alone stands lower, out of the picture's way. */
     val PeekBottom = 50.dp
+    val PeekHeight = 100.dp
 
     /** Rows open and close at this pace, everything together. */
     const val OPEN_MS = 240
+    val EaseOut = CubicBezierEasing(0f, 0f, 0.58f, 1f)
+
+    /** The controls come at once and fade away. The timeline by itself fades both ways. */
+    const val HIDE_MS = 200
+    const val PEEK_FADE_MS = 120
 }
 
 /** The rows under the buttons, in the order they stand. */
@@ -226,7 +238,7 @@ internal fun TvPlayerShelf(
     val shownIndex = rows.indexOf(state.current).coerceAtLeast(0)
     val scrolled by animateFloatAsState(
         targetValue = shownIndex.toFloat(),
-        animationSpec = tween(TvPlayerMetrics.OPEN_MS, easing = FastOutSlowInEasing),
+        animationSpec = tween(TvPlayerMetrics.OPEN_MS, easing = TvPlayerMetrics.EaseOut),
         label = "shelfRow",
     )
     Box(
@@ -249,7 +261,7 @@ internal fun TvPlayerShelf(
                 ) {
                     Text(
                         text = title(row),
-                        style = TvPlayerType.Row.copy(fontWeight = FontWeight.SemiBold),
+                        style = TvPlayerType.ShelfTitle.copy(color = Color.White.copy(alpha = 0.95f)),
                         maxLines = 1,
                         modifier = Modifier
                             .padding(horizontal = TvPlayerChrome.SideInset)

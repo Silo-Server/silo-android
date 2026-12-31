@@ -6,6 +6,12 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import android.os.SystemClock
 import androidx.compose.animation.core.animateDpAsState
@@ -23,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -105,9 +112,9 @@ import org.siloserver.silo.domain.player.MarkerTimeline
  * - **Back**: cancel the preview. **Down**: back to the buttons, except while
  *   a place is being picked.
  *
- * Visual layout follows the spec: 7 dp track unfocused → 12 dp during
- * timeline scrub, 30 dp puck unfocused → 42 dp focused/scrubbing, chapter
- * ticks rendered as 3 dp white verticals on top of the played fill.
+ * Visual layout is tvOS's at half scale: a bar of 3.5, 6 and 8 dp at rest, with
+ * focus and while a place is picked, a puck of 11, 18 and 21 dp, and chapter
+ * ticks as white verticals over the played fill.
  */
 /**
  * Lightweight chapter marker. Mirrors `PlayerCore.ChapterInfo` on tvOS — name
@@ -124,10 +131,14 @@ class TvChannelBar(
     val earliestSec: Double,
     /** A red mark. Null on a channel that can't be rewound. */
     val liveSec: Double?,
+    /** A live channel's own look. A scheduled one is a file, and looks like a film. */
+    val isLive: Boolean,
     /** Under the bar: the moment shown at its start or picked, a note or what can be rewound to, and what is left. */
     val leading: String,
     val middle: String?,
     val trailing: String?,
+    /** [middle] says why a press went no further, or how far behind live a picked place is: as plain as the time. */
+    val isMiddleNote: Boolean = false,
 )
 
 internal fun playerScrubberLabelPosition(
@@ -305,17 +316,19 @@ fun TvPlayerScrubber(
 
     val trackHeight by animateDpAsState(
         targetValue = when {
-            isTimelineScrubbing -> 7.dp
-            isFocused -> 5.dp
-            else -> 4.dp
+            channel?.isLive == true -> if (isTimelineScrubbing || isFocused) 7.dp else 4.dp
+            isTimelineScrubbing -> 8.dp
+            isFocused -> 6.dp
+            else -> 3.5.dp
         },
         animationSpec = tween(120),
         label = "scrubberTrackHeight",
     )
     val puckSize by animateDpAsState(
         targetValue = when {
+            channel?.isLive == true && (isTimelineScrubbing || isFocused) -> 18.dp
             isTimelineScrubbing -> 21.dp
-            isFocused -> 19.dp
+            isFocused -> 18.dp
             // White on gray alone is hard to read from the couch.
             else -> 11.dp
         },
@@ -457,16 +470,20 @@ fun TvPlayerScrubber(
             val barWidthPx = with(density) { barWidthDp.toPx() }
             val puckSizePx = with(density) { puckSize.toPx() }
 
-            // Track, buffered-ahead and played fill, then marker bands over them,
-            // drawn as one segmented bar: chapter starts become 2dp gaps rather
-            // than ticks.
-            val trackAlpha = when {
-                isTimelineScrubbing -> 0.45f
-                isFocused -> 0.32f
-                else -> 0.22f
+            // Track, buffered-ahead and played fill, then marker bands and a
+            // tick for each chapter over them. The values are tvOS's
+            // `TVPlayerTimelineTrack` and `LiveTVTimeline`.
+            val isLive = channel?.isLive == true
+            val reachAlpha = when {
+                isLive -> 0.30f
+                isTimelineScrubbing -> 0.48f
+                isFocused -> 0.35f
+                else -> 0.24f
             }
+            // Full white only with focus, so the bar reads as lit or not from across a room.
+            val playedAlpha = if (isLive || isFocused || isTimelineScrubbing || overPicture) 1f else 0.7f
             val bandAlpha = if (isTimelineScrubbing || isFocused) 0.45f else 0.34f
-            val markerBands = if (durationSec > 0) {
+            val markerBands = if (durationSec > 0 && !overPicture) {
                 MarkerKind.entries.flatMap { kind ->
                     markers.ranges(kind).map { range ->
                         Triple(
@@ -479,11 +496,14 @@ fun TvPlayerScrubber(
             } else {
                 emptyList()
             }
-            val chapterFractions = if (durationSec > 0) {
-                chapters.map { (it.timeSec / durationSec).toFloat() }
+            val ticks = if (durationSec > 0 && !overPicture) {
+                val reach = channel?.liveSec
+                chapters.map { TvTimelineTick((it.timeSec / durationSec).toFloat(), hasAired = reach == null || it.timeSec <= reach) }
             } else {
                 emptyList()
             }
+            val tickWidth = if (isTimelineScrubbing) 2.dp else 1.5.dp
+            val reachFrac = channel?.liveSec?.takeIf { !isLive && durationSec > 0 }?.let { (it / durationSec).toFloat().coerceIn(0f, 1f) }
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -494,20 +514,25 @@ fun TvPlayerScrubber(
                     val edge = 1.5.dp.toPx()
                     drawRoundRect(
                         Color.Black.copy(alpha = 0.45f),
-                        topLeft = androidx.compose.ui.geometry.Offset(-edge, -edge),
-                        size = androidx.compose.ui.geometry.Size(size.width + 2 * edge, size.height + 2 * edge),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height),
+                        topLeft = Offset(-edge, -edge),
+                        size = Size(size.width + 2 * edge, size.height + 2 * edge),
+                        cornerRadius = CornerRadius(size.height),
                     )
                 }
-                drawTvSegmentedTrack(
-                    chapterFractions = chapterFractions,
-                    trackColor = Color.White.copy(alpha = trackAlpha),
-                    bufferedColor = Color.White.copy(alpha = if (channel == null) 0.20f else 0.26f),
-                    playedColor = TvPlayerChrome.Paper,
-                    playedFraction = totalProgress,
-                    fromFraction = earliestFrac,
+                drawTvTrack(
+                    // What has yet to air on a scheduled channel is barely there.
+                    track = Color.White.copy(alpha = if (reachFrac != null) 0.12f else reachAlpha),
+                    reach = reachFrac?.let { it to Color.White.copy(alpha = reachAlpha) },
+                    buffered = Color.White.copy(alpha = if (isLive) 0.42f else 0.28f)
+                        .takeIf { isLive || channel == null },
                     bufferedFraction = bufferedFrac.coerceAtLeast(totalProgress),
+                    played = Color.White.copy(alpha = playedAlpha),
+                    playedFraction = totalProgress,
+                    fromFraction = if (isLive) earliestFrac else 0f,
                     bands = markerBands,
+                    ticks = ticks,
+                    tickWidth = tickWidth.toPx(),
+                    tickRise = 3.5.dp.toPx(),
                 )
             }
 
@@ -516,41 +541,46 @@ fun TvPlayerScrubber(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .offset { IntOffset((barWidthPx * (live / durationSec).coerceIn(0.0, 1.0) - 1.5.dp.toPx()).roundToInt(), 0) }
-                        .size(width = 3.dp, height = 28.dp)
+                        // By itself over the picture, a scheduled channel's mark is short.
+                        .size(width = 3.dp, height = if (overPicture && !isLive) 10.dp else 28.dp)
                         .background(LiveRed, CircleShape),
                 )
             }
 
-            // The playhead always shows, small until the bar has focus.
-            if (channel == null || channel.liveSec != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .offset {
-                            IntOffset(
-                                x = (barWidthPx * totalProgress - puckSizePx / 2f).roundToInt(),
-                                y = 0,
-                            )
-                        }
-                        .size(puckSize)
-                        .background(Color.White, CircleShape),
-                )
+            // The playhead always shows, small until the bar has focus. A
+            // ring sets it apart from the played part while it can be moved.
+            val halo = when {
+                isLive && (isTimelineScrubbing || isFocused) -> 3.5.dp to 0.28f
+                !isLive && isTimelineScrubbing -> 4.dp to 0.55f
+                else -> null
             }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset {
+                        IntOffset(
+                            x = (barWidthPx * totalProgress - puckSizePx / 2f).roundToInt(),
+                            y = 0,
+                        )
+                    }
+                    .size(puckSize)
+                    .drawBehind {
+                        if (halo == null) return@drawBehind
+                        val (width, alpha) = halo
+                        // tvOS strokes the edge of a film's puck and stands clear of a live one's.
+                        val radius = size.minDimension / 2 + if (isLive) width.toPx() / 2 else 0f
+                        drawCircle(Color.White.copy(alpha = alpha), radius = radius, style = Stroke(width.toPx()))
+                    }
+                    .background(Color.White, CircleShape),
+            )
 
-            // Auto-seek chip, after tvOS `timelineAutoSeekChip`: a small white
-            // pill with the direction glyph and rate, riding above the puck so
-            // the eye stays on the playhead. Kept inside the bar's width so it
-            // never hangs off either end. The bar's puck and clocks already
-            // show where the preview is, so the full [TvHoldSeekIndicator]
-            // overlay stays reserved for the hidden-controls session where
-            // nothing else is on screen.
             // The server's preview of the target in a card with its time,
-            // above the puck (and the auto-seek chip), after tvOS
+            // above the puck, after tvOS
             // `TVScrubPreviewLayer`. It overlays the overlay's text rather
             // than taking layout space, so it comes and goes without moving it.
             if (isScrubbing && previewThumbnail != null) {
                 var cardSize by remember { mutableStateOf(IntSize.Zero) }
-                val liftPx = with(density) { (if (autoSeekRate != 0) 52.dp else 22.dp).toPx() }
+                val liftPx = with(density) { 22.dp.toPx() }
                 val cardShape = RoundedCornerShape(10.dp)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -581,45 +611,43 @@ fun TvPlayerScrubber(
                     )
                     Text(
                         text = formatScrubberTime(scrubPreviewSec),
-                        style = TvPlayerType.Time,
+                        style = TvPlayerType.TimeRow,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 }
             }
 
-            if (autoSeekRate != 0) {
-                var chipWidthPx by remember { mutableStateOf(0) }
-                val chipLiftPx = with(density) { 40.dp.roundToPx() }
-                TvScrubberAutoSeekChip(
-                    rate = autoSeekRate,
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .onSizeChanged { chipWidthPx = it.width }
-                        .offset {
-                            val maxX = (barWidthPx - chipWidthPx).roundToInt().coerceAtLeast(0)
-                            val x = (barWidthPx * totalProgress - chipWidthPx / 2f)
-                                .roundToInt()
-                                .coerceIn(0, maxX)
-                            IntOffset(x, -chipLiftPx)
-                        },
-                )
+            // The speed of a run, after tvOS `timelineAutoSeekChip`: at the
+            // end of the timeline, clear of the preview. A live channel says it
+            // beside the time.
+            if (autoSeekRate != 0 && !isLive) {
+                TvScrubberAutoSeekChip(rate = autoSeekRate, modifier = Modifier.align(Alignment.TopEnd).offset(y = (-17).dp))
             }
         }
         }
 
-        val timeStyle = if (overPicture) TvPlayerType.Time.copy(shadow = TvPlayerChrome.TextShadow) else TvPlayerType.Time
+        val timeStyle = TvPlayerType.TimeRow.copy(color = Color.White, shadow = TvPlayerChrome.TextShadow.takeIf { overPicture })
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 8.dp),
+                .heightIn(min = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (autoSeekRate != 0 && channel?.isLive == true) {
+                Icon(
+                    imageVector = if (autoSeekRate < 0) Icons.Filled.FastRewind else Icons.Filled.FastForward,
+                    contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp),
+                )
+                Text(text = "${abs(autoSeekRate)}x", style = timeStyle, modifier = Modifier.padding(start = 6.dp, end = 11.dp)) // i18n-ignore
+            }
             Text(text = channel?.leading ?: formatScrubberTime(labelPositionSec), style = timeStyle)
             val beside = if (channel != null) channel.middle else chapterTitle
             if (beside != null) {
                 Text(
                     text = beside,
-                    style = timeStyle.copy(fontWeight = FontWeight.Medium, color = TvPlayerChrome.Paper.copy(alpha = 0.76f)),
+                    style = if (channel?.isMiddleNote == true) timeStyle else {
+                        timeStyle.copy(fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.76f))
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 11.dp).weight(1f),
@@ -648,52 +676,44 @@ private fun markerBandColor(kind: MarkerKind): Color = when (kind) {
     MarkerKind.Preview -> Color(0xFF00D3F2)
 }
 
-/**
- * The bar as segments split at chapter starts. A start too close to the one
- * before it, or to the end of the bar, gets no gap of its own.
- */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTvSegmentedTrack(
-    chapterFractions: List<Float>,
-    trackColor: Color,
-    bufferedColor: Color,
-    playedColor: Color,
-    playedFraction: Float,
+private class TvTimelineTick(val fraction: Float, val hasAired: Boolean)
+
+/** One capsule for each layer, then the bands, and a tick at each chapter that stands a little taller than the bar. */
+private fun DrawScope.drawTvTrack(
+    track: Color,
+    /** On a scheduled channel, how far it has come. */
+    reach: Pair<Float, Color>?,
+    buffered: Color?,
     bufferedFraction: Float,
+    played: Color,
+    playedFraction: Float,
     /** What lies before it is gone. */
     fromFraction: Float,
     bands: List<Triple<Float, Float, Color>>,
+    ticks: List<TvTimelineTick>,
+    tickWidth: Float,
+    tickRise: Float,
 ) {
-    val width = size.width
-    val height = size.height
-    val radius = androidx.compose.ui.geometry.CornerRadius(height / 2f)
-    val gap = 2.dp.toPx()
-    // Not taken from the bar's height: that grows on focus and during a seek,
-    // and the marks on show must not change with it.
-    val minSegment = gap * 2f
-    val edges = buildList {
-        add(0f)
-        chapterFractions.sorted().map { it * width }.forEach { start ->
-            if (start - last() >= minSegment && width - start >= minSegment) add(start)
+    val radius = CornerRadius(size.height / 2f)
+    fun fill(color: Color, from: Float, to: Float) {
+        if (to <= from) return
+        clipRect(left = from * size.width, top = 0f, right = to * size.width, bottom = size.height) {
+            drawRoundRect(color = color, cornerRadius = radius)
         }
-        add(width)
     }
-    val segments = edges.zipWithNext()
-    segments.forEachIndexed { index, (rawStart, rawEnd) ->
-        val start = if (index == 0) rawStart else rawStart + gap / 2f
-        val end = if (index == segments.lastIndex) rawEnd else rawEnd - gap / 2f
-        val topLeft = androidx.compose.ui.geometry.Offset(start, 0f)
-        val segmentSize = androidx.compose.ui.geometry.Size(end - start, height)
-        fun fill(color: Color, untilX: Float, fromX: Float = start) {
-            if (untilX <= fromX) return
-            clipRect(left = fromX, top = 0f, right = untilX.coerceAtMost(end), bottom = height) {
-                drawRoundRect(color = color, topLeft = topLeft, size = segmentSize, cornerRadius = radius)
-            }
-        }
-        drawRoundRect(color = trackColor, topLeft = topLeft, size = segmentSize, cornerRadius = radius)
-        val reached = maxOf(start, fromFraction * width)
-        fill(bufferedColor, bufferedFraction * width, fromX = reached)
-        fill(playedColor, playedFraction * width, fromX = reached)
-        bands.forEach { (from, to, color) -> fill(color, untilX = to * width, fromX = maxOf(start, from * width)) }
+    drawRoundRect(color = track, cornerRadius = radius)
+    reach?.let { (fraction, color) -> fill(color, 0f, fraction) }
+    // Beside the played part, not under it: at rest that lets the picture through.
+    buffered?.let { fill(it, maxOf(playedFraction, fromFraction), bufferedFraction) }
+    fill(played, fromFraction, playedFraction)
+    bands.forEach { (from, to, color) -> fill(color, from, to) }
+    ticks.forEach { tick ->
+        if (tick.fraction <= 0.001f || tick.fraction > 1f) return@forEach
+        drawRect(
+            color = Color.White.copy(alpha = if (tick.hasAired) 0.85f else 0.28f),
+            topLeft = Offset(tick.fraction * size.width - 0.5.dp.toPx(), -tickRise),
+            size = Size(tickWidth, size.height + 2 * tickRise),
+        )
     }
 }
 

@@ -169,12 +169,11 @@ import org.siloserver.silo.tv.ui.theme.LeftToRight
 import org.siloserver.silo.tv.ui.theme.endTextAlign
 
 // Geometry on a 960×540dp screen, following tvOS TVPlayerInfoHUD: the
-// Audio, Subtitles and Playback menus sit at the trailing edge just above the
+// Audio, Subtitles and Playback menus stand over their button, just above the
 // timeline, so the picture and the transport stay in view; Info sits at the
 // top centre on its own.
 private val HudMenuWidth = 320.dp
-/** Over the timeline, clear of the buttons that open the menus. */
-private val HudMenuBottomInset = TvPlayerMetrics.ButtonsBottom + TvPlayerMetrics.ButtonHeight + 10.dp
+/** Above a menu as tall as it gets; a longer one scrolls. */
 private val HudMenuTopInset = 24.dp
 
 /** Where the open menu's button starts, from the left edge of the screen. */
@@ -183,11 +182,12 @@ internal val LocalHudMenuAnchor = staticCompositionLocalOf { TvPlayerChrome.Side
 /** Room for a panel [width] wide that starts above its button, or as near as the screen allows. */
 @Composable
 internal fun Modifier.hudMenuInsets(width: Dp): Modifier {
-    val farthest = LocalConfiguration.current.screenWidthDp.dp - TvPlayerChrome.SideInset - width
+    val screen = LocalConfiguration.current
+    val farthest = screen.screenWidthDp.dp - TvPlayerChrome.SideInset - width
     return absolutePadding(
         left = LocalHudMenuAnchor.current.coerceAtMost(farthest).coerceAtLeast(TvPlayerChrome.SideInset),
-        top = HudMenuTopInset,
-        bottom = HudMenuBottomInset,
+        top = (screen.screenHeightDp.dp - TvPlayerMetrics.MenuBottom - TvPlayerMetrics.MenuMaxHeight).coerceAtLeast(HudMenuTopInset),
+        bottom = TvPlayerMetrics.MenuBottom,
     )
 }
 private val HudMenuPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)

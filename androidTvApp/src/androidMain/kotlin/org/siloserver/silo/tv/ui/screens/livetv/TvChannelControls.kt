@@ -1,6 +1,5 @@
 package org.siloserver.silo.tv.ui.screens.livetv
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -89,6 +88,7 @@ import org.siloserver.silo.tv.ui.screens.player.TvClockTexts
 import org.siloserver.silo.tv.ui.screens.player.TvPausedLabel
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerControlsFrame
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerHeaderWidth
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerInfoCard
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerMenu
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerMetrics
@@ -100,6 +100,7 @@ import org.siloserver.silo.tv.ui.screens.player.TvReturnButton
 import org.siloserver.silo.tv.ui.screens.player.TvShelfRow
 import org.siloserver.silo.tv.ui.screens.player.TvShelfState
 import org.siloserver.silo.tv.ui.screens.player.TvSleepChip
+import org.siloserver.silo.tv.ui.screens.player.TvSleepChipTop
 import org.siloserver.silo.tv.ui.screens.player.TvTransportFocus
 import org.siloserver.silo.tv.ui.screens.player.TvTransportTarget
 import org.siloserver.silo.tv.ui.screens.player.VideoFillMode
@@ -361,7 +362,7 @@ internal fun BoxScope.TvChannelControls(
     val rowsOpen = shelfState.focused != null || menu == TvPlayerMenu.Info || panel != null
     val rise = animateFloatAsState(
         targetValue = if (rowsOpen) 1f else 0f,
-        animationSpec = tween(TvPlayerMetrics.OPEN_MS, easing = FastOutSlowInEasing),
+        animationSpec = tween(TvPlayerMetrics.OPEN_MS, easing = TvPlayerMetrics.EaseOut),
         label = "channelShelfRise",
     )
     val density = LocalDensity.current
@@ -409,7 +410,7 @@ internal fun BoxScope.TvChannelControls(
             menu == TvPlayerMenu.Info -> 0.dp
             visible && rowsOpen -> TvPlayerMetrics.DockHeight + TvPlayerMetrics.ShelfRise
             visible -> TvPlayerMetrics.DockHeight
-            peeks -> TvPlayerMetrics.PeekBottom + 60.dp
+            peeks -> TvPlayerMetrics.PeekHeight
             else -> 0.dp
         }
         link.reachPx = with(density) { reach.roundToPx() }
@@ -556,7 +557,7 @@ internal fun BoxScope.TvChannelControls(
 
     TvPlayerControlsFrame(
         visible = visible,
-        rise = { rise.value },
+        shelfOpen = rowsOpen,
         menuOpen = menu != null || panel != null,
         replaced = menu == TvPlayerMenu.Info,
         modifier = Modifier.shelfEntryKeys(
@@ -576,7 +577,7 @@ internal fun BoxScope.TvChannelControls(
         ) {
             Column(Modifier.fillMaxWidth()) {
                 LeftToRight { timeline(true) }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(TvPlayerMetrics.ButtonSpacing))
                 Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = TvPlayerChrome.SideInset)) {
                     TvPlayerTransportCluster(
                         isPlaying = !controls.status.paused,
@@ -603,7 +604,7 @@ internal fun BoxScope.TvChannelControls(
                             .onFocusChanged { if (it.hasFocus) shelfState.onLeft() else focusedButton = null }
                             .graphicsLayer { alpha = if (picking) 0f else 1f },
                     )
-                    if (picking) Text(stringResource(R.string.player_scrubber_hint), style = TvPlayerType.ButtonLabel, maxLines = 1)
+                    if (picking) Text(stringResource(R.string.player_scrubber_hint), style = TvPlayerType.ControlLabel, maxLines = 1)
                 }
                 Spacer(Modifier.height(TvPlayerMetrics.ShelfSpacing))
                 TvPlayerShelf(
@@ -716,7 +717,7 @@ internal fun BoxScope.TvChannelControls(
         ) { LeftToRight { timeline(false) } }
     }
     if (!visible && !controls.listOpen && controls.status.paused) TvPausedLabel()
-    if (!controls.listOpen && menu == null) TvChannelSleepChip(sleepTimer, underClock = visible)
+    if (visible && menu != TvPlayerMenu.Info) TvChannelSleepChip(sleepTimer)
 
     menu?.takeIf { visible }?.let { open ->
         TvChannelMenu(
@@ -776,12 +777,12 @@ private fun channelFacts(controls: LiveTvControls, picture: TvChannelPicture): L
 }
 
 @Composable
-private fun BoxScope.TvChannelSleepChip(sleepTimer: SleepTimerController, underClock: Boolean) {
+private fun BoxScope.TvChannelSleepChip(sleepTimer: SleepTimerController) {
     val state by sleepTimer.state.collectAsState()
     val remaining = (state as? SleepTimerState.Active)?.remainingSeconds ?: return
     TvSleepChip(
         remaining,
-        Modifier.align(Alignment.TopEnd).padding(top = if (underClock) 86.dp else 72.dp, end = TvPlayerChrome.SideInset),
+        Modifier.align(Alignment.TopEnd).padding(top = TvSleepChipTop, end = TvPlayerChrome.SideInset),
     )
 }
 
@@ -796,30 +797,33 @@ private fun TvChannelHeader(controls: LiveTvControls, behind: () -> Double?, mod
         modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            Modifier.widthIn(max = TvPlayerHeaderWidth).padding(bottom = 3.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
             LiveTvChannelTile(station, 26.dp)
             station.number?.takeIf(String::isNotBlank)?.let {
-                Text(it, style = TvPlayerType.Row.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+                Text(it, style = TvPlayerType.HeaderLine.copy(fontWeight = FontWeight.Bold), maxLines = 1)
             }
             Text(
-                station.name, style = TvPlayerType.Row, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                station.name, style = TvPlayerType.HeaderLine, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (!controls.status.tuning) TvLiveBadge(behind)
         }
         // "Live" beside the channel says where the viewer is, and there is only one of them.
         val mark = program?.mark(controls.now)?.takeUnless { it == ProgramMark.Live && atLive && !controls.status.tuning }
-        MarkedTitle(mark, Modifier.widthIn(max = 620.dp), size = 13) {
+        MarkedTitle(mark, Modifier.widthIn(max = TvPlayerHeaderWidth), size = 13) {
             Text(
-                controls.title, it, style = TvPlayerType.Title.copy(fontSize = 24.sp, lineHeight = 29.sp),
+                controls.title, it, style = TvPlayerType.HeaderTitle,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         val line = program?.let { listOfNotNull(controls.format.episodeLine(it.program), it.rating).joinToString(" · ") }
         if (!line.isNullOrBlank()) {
             Text(
-                line, style = TvPlayerType.Row.copy(color = TvPlayerChrome.Paper.copy(alpha = 0.82f)),
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                line, style = TvPlayerType.HeaderLine.copy(color = Color.White.copy(alpha = 0.82f)),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = TvPlayerHeaderWidth),
             )
         }
     }
@@ -840,7 +844,7 @@ private fun TvLiveBadge(behindNow: () -> Double?) {
         Text(
             if (behind == null) stringResource(R.string.tv_player_live)
             else stringResource(R.string.tv_live_atPosition, formatScrubberTime(behind)),
-            style = TvPlayerType.Time.copy(fontWeight = FontWeight.Bold), maxLines = 1,
+            style = TvPlayerType.TimeRow.copy(fontSize = 12.8.sp, lineHeight = 16.sp, fontWeight = FontWeight.Bold), maxLines = 1,
         )
     }
 }
@@ -926,9 +930,11 @@ private fun TvChannelTimeline(
         channel = TvChannelBar(
             earliestSec = shownSpan.earliest - stretch.start,
             liveSec = span?.let { it.live - stretch.start },
+            isLive = controls.station.mode == "live",
             leading = leading,
             middle = middle,
             trailing = program?.let { format.timeLeft(it.endMs, nowMs) },
+            isMiddleNote = note != null,
         ),
     )
 }
