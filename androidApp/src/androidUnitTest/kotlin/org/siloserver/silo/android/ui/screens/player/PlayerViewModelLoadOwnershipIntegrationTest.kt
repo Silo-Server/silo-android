@@ -711,6 +711,37 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun retryCarriesOffOnlyWhenTheViewerPickedIt() = runTest(dispatcher) {
+        for (picked in listOf(false, true)) {
+            val starter = DeferredNonCooperativeStarter()
+            val fixture = playerViewModel(starter, backgroundScope)
+            fixture.manager.sequenced = true
+            val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+            try {
+                val viewModel = fixture.viewModel
+                viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+                starter.awaitRequestCount(1)
+                starter.complete(0, ready(starter.request(0), "session-1").copy(playbackPlan = executionPlan()))
+                viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+                val mount = viewModel.uiState.value.mediaMountGeneration
+                viewModel.onMediaMountApplied(mount)
+                viewModel.onFirstVideoFrameRendered(mount)
+                if (picked) viewModel.onSelectSubtitle(-1)
+                viewModel.mutableUiState().update { it.copy(error = PlayerMessage.Raw("stopped"), playbackPlan = null) }
+
+                viewModel.retry()
+                starter.awaitRequestCount(2)
+
+                // Carried, Off becomes mode "off", which starts forced subtitles.
+                val expected = org.siloserver.silo.model.playback.SeriesSubtitleChoice.Off.takeIf { picked }
+                assertEquals(expected, starter.request(1).carriedTrackChoices?.subtitle)
+            } finally {
+                store.clear()
+            }
+        }
+    }
+
+    @Test
     fun retryWhileChromecastPlaysLeavesThePhonePaused() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)

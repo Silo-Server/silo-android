@@ -151,7 +151,6 @@ fun resolveAutoSubtitle(
         // on — what the settings copy promises and the web player does: the
         // forced track in the language of the audio that plays, else nothing.
         if (!context.showForced) return AutoSubtitleResolution.Disable
-        if (autoSubtitleLanguageKey(context.audioLanguage) == null) return AutoSubtitleResolution.Disable
         return bestForcedAutoSubtitleCandidate(playable, context.audioLanguage)
             ?.let(AutoSubtitleResolution::Select)
             ?: AutoSubtitleResolution.Disable
@@ -187,9 +186,7 @@ fun resolveAutoSubtitle(
         ?: if (context.showForced) {
             // Forced lines translate what the audio leaves foreign, so they only
             // help a viewer who hears that language; one in another language doesn't.
-            context.audioLanguage
-                ?.takeIf { audioLanguage != null }
-                ?.let { bestForcedAutoSubtitleCandidate(playable, it) }
+            bestForcedAutoSubtitleCandidate(playable, context.audioLanguage)
         } else {
             null
         }
@@ -252,9 +249,9 @@ private fun bestForcedAutoSubtitleCandidate(
         .filter { it.forced }
         .minWithOrNull(autoSubtitlePreferenceOrder(language))
 
-/** The candidates in any variant of [language]; all of them when it is null. */
+/** The candidates in any variant of [language]; none when it is unknown. */
 private fun List<AutoSubtitleCandidate>.inLanguage(language: String?): List<AutoSubtitleCandidate> {
-    val key = autoSubtitleLanguageKey(language) ?: return this
+    val key = autoSubtitleLanguageKey(language) ?: return emptyList()
     return filter { autoSubtitleLanguageKey(it.language) == key }
 }
 

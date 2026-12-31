@@ -405,6 +405,18 @@ class AutoSubtitleResolverTest {
     }
 
     @Test
+    fun noForcedTrackStartsWhenTheAudioLanguageIsUnknown() {
+        for (audioLanguage in listOf(null, "und")) {
+            assertNull(
+                resolveAutoSubtitle(
+                    catalogAutoSubtitleCandidates(listOf(track(lang = "eng").copy(forced = true), track(lang = "und").copy(forced = true))),
+                    AutoSubtitleContext(preferredLanguage = "es", mode = "auto", showForced = true, audioLanguage = audioLanguage),
+                ).selectedCandidate(),
+            )
+        }
+    }
+
+    @Test
     fun alwaysWithoutAPreferredLanguageIsOff() {
         val english = track(lang = "eng", title = "English")
         val forced = english.copy(title = "Forced", forced = true)

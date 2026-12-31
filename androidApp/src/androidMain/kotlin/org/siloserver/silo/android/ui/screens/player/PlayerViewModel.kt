@@ -6814,11 +6814,15 @@ class PlayerViewModel(
      * What a version switch carries to the target file, by identity: the
      * picks made in this player, else the subtitle that plays now — restored
      * from this device's memory, chosen by Auto, or a pick that could not be
-     * described as a series choice. Null when there is nothing to carry.
+     * described as a series choice. Off is carried only as a pick: it becomes
+     * mode "off", which starts forced subtitles, so where Auto chose no
+     * subtitles it decides again. Null when there is nothing to carry.
      */
     private fun versionSwitchTrackChoices(state: PlayerUiState): org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? {
         val picks = sessionTrackChoices?.takeIf { it.seriesKey == trackChoiceKey(state) }
-        val playingSubtitle = if (state.pendingSubtitleIdentity == null) {
+        val autoChoseOff = state.committedSubtitleIdentity == SubtitleIdentity.Off &&
+            chosenSubtitles[state.contentId] == null
+        val playingSubtitle = if (state.pendingSubtitleIdentity == null && !autoChoseOff) {
             org.siloserver.silo.model.playback.SeriesSubtitleChoice.of(state.committedSubtitleIdentity, state.subtitleTracks)
         } else {
             null
@@ -9380,6 +9384,7 @@ class PlayerViewModel(
             preferredLanguage = preferences.preferredLanguage,
             subtitleMode = preferences.mode,
             showForcedSubtitles = preferences.showForced,
+            trackSignature = preferences.trackSignature,
         )
         return when (selection) {
             is MobileSubtitleAutoSelection.Select ->
@@ -9413,6 +9418,7 @@ class PlayerViewModel(
             preferredLanguage = language ?: profile?.subtitleLanguage.orNullIfBlank(),
             mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
             showForced = forced ?: profile?.showForcedSubtitles ?: true,
+            trackSignature = watchDetail?.effectiveSubtitleTrackSignature,
         )
     }
 
