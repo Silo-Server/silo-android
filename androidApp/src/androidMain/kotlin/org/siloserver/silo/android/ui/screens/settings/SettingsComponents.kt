@@ -617,7 +617,8 @@ fun SettingsIndexedDropdownRow(
     overridden: Boolean = false,
     showDivider: Boolean = true,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    // A row that gets disabled closes its menu.
+    var expanded by remember(enabled) { mutableStateOf(false) }
 
     Box(modifier = modifier) {
         SettingsRow(

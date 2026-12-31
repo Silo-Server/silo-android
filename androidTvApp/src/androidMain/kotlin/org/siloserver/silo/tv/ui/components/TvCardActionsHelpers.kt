@@ -3,13 +3,11 @@ package org.siloserver.silo.tv.ui.components
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import org.siloserver.silo.common.ui.CardWatchedState
 import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.catalog.BrowseItem
-import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.MembershipActions
@@ -37,27 +35,21 @@ fun rememberTvBrowseItemCardActions(
     // Key on userState too (phone parity): when refreshed data re-emits with a
     // changed userState, the card must reflect new watched/favorite/watchlist
     // badges instead of keeping the stale snapshot.
-    var state by remember(item.contentId, item.userState, item.positionSeconds) {
-        mutableStateOf(item)
-    }
+    val card = remember(item.contentId, item.userState, item.positionSeconds) { CardWatchedState(item) }
 
     val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, scope) {
-        // The state before the latest watched change, put back if its write fails.
-        var previous = state
         coordinator.tvCardActions(
             contentId = item.contentId,
             scope = scope,
-            onWatchedChanged = { watched ->
-                previous = state
-                state = state.withWatched(watched)
-            },
-            onWatchedWriteFailed = { state = previous },
+            onWatchedChanged = card::onChanged,
+            onWatchedWriteFailed = card::onLatestWriteFailed,
+            onAnyWatchedWriteSucceeded = card::onWriteSucceeded,
         )
     }
 
     val membershipActions by coordinator.memberships.actions.collectAsState()
-    val displayed = coordinator.withMembershipChanges(item.contentId, state.userState, membershipActions)
-    return Triple(actions, displayed, state.positionSeconds)
+    val displayed = coordinator.withMembershipChanges(item.contentId, card.shown.userState, membershipActions)
+    return Triple(actions, displayed, card.shown.positionSeconds)
 }
 
 /** [userState] with the favorite and watchlist changes still current for [contentId]. */
@@ -85,12 +77,15 @@ fun MediaActionsCoordinator.tvCardActions(
     onWatchedWriteFailed: () -> Unit,
     /** The latest watched write succeeded. */
     onWatchedWriteSucceeded: () -> Unit = {},
+    /** Any watched write succeeded, also one a newer change has replaced. */
+    onAnyWatchedWriteSucceeded: (watched: Boolean, sequence: Long) -> Unit = { _, _ -> },
 ): TvMediaCardActions = TvMediaCardActions(
     onSetWatched = { watched ->
         val writeIntent = beginWatched(contentId, watched)
         onWatchedChanged(watched)
         scope.launch {
             val result = performPersonalWrite(writeIntent)
+            if (result is ApiResult.Success) onAnyWatchedWriteSucceeded(watched, writeIntent.sequence)
             if (!isCurrent(writeIntent)) return@launch
             if (result is ApiResult.Success) {
                 onWatchedWriteSucceeded()

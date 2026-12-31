@@ -31,6 +31,7 @@ enum class SettingsPage {
         SettingKeys.CATALOG_METADATA_LANGUAGE -> General
         PlaybackSettingsKeys.ThemeMusicEnabled, PlaybackSettingsKeys.ThemeMusicLoop -> Appearance
         SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE,
+        SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE,
         SettingKeys.PLAYBACK_SUBTITLE_MODE,
         SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES,
         PlaybackSettingsKeys.SubtitleAppearance,

@@ -58,6 +58,8 @@ data class EditProfileUiState(
     val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
+    /** Why [name] was refused, shown under its field. */
+    val nameError: UiText? = null,
     val error: UiText? = null,
     val saveSuccess: Boolean = false,
 ) {
@@ -102,7 +104,7 @@ class EditProfileViewModel(
     fun loadProfile(profileId: String) {
         loadLibraries()
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, profileId = profileId, requestsAllowedSupported = null, photo = null, error = null) }
+            _uiState.update { it.copy(isLoading = true, profileId = profileId, requestsAllowedSupported = null, photo = null, nameError = null, error = null) }
 
             when (val result = profileRepository.householdProfiles()) {
                 is ApiResult.Success -> {
@@ -167,7 +169,7 @@ class EditProfileViewModel(
     }
 
     fun onNameChanged(value: String) {
-        _uiState.update { it.copy(name = value, error = null) }
+        _uiState.update { it.copy(name = value, nameError = null, error = null) }
     }
 
     /** Picks a drawing, or the initials when [preset] is null. */
@@ -255,8 +257,9 @@ class EditProfileViewModel(
         _uiState.update { it.copy(language = language) }
     }
 
-    fun onSubtitleLanguageSelected(language: String?) {
-        _uiState.update { it.copy(subtitleLanguage = language) }
+    /** Always on, with the preferred subtitle [language] it needs. */
+    fun onAlwaysOnWithLanguageSelected(language: String) {
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = "always") }
     }
 
     fun onSubtitleModeSelected(mode: String) {
@@ -264,7 +267,11 @@ class EditProfileViewModel(
             // "Off" must go over the wire as the explicit "off" value, not null:
             // explicitNulls=false drops a null subtitle_mode so the server would
             // keep the previous mode instead of switching subtitles off.
-            it.copy(subtitleMode = if (mode == "Off") "off" else mode.lowercase().replace(" ", "_"))
+            it.copy(
+                subtitleMode = if (mode == "Off") "off" else mode.lowercase().replace(" ", "_"),
+                // One chosen here was only for Always, so it goes with it.
+                subtitleLanguage = if (mode == "Always") it.subtitleLanguage else loadedForm.subtitleLanguage,
+            )
         }
     }
 
@@ -274,11 +281,11 @@ class EditProfileViewModel(
         val requestsAllowedSupported = current.requestsAllowedSupported ?: return
 
         if (current.name.isBlank()) {
-            _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
+            _uiState.update { it.copy(nameError = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
             return
         }
         if (existingProfiles.hasProfileNamed(current.name, excludeId = current.profileId)) {
-            _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameTaken)) }
+            _uiState.update { it.copy(nameError = UiText.Res(CommonR.string.profiles_error_nameTaken)) }
             return
         }
         if (current.pinEnabled && current.pin.isNotEmpty() && current.pin.length != 4) {

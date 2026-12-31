@@ -75,7 +75,6 @@ import org.siloserver.silo.model.catalog.SeasonPickerEntry
 import org.siloserver.silo.model.catalog.EpisodeGapKind
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeRailEntry
-import org.siloserver.silo.model.catalog.GapImage
 import org.siloserver.silo.model.catalog.MissingRun
 import org.siloserver.silo.tv.ui.components.TvHeroFactToken
 import org.siloserver.silo.tv.ui.components.TvPrimaryPillButton
@@ -357,17 +356,12 @@ private fun CaptionNote(text: String) {
     )
 }
 
-/** What the Series hero shows while a gap card has focus. */
+/** What the Series hero shows while a gap card has focus, over the series backdrop. */
 internal class TvGapHero(
     val title: String,
     val overview: String?,
     val sourceTokens: List<String>,
     val facts: List<TvHeroFactToken>,
-    /**
-     * The same art as the focused card: the episode's still, else the season
-     * or series poster; null draws no artwork rather than another episode's.
-     */
-    val still: GapImage?,
     /** Null when the gap offers nothing: a missing episode whose season can't be requested, or a Fold card. */
     val button: TvGapHeroButton?,
 )
@@ -510,7 +504,6 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
                 ).text(resources),
             ),
             facts = emptyList(),
-            still = rail.art(run.first),
             button = button,
         )
     }
@@ -527,7 +520,6 @@ internal fun rememberTvGapHero(entry: EpisodeRailEntry, rail: EpisodeGapRail, ep
         facts = listOfNotNull(
             TvDetailMetadata.abbreviatedDate(shown.episode.airDate)?.let { TvHeroFactToken.TextToken(it) },
         ),
-        still = rail.art(shown),
         button = button,
     )
 }

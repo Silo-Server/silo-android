@@ -5,6 +5,9 @@ import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.PlaybackVariant
 import org.siloserver.silo.model.catalog.PlaybackVariantPart
 import kotlin.test.Test
+import kotlin.test.assertTrue
+import kotlin.test.assertNull
+import kotlin.test.assertFalse
 import kotlin.test.assertEquals
 
 class DetailVersionSelectorTest {
@@ -111,5 +114,26 @@ class DetailVersionSelectorTest {
         assertEquals(10, selectFor(LeafItemUserData(played = true, positionSeconds = 0.0, lastFileId = 11)))
         // A rewatch stopped in part 2 keeps it, though the title stays marked played.
         assertEquals(11, selectFor(LeafItemUserData(played = true, positionSeconds = 600.0, lastFileId = 11)))
+    }
+
+    @Test
+    fun aChannelTakesTheVersionThatFitsTheQualityAndTheSlot() {
+        fun version(id: Int, resolution: String, length: Double, edition: String? = null) =
+            FileVersion(fileId = id, resolution = resolution, duration = length, editionKey = edition)
+        val versions = listOf(
+            version(1, "2160p", 3000.0), version(2, "1080p", 3300.0), version(3, "1080p", 3004.0),
+            version(4, "720p", 2996.0), version(5, "1080p", 3000.0, edition = "extended"),
+        )
+        fun pick(quality: String?, scheduled: Int = 1) = selectChannelVersion(scheduled, versions, emptyList(), quality)?.fileId
+
+        assertEquals(1, pick(null))
+        // Not 2, which is five minutes longer, nor 5, another edition.
+        assertEquals(3, pick("1080p"))
+        assertEquals(4, pick("720p"))
+        // Nothing else is as long as this one.
+        assertEquals(2, pick("720p", scheduled = 2))
+        assertNull(pick(null, scheduled = 9))
+        assertFalse(versions.areOnly4K())
+        assertTrue(versions.take(1).areOnly4K())
     }
 }

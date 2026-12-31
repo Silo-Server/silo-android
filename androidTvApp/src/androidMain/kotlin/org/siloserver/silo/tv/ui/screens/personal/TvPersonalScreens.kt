@@ -282,7 +282,7 @@ fun TvHistoryScreen(
         state = state,
         controls = null,
         onItemClick = onItemClick,
-        onLoadMore = viewModel::loadMore,
+        onLoadMore = viewModel::loadMoreCards,
         onRetry = viewModel::retry,
         onInitialContentFocus = onInitialContentFocus,
     )

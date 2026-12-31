@@ -67,4 +67,28 @@ class ActiveProfileStoreTest {
 
         assertNull(store.activeProfile.value)
     }
+
+    @Test
+    fun aRefreshKeepsTheFallbackSubtitleLanguageUntilTheServerAnswers() = runTest {
+        var answer: String? = null
+        var meanwhile: () -> Unit = {}
+        val store = ActiveProfileStore(FakeProfileRepository(), readSubtitleFallback = { meanwhile(); answer })
+        store.refresh()
+        assertNull(store.activeProfile.value?.subtitleFallbackLanguage)
+
+        // A failed read is tried again without loading the profile again.
+        answer = "en"
+        store.refresh()
+        assertEquals("en", store.activeProfile.value?.subtitleFallbackLanguage)
+
+        answer = null
+        store.refresh(force = true)
+        assertEquals("en", store.activeProfile.value?.subtitleFallbackLanguage)
+
+        // Set to None in Settings while an older answer is on its way.
+        answer = "en"
+        meanwhile = { store.update { it.copy(subtitleFallbackLanguage = "") } }
+        store.refresh(force = true)
+        assertEquals("", store.activeProfile.value?.subtitleFallbackLanguage)
+    }
 }

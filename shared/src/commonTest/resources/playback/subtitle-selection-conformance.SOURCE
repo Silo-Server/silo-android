@@ -1,0 +1,8 @@
+repository=https://github.com/Silo-Server/silo-server
+path=contracts/playback/subtitle-selection-conformance.json
+branch=main
+commit=98c7625a6e9cc46d96d44c3e81b9793549f1c18c
+sha256=09c0729b48faf7e798785647ad03840b769959f045bc84a1e0f0564e0189d663
+
+A byte-identical copy of the shared subtitle selection cases; do not hand-edit
+it. SubtitleSelectionConformanceTest replays them.
