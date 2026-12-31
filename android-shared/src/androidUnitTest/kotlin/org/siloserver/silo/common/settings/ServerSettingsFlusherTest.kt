@@ -768,6 +768,7 @@ class ServerSettingsFlusherTest {
 
         assertEquals(ProfileSettingsQueue.Save.SAVED, flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner))
 
+        assertEquals(1, api.batches.size)
         assertEquals(alwaysOnInEnglish.keys.toList(), api.calls.map { it.key })
         coroutineContext.cancelChildren()
     }
