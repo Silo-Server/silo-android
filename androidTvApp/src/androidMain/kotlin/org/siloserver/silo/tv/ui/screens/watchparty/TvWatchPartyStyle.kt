@@ -87,6 +87,7 @@ import org.siloserver.silo.tv.ui.theme.FocusedContent
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
 import org.siloserver.silo.tv.ui.theme.mirrored
+import org.siloserver.silo.common.i18n.currentInterfaceLocale
 import org.siloserver.silo.util.firstInitial
 import org.siloserver.silo.watchtogether.WatchPartyConnectionTone
 import org.siloserver.silo.watchtogether.watchPartyAvatarIndex
@@ -525,7 +526,7 @@ internal fun TvPartySeat(member: RoomMember, state: WatchPartySeatState, size: D
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = watchPartyDisplayName(member.displayName.trim()).firstInitial().orEmpty(),
+                    text = watchPartyDisplayName(member.displayName.trim()).firstInitial(currentInterfaceLocale()).orEmpty(),
                     fontSize = (size.value * 0.36f / 0.86f).sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SiloOnSurface,

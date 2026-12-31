@@ -622,7 +622,7 @@ private fun TvProfileTilePreview(
     hasPin: Boolean,
     isChild: Boolean,
 ) {
-    val avatarText = remember(avatar, name) { profileAvatarDisplayText(avatar, name) }
+    val avatarText = profileAvatarDisplayText(avatar, name)
     val avatarImage = rememberProfileAvatarImage(avatar)
     val shape = RoundedCornerShape(18.dp)
     val tint = remember(name, avatar) { profilePreviewTint("$name-${avatar.avatar}") }
