@@ -1,6 +1,9 @@
 package org.siloserver.silo.android.ui.screens.player
 
 import androidx.media3.common.Player
+import org.siloserver.silo.android.ui.screens.detail.ItemDetailUiState
+import org.siloserver.silo.android.ui.screens.detail.autoSubtitleProfile
+import org.siloserver.silo.android.ui.screens.detail.subtitleAutoContext
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 
@@ -2011,7 +2014,7 @@ class MobileVideoPlaybackStarterSubtitlePreferenceTest {
         val item = org.siloserver.silo.model.catalog.ItemDetail(contentId = "starter", type = "movie", title = "Starter")
         // The title page and the player it starts.
         suspend fun languages(effective: String?): Pair<String?, String?> = Pair(
-            org.siloserver.silo.android.ui.screens.detail.subtitleAutoContext(
+            subtitleAutoContext(
                 item.copy(effectiveSubtitleLanguage = effective),
                 version = null,
                 selectedAudioIndex = null,
@@ -2022,6 +2025,13 @@ class MobileVideoPlaybackStarterSubtitlePreferenceTest {
 
         assertEquals(null to null, languages(effective = ""))
         assertEquals("en" to "en", languages(effective = null))
+
+        // Back to Auto on the page: a None that isn't the profile's leaves the answer unknown.
+        val backToAuto = ItemDetailUiState(
+            pickedSeriesSubtitleChoices = mapOf("starter" to org.siloserver.silo.model.playback.PendingSeriesSubtitleChoice(null)),
+        )
+        assertNull(backToAuto.autoSubtitleProfile(item.copy(effectiveSubtitleLanguage = ""), profile))
+        assertEquals(profile, backToAuto.autoSubtitleProfile(item, profile))
     }
 
     private fun assertChannelStart(allocation: MobileVideoSessionAllocation?, adopted: StartParams?, startPosition: Double) {
