@@ -37,6 +37,7 @@ data class TvOnDeckItem(
     val episodeLabels: String? = null,
     /** The episode's air date, YYYY-MM-DD. */
     val airDate: String? = null,
+    val runtimeMinutes: Int = 0,
 )
 
 /**
@@ -77,6 +78,7 @@ internal fun List<ResolvedSection>.toTvOnDeckItems(contentId: String, seriesId: 
                 episodeNumber = item.episodeNumber.takeIf { item.seasonNumber != null },
                 episodeLabels = item.episodeLabels,
                 airDate = item.airDate,
+                runtimeMinutes = item.runtime ?: item.durationSeconds?.let { (it / 60).toInt() } ?: 0,
                 artUrl = item.backdropUrl,
                 artThumbhash = item.backdropThumbhash,
                 progressFraction = progress,

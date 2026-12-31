@@ -83,8 +83,8 @@ internal sealed interface TvIdleOverlayFocusTarget {
     /** A row, at the card it was left from. */
     data class Row(val row: TvShelfRow) : TvIdleOverlayFocusTarget
 
-    /** The row under the buttons, whichever it is. */
-    data object FirstRow : TvIdleOverlayFocusTarget
+    /** The row [down] rows under the first, whichever it is, and [aside] cards from where it opens. */
+    data class RowBelow(val down: Int = 0, val aside: Int = 0) : TvIdleOverlayFocusTarget
 
     companion object {
         /** The controls always open here. */
@@ -225,11 +225,12 @@ internal fun TvPlayerIdleOverlay(
         val target = focusRequest.target
         val row = when (target) {
             is TvIdleOverlayFocusTarget.Row -> target.row
-            TvIdleOverlayFocusTarget.FirstRow -> latestRows.first()
+            is TvIdleOverlayFocusTarget.RowBelow -> latestRows[target.down.coerceAtMost(latestRows.lastIndex)]
             else -> null
         }
         if (row != null) {
             shelfState.enter(row, latestEntryOf(row))
+            if (target is TvIdleOverlayFocusTarget.RowBelow && target.aside != 0) shelfState.nudge(target.aside)
             latestOnFocusLanded(focusRequest.nonce)
             return@LaunchedEffect
         }
@@ -832,7 +833,7 @@ private fun OnDeckCard(item: TvOnDeckItem, onClick: () -> Unit, focus: Modifier)
         // Of another series, so "E3" alone would say too little.
         mark = tvEpisodeMark(item.seasonNumber, item.episodeNumber, null, item.episodeLabels, item.airDate),
         title = item.title,
-        runtime = null,
+        runtime = item.runtimeMinutes.takeIf { it > 0 }?.let { hoursMinutesLabel(it) },
         onClick = onClick,
         focus = focus,
     ) {

@@ -1907,17 +1907,27 @@ fun TvPlayerScreen(
                 event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
             ) {
                 val awaited = (idleOverlayFocusRequest.target as? TvIdleOverlayFocusTarget.Button)?.target
-                when (event.keyCode) {
+                val row = idleOverlayFocusRequest.target as? TvIdleOverlayFocusTarget.RowBelow
+                val aside = if ((event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) != latestRtl) 1 else -1
+                if (row != null) when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> requestIdleOverlayFocus(
+                        if (row.down == 0) TvIdleOverlayFocusTarget.Button(lastTransportTarget) else TvIdleOverlayFocusTarget.RowBelow(row.down - 1),
+                    )
+                    KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.RowBelow(row.down + 1))
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> requestIdleOverlayFocus(row.copy(aside = row.aside + aside))
+                    // Nobody has seen yet which card it would take.
+                    in SelectKeys -> Unit
+                    else -> return@handler false
+                } else when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
-                    KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.FirstRow)
+                    KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.RowBelow())
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         val buttons = listOfNotNull(
                             TvTransportTarget.PlayPause,
                             TvTransportTarget.ReturnToTitle.takeIf { titleReturns.whilePlaying(playerState.contentId) != null },
                         ) + latestPlayerMenus.map { TvTransportTarget.Menu(it) }
                         val at = buttons.indexOf(awaited).coerceAtLeast(0)
-                        val by = if ((event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) != latestRtl) 1 else -1
-                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(buttons[(at + by).coerceIn(buttons.indices)]))
+                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(buttons[(at + aside).coerceIn(buttons.indices)]))
                     }
                     in SelectKeys -> when {
                         awaited is TvTransportTarget.Menu -> openPlayerMenu(awaited.menu)
