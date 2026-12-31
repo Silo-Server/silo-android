@@ -1,7 +1,5 @@
 package org.siloserver.silo.tv.ui.screens.player
 
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -12,12 +10,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import org.siloserver.silo.common.remote.RemoteControls
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.R as CommonR
 
@@ -43,7 +37,7 @@ internal class TvControlsActions(
  * `TvPlayerOverlays`).
  */
 @Composable
-internal fun BoxScope.TvPlayerControlsLayer(
+internal fun TvPlayerControlsLayer(
     viewModel: TvPlayerViewModel,
     state: TvPlayerViewModel.UiState,
     visible: Boolean,
@@ -73,9 +67,6 @@ internal fun BoxScope.TvPlayerControlsLayer(
     SideEffect { if (visible) built = true }
     val solo = watchParty == null
     val started = !state.awaitingFirstFrame
-    if (visible && solo && !state.hudOpen && state.sessionId != null) {
-        RemoteControls(devices, state.sessionId, Modifier.align(Alignment.TopEnd).padding(24.dp))
-    }
     LaunchedEffect(visible) { if (visible) viewModel.renewChapterPictures() }
     TvReadyChapterPictures(state.chapters, timeline.clock, started && canSeek)
 

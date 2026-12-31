@@ -9,7 +9,7 @@ import org.siloserver.silo.common.remote.Bind
 import org.siloserver.silo.common.remote.RemoteEngine
 import org.siloserver.silo.common.remote.RemotePlayerBinding
 import org.siloserver.silo.common.remote.RemoteOutput
-import org.siloserver.silo.common.remote.RemoteControls
+import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.remote.isPlayingInGroup
 import org.siloserver.silo.common.remote.isCueing
 import org.siloserver.silo.player.trackLanguageDisplayName
@@ -3343,6 +3343,14 @@ fun TvPlayerScreen(
                             onIntroSkipModeChanged = viewModel::onSetIntroSkipMode,
                             autoPlayNext = autoPlayNextEnabled,
                             onAutoPlayNextChanged = viewModel::onSetAutoPlayNext,
+                            onOpenDevices = if (watchParty != null || state.sessionId == null || devices.activeRooms(state.sessionId).isEmpty()) {
+                                null
+                            } else {
+                                {
+                                    viewModel.closeHUD()
+                                    devices.openPicker(state.sessionId)
+                                }
+                            },
                             audioDelayMs = audioDelayMs,
                             audioDelayEnabled = audioDelayAvailable,
                             onAudioDelayChanged = viewModel::onAudioDelayChanged,

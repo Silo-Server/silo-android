@@ -163,6 +163,7 @@ import org.siloserver.silo.tv.ui.focus.rememberTvContentInitialFocus
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.currentNumberLocale
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.tv.ui.theme.LeftToRight
@@ -276,6 +277,8 @@ internal fun TvPlayerHud(
     onIntroSkipModeChanged: (IntroSkipMode) -> Unit,
     autoPlayNext: Boolean,
     onAutoPlayNextChanged: (Boolean) -> Unit,
+    /** Opens the picker of the screens that play. Null while there is no other one. */
+    onOpenDevices: (() -> Unit)?,
     audioDelayMs: Int,
     audioDelayEnabled: Boolean,
     onAudioDelayChanged: (Int) -> Unit,
@@ -590,6 +593,7 @@ internal fun TvPlayerHud(
                             onIntroSkipModeChanged = onIntroSkipModeChanged,
                             autoPlayNext = autoPlayNext,
                             onAutoPlayNextChanged = onAutoPlayNextChanged,
+                            onOpenDevices = onOpenDevices,
                             audioDelayRow = {
                                 if (audioDelayEnabled && !hasAudioMenu) {
                                     HudAudioDelayRow(audioDelayMs, true, onAudioDelayChanged, menuEnabled && playbackDetail == null, presentPicker)
@@ -1012,6 +1016,7 @@ private fun HudPlaybackMenu(
     onIntroSkipModeChanged: (IntroSkipMode) -> Unit,
     autoPlayNext: Boolean,
     onAutoPlayNextChanged: (Boolean) -> Unit,
+    onOpenDevices: (() -> Unit)?,
     /** The audio delay of a title without an Audio menu. */
     audioDelayRow: @Composable () -> Unit,
     entryFocusRequester: FocusRequester,
@@ -1130,6 +1135,14 @@ private fun HudPlaybackMenu(
     }
 
     HudMenuSection(header = stringResource(CommonR.string.player_hud_playback)) {
+        if (onOpenDevices != null) {
+            HudActionRow(
+                label = stringResource(CommonR.string.remote_devices_title),
+                icon = RoomsIcon,
+                enabled = enabled,
+                onClick = onOpenDevices,
+            )
+        }
         if (speedRowVisible) {
             HudFocusedSettingRow(
                 label = stringResource(CommonR.string.player_settings_speed),
