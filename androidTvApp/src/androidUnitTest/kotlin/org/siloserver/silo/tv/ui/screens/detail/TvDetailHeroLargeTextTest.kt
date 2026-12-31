@@ -3,6 +3,7 @@ package org.siloserver.silo.tv.ui.screens.detail
 import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -84,4 +85,33 @@ class TvDetailHeroLargeTextTest {
     @Test fun largeTextWithEpisodeTabs() = check(1.3f, tabs = true)
 
     @Test fun largestTextWithEpisodeTabs() = check(2f, tabs = true)
+
+    /** The hero sits in a scrolling page, where nothing but its own size limits the artwork. */
+    @Test
+    fun artworkDoesNotStretchAMovieHero() {
+        composeRule.setContent {
+            SiloTvTheme {
+                LazyColumn {
+                    item {
+                        TvDetailHero(
+                            title = "Movie",
+                            seriesTitle = null,
+                            logoUrl = null,
+                            backdropUrl = "https://example.invalid/backdrop.jpg",
+                            backdropThumbhash = null,
+                            sourceTokens = emptyList(),
+                            ratingChip = null,
+                            overview = overview,
+                            tagline = null,
+                            factsLine = emptyList(),
+                            directorText = null,
+                            actions = { Box(Modifier.size(38.dp)) },
+                            modifier = Modifier.testTag("hero"),
+                        )
+                    }
+                }
+            }
+        }
+        assertEquals(345f, composeRule.onNodeWithTag("hero").getBoundsInRoot().height.value, 0.6f)
+    }
 }

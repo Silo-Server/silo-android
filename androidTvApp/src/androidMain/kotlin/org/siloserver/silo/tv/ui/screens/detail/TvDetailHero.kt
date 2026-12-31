@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
@@ -144,7 +145,10 @@ internal fun TvDetailHero(
                 // Keeps the opening card's artwork until the full-size image loads.
                 holdPreviousImage = true,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    // The artwork can be taller than the hero, so it must not
+                    // take part in sizing one that grows with its text.
+                    .matchParentSize()
+                    .wrapContentSize(Alignment.TopEnd)
                     // Movie and Series artwork share the same top edge. A
                     // layout offset here exposed the sampled page tint as a
                     // grey strip above only the Series image.
