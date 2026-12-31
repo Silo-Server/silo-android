@@ -497,8 +497,8 @@ fun LiveViewerLayout(
         val span = viewer.scheduledSpan?.invoke() ?: return LiveSkipLimit.Unavailable
         val limit = span.limit(seconds)
         when {
-            limit == LiveSkipLimit.Oldest -> Unit
-            limit == LiveSkipLimit.Live -> if (span.isBehind) goLive()
+            !span.canSkip(seconds) -> Unit
+            limit == LiveSkipLimit.Live -> goLive()
             else -> viewer.scheduledSeek?.invoke(span.clamped(span.position + seconds))
         }
         return limit

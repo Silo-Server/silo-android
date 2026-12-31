@@ -245,7 +245,7 @@ internal fun BoxScope.TvChannelPanel(
     val now = entry.now
     val scope = rememberCoroutineScope()
     val marks by store.favoriteMarks.collectAsState()
-    val favorite = marks[channel.id]?.favorite ?: channel.favorite
+    val favorite = store.isFavorite(entry, marks)
     val overview by produceState(now?.summary?.overview ?: now?.program?.description, channel.id) {
         if (value.isNullOrBlank() && now != null) {
             (store.program(now.program.id) as? ApiResult.Success)?.data?.description?.let { value = it }

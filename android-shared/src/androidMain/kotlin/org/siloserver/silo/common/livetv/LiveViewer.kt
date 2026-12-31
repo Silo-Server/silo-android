@@ -395,6 +395,8 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         opened = false
         channel = null
         shown = null
+        // The recent channels know better once another one is opened.
+        previousChannel = null
         countStepsFrom(null)
         refusedSwitch = null
         lostLink = null

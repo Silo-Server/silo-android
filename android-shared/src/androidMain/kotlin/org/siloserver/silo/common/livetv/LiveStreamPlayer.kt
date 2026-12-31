@@ -105,9 +105,12 @@ data class LiveSpan(
     /** What stops a move by [seconds], in full or in part. */
     fun limit(seconds: Double): LiveSkipLimit? = when {
         seconds > 0 && position + seconds >= live - AT_LIVE -> LiveSkipLimit.Live
-        seconds < 0 && position - earliest < 1 -> LiveSkipLimit.Oldest
+        seconds < 0 && position + seconds < earliest -> LiveSkipLimit.Oldest
         else -> null
     }
+
+    /** Whether there is anywhere left to go that way. */
+    fun canSkip(seconds: Double): Boolean = if (seconds > 0) isBehind else position - earliest >= 1
 
     companion object {
         /** Closer to live than this is live. */
@@ -524,7 +527,7 @@ class LiveStreamPlayer(
         if (engine == null) return null
         val span = span() ?: return LiveSkipLimit.Unavailable
         val limit = span.limit(seconds)
-        if (limit != LiveSkipLimit.Oldest && (limit == null || span.isBehind)) seekTo(span.position + seconds)
+        if (span.canSkip(seconds)) seekTo(span.position + seconds)
         return limit
     }
 

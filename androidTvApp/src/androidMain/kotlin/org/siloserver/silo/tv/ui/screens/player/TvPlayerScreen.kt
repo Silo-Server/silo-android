@@ -1893,11 +1893,17 @@ fun TvPlayerScreen(
                         val by = if ((event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) != latestRtl) 1 else -1
                         requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(buttons[(at + by).coerceIn(buttons.indices)]))
                     }
-                    in SelectKeys -> if (awaited is TvTransportTarget.Menu) {
-                        openPlayerMenu(awaited.menu)
-                    } else {
-                        viewModel.togglePlayback(devices, watchParty)
-                        viewModel.setControlsVisible(true)
+                    in SelectKeys -> when {
+                        awaited is TvTransportTarget.Menu -> openPlayerMenu(awaited.menu)
+                        awaited == TvTransportTarget.NextEpisode -> viewModel.onUserRequestedNextUp()
+                        awaited == TvTransportTarget.Corner -> goToReturnPoint()
+                        // A card is picked once it has focus and can be seen.
+                        idleOverlayFocusRequest.target is TvIdleOverlayFocusTarget.Row ||
+                            idleOverlayFocusRequest.target == TvIdleOverlayFocusTarget.FirstRow -> Unit
+                        else -> {
+                            viewModel.togglePlayback(devices, watchParty)
+                            viewModel.setControlsVisible(true)
+                        }
                     }
                     else -> return@handler false
                 }

@@ -614,8 +614,9 @@ private fun TvPlayerTimeline(
 @Composable
 private fun <T, K> followed(flow: StateFlow<T>, active: Boolean, shown: (T) -> K): State<T> {
     val state = remember(flow) { mutableStateOf(flow.value) }
+    val latestShown by rememberUpdatedState(shown)
     LaunchedEffect(flow, active) {
-        if (active) flow.collect { if (shown(it) != shown(state.value)) state.value = it }
+        if (active) flow.collect { if (latestShown(it) != latestShown(state.value)) state.value = it }
     }
     return state
 }

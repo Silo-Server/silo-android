@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -152,8 +153,14 @@ internal class TvShelfState {
 
     /** Left or Right came that early: it counts from the card focus is on its way to. */
     internal fun nudge(by: Int) {
-        request = request?.let { it.copy(index = (it.index + by).coerceAtLeast(0), nonce = it.nonce + 1) }
+        request = request?.let { asked ->
+            val last = (counts[asked.row] ?: Int.MAX_VALUE) - 1
+            asked.copy(index = (asked.index.coerceAtMost(last) + by).coerceIn(0, last.coerceAtLeast(0)), nonce = asked.nonce + 1)
+        }
     }
+
+    /** How many cards each row has, for presses that come before the row does. */
+    internal val counts = mutableMapOf<TvShelfRow, Int>()
 
     internal fun onCardFocused(row: TvShelfRow, index: Int) {
         focused = row
@@ -212,6 +219,7 @@ internal fun TvPlayerShelf(
     /** One card; [focus] belongs on its focusable. */
     card: @Composable (row: TvShelfRow, index: Int, focus: Modifier) -> Unit,
 ) {
+    SideEffect { rows.forEach { state.counts[it] = count(it) } }
     val shownIndex = rows.indexOf(state.current).coerceAtLeast(0)
     val scrolled by animateFloatAsState(
         targetValue = shownIndex.toFloat(),

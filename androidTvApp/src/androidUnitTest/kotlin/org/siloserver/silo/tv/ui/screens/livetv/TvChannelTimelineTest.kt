@@ -32,6 +32,10 @@ class TvChannelTimelineTest {
         assertEquals(LiveSkipLimit.Live, span.limit(35.0))
         assertNull(span.limit(-30.0))
         assertEquals(LiveSkipLimit.Oldest, span.copy(position = 10.0).limit(-10.0))
+        assertFalse(span.copy(position = 10.0).canSkip(-10.0))
+        // Part of the way is a move, and still says where it stopped.
+        assertEquals(LiveSkipLimit.Oldest, span.copy(position = 20.0).limit(-30.0))
+        assertTrue(span.copy(position = 20.0).canSkip(-30.0))
         assertEquals(10.0, span.clamped(-5.0))
         assertTrue(span.isBehind)
         assertFalse(span.copy(position = 96.0).isBehind)

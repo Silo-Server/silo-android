@@ -45,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick as onAccessibilityClick
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -255,10 +256,10 @@ internal fun TvPlayerButton(
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 role = Role.Button
-                onAccessibilityClick {
+                if (enabled) onAccessibilityClick {
                     onClick()
                     true
-                }
+                } else disabled()
             }
             .padding(horizontal = 15.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp),

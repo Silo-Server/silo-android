@@ -714,7 +714,7 @@ internal fun BoxScope.TvChannelControls(
 }
 
 /** As the viewer left it: [marks] know of a change that the entry's answer can't. */
-private fun LiveTvStore.isFavorite(entry: OnNowEntry, marks: Map<String, FavoriteMark>): Boolean =
+internal fun LiveTvStore.isFavorite(entry: OnNowEntry, marks: Map<String, FavoriteMark>): Boolean =
     if (entry.channel.id in marks) withFavorites(entry.channel, entry.readStamp).favorite else entry.channel.favorite
 
 private const val NOTE_MS = 3_000L
