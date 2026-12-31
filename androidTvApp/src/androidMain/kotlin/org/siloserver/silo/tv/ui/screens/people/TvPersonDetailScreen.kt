@@ -72,6 +72,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.model.catalog.personInitials
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.personMetadataBadges
@@ -557,24 +558,13 @@ private fun PersonPortrait(person: Person) {
             )
         } else {
             Text(
-                text = person.initials(),
+                text = personInitials(person.name),
                 fontSize = 42.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = PersonSecondaryText,
             )
         }
     }
-}
-
-private fun Person.initials(): String {
-    val letters = name
-        .split(" ")
-        .filter { it.isNotBlank() }
-        .take(2)
-        .mapNotNull { it.firstOrNull() }
-        .joinToString("")
-        .uppercase()
-    return letters.ifEmpty { "?" }
 }
 
 // tvOS metadata badge (20pt small font, 16×8 capsule padding), sized up from
