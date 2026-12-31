@@ -159,7 +159,7 @@ class CalendarViewModel(
             // A refresh keeps the rows on screen, unless another timezone grouped them.
             val keepsDays = refresh && sameOwner && daysTimezone == timezone
             daysTimezone = timezone
-            _uiState.update { it.copy(days = if (keepsDays) it.days else cached.orEmpty(), isLoading = !refresh && cached == null,
+            _uiState.update { it.copy(days = if (keepsDays) it.days else cached.orEmpty(), isLoading = !keepsDays && cached == null,
                 isRefreshing = refresh, error = null, today = todayProvider()) }
             fetch(generation, state, timezone, owner)
         }
