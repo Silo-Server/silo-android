@@ -774,13 +774,12 @@ class ServerSettingsFlusherTest {
     }
 
     @Test
-    fun `a change made while settings are sent together is retried with the rest`() = runTest {
+    fun `a change made while settings are sent together goes out again with the rest`() = runTest {
         val owner = signedIn()
         lateinit var flusher: DefaultServerSettingsFlusher
         val api = RecordingSettingsApi().apply {
             batchesWrites()
             batchAnswers += offline
-            failNextPuts(1, offline)
             onBatch = {
                 if (batches.size == 1) {
                     flusher.enqueue(
@@ -792,8 +791,8 @@ class ServerSettingsFlusherTest {
         flusher = flusher(api, MemoryJournal(), { owner })
 
         flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
-        flusher.flushNow()
 
+        assertTrue(api.calls.isEmpty())
         assertEquals(
             listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr"), mode to JsonPrimitive("always")),
             api.batches.last().map { it.key to it.value },

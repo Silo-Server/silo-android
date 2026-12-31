@@ -696,19 +696,29 @@ class DefaultServerSettingsFlusher(
                         else -> queued
                     }
                 }
+                // What failed earlier goes out again beside a newer change to
+                // a setting it was saved together with.
+                val groups = snapshot.mapNotNullTo(HashSet()) { (slot, queued) -> (takingOver(slot, queued) as? PendingOp.Set)?.group?.id }
+                val sending = LinkedHashMap<PendingKey, PendingOp>()
+                for ((slot, failed) in retryable) {
+                    if (slot in snapshot || (failed as? PendingOp.Set)?.group?.id !in groups) continue
+                    val left = if (deviceWroteSinceFailure(slot)) failed.supersededByDeviceIntent(slot.key) else failed
+                    if (left != null) sending[slot] = left
+                }
+                sending += snapshot
                 val sentTogether = HashMap<PendingKey, Sent>()
-                snapshot.forEach { (composite, queued) ->
+                sending.forEach { (composite, queued) ->
                     sequence += 1
                     if (!composite.profileLevel) deviceHandledAt[composite] = sequence
                     val op = takingOver(composite, queued)
                     val group = (op as? PendingOp.Set)?.group
                     if (group != null && composite !in sentTogether) {
-                        val ops = snapshot.filterKeys { it.owner == composite.owner }
+                        val ops = sending.filterKeys { it.owner == composite.owner }
                             .mapNotNull { (slot, other) -> (takingOver(slot, other) as? PendingOp.Set)?.let { slot to it } }
                             .filter { (_, other) -> other.group?.id == group.id }
                             .sortedBy { (_, other) -> other.group?.position }
                             .toMap()
-                        // The rest of it is already saved, or failed earlier in this drain.
+                        // Otherwise the rest of it is already saved.
                         if (ops.size > 1) sentTogether += flushTogether(ops)
                     }
                     val sent = sentTogether[composite] ?: flushOne(composite, op)
