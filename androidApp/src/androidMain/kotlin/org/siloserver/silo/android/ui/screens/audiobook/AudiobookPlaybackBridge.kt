@@ -41,6 +41,7 @@ import org.siloserver.silo.common.player.mediaMetadata
  */
 @Composable
 fun AudiobookPlaybackBridge(session: ActiveAudiobook) {
+    val owner = LocalAudiobookSession.current
     val viewModel = session.player
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -96,6 +97,9 @@ fun AudiobookPlaybackBridge(session: ActiveAudiobook) {
         // the same url (e.g. the controller rebinding); without this guard the
         // second pass — after the resume position was already consumed — would
         // setMediaItem with startMs=0 and reset the book back to 0:00.
+        // stop() clears active synchronously. A pending stream or controller
+        // can still arrive before Compose disposes this bridge.
+        if (owner?.active?.value !== session) return@LaunchedEffect
         if (url == session.preparedUrl && c.holdsBook()) return@LaunchedEffect
         val mediaItem = MediaItem.Builder()
             .setUri(url)

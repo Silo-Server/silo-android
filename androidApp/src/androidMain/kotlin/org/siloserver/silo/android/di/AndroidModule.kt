@@ -560,6 +560,27 @@ val androidModule = module {
             secondarySubtitleLoader = get<org.siloserver.silo.common.player.SiloPlayerFactory>().secondarySubtitleLoader,
         )
     }
+    viewModel {
+        org.siloserver.silo.viewmodel.LiveTvGuideViewModel(
+            store = get(),
+            catalog = get(),
+            viewPreference = org.siloserver.silo.common.livetv.DeviceGuideViewPreference(androidContext()),
+        )
+    }
+    viewModel {
+        org.siloserver.silo.viewmodel.LiveTvChannelViewModel(
+            store = get(),
+            // One line per tune, play start, file end and stop, for counting rollovers.
+            log = { android.util.Log.i("SiloLiveTv", it) },
+        )
+    }
+    single {
+        org.siloserver.silo.common.livetv.LiveTvForegroundStarter(
+            store = get(),
+            profileSwitches = get<org.siloserver.silo.repository.ProfileRepository>().profileSwitches,
+            identityTransitions = get(),
+        )
+    }
     single { org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturns(get()) }
     viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false, homeLayoutChanges = get(), homeLayouts = get()) }
     viewModel { MainHeaderViewModel(get()) }
@@ -702,7 +723,7 @@ val androidModule = module {
         )
     }
     single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
-    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get(), liveTvStore = get()) }
     viewModel { DiagnosticsViewModel(get()) }
     viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { org.siloserver.silo.android.ui.screens.downloads.MonitoredSeriesViewModel(get(), get()) }

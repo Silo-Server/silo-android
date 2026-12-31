@@ -1,5 +1,6 @@
 package org.siloserver.silo.repository.port
 
+import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.DurableLoginAuthority
 
 /** UI retains the command witness through completion and explicit read recovery. */
@@ -13,7 +14,8 @@ interface MembershipPort {
 
     val changes: kotlinx.coroutines.flow.Flow<Unit> get() = kotlinx.coroutines.flow.flowOf(Unit)
 
-    suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: Kind): org.siloserver.silo.network.ApiResult<Boolean>
+    suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: Kind): ApiResult<Boolean>
+    suspend fun readFavorites(authority: DurableLoginAuthority, itemIds: List<String>): ApiResult<Map<String, Boolean>>
     suspend fun pending(authority: DurableLoginAuthority, limit: Int = 100): List<Command>
     suspend fun hasLegacyQuarantine(): Boolean
     suspend fun dispatch(limit: Int = 25): List<Completion>

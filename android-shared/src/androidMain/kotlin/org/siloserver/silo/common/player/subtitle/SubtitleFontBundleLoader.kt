@@ -32,14 +32,12 @@ import java.util.concurrent.TimeoutException
  *
  * [dataSourceFactory] is the one the script itself is fetched with: a font
  * bundle is media (Silo rule 4), so it takes the same credentials and, on a
- * Direct-only device, the same routes. [fontReceiver] takes the fonts of the
- * video that is playing when it is called, and returns false once that changes.
+ * Direct-only device, the same routes.
  */
 @UnstableApi
 internal class SubtitleFontBundleLoader(
     private val dataSourceFactory: DataSource.Factory,
     private val timeoutMs: Long = FONT_TIMEOUT_MS,
-    private val fontReceiver: () -> (name: String, data: ByteArray) -> Boolean,
 ) {
     private val waits = MutableStateFlow(0)
 
@@ -51,9 +49,15 @@ internal class SubtitleFontBundleLoader(
      * factory belongs to one mounted sidecar, and all its reads share that
      * load: the player reads the script again after a seek, and when it picks
      * the track. Without its fonts a script still draws, in fallback ones.
+     * [addFont] takes the fonts of the sidecar's video, and returns false once
+     * that has been replaced.
      */
-    fun withFonts(scripts: DataSource.Factory, bundle: Uri): DataSource.Factory {
-        val fonts = FontLoad(bundle)
+    fun withFonts(
+        scripts: DataSource.Factory,
+        bundle: Uri,
+        addFont: (name: String, data: ByteArray) -> Boolean,
+    ): DataSource.Factory {
+        val fonts = FontLoad(bundle, addFont)
         return DataSource.Factory { ScriptDataSource(scripts.createDataSource(), fonts) }
     }
 
@@ -98,8 +102,11 @@ internal class SubtitleFontBundleLoader(
         override fun getResponseHeaders(): Map<String, List<String>> = script.responseHeaders
     }
 
-    /** The load of [bundle], on its own thread and for the video playing when it starts. */
-    private inner class FontLoad(private val bundle: Uri) {
+    /** The load of [bundle], on its own thread. */
+    private inner class FontLoad(
+        private val bundle: Uri,
+        private val addFont: (name: String, data: ByteArray) -> Boolean,
+    ) {
         private var task: FutureTask<Int>? = null
 
         /** One limit for the load, so a seek or a second read doesn't start the wait over. */
@@ -114,8 +121,7 @@ internal class SubtitleFontBundleLoader(
         fun start(): Boolean {
             if (task == null) {
                 deadline = SystemClock.elapsedRealtime() + timeoutMs
-                val addFont = fontReceiver()
-                task = FutureTask { fetch(addFont) }.also { Thread(it, "SubtitleFonts").start() }
+                task = FutureTask(::fetch).also { Thread(it, "SubtitleFonts").start() }
             }
             return !settled
         }
@@ -137,7 +143,7 @@ internal class SubtitleFontBundleLoader(
             task.cancel(true)
         }
 
-        private fun fetch(addFont: (name: String, data: ByteArray) -> Boolean): Int {
+        private fun fetch(): Int {
             var count = 0
             // Media3 asks for no compression by default, and fonts as text shrink by almost half.
             val spec = DataSpec.Builder().setUri(bundle).setFlags(DataSpec.FLAG_ALLOW_GZIP).build()

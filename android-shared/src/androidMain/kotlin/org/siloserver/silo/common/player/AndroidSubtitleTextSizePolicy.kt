@@ -44,16 +44,17 @@ internal fun androidSubtitleTextSize(
     )
 }
 
-/** Sets the subtitle text size for [playerView] as it is laid out now. */
+/** Sets the subtitle text size for [playerView] as it is laid out now. [phoneScale] enlarges phone text. */
 @UnstableApi
 internal fun applySubtitleTextSize(
     playerView: PlayerView,
     presentation: AndroidSubtitlePresentation,
     preset: SubtitleFontSizePreset,
+    phoneScale: Float = 1f,
 ) {
     val subtitleView = playerView.subtitleView ?: return
     when (val size = androidSubtitleTextSize(presentation, preset, playerView.width, playerView.rootView.height)) {
-        is AndroidSubtitleTextSize.FixedPx -> subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_PX, size.px)
+        is AndroidSubtitleTextSize.FixedPx -> subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_PX, size.px * phoneScale)
         is AndroidSubtitleTextSize.FixedSp -> subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, size.sp)
     }
 }
@@ -64,8 +65,9 @@ internal fun subtitleTextSizePx(
     playerView: PlayerView,
     presentation: AndroidSubtitlePresentation,
     preset: SubtitleFontSizePreset,
+    phoneScale: Float = 1f,
 ): Float = when (val size = androidSubtitleTextSize(presentation, preset, playerView.width, playerView.rootView.height)) {
-    is AndroidSubtitleTextSize.FixedPx -> size.px
+    is AndroidSubtitleTextSize.FixedPx -> size.px * phoneScale
     is AndroidSubtitleTextSize.FixedSp ->
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.sp, playerView.resources.displayMetrics)
 }

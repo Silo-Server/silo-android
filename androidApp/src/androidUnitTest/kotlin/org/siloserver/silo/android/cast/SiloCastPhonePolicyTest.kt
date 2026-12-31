@@ -37,6 +37,18 @@ class SiloCastPhonePolicyTest {
     )
 
     @Test
+    fun speedAvailabilityFollowsTheCurrentTitleAndTheReceiversCapabilities() {
+        val remote = SiloCastControllerState(playbackState = ready)
+        assertTrue(remote.supportsPlaybackSpeed) // Older TV without a per-title capability.
+        val channel = remote.copy(playbackState = ready.copy(supportsPlaybackSpeed = false))
+        assertFalse(channel.supportsPlaybackSpeed)
+        val library = channel.copy(playbackState = ready.copy(supportsPlaybackSpeed = true))
+        assertTrue(library.supportsPlaybackSpeed)
+        assertFalse(library.copy(noPlaybackSpeed = true).supportsPlaybackSpeed)
+        assertFalse(library.copy(playbackState = null).supportsPlaybackSpeed)
+    }
+
+    @Test
     fun aPassiveProbeCannotBecomeThePlayDestinationBeforePlaybackIsConfirmed() {
         val pending = SiloCastControllerState(connectedTarget = target, isAutoResuming = true)
         assertFalse(pending.hasActiveSession)

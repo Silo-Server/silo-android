@@ -126,6 +126,47 @@ class MembershipActivationTest {
         }
     }
 
+    @Test fun favoriteBatchHonorsANewerReadAndTheDurableLoginEvenWhenTheProfileIsUnchanged() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var replaceLogin = false
+        val client = client(MockEngine { request ->
+            when (request.method) {
+                HttpMethod.Put -> respond("", HttpStatusCode.NoContent)
+                HttpMethod.Get -> respond("", HttpStatusCode.NotFound)
+                HttpMethod.Post -> {
+                    entered.complete(Unit)
+                    release.await()
+                    if (replaceLogin) authority = authority.copy(loginId = "replacement")
+                    respond("""{"items":[
+                        {"content_id":"episode","user_state":{"is_favorite":true}},
+                        {"content_id":"peer","user_state":{"is_favorite":false}}
+                    ],"missing_ids":[]}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+                else -> error("Unexpected membership request")
+            }
+        })
+        val (repository, _) = repository(client)
+        val actions = repository.memberships
+        val intent = actions.begin("episode", MembershipPort.Kind.FAVORITE, true)
+        actions.perform(intent)
+        assertTrue(actions.confirmed(intent))
+        val received = mutableListOf<Map<String, Boolean>>()
+        suspend fun read() = actions.readFavorites(listOf("episode", "peer"), { true }) { received += it }
+        val batch = launch { read() }
+        entered.await()
+        assertEquals(ApiResult.Success(false), repository.isFavorite("episode"))
+        release.complete(Unit)
+        batch.join()
+        assertEquals(listOf(mapOf("peer" to false)), received)
+        assertEquals(false, actions.actions.value.getValue(intent.key).baseline?.present)
+
+        replaceLogin = true
+        read()
+        assertEquals(1, received.size)
+        assertEquals(false, actions.actions.value.getValue(intent.key).baseline?.present)
+    }
+
     @Test fun oldLoginAckAndRepeatedUncertainChoiceCannotPublishOrReplayWrite() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
