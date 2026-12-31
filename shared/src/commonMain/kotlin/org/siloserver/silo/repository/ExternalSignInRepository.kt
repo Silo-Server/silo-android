@@ -93,5 +93,5 @@ class ExternalSignInRepository(
     ): ApiResult<AccountIdentity> = changing(scope) { api.linkWithNetwork(scope, installationId, password) }
 
     private suspend fun <T> changing(scope: AuthScopeSnapshot, change: suspend () -> ApiResult<T>): ApiResult<T> =
-        secondFactor?.run(scope, action = change) ?: change()
+        secondFactor.runWithCode(scope, action = change)
 }

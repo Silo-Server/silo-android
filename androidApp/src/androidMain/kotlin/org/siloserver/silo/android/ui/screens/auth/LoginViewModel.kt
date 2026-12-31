@@ -317,7 +317,7 @@ class LoginViewModel(
     fun onSecondFactorLeave() = _uiState.update { it.copy(secondFactor = null, error = null) }
 
     fun onSecondFactorSubmit() {
-        val step = _uiState.value.secondFactor?.takeIf { !it.submitting }?.submitted() ?: return
+        val step = _uiState.value.secondFactor?.submitted() ?: return
         _uiState.update { it.copy(secondFactor = step) }
         if (!step.submitting) return
         // The step is still the one on screen: every login gets its own challenge.

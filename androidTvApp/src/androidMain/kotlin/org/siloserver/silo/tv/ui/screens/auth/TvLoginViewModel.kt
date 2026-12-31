@@ -399,7 +399,7 @@ class TvLoginViewModel(
         _uiState.update { it.copy(secondFactor = it.secondFactor?.using(method)) }
 
     fun onSecondFactorSubmit() {
-        val step = _uiState.value.secondFactor?.takeIf { !it.submitting }?.submitted() ?: return
+        val step = _uiState.value.secondFactor?.submitted() ?: return
         _uiState.update { it.copy(secondFactor = step) }
         if (!step.submitting) return
         // Under the login's own context: a code never signs in to a server chosen since.

@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.pairing
 
+import kotlin.test.assertIsNot
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.channels.Channel
@@ -280,15 +281,19 @@ class CompanionPairingCoordinatorTest {
     }
 
     @Test
-    fun aClosedCodeStepSaysNothingWasChanged() = runTest {
+    fun aClosedCodeStepIsNoFailure() = runTest {
         val approver = object : CompanionDeviceLoginApprover by FakeCompanionApprover() {
             override suspend fun approve(destination: CompanionPairingDestination, code: String, abandoned: suspend () -> Unit) =
                 ApiResult.Error(0, "second_factor_canceled", "")
         }
-        val result = pairWithTvThat(approver = approver) { inbound, push ->
+        val coordinator = arrayOfNulls<CompanionPairingCoordinator>(1)
+        val result = pairWithTvThat(onCoordinator = { coordinator[0] = it }, approver = approver) { inbound, push ->
             inbound.send(PairingMessage.DeviceStarted(push.serverURL, "ABCD-0001", "MATCH-1"))
         }
-        assertEquals(EnglishResult.Failed("Nothing was changed, because no code was entered."), result.inEnglish())
+        // The person's choice: the card shows a note, not a failed setup.
+        assertIsNot<CompanionPairingResult.Failed>(result)
+        assertIsNot<CompanionPairingResult.Completed>(result)
+        assertIsNot<CompanionPairingStatus.Failed>(coordinator[0]?.status?.value)
     }
 
     /** A Roku keeps one server and refuses a second push (silo-roku `docs/companion-pairing.md` section 4). */
@@ -331,6 +336,7 @@ internal fun CompanionPairingResult.inEnglish(): EnglishResult = when (this) {
     is CompanionPairingResult.Completed ->
         EnglishResult.Completed(serverCount, failures.map { it.inEnglish() })
     is CompanionPairingResult.Failed -> EnglishResult.Failed(text.inEnglish())
+    else -> error("No text to read: $this")
 }
 
 internal fun CompanionTargetOutcome.inEnglish() = EnglishOutcome(serverName, accountName, failure?.inEnglish())

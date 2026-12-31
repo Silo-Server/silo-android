@@ -1,6 +1,8 @@
 package org.siloserver.silo.android.ui.screens.auth
 
 import androidx.compose.material.icons.rounded.Dns
+import org.siloserver.silo.common.i18n.messageRes
+import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.ui.marquee.ServerBranding
 import org.siloserver.silo.android.ui.components.SiloMenuItem
@@ -232,7 +234,7 @@ fun DevicePairingScreen(
                     Spacer(modifier = Modifier.height(18.dp))
                     AuthErrorBanner(
                         message = error.message(),
-                        isNote = error == DevicePairingError.NotConfirmed,
+                        isNote = error == DevicePairingError.NotConfirmed(SecondFactorStop.Canceled),
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     if (error == DevicePairingError.SignInFirst) {
@@ -627,8 +629,7 @@ private fun DevicePairingError.message(): String = when (this) {
     DevicePairingError.Canceled -> stringResource(CommonR.string.signInTv_error_canceled)
     DevicePairingError.Network -> stringResource(CommonR.string.signInTv_error_network)
     DevicePairingError.ProviderUnavailable -> stringResource(CommonR.string.signInTv_error_providerUnavailable)
-    DevicePairingError.NotConfirmed -> stringResource(CommonR.string.signIn_twoStep_fresh_canceled)
-    DevicePairingError.NoSecondFactorMethod -> stringResource(CommonR.string.signIn_twoStep_noMethod)
+    is DevicePairingError.NotConfirmed -> stringResource(stop.messageRes)
     is DevicePairingError.Server -> message ?: stringResource(CommonR.string.signInTv_error_generic)
 }
 

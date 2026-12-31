@@ -25,17 +25,17 @@ class SecondFactorStepTest {
 
     @Test
     fun anUnfinishedCodeIsNotSentAndASentOneCannotChange() {
-        val short = both.typed("12345").submitted()
+        val short = both.typed("12345").submitted()!!
         assertFalse(short.submitting)
         assertEquals(SecondFactorError.TotpFormat, short.error)
-        val sent = both.typed("123456").submitted()
+        val sent = both.typed("123456").submitted()!!
         assertTrue(sent.submitting)
         assertEquals(sent, sent.typed("999999").using(SecondFactorMethod.RecoveryCode))
     }
 
     @Test
     fun eachAnswerKeepsTheStepOrEndsIt() {
-        val sent = both.typed("123456").submitted()
+        val sent = both.typed("123456").submitted()!!
         fun after(code: Int, problem: String, retryAfter: Long? = null) =
             sent.after(ApiResult.Error(code, problem, "", retryAfterSeconds = retryAfter), nowMillis = 1_000)
 

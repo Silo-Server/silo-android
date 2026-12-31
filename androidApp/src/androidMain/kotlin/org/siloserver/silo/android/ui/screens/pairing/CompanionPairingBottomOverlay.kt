@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.Warning
@@ -59,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -333,6 +335,15 @@ private fun PairingCard(
                     },
                     primaryLabel = stringResource(CommonR.string.common_done),
                     onPrimary = onDismiss,
+                )
+                status is CompanionPairingStatus.Canceled -> TerminalStep(
+                    icon = Icons.Outlined.Lock,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    title = stringResource(CommonR.string.signIn_twoStep_fresh_title),
+                    message = stringResource(CommonR.string.signIn_twoStep_fresh_canceled),
+                    primaryLabel = stringResource(CommonR.string.common_tryAgain),
+                    onPrimary = onPair,
+                    onSecondary = onDismiss,
                 )
                 status is CompanionPairingStatus.Failed -> TerminalStep(
                     successful = false,
@@ -796,7 +807,9 @@ private fun ProgressStep(status: CompanionPairingStatus, signIn: Boolean, onCanc
 
 @Composable
 private fun TerminalStep(
-    successful: Boolean,
+    successful: Boolean = true,
+    icon: ImageVector = if (successful) Icons.Outlined.CheckCircle else Icons.Outlined.Warning,
+    tint: Color = if (successful) Color(0xFF34C759) else Color(0xFFFFC107),
     title: String,
     message: String,
     primaryLabel: String,
@@ -809,9 +822,9 @@ private fun TerminalStep(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Icon(
-            imageVector = if (successful) Icons.Outlined.CheckCircle else Icons.Outlined.Warning,
+            imageVector = icon,
             contentDescription = null,
-            tint = if (successful) Color(0xFF34C759) else Color(0xFFFFC107),
+            tint = tint,
             modifier = Modifier.size(48.dp),
         )
         Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)

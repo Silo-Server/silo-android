@@ -1,5 +1,24 @@
 package org.siloserver.silo.android.auth
 
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import org.siloserver.silo.android.ui.screens.settings.SignInSettingsViewModel
+import org.siloserver.silo.model.auth.SecondFactorChallenge
+import org.siloserver.silo.repository.RecentSecondFactor
+import org.siloserver.silo.repository.ExternalSignInRepository
+import org.siloserver.silo.repository.ServerIdentityRepository
+import org.siloserver.silo.network.api.DefaultServerIdentityApi
+import org.siloserver.silo.network.api.ExternalSignInApi
+import androidx.lifecycle.ViewModelStore
+import android.net.Uri
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import android.app.Application
 import android.content.Context
 import io.ktor.client.HttpClient
@@ -39,6 +58,7 @@ import kotlin.test.assertTrue
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [28])
+@OptIn(ExperimentalCoroutinesApi::class)
 class NativeSignInLinkTransportTest {
     private class Sent(val url: String, val authorization: String?)
 
@@ -190,5 +210,63 @@ class NativeSignInLinkTransportTest {
 
     private companion object {
         const val LAN = "http://192.168.1.10:8096"
+    }
+
+    /**
+     * The link finishes outside any screen, so one that the server refuses
+     * after the person left account settings would open its code step over
+     * whatever comes next.
+     */
+    @Test
+    fun aLinkAsksForACodeOnlyWhileAccountSettingsAreOpen() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try {
+            for (left in listOf(false, true)) {
+                val f = Fixture()
+                requireNotNull(f.savedAtLan(signedIn = true))
+                val sentLink = CompletableDeferred<Unit>()
+                val refusal = CompletableDeferred<Unit>()
+                val api = object : ExternalSignInApi by DefaultExternalSignInApi(http, ApiV2Gate.Unrestricted) {
+                    override suspend fun completeLink(scope: AuthScopeSnapshot, code: String, codeVerifier: String): ApiResult<Unit> {
+                        sentLink.complete(Unit)
+                        refusal.await()
+                        return ApiResult.Error(403, "recent_second_factor_required", "", secondFactor = SecondFactorChallenge(methods = listOf("totp")))
+                    }
+                }
+                val codeStep = RecentSecondFactor({ _, _ -> ApiResult.Success(Unit) }, { null })
+                val completer = RepositoryNativeSignInCompleter(
+                    AuthRepository(AuthApi(http, ApiV2Gate.Unrestricted), f.tokens, serverRegistry = f.registry), api, f.tokens, codeStep,
+                )
+                val coordinator = NativeSignInCoordinator(InMemoryPendingNativeSignInStore(), completer, backgroundScope, InMemoryAccountChoiceStore())
+                val settings = ViewModelStore()
+                settings.put(
+                    "settings",
+                    SignInSettingsViewModel(
+                        ExternalSignInRepository(api), f.tokens, f.registry,
+                        ServerIdentityRepository(f.registry, DefaultServerIdentityApi(http)), coordinator,
+                    ),
+                )
+                val start = coordinator.begin(
+                    NativeSignInPurpose.Link, f.lanId, LAN, "srv-1", "Keycloak", "/api/v2/auth/oauth/start",
+                    linkTicket = "ticket", loginSessionId = f.tokens.loginSessionId(f.lanId),
+                )
+                val state = requireNotNull(Uri.parse(assertIs<NativeSignInStart.Open>(start).url).getQueryParameter("app_state"))
+                val finishing = backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    coordinator.finish(NativeSignInCallback("code-1", state, "srv-1", null, link = true, iss = LAN))
+                }
+                sentLink.await()
+                if (left) settings.clear()
+                refusal.complete(Unit)
+                val finished = launch { finishing.join() }
+                val asked = select<Boolean> {
+                    async { codeStep.prompt.first { it != null } }.also { finished.invokeOnCompletion { _ -> it.cancel() } }.onJoin { finishing.isActive }
+                    finished.onJoin { false }
+                }
+                assertEquals(!left, asked, "left=$left")
+                finishing.cancel(); settings.clear()
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }

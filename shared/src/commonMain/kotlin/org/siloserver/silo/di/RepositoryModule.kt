@@ -8,6 +8,7 @@ import org.siloserver.silo.repository.AuthRepository
 import org.siloserver.silo.repository.OnboardingRepository
 import org.siloserver.silo.repository.CalendarRepository
 import org.siloserver.silo.repository.DeviceLoginRepository
+import org.siloserver.silo.model.auth.SecondFactorOwner
 import org.siloserver.silo.repository.RecentSecondFactor
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.CollectionRepository
@@ -67,6 +68,13 @@ val repositoryModule = module {
         RecentSecondFactor(
             verify = get<AuthRepository>()::verifySecondFactor,
             currentScope = get<org.siloserver.silo.network.TokenManager>()::snapshotCurrentScope,
+            ownerOf = { scope ->
+                val registry = getOrNull<org.siloserver.silo.network.ServerRegistry>()
+                SecondFactorOwner(
+                    serverName = registry?.entries?.value?.firstOrNull { it.id == scope.serverId }?.displayName,
+                    accountName = registry?.accounts?.value?.firstOrNull { it.localAccountId == scope.accountId }?.username,
+                )
+            },
         )
     }
     single { DeviceLoginRepository(get(), secondFactor = get()) }

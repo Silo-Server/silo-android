@@ -83,7 +83,7 @@ import org.siloserver.silo.network.apiv2.RemoteDevice
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.RecentSecondFactor
 import org.siloserver.silo.repository.ServerIdentityRepository
-import org.siloserver.silo.model.auth.SECOND_FACTOR_CANCELED
+import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemoteMove
@@ -2140,7 +2140,7 @@ class SiloCastController(
 
     private fun <T> ApiResult<T>.successOrThrow(): T = when (this) {
         is ApiResult.Success -> data
-        is ApiResult.Error -> throw if (error == SECOND_FACTOR_CANCELED) {
+        is ApiResult.Error -> throw if (error == SecondFactorStop.Canceled.code) {
             SiloCastFailure(CommonR.string.signIn_twoStep_fresh_canceled)
         } else if (message.isBlank()) {
             SiloCastFailure(SiloCastText.Res(CommonR.string.cast_remote_error_serverHttp, code))

@@ -102,6 +102,7 @@ class SignInSettingsViewModel(
     val uiState: StateFlow<SignInSettingsUiState> = _uiState.asStateFlow()
 
     init {
+        nativeSignIn.linkScreenOpened()
         refresh()
         viewModelScope.launch {
             nativeSignIn.result.filterNotNull().collect(::onNativeResult)
@@ -391,6 +392,11 @@ class SignInSettingsViewModel(
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        nativeSignIn.linkScreenLeft()
+        super.onCleared()
     }
 
     /** [text] for a change that didn't happen: a note when the person closed the code step, else an error. */

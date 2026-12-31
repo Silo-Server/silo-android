@@ -30,8 +30,8 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.siloserver.silo.common.R
-import org.siloserver.silo.model.auth.RECENT_SECOND_FACTOR_REQUIRED
-import org.siloserver.silo.model.auth.SECOND_FACTOR_CANCELED
+import org.siloserver.silo.common.i18n.messageRes
+import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.model.auth.DeviceCodeFormat
 import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
@@ -337,6 +337,9 @@ sealed class CompanionPairingStatus {
         val failures: List<CompanionTargetOutcome> get() = outcomes.filterNot { it.signedIn }
     }
 
+    /** The person closed the code step, so nothing signed in. Not a failure. */
+    data class Canceled(val targetName: String) : CompanionPairingStatus()
+
     data class Failed(val targetName: String, val text: CompanionPairingText) : CompanionPairingStatus() {
         val message: String @Composable get() = text.text()
     }
@@ -348,6 +351,7 @@ sealed class CompanionPairingResult {
         val serverCount: Int,
         val failures: List<CompanionTargetOutcome> = emptyList(),
     ) : CompanionPairingResult()
+    data object Canceled : CompanionPairingResult()
     data class Failed(val text: CompanionPairingText) : CompanionPairingResult()
 }
 
@@ -688,6 +692,10 @@ class CompanionPairingCoordinator(
     private fun finish(target: CompanionPairingTarget, outcomes: List<CompanionTargetOutcome>): CompanionPairingResult {
         val signedIn = outcomes.count { it.signedIn }
         if (signedIn == 0) {
+            if (outcomes.isNotEmpty() && outcomes.all { it.failure == CODE_STEP_CANCELED }) {
+                _status.value = CompanionPairingStatus.Canceled(target.name)
+                return CompanionPairingResult.Canceled
+            }
             val message = outcomes.singleOrNull()?.failure ?: CompanionPairingText.Lines(companionSummary(outcomes))
             return fail(target, message)
         }
@@ -915,7 +923,7 @@ class CompanionPairingCoordinator(
             is ApiResult.Success -> Unit
             is ApiResult.Error -> {
                 // The TV leaving closes the code prompt too: say that, not "no code was entered".
-                if (approved.error == SECOND_FACTOR_CANCELED) ensureAttemptLive()
+                if (SecondFactorStop.of(approved.error) == SecondFactorStop.Canceled) ensureAttemptLive()
                 targetFailed(approverFailure(approved, target, server, server.named(R.string.pairing_error_approveFailed)))
             }
             is ApiResult.NetworkError -> targetFailed(approverFailure(approved, server))
@@ -1055,6 +1063,9 @@ class CompanionPairingCoordinator(
     }
 }
 
+/** [approverFailure]'s answer when the person closed the code step. */
+private val CODE_STEP_CANCELED = CompanionPairingText.Message(SecondFactorStop.Canceled.messageRes)
+
 /**
  * The phone's text for a code lookup or approval that failed, worded like
  * the iPhone app's. The server's own error text is never shown. The sign-in
@@ -1066,14 +1077,11 @@ internal fun approverFailure(
     target: CompanionPairingTarget,
     server: CompanionPairingServer,
     otherwise: CompanionPairingText,
-): CompanionPairingText = when {
+): CompanionPairingText = SecondFactorStop.of(result.error)?.let { CompanionPairingText.Message(it.messageRes) } ?: when {
     // The app's own update notice (no request was sent): retrying can't help.
     result.code == 0 && result.error == ApiV2Gate.UPDATE_REQUIRED_ERROR -> CompanionPairingText.Message(R.string.update_body)
     result.code == 503 && result.error == SiloAuthUnavailableException.PROVIDER_UNAVAILABLE_PROBLEM ->
         APPROVER_PROVIDER_UNAVAILABLE
-    result.error == SECOND_FACTOR_CANCELED -> CompanionPairingText.Message(R.string.signIn_twoStep_fresh_canceled)
-    result.error == RECENT_SECOND_FACTOR_REQUIRED && result.text != null ->
-        CompanionPairingText.Message(R.string.signIn_twoStep_noMethod)
     result.code == 401 -> signInAgain(server)
     // Approved, denied, or cancelled on the TV already.
     result.code == 409 -> target.named(R.string.pairing_error_alreadyDecided)

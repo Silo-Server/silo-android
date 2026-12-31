@@ -246,7 +246,7 @@ enum class PasswordLoginFailure {
         fun of(code: Int, problem: String): PasswordLoginFailure = when {
             problem == SECOND_FACTOR_REQUIRED -> NoSecondFactorMethod
             problem == SECOND_FACTOR_UNAVAILABLE -> SecondFactorUnavailable
-            problem == "challenge_invalid" -> SecondFactorEnded
+            problem == CHALLENGE_INVALID -> SecondFactorEnded
             problem == SESSION_NOT_SAVED -> NotSaved
             problem == "local_login_disabled" -> LocalLoginDisabled
             problem == "not_permitted" -> NotPermitted

@@ -19,7 +19,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -70,7 +72,8 @@ internal fun SecondFactorScreen(
             )
         },
     ) {
-        MarqueeHeadline(title = stringResource(CommonR.string.signIn_twoStep_title), lead = step.method.hint())
+        val title = stringResource(CommonR.string.signIn_twoStep_title)
+        MarqueeHeadline(title, Modifier.semantics { paneTitle = title }, lead = step.method.hint())
         Column(Modifier.fillMaxWidth().padding(top = 24.dp)) {
             CodeField(step, onCodeChanged, onSubmit)
             MarqueeButton(
@@ -124,7 +127,11 @@ fun SecondFactorHost(secondFactor: RecentSecondFactor = koinInject()) {
         ),
     ) {
         Column {
-            Text(stringResource(CommonR.string.signIn_twoStep_fresh_description))
+            step.owner?.let {
+                it.serverName?.let { name -> Text(name, fontWeight = FontWeight.SemiBold) }
+                it.accountName?.let { name -> Text(name) }
+            }
+            Text(stringResource(CommonR.string.signIn_twoStep_fresh_description), Modifier.padding(top = 10.dp))
             Text(step.method.hint(), Modifier.padding(top = 10.dp, bottom = 16.dp))
             CodeField(step, secondFactor::onCodeChanged, secondFactor::submit)
             OtherMethodButton(step, secondFactor::onUseMethod)

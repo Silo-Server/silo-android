@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -71,6 +72,9 @@ sealed interface NativeSignInStart {
 interface NativeSignInCompleter {
     suspend fun signIn(pending: PendingNativeSignIn, code: String): ApiResult<User>
     suspend fun link(pending: PendingNativeSignIn, code: String): ApiResult<Unit>
+
+    /** [link], asking for no code any more once [abandoned] returns. */
+    suspend fun link(pending: PendingNativeSignIn, code: String, abandoned: suspend () -> Unit): ApiResult<Unit> = link(pending, code)
 }
 
 /**
@@ -114,6 +118,14 @@ class NativeSignInCoordinator(
 ) {
     private val mutex = Mutex()
     private val _result = MutableStateFlow<NativeSignInResult?>(null)
+
+    /** How many account settings are open, which links start from; null until the first since the app started. */
+    private val linkScreens = MutableStateFlow<Int?>(null)
+
+    fun linkScreenOpened() = linkScreens.update { (it ?: 0) + 1 }
+
+    /** A link still under way finishes, but asks nobody for a code over the screens that come next. */
+    fun linkScreenLeft() = linkScreens.update { (it ?: 1) - 1 }
 
     /**
      * Moves when a flow is started or discarded, under [mutex]. A redemption
@@ -359,7 +371,7 @@ class NativeSignInCoordinator(
                     is ApiResult.Error -> failed(pending, completionReason(signedIn))
                     is ApiResult.NetworkError -> failed(pending, NativeSignInMessages.networkReason(signedIn))
                 }
-                NativeSignInPurpose.Link -> when (val linked = completer.link(pending, code)) {
+                NativeSignInPurpose.Link -> when (val linked = completer.link(pending, code) { linkScreens.first { it == 0 } }) {
                     is ApiResult.Success -> NativeSignInResult.Linked(pending.serverEntryId, pending.providerName)
                     is ApiResult.Error -> failed(pending, completionReason(linked))
                     is ApiResult.NetworkError -> failed(pending, NativeSignInMessages.networkReason(linked))

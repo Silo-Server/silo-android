@@ -19,8 +19,27 @@ const val SESSION_NOT_SAVED = "session_not_saved"
 /** 422 at `body.code`: the code is wrong or was used before. */
 const val WRONG_SECOND_FACTOR_CODE = "wrong_second_factor_code"
 
-/** The app's own answer when the person closed the code step before an action: nothing was sent. */
-const val SECOND_FACTOR_CANCELED = "second_factor_canceled"
+/** 401: the challenge ended, or there were too many wrong codes. */
+const val CHALLENGE_INVALID = "challenge_invalid"
+
+/**
+ * Why the code step before an action ended without the action: the app's own
+ * answers, so nothing was changed. [code] is their [ApiResult.Error.error].
+ */
+enum class SecondFactorStop(val code: String) {
+    /** The person closed the step, or what it was for is gone. A note, not a failure. */
+    Canceled("second_factor_canceled"),
+
+    /** This app knows none of the account's methods. */
+    NoMethod("second_factor_no_method");
+
+    companion object {
+        fun of(code: String): SecondFactorStop? = entries.firstOrNull { it.code == code }
+    }
+}
+
+/** Whom a code step before an action asks: the saved server's and account's names, as far as known. */
+data class SecondFactorOwner(val serverName: String?, val accountName: String?)
 
 /** `GET /auth/second-factor/capability`; the app needs only whether `login` takes `second_factor`. */
 @Serializable
@@ -80,6 +99,8 @@ data class SecondFactorStep(
     val code: String = "",
     val submitting: Boolean = false,
     val error: SecondFactorError? = null,
+    /** Set before an action only; a sign-in screen names its server itself. */
+    val owner: SecondFactorOwner? = null,
 ) {
     /** The method the person can switch to, if the account has it. */
     val otherMethod: SecondFactorMethod? get() = methods.firstOrNull { it != method }
@@ -95,9 +116,9 @@ data class SecondFactorStep(
     fun using(other: SecondFactorMethod): SecondFactorStep =
         if (submitting || other !in methods) this else copy(method = other, code = "", error = null)
 
-    /** Ready to send ([submitting]), or why what was typed can't be. */
-    fun submitted(): SecondFactorStep = when {
-        submitting -> this
+    /** Ready to send ([submitting]), or why what was typed can't be. Null while a code is being checked. */
+    fun submitted(): SecondFactorStep? = when {
+        submitting -> null
         method == SecondFactorMethod.Totp && code.length != TOTP_LENGTH -> copy(error = SecondFactorError.TotpFormat)
         code.isBlank() -> copy(error = SecondFactorError.RecoveryEmpty)
         else -> copy(submitting = true, error = null)

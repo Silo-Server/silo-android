@@ -354,8 +354,9 @@ class DeviceLoginRepository(
     suspend fun lookup(token: String?, code: String?) =
         api.lookupDeviceLogin(token = token, code = code)
 
-    suspend fun approve(token: String?, code: String?) =
-        approving(scope = null) { api.approveDeviceLogin(token = token, code = code) }
+    /** [abandoned] as in [approve] for a scope. */
+    suspend fun approve(token: String?, code: String?, abandoned: (suspend () -> Unit)? = null) =
+        approving(scope = null, abandoned) { api.approveDeviceLogin(token = token, code = code) }
 
     suspend fun deny(token: String?, code: String?) =
         api.denyDeviceLogin(token = token, code = code)
@@ -371,7 +372,7 @@ class DeviceLoginRepository(
         scope: AuthScopeSnapshot?,
         abandoned: (suspend () -> Unit)? = null,
         approve: suspend () -> ApiResult<DeviceLoginDecisionResponse>,
-    ): ApiResult<DeviceLoginDecisionResponse> = secondFactor?.run(scope, abandoned, approve) ?: approve()
+    ): ApiResult<DeviceLoginDecisionResponse> = secondFactor.runWithCode(scope, abandoned, approve)
 
     suspend fun deny(scope: AuthScopeSnapshot, code: String) =
         api.denyDeviceLoginForScope(scope, code)

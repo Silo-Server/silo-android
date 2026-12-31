@@ -136,6 +136,10 @@ fun TvSecondFactorHost(secondFactor: RecentSecondFactor = koinInject()) {
                     .padding(horizontal = 32.dp, vertical = 28.dp),
             ) {
                 TvMarqueeHeadline(stringResource(CommonR.string.signIn_twoStep_fresh_title))
+                step.owner?.let {
+                    it.serverName?.let { name -> TvMarqueeBody(name, Modifier.padding(top = 11.dp), size = 18.sp) }
+                    it.accountName?.let { name -> TvMarqueeBody(name, Modifier.padding(top = 2.dp), size = 16.sp) }
+                }
                 TvMarqueeBody(stringResource(CommonR.string.signIn_twoStep_fresh_description), Modifier.padding(top = 11.dp), size = 16.sp)
                 CodeForm(
                     step,

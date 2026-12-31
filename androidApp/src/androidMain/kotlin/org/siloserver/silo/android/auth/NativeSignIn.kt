@@ -9,8 +9,8 @@ import java.security.SecureRandom
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.serialization.Serializable
-import org.siloserver.silo.model.auth.RECENT_SECOND_FACTOR_REQUIRED
-import org.siloserver.silo.model.auth.SECOND_FACTOR_CANCELED
+import org.siloserver.silo.common.i18n.messageRes
+import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.uiText
@@ -288,10 +288,10 @@ object NativeSignInMessages {
     const val RATE_LIMITED = "rate_limited"
 
     /** The person closed the code step before connecting: nothing was sent. A note, not a failure. */
-    const val CODE_NOT_ENTERED = SECOND_FACTOR_CANCELED
+    val CODE_NOT_ENTERED = SecondFactorStop.Canceled.code
 
     /** The account's second step is one this app can't ask for. */
-    const val NO_CODE_METHOD = RECENT_SECOND_FACTOR_REQUIRED
+    val NO_CODE_METHOD = SecondFactorStop.NoMethod.code
     const val UPDATE_REQUIRED = org.siloserver.silo.network.apiv2.ApiV2Gate.UPDATE_REQUIRED_ERROR
 
     /** Problem codes whose text is the same whichever operation refused. */
@@ -362,8 +362,8 @@ object NativeSignInMessages {
             ACCOUNT_CHANGED -> uiText(CommonR.string.signIn_provider_accountChanged)
             PERMISSION_DENIED -> uiText(CommonR.string.signIn_provider_permissionDenied)
             RATE_LIMITED -> uiText(CommonR.string.tvSignIn_error_rateLimited)
-            CODE_NOT_ENTERED -> uiText(CommonR.string.signIn_twoStep_fresh_canceled)
-            NO_CODE_METHOD -> uiText(CommonR.string.signIn_twoStep_noMethod)
+            CODE_NOT_ENTERED -> uiText(SecondFactorStop.Canceled.messageRes)
+            NO_CODE_METHOD -> uiText(SecondFactorStop.NoMethod.messageRes)
             UPDATE_REQUIRED -> uiText(CommonR.string.signIn_provider_updateRequired)
             NETWORK -> uiText(CommonR.string.signIn_provider_network)
             NO_BROWSER -> uiText(CommonR.string.signIn_provider_noBrowser, provider)

@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.i18n
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import java.time.Instant
@@ -7,6 +8,15 @@ import java.time.ZoneId
 import org.siloserver.silo.common.R
 import org.siloserver.silo.model.auth.SecondFactorError
 import org.siloserver.silo.model.auth.SecondFactorMethod
+import org.siloserver.silo.model.auth.SecondFactorStop
+
+/** What the screen that asked says when no code came. */
+@get:StringRes
+val SecondFactorStop.messageRes: Int
+    get() = when (this) {
+        SecondFactorStop.Canceled -> R.string.signIn_twoStep_fresh_canceled
+        SecondFactorStop.NoMethod -> R.string.signIn_twoStep_noMethod
+    }
 
 /** What the code step says about [this], the same on phone and TV. */
 @Composable
