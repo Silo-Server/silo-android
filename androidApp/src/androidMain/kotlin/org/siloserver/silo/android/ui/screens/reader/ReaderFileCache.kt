@@ -6,9 +6,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.siloserver.silo.common.diagnostics.SiloLog
+import org.siloserver.silo.common.diagnostics.SiloLogAttribute
 import org.siloserver.silo.common.io.checkedLimitedByteCount
 import org.siloserver.silo.common.io.copyToLimited
+import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isTimeout
 import java.io.File
 import java.io.FileOutputStream
 import java.io.FilterInputStream
@@ -176,7 +180,16 @@ private inline fun <T> readerNetworkCall(block: () -> T): T =
     try {
         block()
     } catch (e: IOException) {
-        throw ReaderNetworkException(e)
+        val failure = ReaderNetworkException(e)
+        // Books don't go through the API client, which logs its own failures. Only the type: the message can name the server.
+        val errorCode = if (failure.error.isTimeout) "timeout" else e::class.simpleName ?: "unknown"
+        SiloLog.w(
+            category = DiagnosticsLogCategory.NETWORK,
+            tag = "Reader",
+            message = "book download failed",
+            attributes = mapOf("error_code" to SiloLogAttribute.Text(errorCode)),
+        )
+        throw failure
     }
 
 /** Marks failed reads as network failures, so a failed write to the cache isn't taken for one. */
