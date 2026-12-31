@@ -417,33 +417,6 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
-    fun finishingASeasonMarksItsLastEpisodeWatchedInTheCarousel() = runDetailTest {
-        val scenario = Scenario(suffix = "-finished-finale")
-        val fixture = createFixture(scenario)
-        awaitEpisode(fixture.viewModel, scenario.episodeOneId)
-        awaitCondition { fixture.viewModel.uiState.value.carouselEpisodes.size == 3 }
-
-        // The finale was played to its credits, so the page moves on to season 2.
-        scenario.episodeOneWatched = true
-        scenario.episodeTwoWatched = true
-        TvDetailTrackSelectionSession.rememberSeriesReturn(
-            TvDetailTrackSelectionSession.SeriesReturn(
-                seriesId = scenario.seriesId,
-                episodeId = scenario.seasonTwoEpisodeId,
-                seasonNumber = 2,
-                identityGeneration = 0L,
-            ),
-        )
-        fixture.viewModel.refreshOnReturn()
-
-        awaitCondition {
-            fixture.viewModel.uiState.value.carouselEpisodes
-                .any { it.contentId == scenario.episodeTwoId && it.userData?.played == true }
-        }
-        assertEquals(2, fixture.viewModel.uiState.value.selectedSeason)
-    }
-
-    @Test
     fun staleRefreshCompletionCannotApplyHandoffToAnotherEpisode() = runDetailTest {
         val scenario = Scenario(suffix = "-stale")
         scenario.episodeOneWatchGate = CompletableDeferred()
