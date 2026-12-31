@@ -753,6 +753,8 @@ class SiloCastSessionManager(private val context: Context) {
         progressReportJob = null
         pendingSubtitleLoad = null
         pending = null
+        // A title that finished is not on the receiver when the viewer opens it again.
+        _castState.value = _castState.value.copy(loadedFileId = null)
         finalizeSpec(spec, event)
     }
 
