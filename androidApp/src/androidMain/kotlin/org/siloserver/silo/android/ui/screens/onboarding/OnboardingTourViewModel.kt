@@ -366,7 +366,12 @@ class OnboardingTourViewModel(
                 if (!scopeCurrent(scope)) return@withContext
                 val saved = profileRepository.updateActiveProfile(request) is ApiResult.Success
                 if (saved) request.subtitleLanguage?.let { language ->
-                    _uiState.update { it.copy(profileSubtitleLanguage = language) }
+                    _uiState.update {
+                        it.copy(
+                            profileSubtitleLanguage = language,
+                            pendingSubtitleLanguage = it.pendingSubtitleLanguage.takeIf { pending -> pending != language },
+                        )
+                    }
                 }
             }
         }

@@ -800,6 +800,7 @@ class TvSettingsViewModel(
                     if (it.subtitleLanguage == value) it.copy(subtitleLanguage = previous) else it
                 }
             } else {
+                _uiState.update { it.copy(subtitleLanguageKnown = true) }
                 applyResolved(result.snapshot, edited = value) { it.subtitleLanguage }
             }
         }

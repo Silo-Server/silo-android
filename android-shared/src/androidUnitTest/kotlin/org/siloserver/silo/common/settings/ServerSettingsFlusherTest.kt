@@ -722,7 +722,7 @@ class ServerSettingsFlusherTest {
     }
 
     @Test
-    fun `a newer change replaces only its own part of settings saved together`() = runTest {
+    fun `a newer change replaces only its own part of settings saved together and goes out with the rest`() = runTest {
         val api = RecordingSettingsApi().apply {
             batchesWrites()
             batchAnswers += offline
@@ -733,11 +733,12 @@ class ServerSettingsFlusherTest {
 
         assertEquals(ProfileSettingsQueue.Save.SAVED, flusher.save(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, "fr", clearDevice = false, owner))
 
-        assertEquals(1, api.batches.size)
+        assertEquals(2, api.batches.size)
         assertEquals(
             mapOf(mode to JsonPrimitive("always"), SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr")),
-            api.calls.associate { it.key to it.value },
+            api.batches.last().associate { it.key to it.value },
         )
+        assertTrue(api.calls.isEmpty())
         coroutineContext.cancelChildren()
     }
 

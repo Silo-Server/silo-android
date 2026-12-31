@@ -939,6 +939,7 @@ class SettingsViewModel(
                     if (it.subtitleLanguage == language) it.copy(subtitleLanguage = previous) else it
                 }
             } else {
+                _uiState.update { it.copy(subtitleLanguageKnown = true) }
                 if (editGeneration > subtitleLanguageConfirmedGeneration) {
                     applyResolved(result.snapshot, edited = language) { it.subtitleLanguage }
                     subtitleLanguageConfirmedGeneration = editGeneration

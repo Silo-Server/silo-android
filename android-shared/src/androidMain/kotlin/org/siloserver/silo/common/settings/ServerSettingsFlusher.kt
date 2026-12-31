@@ -367,7 +367,7 @@ class DefaultServerSettingsFlusher(
         val owner = settingsOwnerKey(profileId, op.serverUrl, op.authority)
         val composite = PendingKey(owner, profileId, key, profileLevel = op.scope is SettingWriteScope.Profile)
         scheduleDebounced(composite, op.authority) { existing ->
-            val next = op.keepingDeviceClearOf(existing)
+            val next = op.keepingDeviceClearOf(existing).keepingGroupOf(existing)
             // Identical pending intent may coalesce only under the same owner.
             if (existing is PendingOp.Set && !existing.deviceWroteAfter && next.answer == null &&
                 existing.value == next.value && existing.scope == next.scope &&
@@ -410,6 +410,12 @@ class DefaultServerSettingsFlusher(
         if (profile.clearDevice || previous == null || !previous.clearsDevice) return this
         if (previous.serverUrl != serverUrl || previous.authority != authority) return this
         return copy(scope = profile.copy(clearDevice = true))
+    }
+
+    /** A newer value for one of the settings saved together still goes out with the rest, so none is stored without it. */
+    private fun PendingOp.Set.keepingGroupOf(previous: PendingOp?): PendingOp.Set {
+        if (group != null || previous !is PendingOp.Set || previous.authority != authority) return this
+        return copy(group = previous.group)
     }
 
     /**
