@@ -25,6 +25,8 @@ import org.siloserver.silo.repository.ProfileRepository
  */
 class ActiveProfileStore(
     private val profileRepository: ProfileRepository,
+    /** Reads what the server's profile doesn't carry: [Profile.subtitleFallbackLanguage]. Null is unknown. */
+    private val readSubtitleFallback: suspend () -> String? = { null },
 ) {
     private val _activeProfile = MutableStateFlow<Profile?>(null)
     val activeProfile: StateFlow<Profile?> = _activeProfile.asStateFlow()
@@ -53,7 +55,10 @@ class ActiveProfileStore(
             loadedForProfileId = null
             _activeProfile.value = null
         }
-        if (!force && _activeProfile.value != null) {
+        val cached = _activeProfile.value
+        if (!force && cached != null) {
+            // The read that follows a load can fail on its own.
+            if (cached.subtitleFallbackLanguage == null) loadSubtitleFallback(activeProfileId)
             return true
         }
 
@@ -61,14 +66,26 @@ class ActiveProfileStore(
             is ApiResult.Success -> {
                 val profile = result.data.firstOrNull { it.id == activeProfileId }
                 if (profile != null) {
-                    _activeProfile.value = profile
+                    _activeProfile.value = profile.copy(
+                        subtitleFallbackLanguage = _activeProfile.value?.subtitleFallbackLanguage,
+                    )
                     loadedForProfileId = activeProfileId
+                    loadSubtitleFallback(activeProfileId)
                 }
                 profile != null
             }
             // Keep whatever is cached. Blanking here is what produced the
             // person glyph on a flaky connection.
             is ApiResult.Error, is ApiResult.NetworkError -> _activeProfile.value != null
+        }
+    }
+
+    private suspend fun loadSubtitleFallback(profileId: String) {
+        val known = _activeProfile.value?.subtitleFallbackLanguage
+        val fallback = readSubtitleFallback() ?: return
+        // A change made in Settings meanwhile is newer than this answer.
+        update {
+            if (it.id == profileId && it.subtitleFallbackLanguage == known) it.copy(subtitleFallbackLanguage = fallback) else it
         }
     }
 

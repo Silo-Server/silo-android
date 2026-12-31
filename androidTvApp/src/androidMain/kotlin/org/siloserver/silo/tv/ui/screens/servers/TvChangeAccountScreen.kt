@@ -84,6 +84,7 @@ import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeHeadline
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.InterFamily
+import org.siloserver.silo.util.firstInitial
 
 // Roku AccountsScreen and ServerCard at half scale (1920x1080 px to
 // 960x540dp). The rail: rows 260 wide and 44 tall, 4 apart, a 28dp mark 8 in
@@ -451,7 +452,7 @@ private fun AccountCardRow(
     ServerCardSurface(
         title = name,
         subtitle = count,
-        initial = name.trim().first().uppercase(),
+        initial = name.firstInitial().orEmpty(),
         onClick = onClick,
         modifier = modifier,
     ) { focused ->

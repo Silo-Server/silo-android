@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.os.Looper
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ApplicationProvider
@@ -55,6 +56,32 @@ class AudioCapabilityManagerRouteStabilityTest {
         val speaker = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER).build()
         audio.setAudioDevicesForAttributes(attrs, ImmutableList.of(speaker))
         assertTrue(HdmiSinkDtsSupport.keepPlatformDolby(context, MimeTypes.AUDIO_AC3))
+    }
+
+    @Test
+    fun aSinkWithTheSameCapabilitiesStillReplacesTheRoute() {
+        val shadowAudio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+            .build()
+        val headphones = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_WIRED_HEADPHONES).build()
+        val speaker = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER).build()
+        shadowAudio.addOutputDevice(headphones, false)
+        shadowAudio.setAudioDevicesForAttributes(attrs, ImmutableList.of(headphones))
+        val manager = AudioCapabilityManager(context, routeSettleDelayMs = 0L)
+        shadowOf(Looper.getMainLooper()).idle()
+        val before = manager.playbackRouteSnapshot()
+        assertEquals("wired", before.sinkType)
+
+        shadowAudio.setAudioDevicesForAttributes(attrs, ImmutableList.of(speaker))
+        shadowAudio.removeOutputDevice(headphones, true)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val after = manager.playbackRouteSnapshot()
+        assertEquals(before.capabilities, after.capabilities)
+        assertEquals("built_in", after.sinkType)
+        assertTrue(after.routeGeneration > before.routeGeneration)
     }
 
     @Test

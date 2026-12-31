@@ -12,6 +12,8 @@ internal enum class TvPlayerBackStep {
     KeepWatching,
     CloseHud,
     ClosePartyPanel,
+    /** From a row under the buttons back to them. */
+    LeaveRow,
     HideControls,
     OpenPartyPanel,
     Leave,
@@ -31,9 +33,10 @@ internal data class TvPlayerBackState(
     val hudOpen: Boolean,
     val partyPanelOpen: Boolean,
     val showControls: Boolean,
+    /** A row under the buttons has focus. */
+    val rowHasFocus: Boolean,
     /** The item is on its first load, which draws no controls whatever [showControls] says. */
     val awaitingFirstFrame: Boolean,
-    val paused: Boolean,
     val inWatchParty: Boolean,
     val showingError: Boolean,
 )
@@ -86,12 +89,10 @@ internal fun tvPlayerBackStep(
         state.showNextUp -> TvPlayerBackStep.Leave
         playerShown && state.hudOpen -> TvPlayerBackStep.CloseHud
         state.partyPanelOpen -> TvPlayerBackStep.ClosePartyPanel
-        // While PLAYING, Back steps controls -> hidden before exiting.
-        // While PAUSED, hiding controls would just strand a frozen frame,
-        // so Back falls through to the exit (or room-leave) flow instead —
-        // Apple parity (silo-apple f12a928).
+        playerShown && state.showControls && state.rowHasFocus -> TvPlayerBackStep.LeaveRow
+        // Back closes the controls before it leaves, paused or not.
         // A first load has not drawn them yet, so there is nothing to hide.
-        playerShown && state.showControls && !state.awaitingFirstFrame && !state.paused -> TvPlayerBackStep.HideControls
+        playerShown && state.showControls && !state.awaitingFirstFrame -> TvPlayerBackStep.HideControls
         // In a party: Back opens the party panel over the retained
         // player (Leave, and for the host Stop and End). Never an exit.
         state.inWatchParty -> TvPlayerBackStep.OpenPartyPanel

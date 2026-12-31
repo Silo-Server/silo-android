@@ -52,13 +52,21 @@ class RoomMembershipPort(
     }
     private val runtime = MembershipRuntime(transactionalQueue, api, tokens, authorities)
 
-    override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> {
-        if (authority != runtime.captureAuthority()) return ApiResult.Error(0, "identity_changed", "The viewer changed")
-        val result = when (kind) {
-            MembershipPort.Kind.FAVORITE -> api.favorite(itemId, authority.scope).map { it != null }
-            MembershipPort.Kind.WATCHLIST -> api.watchlist(itemId, authority.scope).map { it != null }
-            MembershipPort.Kind.NOT_INTERESTED -> api.notInterested(itemId, authority.scope).map { it != null }
+    override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind) =
+        readOwned(authority) {
+            when (kind) {
+                MembershipPort.Kind.FAVORITE -> api.favorite(itemId, authority.scope).map { it != null }
+                MembershipPort.Kind.WATCHLIST -> api.watchlist(itemId, authority.scope).map { it != null }
+                MembershipPort.Kind.NOT_INTERESTED -> api.notInterested(itemId, authority.scope).map { it != null }
+            }
         }
+
+    override suspend fun readFavorites(authority: DurableLoginAuthority, itemIds: List<String>) =
+        readOwned(authority) { api.favorites(itemIds, authority.scope) }
+
+    private suspend fun <T> readOwned(authority: DurableLoginAuthority, read: suspend () -> ApiResult<T>): ApiResult<T> {
+        if (authority != runtime.captureAuthority()) return ApiResult.Error(0, "identity_changed", "The viewer changed")
+        val result = read()
         if (authority != runtime.captureAuthority()) return ApiResult.Error(0, "identity_changed", "The viewer changed")
         return result
     }

@@ -139,6 +139,17 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
         }.onFailure {
             android.util.Log.w("SiloApplication", "Home realtime starter init failed", it)
         }
+        // Live TV capability and events. Guarded: without it the entry
+        // appears on the next visit instead of when TV channels are turned on.
+        runCatching {
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+                koinApp.koin.get<org.siloserver.silo.common.livetv.LiveTvForegroundStarter>(),
+            )
+            org.siloserver.silo.common.livetv.watchDeviceClockForLiveTv(this, koinApp.koin.get())
+            org.siloserver.silo.common.livetv.watchNetworkForLiveTv(this, koinApp.koin.get())
+        }.onFailure {
+            android.util.Log.w("SiloApplication", "Live TV starter init failed", it)
+        }
         // Use the active server's local address at home (LocalRouteController).
         // Guarded — without it every request stays on the saved address.
         runCatching {

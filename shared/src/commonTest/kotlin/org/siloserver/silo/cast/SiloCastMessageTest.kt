@@ -127,6 +127,11 @@ class SiloCastMessageTest {
         assertEquals("auto", state.activeQualityId)
         assertEquals("standard", state.subtitlePosition)
         assertNull(state.subtitleSyncMs)
+        assertNull(state.supportsPlaybackSpeed)
+        val channel = state.copy(supportsPlaybackSpeed = false)
+        val encoded = json.encodeToString(SiloCastMessage.serializer(), SiloCastMessage.State(channel))
+        assertTrue("\"supportsPlaybackSpeed\":false" in encoded)
+        assertEquals(SiloCastMessage.State(channel), SiloCastMessage.decodeOrNull(json, encoded))
     }
 
     @Test
