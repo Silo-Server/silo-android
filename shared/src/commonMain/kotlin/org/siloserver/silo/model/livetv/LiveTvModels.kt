@@ -156,8 +156,13 @@ data class TvProgram(
     @SerialName("media_item_id") val mediaItemId: String? = null,
     /** [LISTING_NONE] when no guide listing covers the time; [title] is then only the channel's name. */
     val listing: String? = null,
+    /** What the program is, as the server names it; read through [programKind]. */
+    val kind: String? = null,
 ) {
     val hasListing: Boolean get() = listing != LISTING_NONE
+
+    /** Null where the server can't tell, is too old to say, or names one this app does not know. */
+    val programKind: TvProgramKind? get() = TvProgramKind.entries.firstOrNull { it.wire == kind }
 
     /** The one thing the title is marked with. A broadcast is live only while it is on ([onAir]). */
     fun mark(onAir: Boolean): ProgramMark? = when {
@@ -173,6 +178,18 @@ data class TvProgram(
 }
 
 enum class ProgramMark { Live, Premiere, New }
+
+/** The types of program, in the order they are listed in. */
+enum class TvProgramKind(val wire: String) {
+    Movie("movie"),
+    Series("series"),
+    Sports("sports"),
+    News("news"),
+    Kids("kids"),
+    Music("music"),
+    Documentary("documentary"),
+    Shopping("shopping"),
+}
 
 /**
  * What the catalog shows of a program's item, as the acting profile may see
@@ -249,6 +266,8 @@ data class TvOnNowQuery(
     val channelId: String? = null,
     /** How many later programs each channel lists, five at most. A server that doesn't know it lists none. */
     val upcoming: Int? = null,
+    /** Keeps the channels that show this type of program now. A server that doesn't know it keeps them all. */
+    val programKind: TvProgramKind? = null,
 )
 
 @Serializable

@@ -146,6 +146,7 @@ class LiveTvV2Api(
             } else {
                 if (query.search.isNotBlank()) parameter("q", query.search)
                 query.group?.let { parameter("group", it) }
+                query.programKind?.let { parameter("program_kind", it.wire) }
                 place(query.offset, query.around)
                 query.collectionId?.let { parameter("collection_id", it) }
                 if (query.favoritesOnly) parameter("favorites_only", "true")

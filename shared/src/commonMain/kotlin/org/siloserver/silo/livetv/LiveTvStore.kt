@@ -488,8 +488,9 @@ class LiveTvStore(
         listed { stamp ->
             val query = TvOnNowQuery(
                 ask.limit, ask.offset, ask.around, filter.collectionId, filter.favoritesOnly, backdropWidth, filter.search, filter.group,
+                programKind = filter.kind,
             )
-            api.onNow(query).map { it.listAnswer(ask, now(), stamp) }
+            api.onNow(query).map { it.listAnswer(ask, now(), stamp, byKind = filter.kind != null) }
         }
 
     private suspend fun <T> listed(read: suspend (stamp: Long) -> ApiResult<ListAnswer<T>>): ApiResult<ListAnswer<T>> {

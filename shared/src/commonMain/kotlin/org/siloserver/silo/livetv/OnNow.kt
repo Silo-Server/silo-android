@@ -119,7 +119,7 @@ internal fun TvOnNowPage.onNow(nowMs: Long, stamp: Long = 0L) = OnNow(
     utcOffsets = TvUtcOffsets.of(utcOffsets),
 )
 
-internal fun TvOnNowPage.listAnswer(ask: ListAsk, nowMs: Long, stamp: Long): ListAnswer<OnNowEntry> {
+internal fun TvOnNowPage.listAnswer(ask: ListAsk, nowMs: Long, stamp: Long, byKind: Boolean = false): ListAnswer<OnNowEntry> {
     val offset = position?.offset ?: ask.offset
     return ListAnswer(
         page = ListPage(
@@ -128,6 +128,7 @@ internal fun TvOnNowPage.listAnswer(ask: ListAsk, nowMs: Long, stamp: Long): Lis
             items = items.map { it.entry(stamp) },
             revision = listRevision(lineupRevision, searchRevision),
             partial = searchPartial,
+            byKind = byKind,
         ),
         lineupRevision = lineupRevision,
         clockOffsetMs = parseRfc3339ToEpochMillis(serverTime)?.let { it - nowMs } ?: 0L,
