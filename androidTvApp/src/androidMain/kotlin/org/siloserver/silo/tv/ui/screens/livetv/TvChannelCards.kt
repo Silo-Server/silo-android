@@ -108,7 +108,12 @@ private fun Modifier.tapOrHold(onTap: () -> Unit, onHold: () -> Unit, onHeldRele
             var held = false
         }
     }
-    return givesWay(pressed).onFocusChanged { if (!it.hasFocus) pressed.value = false }.onPreviewKeyEvent { event ->
+    fun letGo() {
+        press.timer?.cancel()
+        press.timer = null
+        pressed.value = false
+    }
+    return givesWay(pressed).onFocusChanged { if (!it.hasFocus) letGo() }.onPreviewKeyEvent { event ->
         if (event.key != Key.DirectionCenter && event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
         val key = event.nativeKeyEvent
         if (event.type == KeyEventType.KeyDown) {
@@ -126,9 +131,7 @@ private fun Modifier.tapOrHold(onTap: () -> Unit, onHold: () -> Unit, onHeldRele
         } else if (event.type == KeyEventType.KeyUp) {
             // Without its beginning, the press was another control's.
             val began = press.timer != null
-            press.timer?.cancel()
-            press.timer = null
-            pressed.value = false
+            letGo()
             when {
                 press.held -> released()
                 !began || key.isCanceled -> Unit
