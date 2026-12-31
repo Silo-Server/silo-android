@@ -40,6 +40,6 @@ internal fun JsonElement.resolveArtworkUrls(serverUrl: String): JsonElement = wh
 }
 
 private val artworkUrlFields = setOf(
-    "poster_url", "backdrop_url", "logo_url", "avatar_url", "photo_url", "still_url", "thumbnail_url",
+    "poster_url", "image_url", "backdrop_url", "logo_url", "avatar_url", "photo_url", "still_url", "thumbnail_url",
     "series_poster_url", "series_backdrop_url", "season_poster_url",
 )

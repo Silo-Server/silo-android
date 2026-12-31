@@ -85,5 +85,8 @@ sealed interface PlaybackRealtimeEvent {
         val payload: JsonObject,
     ) : PlaybackRealtimeEvent
 
-    data class Closed(val reason: String? = null) : PlaybackRealtimeEvent
+    data class Closed(val reason: String? = null) : PlaybackRealtimeEvent {
+        /** The server says this playback session is over; it never comes back, so don't reconnect. */
+        val sessionEnded: Boolean get() = reason == PLAYBACK_SESSION_ENDED
+    }
 }

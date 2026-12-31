@@ -550,6 +550,7 @@ class DiagnosticsBundleBuilderTest {
             "progressive direct-play retry (StreamResetException CANCEL, try 1, retry_delay_ms=1000)",
             "progressive direct-play retry exhausted (ProtocolException, try 12)",
             "session ended remotely (http 410)",
+            "PUT playback.subtitle_fallback_language failed (timeout); kept queued for retry",
             "media load error (progressive_live unknown, ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, " +
                 "HttpDataSourceException, SSLHandshakeException, CertificateException)",
         )

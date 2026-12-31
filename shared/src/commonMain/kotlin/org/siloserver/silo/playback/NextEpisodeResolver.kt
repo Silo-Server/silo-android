@@ -26,10 +26,19 @@ fun nextEpisodeAfter(
     episodes: List<EpisodeListItem>,
     currentSeasonNumber: Int,
     currentEpisodeNumber: Int,
-): EpisodeListItem? =
+): EpisodeListItem? = episodesAfter(episodes, currentSeasonNumber, currentEpisodeNumber, limit = 1).firstOrNull()
+
+/** The episodes that follow, in playback order: the first is [nextEpisodeAfter]'s. */
+fun episodesAfter(
+    episodes: List<EpisodeListItem>,
+    currentSeasonNumber: Int,
+    currentEpisodeNumber: Int,
+    limit: Int,
+): List<EpisodeListItem> =
     episodes
         .filter {
             it.seasonNumber > currentSeasonNumber ||
                 (it.seasonNumber == currentSeasonNumber && it.episodeNumber > currentEpisodeNumber)
         }
-        .minWithOrNull(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        .take(limit)

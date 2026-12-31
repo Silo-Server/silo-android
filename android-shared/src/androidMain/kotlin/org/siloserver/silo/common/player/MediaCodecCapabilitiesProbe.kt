@@ -33,6 +33,8 @@ object MediaCodecCapabilitiesProbe {
          * rather than the aggregate.
          */
         val hevcHdr10Decoder: Boolean = false,
+        /** Largest size a single Main and Main 10 decoder takes at 60 fps. */
+        val liveHevcSize: Pair<Int, Int>? = null,
     )
 
     // Decoder/HDR support is static for the process lifetime; the MediaCodecList
@@ -87,6 +89,7 @@ object MediaCodecCapabilitiesProbe {
         var dvP7DecoderMultiInstance = false
         var hevcMultiInstance = false
         var hevcHdrCapable = false
+        var liveHevcSize: Pair<Int, Int>? = null
 
         for (info in list.codecInfos) {
             if (info.isEncoder) continue
@@ -96,7 +99,12 @@ object MediaCodecCapabilitiesProbe {
                 val height = caps.videoCapabilities?.supportedHeights?.upper ?: 0
 
                 codecName(type)?.let { codec ->
-                    detailedVideo += buildVideoDecodeCapability(codec, info.name, caps)
+                    val decoder = buildVideoDecodeCapability(codec, info.name, caps)
+                    detailedVideo += decoder
+                    if (decoder.takesLiveHevc()) {
+                        val size = caps.videoCapabilities?.let(::liveSize)
+                        if (size != null && size.first > (liveHevcSize?.first ?: 0)) liveHevcSize = size
+                    }
                 }
 
                 fun track(name: String) {
@@ -193,6 +201,7 @@ object MediaCodecCapabilitiesProbe {
         val effectiveHlg = hlg && hdrSurvives
 
         return ProbeResult(
+            liveHevcSize = liveHevcSize,
             videoCodecs = advertisedVideo,
             videoDecodeCapabilities = detailedVideo.sortedWith(
                 compareBy(VideoDecodeCapability::codec, VideoDecodeCapability::decoderName),
@@ -269,6 +278,25 @@ object MediaCodecCapabilitiesProbe {
         )
     }
 
+    internal fun VideoDecodeCapability.takesLiveHevc() =
+        hardware && codec == "hevc" && "main" in profiles && "main 10" in profiles
+
+    private fun liveSize(video: android.media.MediaCodecInfo.VideoCapabilities): Pair<Int, Int>? {
+        val points = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { video.supportedPerformancePoints }.getOrNull().orEmpty()
+        } else {
+            emptyList()
+        }
+        return STANDARD_VIDEO_SIZES.firstOrNull { (width, height) ->
+            runCatching {
+                if (!video.areSizeAndRateSupported(width, height, 60.0)) return@runCatching false
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || points.isEmpty() || points.any {
+                    it.covers(android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(width, height, 60))
+                }
+            }.getOrDefault(false)
+        }
+    }
+
     /**
      * Vendor frame-rate ranges are frequently global (one Amlogic decoder
      * reports 960 fps even though its 4K performance point is 30 fps). Tie the
@@ -304,7 +332,7 @@ object MediaCodecCapabilitiesProbe {
         val rangeUpper = rateSize?.let { (width, height) ->
             runCatching { video.getSupportedFrameRatesFor(width, height).upper }.getOrNull()
         } ?: video.supportedFrameRates?.upper?.toDouble() ?: 0.0
-        val performanceRate = if (points.isNotEmpty() && rateSize != null) {
+        val performanceRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && points.isNotEmpty() && rateSize != null) {
             STANDARD_FRAME_RATES.firstOrNull { rate ->
                 val requested = android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint(
                     rateSize.first,

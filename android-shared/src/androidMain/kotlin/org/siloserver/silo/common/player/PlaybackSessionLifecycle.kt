@@ -971,7 +971,7 @@ class PlaybackSessionLifecycle(
                 if (sessionManager.isSequenced(staleSessionId)) {
                     val dropped = sessionManager.dropLostSession(staleSessionId)
                     if (dropped !is ApiResult.Success) Log.w(TAG, "the lost session stays in the journal: $dropped")
-                } else {
+                } else if (params.writesProgress) {
                     syncProgressSnapshot(
                         contentId = params.contentId,
                         position = persistencePosition,
@@ -1111,6 +1111,7 @@ class PlaybackSessionLifecycle(
             return
         }
         val params = lastStartParams ?: return
+        if (!params.writesProgress) return
         syncProgressSnapshot(
             contentId = params.contentId,
             position = sample.persistencePosition ?: sample.position,
@@ -1254,6 +1255,11 @@ data class StartParams(
      * session's.
      */
     val allowAlternateVersions: Boolean? = null,
+    /**
+     * False for a Live TV channel play, which never writes where a title
+     * resumes. The session's own progress reports are not affected.
+     */
+    val writesProgress: Boolean = true,
     val preparingParty: Boolean = false,
 )
 

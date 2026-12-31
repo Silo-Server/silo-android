@@ -29,6 +29,7 @@ import org.siloserver.silo.network.api.WatchTogetherApi
 import org.siloserver.silo.watchtogether.RoomTransportIntent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -543,6 +544,38 @@ class WatchTogetherRepositoryTest {
         assertEquals(2, realtime.connectCount)
         assertTrue(realtime.connectedAuthScopes.all { it == scopeA })
         assertTrue(realtime.connectedRoomTokens.all { it == "jwt-room" })
+        connection.cancel()
+    }
+
+    @Test
+    fun `only a dropped connection counts as a reconnect`() = runTest {
+        val firstSocket = CompletableDeferred<Unit>()
+        val drop = CompletableDeferred<Unit>()
+        val realtime = FakeRealtime().apply {
+            connectBehavior = { attempt ->
+                flow {
+                    if (attempt > 1) awaitCancellation()
+                    firstSocket.await()
+                    emit(RoomRealtimeEvent.Opened)
+                    drop.await()
+                }
+            }
+        }
+        val r = repo(realtime = realtime)
+        r.createRoom(create())
+        val connection = launch { r.connect("room-1") }
+        runCurrent()
+        assertFalse(r.connectionState.value.writable)
+        assertFalse(r.connectionState.value.everConnected)
+
+        firstSocket.complete(Unit)
+        runCurrent()
+        assertTrue(r.connectionState.value.writable)
+
+        drop.complete(Unit)
+        runCurrent()
+        assertFalse(r.connectionState.value.writable)
+        assertTrue(r.connectionState.value.everConnected)
         connection.cancel()
     }
 

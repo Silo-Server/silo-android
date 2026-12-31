@@ -2,6 +2,7 @@ package org.siloserver.silo.tv.ui.screens.player
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.togetherWith
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,9 +30,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -97,6 +102,8 @@ fun TvIntroAutoSkipBanner(
      * does not take focus out from under them.
      */
     mayTakeFocus: Boolean = true,
+    /** Drawn lit without focus: with the controls hidden the player's key handler sends OK here. */
+    isLit: Boolean = false,
     /** The `ask` action's label: "Skip Intro" unless the pill skips a recap or credits. */
     skipLabel: String = stringResource(CommonR.string.introSkip_pill_skip),
 ) {
@@ -132,6 +139,7 @@ fun TvIntroAutoSkipBanner(
                     progress = fill.floatValue,
                     onSelect = onSelect,
                     onSeek = onSeek,
+                    isLit = isLit,
                     autoFocus = mayTakeFocus,
                 )
             }
@@ -143,6 +151,7 @@ fun TvIntroAutoSkipBanner(
                     progress = 0f,
                     onSelect = onSelect,
                     onSeek = onSeek,
+                    isLit = isLit,
                     autoFocus = false,
                 )
             }
@@ -153,6 +162,7 @@ fun TvIntroAutoSkipBanner(
                     progress = fill.floatValue,
                     onSelect = onSelect,
                     onSeek = onSeek,
+                    isLit = isLit,
                     autoFocus = mayTakeFocus,
                 )
             }
@@ -178,10 +188,13 @@ private fun TvIntroPromptPill(
     onSelect: () -> Unit,
     onSeek: (direction: Int, hold: Boolean) -> Unit,
     autoFocus: Boolean,
+    isLit: Boolean,
     caption: String? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
+    val hasFocus by interactionSource.collectIsFocusedAsState()
+    val isFocused = hasFocus || isLit
+    val scale by animateFloatAsState(if (isFocused) 1.06f else 1f, tween(180), label = "skipPillScale")
     val focusRequester = remember { FocusRequester() }
     // The direction of a Left/Right press that went down on this pill: a tap
     // when it is released before it repeats, a hold once it does.
@@ -194,24 +207,34 @@ private fun TvIntroPromptPill(
         contentKey = if (shouldFocus) Unit else null,
     )
 
-    val shape = RoundedCornerShape(28.dp)
+    val shape = RoundedCornerShape(percent = 50)
     val borderColor = if (isFocused) Color.White else Color.White.copy(alpha = 0.25f)
     Column(horizontalAlignment = Alignment.End) {
         if (caption != null) {
             Text(
                 text = caption,
-                color = Color.White.copy(alpha = 0.7f),
-                fontSize = 14.sp,
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 12.8.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(end = 12.dp, bottom = 6.dp),
+                modifier = Modifier.padding(end = 12.dp, bottom = 5.dp),
             )
         }
         Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .then(initialFocusModifier)
+                // As tall as tvOS's; larger text makes it taller.
+                .heightIn(min = 36.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    // From the corner it stands in.
+                    transformOrigin = TransformOrigin(1f, 0.5f)
+                }
+                .shadow(if (isFocused) 9.dp else 5.dp, shape, clip = false)
                 .clip(shape)
                 .background(Color.Black.copy(alpha = 0.65f), shape)
-                .border(BorderStroke(2.dp, borderColor), shape)
+                .border(BorderStroke(if (isFocused) 1.5.dp else 1.dp, borderColor), shape)
                 .focusRequester(focusRequester)
                 // With the controls up, Left/Right reach the focused pill rather
                 // than the player's remote bridge. Seek as they do with the
@@ -257,10 +280,11 @@ private fun TvIntroPromptPill(
             }
             Text(
                 text = label,
-                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.55f),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.padding(horizontal = 32.dp, vertical = 18.dp),
+                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.62f),
+                fontSize = 16.3.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
             )
         }
     }

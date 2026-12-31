@@ -325,6 +325,8 @@ class TvSearchViewModel(
                 mediaType = requestedMediaType.wire,
                 continuation = cursor,
                 limit = pageSize,
+                // All counts the visible cards after TV filtering and adding box sets.
+                skipTotal = requestedMediaType == TvSearchMediaType.All,
             )
 
             // safeApiCall upstream swallows CancellationException into NetworkError —

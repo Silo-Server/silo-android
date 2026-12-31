@@ -493,6 +493,7 @@ private fun SettingsPlaybackHost(
                 cellularMaxBitrateKbps = state.cellularMaxBitrateKbps,
                 bufferingQualityMode = state.bufferingQualityMode,
                 bufferingQualityModeSupported = state.bufferingQualityModeSupported,
+                liveBuffer = state.liveBuffer,
                 learnedLimit = state.learnedLimit.shownIn(state.bufferingQualityMode),
                 learnedLimitResetFailed = state.learnedLimitResetFailed,
                 connectionSpeed = connectionSpeed?.shownIn(state.bufferingQualityMode, state.learnedLimit),
@@ -502,6 +503,7 @@ private fun SettingsPlaybackHost(
                 onMaxBitrateSelected = viewModel::setMaxBitrateKbps,
                 onCellularPresetSelected = viewModel::setCellularQualityPreset,
                 onBufferingQualityModeChanged = viewModel::setBufferingQualityMode,
+                onLiveBufferSelected = viewModel::setLiveBuffer,
                 onResetLearnedLimit = viewModel::resetLearnedLimit,
                 onTestSpeed = { viewModel.connectionSpeed?.testSpeed() },
                 onUseProfileSetting = viewModel::useProfileSetting,
@@ -679,11 +681,15 @@ private fun SettingsSubtitlesHost(
             UnsavedSettingsCard(SettingsPage.Subtitles, state, viewModel)
             SubtitleTracksSection(
                 subtitleLanguage = state.subtitleLanguage,
+                subtitleLanguageKnown = state.subtitleLanguageKnown,
                 subtitleLanguageSuggestions = state.subtitleLanguageSuggestions,
+                subtitleFallbackLanguage = state.subtitleFallbackLanguage.takeIf { state.subtitleFallbackSupported },
                 subtitleMode = state.subtitleMode,
                 showForcedSubtitles = state.showForcedSubtitles,
                 onLanguageChanged = viewModel::setSubtitleLanguage,
+                onFallbackLanguageChanged = viewModel::setSubtitleFallbackLanguage,
                 onModeChanged = viewModel::setSubtitleMode,
+                onAlwaysOnWithLanguage = viewModel::setAlwaysOnWithLanguage,
                 onForcedSubtitlesChanged = viewModel::setShowForcedSubtitles,
             )
         }
@@ -936,15 +942,13 @@ private fun SettingsAccountServerHost(
 ) {
     val state by viewModel.uiState.collectAsState()
     val signInState by signInViewModel.uiState.collectAsState()
-    val host = serverHostForSettings(state.serverUrl)
-    val serverLabel = state.serverName.ifBlank { host ?: stringResource(CommonR.string.settings_overview_notConnected) }
 
     val body: LazyListScope.() -> Unit = {
         item(key = "active-server") {
             SettingsAccountCard(
                 profile = state.activeProfile,
                 user = state.user,
-                serverHost = host,
+                serverLabel = state.serverLabel,
                 onClick = onSwitchProfile,
             )
         }
@@ -952,7 +956,7 @@ private fun SettingsAccountServerHost(
             SettingsSection(title = stringResource(CommonR.string.settings_category_accountServer)) {
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.accounts_title),
-                    value = serverLabel,
+                    value = state.serverLabel ?: stringResource(CommonR.string.settings_overview_notConnected),
                     onClick = onNavigateToServers,
                 )
                 SettingsNavigationRow(
@@ -1292,7 +1296,11 @@ internal fun SettingsPageColumn(
     }
 }
 
-internal fun serverHostForSettings(serverUrl: String): String? {
+/** The active server's display name, or the host of its address when no saved server is active. */
+internal val SettingsUiState.serverLabel: String?
+    get() = serverName.ifBlank { serverHostForSettings(serverUrl) }
+
+private fun serverHostForSettings(serverUrl: String): String? {
     if (serverUrl.isBlank()) return null
     return serverUrl
         .substringAfter("://", serverUrl)

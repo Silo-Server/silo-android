@@ -2,11 +2,16 @@ package org.siloserver.silo.network.apiv2
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.*
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.HttpStatusCode
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import org.siloserver.silo.network.*
 
 @Serializable
@@ -25,6 +30,14 @@ data class NotInterestedEntryV2(
 @Serializable
 private data class NotInterestedCapabilityV2(val state: String, val allowed: Boolean? = null)
 
+internal const val CATALOG_ITEMS_BATCH_LIMIT = 100
+
+@Serializable
+private data class FavoriteCards(
+    val items: List<JsonObject>,
+    @SerialName("missing_ids") val missingIds: Set<String>,
+)
+
 class MembershipV2Api(
     private val client: HttpClient,
     private val gate: ApiV2Gate,
@@ -32,6 +45,38 @@ class MembershipV2Api(
 ) {
     suspend fun favorite(itemId: String, scope: AuthScopeSnapshot? = null) =
         read<MembershipEntryV2>("favorites", itemId, scope) { it.itemId }
+
+    /** Only an explicit flag on a requested card answers the membership question. */
+    suspend fun favorites(itemIds: List<String>, owner: AuthScopeSnapshot): ApiResult<Map<String, Boolean>> {
+        if (owner.profileId.isNullOrBlank()) return identityChanged()
+        require(itemIds.size in 1..CATALOG_ITEMS_BATCH_LIMIT)
+        return ownedV2Call<FavoriteCards, Map<String, Boolean>>(
+            gate, tokenManager, owner, OwnerPolicy.FULL, HttpStatusCode.OK, {
+                client.post("/api/v2/catalog/items/batch") {
+                    authScope(owner)
+                    requireSiloAuth()
+                    contentType(ContentType.Application.Json)
+                    setBody(mapOf("ids" to itemIds))
+                }
+            },
+        ) { cards ->
+            // MediaItemUserState defaults a missing is_favorite to false. Here
+            // an absent, malformed or ambiguous answer must remain retryable.
+            val remaining = itemIds.toMutableSet().apply { removeAll(cards.missingIds) }
+            buildMap {
+                for (card in cards.items) {
+                    val id = (card["content_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
+                    if (!remaining.remove(id)) {
+                        remove(id)
+                        continue
+                    }
+                    val flag = (card["user_state"] as? JsonObject)?.get("is_favorite") as? JsonPrimitive
+                    flag?.takeUnless { it.isString }?.booleanOrNull?.let { put(id, it) }
+                }
+            }
+        }
+    }
+
     suspend fun watchlist(itemId: String, scope: AuthScopeSnapshot? = null) =
         read<MembershipEntryV2>("watchlist", itemId, scope) { it.itemId }
     suspend fun addFavorite(itemId: String, scope: AuthScopeSnapshot? = null) = write("favorites", itemId, true, scope)
