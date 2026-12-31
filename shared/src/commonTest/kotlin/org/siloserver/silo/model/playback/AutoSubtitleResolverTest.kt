@@ -417,41 +417,28 @@ class AutoSubtitleResolverTest {
     }
 
     @Test
-    fun alwaysWithoutAPreferredLanguageIsOff() {
-        val english = track(lang = "eng", title = "English")
-        val forced = english.copy(title = "Forced", forced = true)
-        fun resolve(signature: SubtitleTrackSignature? = null) = resolveAutoSubtitle(
-            catalogAutoSubtitleCandidates(listOf(english, forced)),
-            AutoSubtitleContext(preferredLanguage = null, mode = "always", showForced = true, audioLanguage = "en", trackSignature = signature),
-        )
-
-        // Disable, not NoChange: a track that is already on has to go off.
-        assertEquals(AutoSubtitleResolution.Disable, resolve())
-        // A track picked for the series still wins.
-        assertEquals(1, resolve(forced.subtitleTrackSignature()).selectedCandidate()?.selectionIndex)
-    }
-
-    @Test
-    fun autoWithoutAPreferredLanguageStartsOnlyTheForcedTrackForTheAudio() {
+    fun withoutAPreferredLanguageOnlyTheForcedTrackForTheAudioStarts() {
         val tracks = listOf(
             track(lang = "por", title = "Default").copy(isDefault = true),
             track(lang = "eng", title = "English"),
             track(lang = "eng", title = "English forced").copy(forced = true),
             track(lang = "kor", title = "Korean forced").copy(forced = true),
         )
-        fun resolve(audio: String?, showForced: Boolean = true, signature: SubtitleTrackSignature? = null) = resolveAutoSubtitle(
-            catalogAutoSubtitleCandidates(tracks),
-            AutoSubtitleContext(preferredLanguage = null, mode = "auto", showForced = showForced, audioLanguage = audio, trackSignature = signature),
-        )
+        for (mode in listOf("auto", "always")) {
+            fun resolve(audio: String?, showForced: Boolean = true, signature: SubtitleTrackSignature? = null) = resolveAutoSubtitle(
+                catalogAutoSubtitleCandidates(tracks),
+                AutoSubtitleContext(preferredLanguage = null, mode = mode, showForced = showForced, audioLanguage = audio, trackSignature = signature),
+            )
 
-        assertEquals("Korean forced", resolve(audio = "ko").selectedCandidate()?.title)
-        // Disable, not NoChange: a track that is already on has to go off.
-        assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ko", showForced = false))
-        assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ja"))
-        assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "und"))
-        assertEquals(AutoSubtitleResolution.Disable, resolve(audio = null))
-        // A track picked for the series still wins.
-        assertEquals("English", resolve(audio = "ko", signature = tracks[1].subtitleTrackSignature()).selectedCandidate()?.title)
+            assertEquals("Korean forced", resolve(audio = "ko").selectedCandidate()?.title, mode)
+            // Disable, not NoChange: a track that is already on has to go off.
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ko", showForced = false), mode)
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ja"), mode)
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "und"), mode)
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = null), mode)
+            // A track picked for the series still wins.
+            assertEquals("English", resolve(audio = "ko", signature = tracks[1].subtitleTrackSignature()).selectedCandidate()?.title, mode)
+        }
     }
 
     /** Catalog ordinal of the resolved track — no externals, so ordinal == combined. */
