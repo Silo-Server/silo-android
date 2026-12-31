@@ -14,8 +14,8 @@ import org.siloserver.silo.player.subtitleLabelWithoutProvider
 import org.siloserver.silo.player.titleWithoutSdhWords
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.player.isSubtitleReleaseName
+import org.siloserver.silo.player.isUploadedSubtitleLabel
 import org.siloserver.silo.player.trackLanguageEnglishName
-import org.siloserver.silo.player.uploadedSubtitleProviderName
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 import java.util.Locale
 
@@ -48,12 +48,12 @@ internal fun subtitleChoiceLabel(row: PlayerSubtitleInfo, position: Int, resourc
     val rawLabel = row.catalogLabel ?: row.label
     val aiKind = aiSubtitleKind(rawLabel)
     val source = row.catalogSource ?: row.source
-    val upload = uploadedSubtitleProviderName(rawLabel).takeIf { source == "downloaded" }
+    val uploaded = source == "downloaded" && isUploadedSubtitleLabel(rawLabel)
     val title = when {
         aiKind == null -> meaningfulSubtitleRowTitle(
             row, language, format,
             // The row names the upload at its end, so the title does not repeat it.
-            rawTitle = if (upload != null) rawLabel?.let(::subtitleLabelWithoutProvider) else rawLabel,
+            rawTitle = if (uploaded) rawLabel?.let(::subtitleLabelWithoutProvider) else rawLabel,
         )
         language == null -> aiSubtitleSourceLabel(rawLabel)
         else -> null
@@ -70,7 +70,11 @@ internal fun subtitleChoiceLabel(row: PlayerSubtitleInfo, position: Int, resourc
         if (row.isDefault == true) add(resources.getString(CommonR.string.detail_trackDefault))
         when (source) {
             "external" -> add(resources.getString(CommonR.string.detail_trackExternal))
-            "downloaded" -> add(upload ?: resources.getString(CommonR.string.player_tracks_sourceDownloaded))
+            "downloaded" -> add(
+                resources.getString(
+                    if (uploaded) CommonR.string.player_tracks_sourceUploaded else CommonR.string.player_tracks_sourceDownloaded,
+                ),
+            )
         }
     }
     return if (detail.isEmpty()) base else "$base — ${detail.joinToString(" · ")}"

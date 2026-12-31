@@ -176,13 +176,11 @@ fun titleWithoutSdhWords(title: String?): String? =
         ?.takeIf { it.isNotEmpty() }
 
 /**
- * The name to show for where a subtitle a user uploaded came from ("Upload"),
- * or null when its server label names another provider or none. The server
+ * Whether a server label names a subtitle that a user uploaded. The server
  * gives uploads the same "downloaded" source as provider downloads, so only
  * the "(upload)" that ends the label tells them apart.
  */
-fun uploadedSubtitleProviderName(rawLabel: String?): String? =
-    providerDisplayName(rawLabel).takeIf { providerIdentifier(rawLabel) == "upload" }
+fun isUploadedSubtitleLabel(rawLabel: String?): Boolean = providerIdentifier(rawLabel) == "upload"
 
 /** A server label without the provider that ends it: "Fansub (upload)" reads "Fansub". */
 fun subtitleLabelWithoutProvider(rawLabel: String): String = rawLabel.replace(providerSuffix, "").trim()
