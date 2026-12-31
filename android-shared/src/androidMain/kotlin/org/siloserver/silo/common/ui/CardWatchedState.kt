@@ -16,6 +16,7 @@ class CardWatchedState(item: BrowseItem) {
     var shown: BrowseItem by mutableStateOf(item)
         private set
     private var confirmed = item
+    private var confirmedSequence = 0L
     private var latestFailed = false
 
     fun onChanged(watched: Boolean) {
@@ -23,8 +24,13 @@ class CardWatchedState(item: BrowseItem) {
         shown = shown.withWatched(watched)
     }
 
-    /** Any write succeeded, also one a newer choice has replaced. */
-    fun onWriteSucceeded(watched: Boolean) {
+    /**
+     * Any write succeeded, also one a newer choice has replaced. Answers can
+     * arrive out of order, so one older than the last confirmed says nothing new.
+     */
+    fun onWriteSucceeded(watched: Boolean, sequence: Long) {
+        if (sequence < confirmedSequence) return
+        confirmedSequence = sequence
         confirmed = confirmed.withWatched(watched)
         if (latestFailed) shown = confirmed
     }

@@ -78,14 +78,14 @@ fun MediaActionsCoordinator.tvCardActions(
     /** The latest watched write succeeded. */
     onWatchedWriteSucceeded: () -> Unit = {},
     /** Any watched write succeeded, also one a newer change has replaced. */
-    onAnyWatchedWriteSucceeded: (watched: Boolean) -> Unit = {},
+    onAnyWatchedWriteSucceeded: (watched: Boolean, sequence: Long) -> Unit = { _, _ -> },
 ): TvMediaCardActions = TvMediaCardActions(
     onSetWatched = { watched ->
         val writeIntent = beginWatched(contentId, watched)
         onWatchedChanged(watched)
         scope.launch {
             val result = performPersonalWrite(writeIntent)
-            if (result is ApiResult.Success) onAnyWatchedWriteSucceeded(watched)
+            if (result is ApiResult.Success) onAnyWatchedWriteSucceeded(watched, writeIntent.sequence)
             if (!isCurrent(writeIntent)) return@launch
             if (result is ApiResult.Success) {
                 onWatchedWriteSucceeded()

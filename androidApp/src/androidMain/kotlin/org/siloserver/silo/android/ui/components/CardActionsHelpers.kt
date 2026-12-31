@@ -66,7 +66,7 @@ fun rememberBrowseItemCardActions(
                 card.onChanged(watched)
                 scope.launch {
                     val failed = coordinator.performPersonalWrite(writeIntent).isFailure()
-                    if (!failed) card.onWriteSucceeded(watched)
+                    if (!failed) card.onWriteSucceeded(watched, writeIntent.sequence)
                     if (!coordinator.isCurrent(writeIntent)) return@launch
                     if (failed) {
                         card.onLatestWriteFailed()

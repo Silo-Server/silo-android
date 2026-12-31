@@ -30,12 +30,23 @@ class CardWatchedStateTest {
         card.onChanged(true)
         card.onChanged(false)
         card.onLatestWriteFailed()
-        card.onWriteSucceeded(true)
+        card.onWriteSucceeded(true, sequence = 1)
         assertEquals(true, played)
 
         card.onChanged(false)
         assertEquals(false, played)
         card.onLatestWriteFailed()
         assertEquals(true, played)
+    }
+
+    @Test
+    fun aLateAnswerToAnOlderChangeIsNotTheServersState() {
+        card.onChanged(true)
+        card.onChanged(false)
+        card.onWriteSucceeded(false, sequence = 2)
+        card.onWriteSucceeded(true, sequence = 1)
+        card.onChanged(true)
+        card.onLatestWriteFailed()
+        assertEquals(false, played)
     }
 }
