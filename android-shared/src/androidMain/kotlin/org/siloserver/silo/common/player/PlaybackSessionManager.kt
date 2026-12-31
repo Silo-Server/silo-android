@@ -125,15 +125,24 @@ data class StagedVideoReplan(
  * it as a consequence of remounting the player. A callback that changes only
  * those fields must not erase the failed-plan history and reopen a fallback
  * route that just failed.
+ *
+ * Nor is a move between outputs that only play decoded audio, such as
+ * headphones and the speaker: the server reads the sink type only to recognize
+ * a cast, so the plan stays the same and the video must not reload. A sink that
+ * takes passthrough can fail where another works, so changing it still counts.
  */
 internal fun PlaybackOutputContext.hasSamePlanningRouteAs(other: PlaybackOutputContext): Boolean =
     copy(
+        sinkType = if (playsOnlyDecodedAudio() && other.playsOnlyDecodedAudio()) other.sinkType else sinkType,
         outputContextId = null,
         audioPassthrough = audioPassthrough?.copy(spatializerEnabled = false),
     ) == other.copy(
         outputContextId = null,
         audioPassthrough = other.audioPassthrough?.copy(spatializerEnabled = false),
     )
+
+private fun PlaybackOutputContext.playsOnlyDecodedAudio(): Boolean =
+    audioPassthrough?.let { it.passthroughCodecs.isEmpty() && it.entries.isEmpty() } == true
 
 /**
  * Manages the playback session lifecycle: creation, progress reporting,
