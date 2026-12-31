@@ -40,7 +40,6 @@ import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.applyResumeRewind
 import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.buildPlaybackSubtitleChoices
-import org.siloserver.silo.model.playback.effectiveSubtitleFallback
 import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.isExplicitStartOver
 import org.siloserver.silo.playback.firstPlaybackPart
@@ -563,16 +562,11 @@ class TvVideoPlaybackStarter(
                     plannedTracks = resolved.subtitleUrls.orEmpty(),
                 ),
                 preferredAudioLanguage = effectivePreferredAudioLanguage,
-                // Blank normalizes to null on every rung: a canonical row
-                // holding JSON null ("no preference") arrives here as a
-                // present-but-empty string, and TV auto-selection reads a
-                // non-null blank language as an explicit "subtitles off".
-                preferredTextLanguage = watchDetail.effectiveSubtitleLanguage.orNullIfBlank()
-                    ?: activeProfile?.subtitleLanguage.orNullIfBlank(),
-                fallbackTextLanguage = effectiveSubtitleFallback(
-                    watchDetail.effectiveSubtitleLanguage,
-                    watchDetail.effectiveSubtitleFallbackLanguage,
-                ),
+                // An empty language is the viewer's own None (the server omits one
+                // nobody ever set), so the profile's language must not replace it.
+                preferredTextLanguage = (watchDetail.effectiveSubtitleLanguage ?: activeProfile?.subtitleLanguage)
+                    .orNullIfBlank(),
+                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles

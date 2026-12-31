@@ -48,10 +48,7 @@ class SubtitleSelectionConformanceTest {
         val raw = checkNotNull(javaClass.classLoader?.getResource(RESOURCE)) { "Missing test resource $RESOURCE" }.readText()
         val cases = SiloJson.decodeFromString<Suite>(raw).cases
         assertTrue(cases.any { it.fallbackLanguage != null })
-        assertTrue(cases.map(Case::name).containsAll(ANDROID_RESULTS.keys))
-
-        val expected = cases.associate { it.name to if (it.name in ANDROID_RESULTS) ANDROID_RESULTS[it.name] else it.expectedIndex }
-        assertEquals(expected, cases.associate { it.name to it.resolve() })
+        assertEquals(cases.associate { it.name to it.expectedIndex }, cases.associate { it.name to it.resolve() })
     }
 
     private fun Case.resolve(): Int? = resolveAutoSubtitle(
@@ -80,16 +77,5 @@ class SubtitleSelectionConformanceTest {
 
     private companion object {
         const val RESOURCE = "playback/subtitle-selection-conformance.json"
-
-        /**
-         * Where Android already differed from the shared result, whatever the
-         * fallback language. Changing these changes subtitles for profiles
-         * without one, so they are recorded here rather than fixed in passing.
-         */
-        val ANDROID_RESULTS: Map<String, Int?> = mapOf(
-            // With no match, any forced track is the last resort; the web wants the audio's language.
-            "auto_no_preferred_match_ignores_unrelated_forced_track" to 0,
-            "auto_no_preferred_match_keeps_audio_language_forced_track" to 0,
-        )
     }
 }

@@ -70,7 +70,6 @@ import org.siloserver.silo.model.catalog.SubtitleTrack
 import org.siloserver.silo.model.playback.AutoSubtitleContext
 import org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
-import org.siloserver.silo.model.playback.effectiveSubtitleFallback
 import org.siloserver.silo.model.playback.isHearingImpaired
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
 import org.siloserver.silo.model.playback.resolveAutoSubtitle
@@ -590,7 +589,8 @@ internal fun subtitleAutoContext(
     selectedAudioIndex: Int?,
     profile: Profile?,
 ): AutoSubtitleContext? {
-    val language = detail.effectiveSubtitleLanguage.orNullIfBlank()
+    // Empty is the viewer's own None, which the profile's language must not replace.
+    val language = detail.effectiveSubtitleLanguage
     val mode = detail.effectiveSubtitleMode.orNullIfBlank()
     val showForced = detail.effectiveShowForcedSubtitles
     if (profile == null && (language == null || mode == null || showForced == null)) return null
@@ -598,12 +598,12 @@ internal fun subtitleAutoContext(
     val audio = (selectedAudioIndex ?: version?.effectiveAudioTrackIndex)?.let(audioTracks::getOrNull)
     if (audio == null && audioTracks.distinctBy { it.language }.size > 1) return null
     return AutoSubtitleContext(
-        preferredLanguage = language ?: profile?.subtitleLanguage.orNullIfBlank(),
+        preferredLanguage = (language ?: profile?.subtitleLanguage).orNullIfBlank(),
         mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
         showForced = showForced ?: profile?.showForcedSubtitles ?: true,
         audioLanguage = (audio ?: audioTracks.firstOrNull())?.language,
         trackSignature = detail.effectiveSubtitleTrackSignature,
-        fallbackLanguage = effectiveSubtitleFallback(detail.effectiveSubtitleLanguage, detail.effectiveSubtitleFallbackLanguage),
+        fallbackLanguage = detail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
     )
 }
 
