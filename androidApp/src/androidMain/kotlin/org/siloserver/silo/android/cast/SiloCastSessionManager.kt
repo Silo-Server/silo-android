@@ -48,11 +48,22 @@ data class SiloCastState(
     val duration: Double = 0.0,
     val title: String = "",
     val fileId: Int? = null,
+    /** The version of [fileId] that the receiver plays, often the same file. */
+    val receiverFileId: Int? = null,
+    /** False while the receiver loads the title, after a load that failed, and once the title has finished. */
+    val isLoaded: Boolean = false,
     /** Complete authoritative v3 subtitle inventory for the phone-side picker. */
     val subtitleOptions: List<CastSubtitleOption> = emptyList(),
     /** Stable option id selected by the active v3 plan, null = off. */
     val activeSubtitleId: Long? = null,
-)
+) {
+    /**
+     * Whether the cast is of [id]. The phone's own file and the receiver's
+     * version both count: the server remembers the receiver's as the last one
+     * played, so opening the title again can bring back either.
+     */
+    fun hasFile(id: Int): Boolean = id == fileId || id == receiverFileId
+}
 
 /** A selectable authoritative subtitle row (id encodes its combined index). */
 data class CastSubtitleOption(
@@ -116,6 +127,8 @@ class SiloCastSessionManager(private val context: Context) {
     // Pending media set by prepareMedia; loaded when a session connects.
     private var pending: CastMediaSpec? = null
     private var pendingSubtitleLoad: PendingSubtitleLoad? = null
+    /** The media the receiver last loaded. */
+    private var loadedSpec: CastMediaSpec? = null
     /** Source-time position exposed to the phone UI. */
     private var lastPosition: Double = 0.0
     /** Receiver-local position used for protocol timeline translation. */
@@ -314,6 +327,8 @@ class SiloCastSessionManager(private val context: Context) {
         _castState.value = _castState.value.copy(
             title = spec.title,
             fileId = spec.fileId,
+            receiverFileId = spec.receiverFileId,
+            isLoaded = false,
             subtitleOptions = spec.subtitles.map { subtitle ->
                 CastSubtitleOption(castReceiverTrackId(subtitle.combinedIndex), subtitle.label)
             },
@@ -389,6 +404,7 @@ class SiloCastSessionManager(private val context: Context) {
                         ) {
                             pendingSubtitleLoad = null
                             pending = committed
+                            loadedSpec = committed
                             applyTextTrackStyle(remoteClient)
                             syncCastState()
                         } else {
@@ -401,6 +417,8 @@ class SiloCastSessionManager(private val context: Context) {
                 }
             } else if (result.status.isSuccess && pending === spec) {
                 spec.playbackSession.confirmReceiverLoadSucceeded()
+                loadedSpec = spec
+                syncCastState()
                 // The MediaInfo-embedded style alone doesn't reach the
                 // receiver's renderer; re-assert via the tracks channel once
                 // the load lands.
@@ -495,11 +513,17 @@ class SiloCastSessionManager(private val context: Context) {
         listenersAttachedTo = null
     }
 
+    /**
+     * Only while a title is loaded: its plan maps the receiver's time to the
+     * title's. [disconnect] captures and lets go of the title before the session
+     * ends, and a second capture then would store the receiver's own time.
+     */
     private fun captureRemotePosition(session: CastSession) {
+        val spec = pending ?: return
         val position = session.remoteMediaClient?.approximateStreamPosition?.let { it / 1000.0 }
         if (position != null && position >= 0.0) {
             lastPlayerPosition = position
-            lastPosition = pending?.playbackSession?.sourcePositionForPlayer(position) ?: position
+            lastPosition = spec.playbackSession.sourcePositionForPlayer(position)
         }
     }
 
@@ -514,6 +538,8 @@ class SiloCastSessionManager(private val context: Context) {
         if (session != null) {
             captureRemotePosition(session)
             finalizePending("disconnect_requested")
+            // A progress tick after this would store the receiver's own time.
+            detachRemoteListeners()
             sessionManager?.endCurrentSession(true)
         } else {
             finalizePending("disconnect_requested")
@@ -706,6 +732,8 @@ class SiloCastSessionManager(private val context: Context) {
                 // cancels in-flight prepares (LaunchedEffect restart), orphans
                 // their server sessions, and burns the start rate limit.
                 fileId = pending?.fileId ?: _castState.value.fileId,
+                receiverFileId = pending?.receiverFileId ?: _castState.value.receiverFileId,
+                isLoaded = pending != null && pending === loadedSpec,
                 subtitleOptions = subtitleOptions,
                 activeSubtitleId = if (plannedSubtitles != null) {
                     plannedSubtitles
@@ -718,7 +746,7 @@ class SiloCastSessionManager(private val context: Context) {
                 },
             )
         } else {
-            _castState.value.copy(isConnected = false, deviceName = null, isPlaying = false)
+            _castState.value.copy(isConnected = false, deviceName = null, isPlaying = false, isLoaded = false)
         }
     }
 
@@ -736,6 +764,8 @@ class SiloCastSessionManager(private val context: Context) {
         progressReportJob = null
         pendingSubtitleLoad = null
         pending = null
+        // A title that finished is not on the receiver when the viewer opens it again.
+        _castState.value = _castState.value.copy(isLoaded = false)
         finalizeSpec(spec, event)
     }
 

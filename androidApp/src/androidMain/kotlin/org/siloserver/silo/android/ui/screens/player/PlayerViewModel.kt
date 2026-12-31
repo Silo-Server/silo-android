@@ -2404,6 +2404,7 @@ class PlayerViewModel(
             )
             return
         }
+        loadAfterCast = null
         // Next Up or another title replaces a downloaded run: queue where it ended
         // before the new load resets the UI state and the run.
         submitDownloadRunPosition()
@@ -7565,6 +7566,90 @@ class PlayerViewModel(
 
     /** Chromecast is playing instead of this phone, whose own player then stays paused whatever it loads. */
     internal var castOwnsPlayback = false
+
+    /** Starts this phone's playback again after [handOffToCast] ended it. */
+    private var loadAfterCast: LoadArgs? = null
+
+    /**
+     * Whether [state] plays [fileId] from a session of this phone's own that
+     * [handOffToCast] can end. A Live TV channel plays on this phone only, also
+     * while a receiver has the same file.
+     */
+    internal fun canHandOffToCast(state: PlayerUiState, fileId: Int): Boolean =
+        !inRoom && !isChannelPlayback && state.sessionId != null && state.mediaFileId == fileId && !state.isLoading &&
+            state.error == null && !state.showUpNext && !state.isNextUpTransitioning
+
+    /**
+     * The receiver has loaded [fileId], so this phone's own session for it
+     * ends: left open, it stays paused on the server beside the receiver's.
+     * The title and its tracks stay on screen for [resumeAfterCast]. Returns
+     * whether the stream here is over.
+     */
+    internal fun handOffToCast(fileId: Int): Boolean {
+        val state = _uiState.value
+        val args = lastLoadArgs ?: return false
+        val sessionId = ownedSessionId
+        if (sessionId == null || exitPrepared.get() || !canHandOffToCast(state, fileId)) return false
+        // Reads what is playing, so before anything below is reset.
+        val again = args.retrying(state)
+        // A replan can have left the file first asked for. The track numbers
+        // asked for belong to that file: take the audio that plays now, and
+        // leave the subtitle to the choice [retrying] carries by identity.
+        loadAfterCast = if (fileId == args.preferredFileId) {
+            again
+        } else {
+            again.copy(
+                preferredFileId = fileId,
+                initialAudioTrackIndex = desiredAudio?.takeIf { it.explicit && it.fileId == fileId }?.catalogOrdinal
+                    ?: state.selectedAudioIndex.takeIf { it in state.audioTracks.indices },
+                initialSubtitleTrackIndex = null,
+            )
+        }
+        submitFinalPosition()
+        bufferingQualityController.onNewAttempt()
+        loadOwners.invalidate()
+        loadJob?.cancel()
+        loadJob = null
+        mobileSubtitleTransactions.invalidate()
+        resetPlaybackRecoveryState()
+        retainedOwnedSessionId = null
+        _uiState.update {
+            it.copy(
+                sessionId = null,
+                playMethod = null,
+                playbackPlan = null,
+                delivery = null,
+                streamUrl = null,
+                isBuffering = false,
+                isPlaying = false,
+                isPaused = true,
+            )
+        }
+        // Outlives this screen, which the viewer may close while casting.
+        sessionLifecycle.stopAsync(expectedSessionId = sessionId)
+        return true
+    }
+
+    /**
+     * Casting ended: plays on here from [positionSeconds], where the receiver
+     * was, in a new session. False when this phone still has its own.
+     */
+    internal fun resumeAfterCast(positionSeconds: Double): Boolean {
+        val args = loadAfterCast ?: return false
+        if (exitPrepared.get()) return false
+        playIntentRevision++
+        // Retry goes on from the position on screen, should this start be refused.
+        if (positionSeconds > 0.0) _uiState.update { it.copy(position = positionSeconds) }
+        replayLoad(
+            args.copy(
+                resumePositionOverride = positionSeconds.takeIf { it > 0.0 } ?: args.resumePositionOverride,
+                suppressResumeRewind = true,
+            ),
+            force = false,
+            preservePaused = false,
+        )
+        return true
+    }
     private var aiCreationInFlight = false
     private var aiCancelOwner: Pair<Long, org.siloserver.silo.network.AuthScopeSnapshot>? = null
 

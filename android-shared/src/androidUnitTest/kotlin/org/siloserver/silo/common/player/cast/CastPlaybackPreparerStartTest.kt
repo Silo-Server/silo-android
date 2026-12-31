@@ -128,6 +128,9 @@ class CastPlaybackPreparerStartTest {
             )
             // The receiver plays the URL the plan signed.
             assertEquals("$SERVER/api/v2/playback/transcode/session-1/master.m3u8?st=signed-token", assertNotNull(spec).streamUrl)
+            // The server chose another version for the receiver; the phone still finds its own file.
+            assertEquals(42, spec.fileId)
+            assertEquals(43, spec.receiverFileId)
         } finally {
             client.close()
         }
@@ -147,7 +150,7 @@ class CastPlaybackPreparerStartTest {
                 """"stream":{"url":"/api/v2/playback/transcode/session-1/master.m3u8?st=signed-token","protocol":"hls",""" +
                 """"container":"mpegts","mime_type":"application/x-mpegURL"},""" +
                 """"effective_recipe":{"video_codec":"h264","audio_codec":"aac","width":1920,"height":1080},""" +
-                """"decision_reason":"cast_profile","requested_media_file_id":"42","effective_media_file_id":"42",""" +
-                """"source":{"media_file_id":"42"}}}"""
+                """"decision_reason":"cast_profile","requested_media_file_id":"42","effective_media_file_id":"43",""" +
+                """"source":{"media_file_id":"43"}}}"""
     }
 }
