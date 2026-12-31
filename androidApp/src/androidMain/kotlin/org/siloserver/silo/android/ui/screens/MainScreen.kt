@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
@@ -402,6 +403,10 @@ fun MainScreen(
         )
     }
 
+    // Live took Calendar's place while the viewer was on it, as when a foldable is folded. They stay on
+    // the same screen, with their week and place in it: Back stands in for the tab bar.
+    val calendarIsPage = currentTab == Tab.Calendar && currentTab !in visibleTabs
+
     // For You and Downloads scroll beneath the same floating header.
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val tabContentTop = statusBarTop + TabContentTop
@@ -422,10 +427,10 @@ fun MainScreen(
         val anchorRoute = navController.bottomMostTabRoute()
         val anchorTab = anchorRoute?.let(::tabForRoute)
         val vanished = when {
-            currentTab !in visibleTabs -> currentTab
+            currentTab !in visibleTabs && !calendarIsPage -> currentTab
             // The ANCHOR can vanish while the user is on some other tab. Nothing
             // above it changed, so this is the only chance to notice.
-            anchorTab != null && anchorTab !in visibleTabs -> anchorTab
+            anchorTab != null && anchorTab !in visibleTabs && anchorTab != currentTab -> anchorTab
             else -> null
         } ?: return@LaunchedEffect
 
@@ -458,8 +463,6 @@ fun MainScreen(
         // reappearing Downloads would otherwise restore a stale stack and land
         // the user on a different tab entirely.
         navController.clearBackStack(vanished.route)
-        // Live took Calendar's place while the viewer was on it. They stay on Calendar.
-        if (vanished == Tab.Calendar && vanished == currentTab) navController.navigate(Route.CalendarPage.route)
     }
 
     LaunchedEffect(activeEntry?.id, activeEntry?.accountId, activeEntry?.profileId, headerState.activeProfile?.id) {
@@ -564,7 +567,7 @@ fun MainScreen(
     }
     Scaffold(
         bottomBar = {
-            if (!livePlayerFillsScreen) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!livePlayerFillsScreen && !calendarIsPage) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 // Include the retry button in the measured bottom bar so it
                 // cannot cover a tab's first row or block the last item.
                 if (reachabilityState.status == ServerReachabilityStatus.Unreachable) {
@@ -607,7 +610,8 @@ fun MainScreen(
         // Read only through these: the bar's measured height changes every
         // frame while it moves, and reading it in composition here would
         // recompose the whole tab body on each of them.
-        val liveChrome = remember(padding) { { padding.calculateBottomPadding() } }
+        val pageInset = if (calendarIsPage) WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
+        val liveChrome = remember(padding, pageInset) { { maxOf(padding.calculateBottomPadding(), pageInset) } }
         val configuration = LocalConfiguration.current
         val contentChromeInset by rememberNonShrinking(
             configuration.screenWidthDp,
@@ -629,7 +633,7 @@ fun MainScreen(
                 LocalBottomNavPageMovedItself provides navTracker::onPageMovedItself,
                 LocalTabHeaderCollapse provides tabHeader,
                 LocalTabReselections provides tabReselections,
-                LocalOpenCalendar provides if (Tab.Calendar in visibleTabs) {
+                LocalOpenCalendar provides if (Tab.Calendar in visibleTabs || calendarIsPage) {
                     null
                 } else {
                     { navController.navigate(Route.CalendarPage.route) { launchSingleTop = true } }
@@ -752,6 +756,8 @@ fun MainScreen(
                         // Calendar draws its own header, whose title scrolls with the page.
                         CalendarScreen(
                             onItemClick = { item -> navController.navigate(calendarDetailRoute(item)) },
+                            onBackClick = { if (!navController.popBackStack()) switchTab(Route.Home.route) }
+                                .takeIf { calendarIsPage },
                             headerActions = { glass, pageAction ->
                                 TabTopBarActions(
                                     glass = glass,
