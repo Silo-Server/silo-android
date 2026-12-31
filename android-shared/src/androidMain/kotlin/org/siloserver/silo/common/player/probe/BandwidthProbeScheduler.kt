@@ -89,11 +89,12 @@ const val COMPARISON_RETRY_MS = 60 * 60 * 1000L
  */
 interface PlaybackBandwidthEstimates {
     /**
-     * The highest current reading's kbps for a start on [serverId]
+     * The current probe's kbps, raised by a higher current playback sample,
+     * for a start on [serverId]
      * (`AuthScopeSnapshot.serverId`) whose media takes the local route only
      * when [allowsLocalRoute], on the network in use now. Null when the
      * readings belong to another server or route (a borrowed TV identity, a
-     * Watch Party start beside a local route), none is current, or the
+     * Watch Party start beside a local route), the probe is absent or expired, or the
      * network is metered or cellular.
      */
     fun freshEstimateKbps(serverId: String?, allowsLocalRoute: Boolean): Int?
@@ -432,9 +433,9 @@ class PlaybackV2BandwidthProbeServer(
  *   [BandwidthProbeTarget.readingLifetimeMs]. The server's and this device's
  *   own are kept only within the estimate's bounds, and a time the server
  *   dated ahead of this device's clock counts as now.
- *   Playback starts on that server whose media takes that route send the
- *   highest current one, except that a Test speed result replaces the
- *   sample, as it does on the server. A settled probe proves the
+ *   A start on that route needs a current probe to send an estimate. A
+ *   higher current playback sample can raise it. Test speed replaces the
+ *   sample, as it does on the server. For scheduling, a settled probe proves the
  *   link; a lower bound proves it only while it is at least the current
  *   [BandwidthProbeTarget.targetKbps], and without a target any current reading
  *   proves it. While the server names a `retest_after`, the readings prove
@@ -449,7 +450,7 @@ class PlaybackV2BandwidthProbeServer(
  *   identity (a remote or Cast hand-off on the TV) a check stops after the
  *   capability read, before the server's readings or a test. A check
  *   reads the server's readings ([BandwidthProbeServer.storedReading]) at once,
- *   so a playback start in the first seconds already sends them. Only the
+ *   so a playback start in the first seconds can use a current probe. Only the
  *   quick test waits,
  *   [PROBE_START_DELAY_MS], and it runs only when automatic tests are on, no
  *   current reading proves the link, and it still may: nothing plays or
@@ -689,10 +690,10 @@ class BandwidthProbeScheduler(
         val entry = cached?.takeIf { it.serverId == serverId && onThisNetwork(it, network.snapshot()) } ?: return null
         // Read over the local route, which media on the saved address does not take.
         if (!allowsLocalRoute && localRoute.value?.serverId == entry.serverId) return null
-        return listOfNotNull(
-            entry.probe?.takeIf { isCurrent(it.measuredAtEpochMs, entry) }?.kbps,
-            entry.sample?.takeIf { isCurrent(it.measuredAtEpochMs, entry) }?.kbps,
-        ).maxOrNull()
+        // A full buffer can hold playback reads to the file's bitrate even on a fast link.
+        val probe = entry.probe?.takeIf { isCurrent(it.measuredAtEpochMs, entry) } ?: return null
+        val sample = entry.sample?.takeIf { isCurrent(it.measuredAtEpochMs, entry) } ?: return probe.kbps
+        return maxOf(probe.kbps, sample.kbps)
     }
 
     override fun playbackStarting() {
@@ -710,7 +711,7 @@ class BandwidthProbeScheduler(
 
     /**
      * The server's recovery rule, applied to the kept reading so the next
-     * start does not wait for a read: a settled probe measured before the
+     * start does not wait for a read: a current settled probe measured before the
      * clean window began, under the target, that [headroomKbps] beats by a
      * quarter becomes a lower bound at [headroomKbps], measured now. It counts
      * as the server's, so the next read replaces it with what the server holds.
@@ -721,6 +722,7 @@ class BandwidthProbeScheduler(
             val current = cached ?: return@launch
             val probe = current.probe?.takeUnless { it.lowerBound } ?: return@launch
             val now = wallClock()
+            if (now - probe.measuredAtEpochMs >= current.lifetimeMs) return@launch
             if (probe.measuredAtEpochMs > now - cleanPlayedMs) return@launch
             if (current.targetKbps?.let { probe.kbps >= it } == true) return@launch
             if (headroomKbps < (probe.kbps * 5 + 3) / 4) return@launch
