@@ -140,6 +140,8 @@ fun TvSearchScreen(
     onSearchFieldFocusChanged: (Boolean) -> Unit = {},
     viewModel: TvSearchViewModel = koinViewModel(),
     requestSearchViewModel: RequestSearchViewModel = koinViewModel(),
+    /** Space to leave free below the top bar, for the offline pill. */
+    extraTopInset: Dp = 0.dp,
 ) {
     val state by viewModel.uiState.collectAsState()
     OnViewerAccessChanged(koinInject<AccessChangeSignals>(), viewModel.accessChanges) { viewModel.refreshForAccessChange() }
@@ -670,7 +672,7 @@ fun TvSearchScreen(
             minCellWidth = 132.dp,
             contentPadding = PaddingValues(
                 start = Spacing.safeArea,
-                top = Spacing.sm,
+                top = Spacing.sm + extraTopInset,
                 bottom = Spacing.xxxl,
                 end = 24.dp,
             ),

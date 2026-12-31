@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.shell
 
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -170,6 +171,7 @@ import org.siloserver.silo.tv.ui.screens.requests.TvRequestDetailScreen
 import org.siloserver.silo.tv.ui.screens.requests.TvRequestsPage
 import org.siloserver.silo.tv.ui.screens.search.TvSearchScreen
 import org.siloserver.silo.tv.ui.screens.settings.TvSettingsScreen
+import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.TvSkyline
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.koin.compose.koinInject
@@ -1352,6 +1354,16 @@ fun TvMainShell(
                 }
             },
     ) {
+        // The offline pill sits right under the bar. Search has its controls
+        // there, so it moves them down as far as it takes to clear the pill.
+        var offlinePillHeightPx by remember { mutableIntStateOf(0) }
+        val offlinePillInset = rememberUpdatedState(if (reachabilityStatus == ServerReachabilityStatus.Unreachable) {
+            val pillBottom = TvSkyline.dropdownTopInset + with(LocalDensity.current) { offlinePillHeightPx.toDp() }
+            (pillBottom + Spacing.md - TvTopMenuLayout.contentTopInset).coerceAtLeast(0.dp)
+        } else {
+            0.dp
+        })
+
         // Content layer — full-bleed, no left rail reserve. Up-arrow inside the
         // content's preview key handler routes focus to the menu when the user
         // is at the top row.
@@ -1499,6 +1511,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Search.route) {
                     TvSearchScreen(
+                        extraTopInset = offlinePillInset.value,
                         onResultClick = { item ->
                             openBrowseItem(
                                 item = item,
@@ -1856,7 +1869,8 @@ fun TvMainShell(
                 onRetry = { panelScope.launch { reachabilityMonitor.retryNow() } },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 92.dp)
+                    .padding(top = TvSkyline.dropdownTopInset)
+                    .onSizeChanged { offlinePillHeightPx = it.height }
                     .zIndex(1.5f),
             )
         }
