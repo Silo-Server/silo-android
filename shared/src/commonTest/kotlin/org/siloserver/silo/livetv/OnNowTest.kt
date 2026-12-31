@@ -7,6 +7,7 @@ import org.siloserver.silo.network.SiloJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 
 class OnNowTest {
     // A page as the server writes it: a film with a summary, an episode whose
@@ -105,5 +106,32 @@ class OnNowTest {
 
         val onNow = OnNowProgram(program("is_live"), null, startMs = 1_000, endMs = 2_000)
         assertEquals(listOf(null, ProgramMark.Live, null), listOf(999L, 1_000L, 2_000L).map(onNow::mark))
+    }
+
+    @Test
+    fun aChannelMovesOnThroughWhatFollowsAndKeepsItsGaps() {
+        fun item(upcoming: String) = SiloJson.decodeFromString(
+            TvOnNowPage.serializer(),
+            """{"items":[{"channel":{"id":"1","name":"One"},
+                "now":{"program":{"id":"a","start_at":"${iso(T0)}","end_at":"${iso(T0 + 10 * MINUTE)}"}},
+                "next":{"program":{"id":"b","start_at":"${iso(T0 + 10 * MINUTE)}","end_at":"${iso(T0 + 20 * MINUTE)}"}}$upcoming}],
+                "lineup_revision":"rev","server_time":"${iso(T0)}"}""",
+        ).onNow(T0).items.single()
+        val entry = item(
+            ""","upcoming":[{"program":{"id":"b","start_at":"${iso(T0 + 10 * MINUTE)}","end_at":"${iso(T0 + 20 * MINUTE)}"}},
+                {"program":{"id":"c","start_at":"${iso(T0 + 30 * MINUTE)}","end_at":"${iso(T0 + 40 * MINUTE)}"}}]""",
+        )
+        fun shown(minute: Int, of: OnNowEntry = entry) = of.at(T0 + minute * MINUTE).let { it.now?.program?.id to it.next?.program?.id }
+        assertEquals("a" to "b", shown(0))
+        assertEquals("b" to "c", shown(10))
+        assertEquals(null to "c", shown(25))
+        assertEquals("c" to null, shown(30))
+        assertEquals(null to null, shown(40))
+        assertSame(entry, entry.at(T0))
+
+        // A server from before the parameter still names the next one.
+        val older = item("")
+        assertEquals(listOf("b"), older.following.map { it.program.id })
+        assertEquals("b" to null, shown(10, older))
     }
 }

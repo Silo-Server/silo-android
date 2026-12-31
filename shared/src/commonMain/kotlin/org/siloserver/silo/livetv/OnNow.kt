@@ -46,7 +46,27 @@ data class OnNowEntry(
     /** When what the entry says stops being true: its program ends, or the next one starts. */
     val changesAtMs: Long? = now?.endMs ?: next?.startMs,
     override val readStamp: Long = 0L,
+    /** The programs after the one on, where they were asked for. */
+    val upcoming: List<OnNowProgram>? = null,
 ) : ListedChannel<OnNowEntry> {
+    /** What comes after the program on, as far as it is known. */
+    val following: List<OnNowProgram> get() = upcoming ?: listOfNotNull(next)
+
+    /**
+     * This channel at [nowMs], from what was read before. The server can leave a gap
+     * between two programs, so none starts early or outlasts its end.
+     */
+    fun at(nowMs: Long): OnNowEntry {
+        val onAir = (listOfNotNull(now) + following).firstOrNull { nowMs in it.startMs until it.endMs }
+        val later = following.firstOrNull { it.startMs > nowMs }
+        val unlisted = noListing && onAir == null && nowMs < (changesAtMs ?: Long.MAX_VALUE)
+        if (onAir == now && later == next && unlisted == noListing) return this
+        return copy(
+            now = onAir, next = later, noListing = unlisted,
+            changesAtMs = if (unlisted) changesAtMs else onAir?.endMs ?: later?.startMs,
+        )
+    }
+
     override fun withChannel(channel: TvChannel) = if (channel === this.channel) this else copy(channel = channel)
 }
 
@@ -65,7 +85,7 @@ fun List<OnNowEntry>.earliestChangeMs(): Long? = mapNotNull { it.changesAtMs }.m
 
 private fun TvOnNowSlot.parsed(): OnNowProgram? {
     val startMs = parseRfc3339ToEpochMillis(program.startAt) ?: return null
-    // "Next" carries no end; it is only ever shown by its start.
+    // Without an end it is only ever shown by its start.
     val endMs = parseRfc3339ToEpochMillis(program.endAt) ?: startMs
     return OnNowProgram(program, summary, startMs, endMs)
 }
@@ -86,6 +106,7 @@ private fun TvOnNowItem.entry(stamp: Long): OnNowEntry {
         noListing = !listed,
         changesAtMs = onAir?.endMs ?: following?.startMs,
         readStamp = stamp,
+        upcoming = upcoming?.mapNotNull { it.parsed() },
     )
 }
 
