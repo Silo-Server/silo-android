@@ -90,12 +90,11 @@ class PlayerRows(
             }
         }
         // The one playing leaves the row at once, not when the answer is here.
-        _state.update { held ->
-            State(
-                recent = held.recent.filter { it.channel.id != playing.id },
-                neighbours = held.neighbours?.takeIf { row -> row.items.any { it.channel.id == playing.id } },
-            )
-        }
+        val held = _state.value
+        val neighbours = held.neighbours?.takeIf { row -> row.items.any { it.channel.id == playing.id } }
+        // The row that goes has to be read again for the channel it was around.
+        if (held.neighbours != null && neighbours == null) around = null
+        _state.value = State(held.recent.filter { it.channel.id != playing.id }, neighbours)
         reading?.cancel()
         reading = scope.launch {
             launch { readRecent(playing.id) }
