@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import org.siloserver.silo.common.R
 
@@ -25,6 +26,9 @@ import org.siloserver.silo.common.R
  * It stays mounted while the page is open, because a live region is only heard
  * when it changes; the labels the viewer sees come and go. The words are
  * cleared again so they don't become an extra stop between the page's controls.
+ *
+ * It sits above its siblings: Compose hides a node from TalkBack when a list
+ * drawn over it covers it, as the page would.
  */
 @Composable
 fun DescriptionTranslationAnnouncer(contentId: String, translating: Boolean, translated: Boolean) {
@@ -44,10 +48,11 @@ fun DescriptionTranslationAnnouncer(contentId: String, translating: Boolean, tra
     }
     Box(
         Modifier
+            .zIndex(1f)
             .size(1.dp)
             .semantics {
                 liveRegion = LiveRegionMode.Polite
-                contentDescription = announcement
+                if (announcement.isNotEmpty()) contentDescription = announcement
             },
     )
 }
