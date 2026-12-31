@@ -48,9 +48,9 @@ data class EditProfileUiState(
     /** The stored profile has a limit that titles can be allowed above. */
     val canHaveAllowances: Boolean = false,
     /**
-     * The stored profile has a PIN. Turning it off then sends an explicit empty
-     * string, where a profile without one omits the field: the shared Json uses
-     * explicitNulls=false, so a null pin is dropped and the server keeps the old value.
+     * The stored profile has a PIN. Turning it off then puts an empty string in the
+     * request, which ProfileApi sends as the null that removes it. A null pin here is
+     * left out of the request, and the server keeps the PIN.
      */
     val hasPin: Boolean = false,
     val pinEnabled: Boolean = false,
@@ -237,7 +237,7 @@ class EditProfileViewModel(
     }
 
     fun onPinToggled(enabled: Boolean) {
-        _uiState.update { it.copy(pinEnabled = enabled, pin = if (!enabled) "" else it.pin) }
+        _uiState.update { it.copy(pinEnabled = enabled, pin = if (!enabled) "" else it.pin, error = null) }
     }
 
     fun onPinChanged(value: String) {

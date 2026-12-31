@@ -45,9 +45,9 @@ data class TvEditProfileUiState(
     /** The stored profile has a limit that titles can be allowed above. */
     val canHaveAllowances: Boolean = false,
     /**
-     * The stored profile has a PIN. Turning it off then sends an explicit empty
-     * string, where a profile without one omits the field: the shared Json uses
-     * explicitNulls=false, so a null pin is dropped and the server keeps the old value.
+     * The stored profile has a PIN. Turning it off then puts an empty string in the
+     * request, which ProfileApi sends as the null that removes it. A null pin here is
+     * left out of the request, and the server keeps the PIN.
      */
     val hasPin: Boolean = false,
     val pinEnabled: Boolean = false,
@@ -189,12 +189,16 @@ class TvEditProfileViewModel(
     }
 
     fun onPinToggled(enabled: Boolean) {
-        _uiState.update { it.copy(pinEnabled = enabled, pin = if (!enabled) "" else it.pin) }
+        _uiState.update { it.copy(pinEnabled = enabled, pin = if (!enabled) "" else it.pin, error = null) }
     }
 
     fun onPinChanged(value: String) {
         val filtered = value.filter { it.isDigit() }.take(4)
-        _uiState.update { it.copy(pin = filtered, error = null) }
+        _uiState.update {
+            // This form has no switch: typing a PIN turns it on, so clearing it turns it
+            // off again, unless there is a stored PIN for the empty field to keep.
+            it.copy(pin = filtered, pinEnabled = it.pinEnabled && (filtered.isNotEmpty() || it.hasPin), error = null)
+        }
     }
 
     fun onQualitySelected(quality: String) {

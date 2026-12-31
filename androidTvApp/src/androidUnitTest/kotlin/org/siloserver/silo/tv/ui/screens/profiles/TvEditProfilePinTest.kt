@@ -73,6 +73,14 @@ class TvEditProfilePinTest {
     @Test fun requiringAPinSetsTheTypedOne() =
         assertEquals(listOf<String?>("1234") to null, save(hasPin = false) { it.onPinToggled(true); it.onPinChanged("1234") })
 
+    /** What the form calls for a PIN that is typed, then cleared again. */
+    @Test fun clearingATypedPinSavesWithoutOne() =
+        assertEquals(listOf<String?>(null) to null, save(hasPin = false) {
+            it.onPinChanged("1234")
+            it.onPinToggled(true)
+            it.onPinChanged("")
+        })
+
     @Test fun anEmptyFieldKeepsTheCurrentPin() =
         assertEquals(listOf<String?>(null) to null, save(hasPin = true) { })
 
