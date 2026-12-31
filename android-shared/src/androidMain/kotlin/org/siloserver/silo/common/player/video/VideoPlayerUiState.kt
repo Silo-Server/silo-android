@@ -89,6 +89,8 @@ sealed interface VideoPlayerUiState {
         val subtitleUrls: List<PlayerSubtitleInfo> = emptyList(),
         val preferredAudioLanguage: String? = null,
         val preferredTextLanguage: String? = null,
+        /** Tried when no subtitle is in [preferredTextLanguage]. */
+        val fallbackTextLanguage: String? = null,
         val preferredSubtitleMode: String? = null,
         /** The series' remembered subtitle track (WatchDetail `effective_subtitle_track_signature`). */
         val preferredSubtitleTrackSignature: org.siloserver.silo.model.playback.SubtitleTrackSignature? = null,

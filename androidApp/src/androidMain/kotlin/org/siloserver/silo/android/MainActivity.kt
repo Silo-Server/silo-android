@@ -68,6 +68,8 @@ import org.siloserver.silo.common.watchparty.WatchPartyExperiment
 import org.siloserver.silo.android.ui.screens.onboarding.OnboardingTourLocalCache
 import org.siloserver.silo.android.ui.theme.SiloTheme
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
+import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
+import org.siloserver.silo.common.pip.SiloPictureInPictureSurface
 import org.siloserver.silo.common.profiles.ProfileAwayTracker
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
@@ -382,8 +384,8 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         // attachBaseContext fixed this activity's locale; a change it can't take in place
-        // recreates it.
-        if (AppLocales.needsRecreate(this)) return recreate()
+        // recreates it, though not in Live TV's picture-in-picture: leaving it brings another change.
+        if (!isInPictureInPictureMode && AppLocales.needsRecreate(this)) return recreate()
         get<AppLanguageStore>(AppLanguageStore::class.java).check(this)
     }
 
@@ -432,6 +434,24 @@ class MainActivity : ComponentActivity() {
         get<SiloPresence>(SiloPresence::class.java).onStop(isChangingConfigurations)
         val store = get<PlayerSettingsStore>(PlayerSettingsStore::class.java)
         lifecycleScope.launch { store.flushPendingDeviceSettings() }
+    }
+
+    // A Live TV channel plays in this window and keeps playing small when the
+    // viewer leaves Silo. Solo video has a window of its own for that.
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!get<SoloPlayer>(SoloPlayer::class.java).isFree) return
+        get<SiloPictureInPictureCoordinator>(SiloPictureInPictureCoordinator::class.java)
+            .enterPictureInPictureIfEligible(this, SiloPictureInPictureSurface.Mobile)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        get<SiloPictureInPictureCoordinator>(SiloPictureInPictureCoordinator::class.java)
+            .setInPictureInPictureMode(isInPictureInPictureMode)
     }
 
     private fun maybeRequestNotificationPermission() {

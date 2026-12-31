@@ -4,6 +4,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.getStringWithNames
 import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.components.DescriptionTranslationAnnouncer
 import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
 import androidx.activity.compose.BackHandler
@@ -104,6 +105,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -189,6 +191,9 @@ import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
 import org.siloserver.silo.playback.detailPlaybackFileId
+import org.siloserver.silo.playback.detailStartOverFileId
+import org.siloserver.silo.common.player.video.startOverAudioIndex
+import org.siloserver.silo.common.player.video.startOverSubtitleIndex
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalConfiguration
@@ -1023,6 +1028,9 @@ private fun TvDetailContent(
         ?.let { listOf(TvHeroFactToken.OwnRating(it, isSeries = isSeriesDetail, isSaving = state.isSavingRating)) }
         .orEmpty()
     val heroArtwork = resolveTvDetailHeroArtwork(detail, state.nextUpEpisode, spoilerPrefs)
+    // Without a backdrop of its own, a series borrows the focused episode's
+    // still. A gap has none, and the last episode's would sit under its title.
+    val shownHeroArtwork = if (gapHero != null) resolveTvDetailHeroArtwork(detail, null, spoilerPrefs) else heroArtwork
     val detailPageTint = rememberAmbientBackdropTintState()
     LaunchedEffect(heroArtwork.url) {
         detailPageTint.set(item = null, url = heroArtwork.url)
@@ -1133,6 +1141,11 @@ private fun TvDetailContent(
             seasonTranslationContentId == shownSeasonContentId -> seasonTranslationPhase
             else -> DescriptionTranslationPhase.Idle
         },
+    )
+    DescriptionTranslationAnnouncer(
+        contentId = detail.contentId,
+        translating = translationOffer == DescriptionTranslationPhase.Translating,
+        translated = hasMachineTranslatedOverview(detail.machineTranslatedFields),
     )
     val translationSlot: (@Composable () -> Unit)? =
         translationOffer
@@ -1268,8 +1281,8 @@ private fun TvDetailContent(
                                 else -> null
                             },
                             logoUrl = detail.logoUrl,
-                            backdropUrl = if (gapHero != null) gapHero.still?.url else heroArtwork.url,
-                            backdropThumbhash = if (gapHero != null) gapHero.still?.thumbhash else heroArtwork.thumbhash,
+                            backdropUrl = shownHeroArtwork.url,
+                            backdropThumbhash = shownHeroArtwork.thumbhash,
                             sourceTokens = gapHero?.sourceTokens ?: heroSourceTokens,
                             ratingChip = TvDetailMetadata.ratingChip(detail),
                             advisoryAgeChip = detail.advisoryAgeBadgeLabel()
@@ -2376,6 +2389,13 @@ private fun HeroActionRow(
         tracksPicked = hasTrackOverride,
         lastFileId = selectorDetail?.userData?.lastFileId,
     )
+    val startOverFileId = detailStartOverFileId(
+        versions = selectorVersions,
+        displayed = selectedVersion,
+        pinned = selectorSelectedFileId != null,
+        tracksPicked = hasTrackOverride,
+        lastFileId = selectorDetail?.userData?.lastFileId,
+    )
     // Only a version the viewer picked pins the file; a track override's file is the automatic one.
     val playVersionChosen = selectorSelectedFileId != null
     // No separate next-up autofocus: the Play button is always rendered and
@@ -2482,10 +2502,13 @@ private fun HeroActionRow(
                                 if (playReady && !playLaunchPending) {
                                     playLaunchPending = true
                                     onPlay(
-                                        playContentId, playFileId, playVersionChosen,
-                                        selectorAudioIndex,
+                                        playContentId, startOverFileId, playVersionChosen,
+                                        startOverAudioIndex(selectorVersions, selectedVersion, startOverFileId, selectorAudioIndex),
                                         selectorAudioPicked,
-                                        subtitleLaunchSelection,
+                                        subtitleLaunchSelection?.let { shown ->
+                                            startOverSubtitleIndex(selectorVersions, selectedVersion, startOverFileId, shown.selectionIndex)
+                                                ?.let { shown.copy(selectionIndex = it) }
+                                        },
                                         playType, 0.0,
                                     )
                                 }
@@ -2771,6 +2794,8 @@ private fun HeroActionRow(
             title = stringResource(CommonR.string.detail_more_title),
             options = options,
             onDismiss = { moreOpen = false },
+            // Let the padded popup bound the list so a two-line Watch Party row fits when space allows.
+            maxListHeight = Dp.Infinity,
             // Shuffle is first and takes focus over a selected toggle below it.
             initialFocusKey = options.firstOrNull()?.key?.takeIf { it.startsWith("shuffle-") },
         )

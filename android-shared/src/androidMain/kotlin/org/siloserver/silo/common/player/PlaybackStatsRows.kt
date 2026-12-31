@@ -34,13 +34,14 @@ data class PlaybackStatsContext(
  * The playback stats in Apple's three sections, one per reader, with each fact
  * in exactly one of them: what is playing and how it reaches the device,
  * whether it is keeping up, and the player's internals for a bug report. A row
- * Media3 can't measure is left out.
+ * Media3 can't measure is left out. On [tv] the internals stand in Apple TV's
+ * order, under its labels, before those only Android has.
  */
-fun PlayerStatsSnapshot.sections(context: PlaybackStatsContext, resources: Resources): List<PlaybackStatsSection> =
+fun PlayerStatsSnapshot.sections(context: PlaybackStatsContext, resources: Resources, tv: Boolean = false): List<PlaybackStatsSection> =
     listOf(
         PlaybackStatsSection(resources.getString(R.string.player_hud_playback), playbackRows(context, resources)),
         PlaybackStatsSection(resources.getString(R.string.player_hud_stream), streamRows(context, resources)),
-        PlaybackStatsSection(resources.getString(R.string.player_stats_sectionEngine), engineRows(context, resources)),
+        PlaybackStatsSection(resources.getString(R.string.player_stats_sectionEngine), if (tv) tvEngineRows(context, resources) else engineRows(context, resources)),
     ).filter { it.rows.isNotEmpty() }
 
 /** Keeps a number and its unit on one line when a row wraps. */
@@ -118,17 +119,28 @@ private fun PlayerStatsSnapshot.statusLabel(context: PlaybackStatsContext): Int 
 private fun PlayerStatsSnapshot.engineRows(context: PlaybackStatsContext, resources: Resources) = buildList {
     row(resources, R.string.player_stats_backend, backendDisplayName)
     row(resources, R.string.player_hud_route, backendRoute)
-    row(resources, R.string.player_stats_delivery, when (context.plan?.delivery) {
-        PlaybackDelivery.ORIGINAL_HTTP -> R.string.player_stats_deliveryOriginalHttp
-        PlaybackDelivery.SERVER_REMUX_PROGRESSIVE -> R.string.player_stats_deliveryServerRemux
-        PlaybackDelivery.SERVER_REMUX_HLS -> R.string.player_stats_deliveryServerRemuxHls
-        PlaybackDelivery.SERVER_TRANSCODE_HLS -> R.string.player_stats_deliveryServerTranscodeHls
-        PlaybackDelivery.CLIENT_LOCAL_NORMALIZATION, null -> null
-    }?.let(resources::getString))
+    row(resources, R.string.player_stats_delivery, deliveryLabel(context.plan, resources))
     row(resources, R.string.player_hud_statsSubtitleRenderer, subtitleRendering)
     row(resources, R.string.player_stats_videoDecoder, videoDecoderName)
     row(resources, R.string.player_stats_audioDecoder, audioDecoderName)
 }
+
+private fun PlayerStatsSnapshot.tvEngineRows(context: PlaybackStatsContext, resources: Resources) = buildList {
+    row(resources, R.string.player_hud_route, backendRoute)
+    row(resources, R.string.player_stats_delivery, deliveryLabel(context.plan, resources))
+    row(resources, R.string.player_hud_video, videoDecoderName)
+    row(resources, R.string.player_hud_audio, audioDecoderName)
+    row(resources, R.string.player_stats_backend, backendDisplayName)
+    row(resources, R.string.player_hud_statsSubtitleRenderer, subtitleRendering)
+}
+
+private fun deliveryLabel(plan: PlaybackExecutionPlan?, resources: Resources): String? = when (plan?.delivery) {
+    PlaybackDelivery.ORIGINAL_HTTP -> R.string.player_stats_deliveryOriginalHttp
+    PlaybackDelivery.SERVER_REMUX_PROGRESSIVE -> R.string.player_stats_deliveryServerRemux
+    PlaybackDelivery.SERVER_REMUX_HLS -> R.string.player_stats_deliveryServerRemuxHls
+    PlaybackDelivery.SERVER_TRANSCODE_HLS -> R.string.player_stats_deliveryServerTranscodeHls
+    PlaybackDelivery.CLIENT_LOCAL_NORMALIZATION, null -> null
+}?.let(resources::getString)
 
 private fun MutableList<PlaybackStatsRow>.row(resources: Resources, @StringRes label: Int, value: String?) {
     value?.trim()?.ifEmpty { null }?.let { add(PlaybackStatsRow(resources.getString(label), it)) }

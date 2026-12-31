@@ -19,6 +19,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -31,4 +35,5 @@ dependencies {
     implementation(libs.media3.extractor)
     implementation(libs.media3.ui)
     testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
 }

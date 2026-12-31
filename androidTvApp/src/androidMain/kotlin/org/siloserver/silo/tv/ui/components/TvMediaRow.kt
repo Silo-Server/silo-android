@@ -181,6 +181,7 @@ fun TvMediaRow(
      * series on to its next episode updates the card in place and keeps focus.
      */
     keyEpisodesBySeries: Boolean = false,
+    customCard: (@Composable (SectionItem, Modifier) -> Unit)? = null,
 ) {
     val diagnosticsKeySnapshot = remember(items) {
         DiagnosticsListSnapshot.fromKeys(items.map { it.contentId })
@@ -436,6 +437,12 @@ fun TvMediaRow(
                         Modifier
                     },
                 )
+                if (customCard != null) {
+                    TvFocusTarget(restoreFocusRequester, isTarget = returnSlot.isAt(index), Modifier.drawsInTurn(drawTurns)) {
+                        customCard(item, if (itemFocusRequester == null) appliedCardModifier else appliedCardModifier.focusRequester(itemFocusRequester))
+                    }
+                    return@itemsIndexed
+                }
                 // Memoised per item: the producer builds a fresh action bundle
                 // (four fresh lambdas) on every call, and TvMediaCardActions is
                 // a data class comparing those lambdas by identity — so without

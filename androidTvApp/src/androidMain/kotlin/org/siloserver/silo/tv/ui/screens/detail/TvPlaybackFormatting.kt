@@ -557,7 +557,7 @@ object TvPlaybackFormatting {
      * `DetailPlaybackFormatting.SubtitleAutoContext`.
      */
     data class SubtitleAutoContext(
-        /** Cascaded `subtitle_language`. `null` = no preference; empty = "no subs". */
+        /** Cascaded `subtitle_language`. `null` (never set) and empty (set to none) mean the same. */
         val preferredLanguage: String?,
         /** Cascaded `subtitle_mode`. `null`/blank → "auto". */
         val mode: String?,
@@ -568,6 +568,8 @@ object TvPlaybackFormatting {
         val audioLanguage: String? = null,
         /** The series' remembered subtitle track; its exact match wins. */
         val trackSignature: org.siloserver.silo.model.playback.SubtitleTrackSignature? = null,
+        /** Cascaded `subtitle_fallback_language`, tried when [preferredLanguage] has no track. */
+        val fallbackLanguage: String? = null,
     )
 
     /**
@@ -655,6 +657,7 @@ object TvPlaybackFormatting {
                 showForced = context.showForced,
                 audioLanguage = context.audioLanguage,
                 trackSignature = context.trackSignature,
+                fallbackLanguage = context.fallbackLanguage,
             ),
         ).selectedCandidate() ?: return null
         return combinedSubtitleSelectionIndexes(tracks)

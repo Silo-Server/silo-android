@@ -5,6 +5,7 @@ import org.siloserver.silo.model.catalog.ItemCollections
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.section.SectionCollectionCard
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.apiv2.CatalogSearchCapabilitiesV2
 import org.siloserver.silo.network.map
 import org.siloserver.silo.repository.CatalogRepository
 
@@ -33,10 +34,11 @@ suspend fun loadItemCollectionsRow(
     catalogRepository: CatalogRepository,
     detail: ItemDetail,
     libraryId: Int?,
+    searchCapabilities: suspend () -> ApiResult<CatalogSearchCapabilitiesV2> = catalogRepository::searchCapabilities,
 ): ApiResult<ItemCollectionsRow?> {
     val type = detail.type.lowercase()
     if (type != "movie" && type != "series") return ApiResult.Success(null)
-    val supported = when (val capabilities = catalogRepository.searchCapabilities()) {
+    val supported = when (val capabilities = searchCapabilities()) {
         is ApiResult.Success -> capabilities.data.itemCollections
         is ApiResult.Error -> return capabilities
         is ApiResult.NetworkError -> return capabilities
