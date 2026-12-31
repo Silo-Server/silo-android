@@ -46,7 +46,7 @@ fun FollowList(move: ListMove?, goTo: (row: Int) -> Unit, glide: () -> Unit = { 
 }
 
 @Composable
-fun FollowList(move: ListMove?, state: LazyListState, glide: () -> Unit) = FollowList(
+fun FollowList(move: ListMove?, state: LazyListState, glide: () -> Unit = { state.requestScrollToItem(0) }) = FollowList(
     move, { state.requestScrollToItem(it) }, glide,
 ) { state.requestScrollToItem((state.firstVisibleItemIndex + it).coerceAtLeast(0), state.firstVisibleItemScrollOffset) }
 
