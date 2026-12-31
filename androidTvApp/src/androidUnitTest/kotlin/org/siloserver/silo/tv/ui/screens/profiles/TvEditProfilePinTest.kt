@@ -82,7 +82,7 @@ class TvEditProfilePinTest {
         })
 
     @Test fun anEmptyFieldKeepsTheCurrentPin() =
-        assertEquals(listOf<String?>(null) to null, save(hasPin = true) { })
+        assertEquals(listOf<String?>(null) to null, save(hasPin = true) { it.onPinChanged("") })
 
     @Test fun turningThePinOffRemovesIt() =
         assertEquals(listOf<String?>("") to null, save(hasPin = true) { it.onPinToggled(false) })
