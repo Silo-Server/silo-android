@@ -113,7 +113,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -154,7 +153,6 @@ import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
-import org.siloserver.silo.tv.ui.theme.endTextAlign
 
 // Geometry on a 960×540dp screen, following tvOS TVPlayerInfoHUD: the
 // Audio, Subtitles and Playback menus stand over their button, just above the
@@ -1911,9 +1909,8 @@ private fun HudStatsGrid(sections: List<PlaybackStatsSection>, modifier: Modifie
     val text = TvPlayerType.CardDetail.copy(fontSize = 11.6.sp, lineHeight = 14.sp)
     val heading = text.copy(
         color = Color.White.copy(alpha = 0.52f), fontSize = 7.6.sp, lineHeight = 9.sp, fontWeight = FontWeight.SemiBold,
-        textAlign = LocalLayoutDirection.current.endTextAlign,
     )
-    val label = text.copy(color = Color.White.copy(alpha = 0.74f), textAlign = LocalLayoutDirection.current.endTextAlign)
+    val label = text.copy(color = Color.White.copy(alpha = 0.74f))
     val value = text.copy(color = Color.White, fontWeight = FontWeight.Normal)
     Layout(
         content = {
