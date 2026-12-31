@@ -35,6 +35,60 @@ class MembershipV2Test {
         } finally { client.close() }
     }
 
+    /** A burst of 404s for "not on the list" can get the viewer's address banned. */
+    @Test fun membershipIsReadWithoutA404() = runTest {
+        val paths = mutableListOf<String>()
+        val result = readBoth(paths) { path ->
+            when (path) {
+                "/api/v2/capabilities/personal-lists" -> """{"state":"available","membership_supported":true}"""
+                "/api/v2/favorites/item/membership" ->
+                    """{"item_id":"item","is_member":true,"added_at":"2026-12-01T00:00:00.000Z"}"""
+                "/api/v2/watchlist/item/membership" -> """{"item_id":"item","is_member":false}"""
+                else -> null
+            }
+        }
+        assertEquals(true to false, result)
+        assertEquals(
+            listOf(
+                "/api/v2/capabilities/personal-lists", "/api/v2/favorites/item/membership", "/api/v2/watchlist/item/membership",
+            ),
+            paths,
+        )
+    }
+
+    @Test fun aServerWithoutTheMembershipReadIsAskedForTheEntry() = runTest {
+        val paths = mutableListOf<String>()
+        val result = readBoth(paths) { path ->
+            """{"item_id":"item","added_at":"2026-12-01T00:00:00.000Z"}""".takeIf { path == "/api/v2/favorites/item" }
+        }
+        assertEquals(true to false, result)
+        assertEquals(
+            listOf("/api/v2/capabilities/personal-lists", "/api/v2/favorites/item", "/api/v2/watchlist/item"),
+            paths,
+        )
+    }
+
+    /** Whether the item is a favorite and on the watchlist. The server answers 404 where [answer] is null. */
+    private suspend fun readBoth(paths: MutableList<String>, answer: (String) -> String?): Pair<Boolean, Boolean> {
+        val owner = AuthScopeSnapshot("server", "p1", "https://example.invalid", null)
+        val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
+        val client = HttpClient(MockEngine { request ->
+            paths += request.url.encodedPath
+            val body = answer(request.url.encodedPath)
+            respond(
+                body ?: "{}",
+                if (body == null) HttpStatusCode.NotFound else HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }) { install(ContentNegotiation) { json(SiloJson) } }
+        try {
+            val api = MembershipV2Api(client, ApiV2Gate.Unrestricted, tokens)
+            val favorite = assertIs<ApiResult.Success<Boolean>>(api.isFavorite("item", owner))
+            val watchlist = assertIs<ApiResult.Success<Boolean>>(api.isOnWatchlist("item", owner))
+            return favorite.data to watchlist.data
+        } finally { client.close() }
+    }
+
     @Test fun expiredTokenIsRefreshedBeforeTheOnlyMembershipWrite() = runTest {
         val owner = AuthScopeSnapshot("server", "p1", "https://example.invalid", null)
         val saved = TokenManagerImpl().apply {

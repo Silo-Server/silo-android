@@ -55,8 +55,8 @@ class RoomMembershipPort(
     override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind) =
         readOwned(authority) {
             when (kind) {
-                MembershipPort.Kind.FAVORITE -> api.favorite(itemId, authority.scope).map { it != null }
-                MembershipPort.Kind.WATCHLIST -> api.watchlist(itemId, authority.scope).map { it != null }
+                MembershipPort.Kind.FAVORITE -> api.isFavorite(itemId, authority.scope)
+                MembershipPort.Kind.WATCHLIST -> api.isOnWatchlist(itemId, authority.scope)
                 MembershipPort.Kind.NOT_INTERESTED -> api.notInterested(itemId, authority.scope).map { it != null }
             }
         }

@@ -3,10 +3,17 @@
 `MembershipV2Api` implements favorite and watchlist GET, PUT, and DELETE operations.
 It is the only membership transport: `PersonalDataApi` carries no favorite or
 watchlist methods, and the outbox dispatches through `MembershipV2Api` directly.
-These profile-scoped operations use the shared API contract gate; the server
-exposes no separate membership capability endpoint.
+These profile-scoped operations use the shared API contract gate.
 
-GET requires the typed `item_id` and `added_at` entry. Only HTTP 404 becomes an
+Pages ask `isFavorite` and `isOnWatchlist`. Where `GET
+/api/v2/capabilities/personal-lists` answers `membership_supported`, these read
+`/api/v2/{list}/{item_id}/membership`, which answers 200 with `is_member` either
+way: a burst of 404s for "not on the list" can get the viewer's address banned by
+a firewall in front of the server. The adapter asks each server once and falls
+back to the entry GET on older servers. The check after a write whose response
+was lost still uses the entry GET.
+
+The entry GET requires the typed `item_id` and `added_at` entry. Only HTTP 404 becomes an
 absent membership; authorization, server, and malformed-response failures remain
 errors. The response item must match the requested item. Viewer changes during a
 read prevent publication.
