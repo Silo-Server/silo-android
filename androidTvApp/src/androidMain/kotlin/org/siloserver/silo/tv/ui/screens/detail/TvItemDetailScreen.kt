@@ -642,6 +642,14 @@ private fun TvDetailContent(
     val seriesPrimaryViewportActive = remember(detail.contentId) { mutableStateOf(false) }
     var seriesPrimaryFocusGeneration by remember(detail.contentId) { mutableStateOf(0) }
     var seriesHeroHeightPx by remember(detail.contentId) { mutableStateOf(0) }
+    // Large text makes the hero taller, which pushes the episode rail down. The
+    // page rests this much lower while the rail has focus, and at its top while
+    // the hero does.
+    val seriesTextGrowthPx = if (detail.type == "series") {
+        with(LocalDensity.current) { seriesHeroTextGrowth().roundToPx() }
+    } else {
+        0
+    }
     val detailContext = LocalContext.current
 
     val episodeRailFocus = remember { FocusRequester() }
@@ -1243,7 +1251,12 @@ private fun TvDetailContent(
                         modifier = Modifier
                             .onSizeChanged { seriesHeroHeightPx = it.height }
                             .onFocusChanged { focusState ->
+                                val gainedFocus = focusState.hasFocus && !heroHasFocus.value
                                 heroHasFocus.value = focusState.hasFocus
+                                if (gainedFocus && seriesTextGrowthPx > 0) {
+                                    seriesPrimaryViewportActive.value = false
+                                    coroutineScope.launch { listState.animateScrollToItemPaced(0) }
+                                }
                             },
                     ) {
                     if (isAudiobook) {
@@ -1519,7 +1532,10 @@ private fun TvDetailContent(
                                                         seriesPrimaryViewportActive.value &&
                                                         seriesPrimaryFocusGeneration == generation
                                                     ) {
-                                                        listState.animateSeriesPrimaryViewport(seriesHeroHeightPx, seriesErrorHeightPx)
+                                                        listState.animateSeriesPrimaryViewport(
+                                                            seriesHeroHeightPx,
+                                                            seriesErrorHeightPx + seriesTextGrowthPx,
+                                                        )
                                                     }
                                                 }
                                             }
@@ -2113,7 +2129,7 @@ private fun TvPlaybackSummarySkeleton(modifier: Modifier = Modifier) {
     )
 }
 
-private val TV_PLAYBACK_SUMMARY_HEIGHT = 22.dp
+internal val TV_PLAYBACK_SUMMARY_HEIGHT = 22.dp
 private val TV_PLAYBACK_VERSION_ITEM_WIDTH = 156.5.dp
 private val TV_PLAYBACK_AUDIO_ITEM_WIDTH = 182.dp
 private val TV_PLAYBACK_SUBTITLE_ITEM_WIDTH = 169.dp
@@ -3799,7 +3815,8 @@ private suspend fun LazyListState.animateScrollToItemPaced(index: Int) {
  * snap that otherwise appears when the hero item has already been disposed.
  * This page has two vertical list items (hero + body), so the measured hero
  * height plus the body's current offset gives the exact distance back to the
- * top, or to [restOffsetPx] while a failed season's message is showing.
+ * top, or to [restOffsetPx] while large text or a failed season's message
+ * pushes the rail down.
  */
 private suspend fun LazyListState.animateSeriesPrimaryViewport(heroHeightPx: Int, restOffsetPx: Int) {
     if (heroHeightPx <= 0) {
