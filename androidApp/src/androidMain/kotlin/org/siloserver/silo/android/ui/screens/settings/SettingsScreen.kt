@@ -196,6 +196,9 @@ fun SettingsScreen(
         MobileSettingsCategory.entries.filter { it != MobileSettingsCategory.Downloads || showDownloadsCategory }
     }
 
+    // Settings itself was left, with its External sign-in pane open or not.
+    SignInPageLeftEffect(signInViewModel)
+
     // Rotating a small tablet leaves two panes and comes back: keep the open page.
     val twoPaneState = rememberSaveableStateHolder()
 
@@ -566,7 +569,11 @@ private fun TabletTwoPaneSettings(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (detailSubpage) {
                     TabletDetailSubpage.PlaybackAdvanced -> SettingsPlaybackAdvancedPane(viewModel = viewModel)
-                    TabletDetailSubpage.ExternalSignIn -> SettingsExternalSignInPane(signInViewModel = signInViewModel)
+                    TabletDetailSubpage.ExternalSignIn -> SettingsExternalSignInPane(
+                        signInViewModel = signInViewModel,
+                        // Turning a small tablet goes to one pane and back with the page still open.
+                        closed = { detailSubpage != TabletDetailSubpage.ExternalSignIn },
+                    )
                     TabletDetailSubpage.Acknowledgements -> SettingsAcknowledgementsPane()
                     TabletDetailSubpage.Root -> when (activeCategory) {
                         MobileSettingsCategory.General -> SettingsGeneralPane(viewModel = viewModel)

@@ -102,7 +102,6 @@ class SignInSettingsViewModel(
     val uiState: StateFlow<SignInSettingsUiState> = _uiState.asStateFlow()
 
     init {
-        nativeSignIn.linkScreenOpened()
         refresh()
         viewModelScope.launch {
             nativeSignIn.result.filterNotNull().collect(::onNativeResult)
@@ -199,7 +198,7 @@ class SignInSettingsViewModel(
             provider = provider,
             closePrompt = { it.copy(directoryPrompt = null) },
             refusal = { directoryLinkMessage(it, provider.displayName) },
-        ) { scope -> externalSignIn.linkWithCredentials(scope, installationId, password, username.trim(), directoryPassword) }
+        ) { scope, left -> externalSignIn.linkWithCredentials(scope, installationId, password, username.trim(), directoryPassword, left) }
     }
 
     fun onConnectNetwork(provider: SignInProvider) {
@@ -225,7 +224,7 @@ class SignInSettingsViewModel(
             provider = provider,
             closePrompt = { it.copy(networkPrompt = null) },
             refusal = { networkLinkMessage(it, provider.displayName) },
-        ) { scope -> externalSignIn.linkWithNetwork(scope, installationId, password) }
+        ) { scope, left -> externalSignIn.linkWithNetwork(scope, installationId, password, left) }
     }
 
     /**
@@ -237,8 +236,9 @@ class SignInSettingsViewModel(
         provider: SignInProvider,
         closePrompt: (SignInSettingsUiState) -> SignInSettingsUiState,
         refusal: (ApiResult.Error) -> SettingsText,
-        link: suspend (AuthScopeSnapshot) -> ApiResult<AccountIdentity>,
+        link: suspend (AuthScopeSnapshot, left: suspend () -> Unit) -> ApiResult<AccountIdentity>,
     ) {
+        val left = nativeSignIn.untilLinkPageLeft()
         _uiState.update { it.copy(busy = true, passwordError = null) }
         connectJob = viewModelScope.launch {
             val scope = tokenManager.snapshotCurrentScope()
@@ -246,7 +246,7 @@ class SignInSettingsViewModel(
                 _uiState.update { closePrompt(it).copy(busy = false, error = ACCOUNT_CHANGED) }
                 return@launch
             }
-            when (val linked = link(scope)) {
+            when (val linked = link(scope, left)) {
                 is ApiResult.Success -> {
                     load()
                     _uiState.update {
@@ -301,6 +301,7 @@ class SignInSettingsViewModel(
             return
         }
         _uiState.update { it.copy(busy = true, passwordError = null) }
+        val left = nativeSignIn.untilLinkPageLeft()
         connectJob = viewModelScope.launch {
             val scope = tokenManager.snapshotCurrentScope()
             val entry = serverRegistry.activeEntry.value
@@ -309,7 +310,7 @@ class SignInSettingsViewModel(
                 _uiState.update { it.copy(busy = false, passwordPrompt = null, error = ACCOUNT_CHANGED) }
                 return@launch
             }
-            val ticket = when (val issued = externalSignIn.linkTicket(scope, installationId, password)) {
+            val ticket = when (val issued = externalSignIn.linkTicket(scope, installationId, password, left)) {
                 is ApiResult.Success -> issued.data
                 is ApiResult.Error -> {
                     val message = linkTicketMessage(issued, provider.displayName)
@@ -375,13 +376,14 @@ class SignInSettingsViewModel(
         val identity = _uiState.value.confirmDisconnect ?: return
         if (_uiState.value.busy) return
         _uiState.update { it.copy(confirmDisconnect = null, busy = true) }
+        val left = nativeSignIn.untilLinkPageLeft()
         viewModelScope.launch {
             val scope: AuthScopeSnapshot? = tokenManager.snapshotCurrentScope()
             if (scope == null) {
                 _uiState.update { it.copy(busy = false, error = ACCOUNT_CHANGED) }
                 return@launch
             }
-            when (val result = externalSignIn.disconnect(scope, identity.id)) {
+            when (val result = externalSignIn.disconnect(scope, identity.id, left)) {
                 is ApiResult.Success -> {
                     load()
                     _uiState.update { it.copy(busy = false, message = settingsText(CommonR.string.settings_signIn_disconnected, providerLabel(identity))) }
@@ -394,10 +396,8 @@ class SignInSettingsViewModel(
         }
     }
 
-    override fun onCleared() {
-        nativeSignIn.linkScreenLeft()
-        super.onCleared()
-    }
+    /** The person left the page: what they started there asks for no code any more. This model lives on with Settings. */
+    fun onPageLeft() = nativeSignIn.linkPageLeft()
 
     /** [text] for a change that didn't happen: a note when the person closed the code step, else an error. */
     private fun SignInSettingsUiState.refused(reason: String, text: SettingsText): SignInSettingsUiState =

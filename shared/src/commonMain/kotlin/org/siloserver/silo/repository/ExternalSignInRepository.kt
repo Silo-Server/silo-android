@@ -63,14 +63,19 @@ class ExternalSignInRepository(
 
     suspend fun identities(scope: AuthScopeSnapshot): ApiResult<AccountIdentities> = api.listIdentities(scope)
 
-    suspend fun disconnect(scope: AuthScopeSnapshot, identityId: String): ApiResult<Unit> =
-        changing(scope) { api.deleteIdentity(scope, identityId) }
+    /** [abandoned] here and below: as [RecentSecondFactor.run] takes it. */
+    suspend fun disconnect(
+        scope: AuthScopeSnapshot,
+        identityId: String,
+        abandoned: (suspend () -> Unit)? = null,
+    ): ApiResult<Unit> = secondFactor.runWithCode(scope, abandoned) { api.deleteIdentity(scope, identityId) }
 
     suspend fun linkTicket(
         scope: AuthScopeSnapshot,
         installationId: String,
         password: String,
-    ): ApiResult<AccountIdentityLinkTicket> = changing(scope) { api.createLinkTicket(scope, installationId, password) }
+        abandoned: (suspend () -> Unit)? = null,
+    ): ApiResult<AccountIdentityLinkTicket> = secondFactor.runWithCode(scope, abandoned) { api.createLinkTicket(scope, installationId, password) }
 
     suspend fun linkWithCredentials(
         scope: AuthScopeSnapshot,
@@ -78,7 +83,8 @@ class ExternalSignInRepository(
         password: String,
         username: String,
         directoryPassword: String,
-    ): ApiResult<AccountIdentity> = changing(scope) {
+        abandoned: (suspend () -> Unit)? = null,
+    ): ApiResult<AccountIdentity> = secondFactor.runWithCode(scope, abandoned) {
         api.linkWithCredentials(scope, installationId, password, username, directoryPassword)
     }
 
@@ -90,8 +96,7 @@ class ExternalSignInRepository(
         scope: AuthScopeSnapshot,
         installationId: String,
         password: String,
-    ): ApiResult<AccountIdentity> = changing(scope) { api.linkWithNetwork(scope, installationId, password) }
-
-    private suspend fun <T> changing(scope: AuthScopeSnapshot, change: suspend () -> ApiResult<T>): ApiResult<T> =
-        secondFactor.runWithCode(scope, action = change)
+        abandoned: (suspend () -> Unit)? = null,
+    ): ApiResult<AccountIdentity> =
+        secondFactor.runWithCode(scope, abandoned) { api.linkWithNetwork(scope, installationId, password) }
 }
