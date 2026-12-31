@@ -990,9 +990,7 @@ private fun TvTopMenuAvatar(
     isFocused: Boolean,
 ) {
     val displayName = accountState.shownName()
-    val avatarText = remember(accountState.avatar, displayName) {
-        profileAvatarDisplayText(accountState.avatar, displayName)
-    }
+    val avatarText = profileAvatarDisplayText(accountState.avatar, displayName)
     val avatarImage = rememberProfileAvatarImage(accountState.avatar)
     // The avatar circle plus a decorative unread badge anchored to its top-end
     // corner. The badge is purely informational — the profile Surface stays the

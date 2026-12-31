@@ -76,7 +76,7 @@ import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.watchparty.watchPartyDisplayName
 import org.siloserver.silo.model.watchtogether.RoomMember
 import org.siloserver.silo.model.watchtogether.RoomPhase
-import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.currentInterfaceLocale
 import org.siloserver.silo.util.firstInitial
 import org.siloserver.silo.watchtogether.WatchPartySeatState
 import org.siloserver.silo.watchtogether.watchPartyAvatarIndex
@@ -316,7 +316,7 @@ internal fun WatchPartySeat(member: RoomMember, state: WatchPartySeatState, size
                     .background(watchPartyAvatarGradient(member)),
             ) {
                 Text(
-                    name.firstInitial(LocaleFormat.interfaceLocale()).orEmpty(),
+                    name.firstInitial(currentInterfaceLocale()).orEmpty(),
                     fontSize = (size.value * 0.36f).sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SiloOnSurface,

@@ -84,7 +84,7 @@ import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeHeadline
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.InterFamily
-import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.currentInterfaceLocale
 import org.siloserver.silo.util.firstInitial
 
 // Roku AccountsScreen and ServerCard at half scale (1920x1080 px to
@@ -453,7 +453,7 @@ private fun AccountCardRow(
     ServerCardSurface(
         title = name,
         subtitle = count,
-        initial = name.firstInitial(LocaleFormat.interfaceLocale()).orEmpty(),
+        initial = name.firstInitial(currentInterfaceLocale()).orEmpty(),
         onClick = onClick,
         modifier = modifier,
     ) { focused ->
