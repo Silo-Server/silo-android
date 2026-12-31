@@ -319,7 +319,8 @@ class LiveStreamPlayer(
             } else {
                 delay(LOAD_LIMIT_MS)
             }
-            session.pictureBroke()
+            // A decoder can hang without an error, so a picture that never came counts as one.
+            if (!session.failedBeforeFrame()) session.pictureBroke()
         }
     }
 
