@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.siloserver.silo.model.livetv.TvChannel
+import org.siloserver.silo.model.livetv.TvProgramKind
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.isTvNotFound
 
@@ -40,6 +41,8 @@ data class ListFilter(
     val favoritesOnly: Boolean = false,
     val search: String = "",
     val group: String? = null,
+    /** Channels that show this type of program now. Only the TV player's channel list narrows by it. */
+    val kind: TvProgramKind? = null,
 )
 
 /** One read of a list: from [offset] on, or the page that holds the channel [around]. */
@@ -53,7 +56,12 @@ data class ListPage<T>(
     val revision: String,
     /** A search the server is still indexing programs for: it may find more in a moment. */
     val partial: Boolean = false,
-)
+    /** What is on decides who is in the list, so it is read again for as long as it is shown. */
+    val byKind: Boolean = false,
+) {
+    /** The server did not learn in time what is on, and says so with no channels. */
+    internal val isUnread: Boolean get() = byKind && partial && total == 0
+}
 
 /**
  * Where a list put the viewer's row, counted since it was last opened. A
@@ -287,7 +295,10 @@ class ChannelPager<T : ListedChannel<T>>(
             when {
                 answer is ApiResult.Success -> {
                     failures = 0
-                    take(ask, kind, answer.data)
+                    // Rows that are held say more than an answer without any.
+                    if (!answer.data.isUnread || (held?.total ?: 0) == 0) take(ask, kind, answer.data)
+                    // This list is read for hours: each check that is not finished gets its own time.
+                    if (answer.data.byKind && !answer.data.partial) partialReads = 0
                     partial = answer.data.partial && partialReads < PARTIAL_READS
                     if (partial) refreshSoon()
                     show(loading = false, failed = false)

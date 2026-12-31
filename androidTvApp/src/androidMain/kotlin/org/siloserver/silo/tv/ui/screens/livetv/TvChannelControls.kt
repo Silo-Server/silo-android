@@ -820,11 +820,19 @@ private fun TvChannelHeader(controls: LiveTvControls, behind: () -> Double?, mod
             )
         }
         val line = program?.let { listOfNotNull(controls.format.episodeLine(it.program), it.rating).joinToString(" · ") }
-        if (!line.isNullOrBlank()) {
-            Text(
-                line, style = TvPlayerType.HeaderLine.copy(color = Color.White.copy(alpha = 0.82f)),
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = TvPlayerHeaderWidth),
-            )
+        val kind = program?.program?.programKind
+        if (!line.isNullOrBlank() || kind != null) {
+            val style = TvPlayerType.HeaderLine.copy(color = Color.White.copy(alpha = 0.82f))
+            Row(
+                Modifier.widthIn(max = TvPlayerHeaderWidth),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                // A long one gives way to the type.
+                if (!line.isNullOrBlank()) Text(
+                    line, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                )
+                if (kind != null) TvKindLabel(kind, style)
+            }
         }
     }
 }

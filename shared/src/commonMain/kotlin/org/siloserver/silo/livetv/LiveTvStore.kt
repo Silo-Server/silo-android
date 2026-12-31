@@ -488,8 +488,9 @@ class LiveTvStore(
         listed { stamp ->
             val query = TvOnNowQuery(
                 ask.limit, ask.offset, ask.around, filter.collectionId, filter.favoritesOnly, backdropWidth, filter.search, filter.group,
+                programKind = filter.kind,
             )
-            api.onNow(query).map { it.listAnswer(ask, now(), stamp) }
+            api.onNow(query).map { it.listAnswer(ask, now(), stamp, byKind = filter.kind != null) }
         }
 
     private suspend fun <T> listed(read: suspend (stamp: Long) -> ApiResult<ListAnswer<T>>): ApiResult<ListAnswer<T>> {
@@ -612,10 +613,11 @@ class LiveTvStore(
         return if (asked == homeRowsGeneration.value) LiveTvHomeAnswer(result, failed) else none
     }
 
-    /** What one channel shows, also one the profile unlisted. */
-    suspend fun onNow(channelId: String, backdropWidth: Int? = null): ApiResult<OnNow> {
+    /** What one channel shows, also one the profile unlisted, and with [upcoming] as many programs after that ([OnNowEntry.following]). */
+    suspend fun onNow(channelId: String, backdropWidth: Int? = null, upcoming: Int? = null): ApiResult<OnNow> {
         val stamp = readStamp()
-        return guarded { api.onNow(TvOnNowQuery(limit = 1, channelId = channelId, backdropWidth = backdropWidth)) }.map { page ->
+        val query = TvOnNowQuery(limit = 1, channelId = channelId, backdropWidth = backdropWidth, upcoming = upcoming)
+        return guarded { api.onNow(query) }.map { page ->
             page.onNow(now(), stamp).also {
                 _clockOffsetMs.value = it.clockOffsetMs
                 noteLineupRevision(it.lineupRevision)

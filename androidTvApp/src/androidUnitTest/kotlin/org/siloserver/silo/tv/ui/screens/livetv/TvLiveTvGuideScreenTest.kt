@@ -441,6 +441,14 @@ class TvLiveTvGuideScreenTest {
     }
 
     @Test
+    fun thePlayersTitleNamesTheTypeOfProgramAlsoWithoutAnotherLine() {
+        api.mark = { it.copy(kind = "movie") }
+        openPlayer()
+        press(Key.DirectionCenter)
+        rule.onNodeWithText("Movie", useUnmergedTree = true).assertExists()
+    }
+
+    @Test
     fun aDisplayModeSwitchDoesNotPauseTheChannelAndTheRemoteStillDoes() {
         openPlayer()
         fun pause(device: Int) = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0, 0, device, 0)

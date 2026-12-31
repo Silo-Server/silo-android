@@ -131,13 +131,15 @@ fun LiveSearch(
     onCancel: (() -> Unit)?,
     /** False when the field was already open: the viewer returned to its results. */
     takeFocus: Boolean = true,
+    label: String = stringResource(R.string.nav_search),
+    /** Counts the times the viewer asked for a field that can already be on screen. Each takes focus there. */
+    asked: Int = 0,
     onDown: (() -> Unit)? = null,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val field = remember { FocusRequester() }
     val clear = remember { FocusRequester() }
     val cancel = remember { FocusRequester() }
-    val label = stringResource(R.string.nav_search)
     val towardsButtons =
         if (LocalLayoutDirection.current == LayoutDirection.Rtl) Key.DirectionLeft else Key.DirectionRight
     var focused by remember { mutableStateOf(false) }
@@ -181,7 +183,7 @@ fun LiveSearch(
         }
         if (onCancel != null) LiveAction(stringResource(R.string.common_cancel), Modifier.focusRequester(cancel), tv = tv, onClick = onCancel)
     }
-    LaunchedEffect(Unit) { if (takeFocus) field.requestFocus() }
+    LaunchedEffect(asked) { if (takeFocus || asked > 0) field.requestFocus() }
 }
 
 // The server reads no longer search than this.

@@ -65,6 +65,9 @@ class PlayerRows(
         if (before.firstOrNull() != channelId) recentIds.save(withRecentChannel(before, channelId))
     }
 
+    /** Whether a list of the recent channels is worth offering, without reading any of them. */
+    val hasRecent: Boolean get() = recentIds.load().isNotEmpty()
+
     /** Every recent channel that can be watched now, for a list. Null when none could be read. */
     suspend fun allRecent(): List<OnNowEntry>? {
         val ids = recentIds.load()
