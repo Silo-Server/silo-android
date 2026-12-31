@@ -4,6 +4,7 @@ import org.siloserver.silo.model.auth.InvitationLookupResponse
 import org.siloserver.silo.model.auth.InvitationClaimResult
 import org.siloserver.silo.model.auth.LoginResponse
 import org.siloserver.silo.model.auth.LoginRequest
+import org.siloserver.silo.model.auth.SecondFactorAnswer
 import org.siloserver.silo.model.auth.SetupStatusResponse
 import org.siloserver.silo.model.auth.SignupRequest
 import org.siloserver.silo.model.auth.SignupStatusResponse
@@ -42,6 +43,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * in [AuthRepository.awaitContractRefreshIfUnsettled].
  */
 private const val SWITCH_PROBE_TIMEOUT_MS = 3_000L
+
+/** How long a sign-in waits to hear whether the server knows two-step sign-in before going on without it. */
+private const val SECOND_FACTOR_CAPABILITY_TIMEOUT_MS = 2_000L
 
 class AuthRepository(
     private val authApi: AuthApi,
@@ -213,16 +217,40 @@ class AuthRepository(
      */
     private suspend fun authenticate(
         serverId: String? = null,
+        installationAllowed: () -> Boolean = { true },
         call: suspend (AccountSessionExpectation) -> ApiResult<LoginResponse>,
     ): ApiResult<User> {
-        val expected = tokenManager.captureAccountSessionExpectation() ?: return staleSession()
+        val expected = tokenManager.captureAccountSessionExpectation()?.copy(installationAllowed = installationAllowed)
+            ?: return staleSession()
         if (serverId != null && (expected.serverId ?: serverRegistry?.activeServerId?.value ?: serverId) != serverId) return staleSession()
         return persistSession(call(expected), expected.serverId, expected.serverUrl.takeIf { expected.serverId == null }, expected)
     }
 
     /** Signs in on [serverId], the saved server the person typed this for, as [authenticate] says. */
     suspend fun login(username: String, password: String, serverId: String? = null): ApiResult<User> = authenticate(serverId) {
-        authApi.login(LoginRequest(username, password), it.serverUrl)
+        passwordLogin(username, password, it.serverUrl)
+    }
+
+    /**
+     * Answers a [login] that asked for a code; the session is saved as
+     * [login]'s is, and only while [stillWanted] says the person is still on
+     * the step.
+     */
+    suspend fun completeSecondFactor(
+        answer: SecondFactorAnswer,
+        serverId: String? = null,
+        stillWanted: () -> Boolean = { true },
+    ): ApiResult<User> = authenticate(serverId, stillWanted) { authApi.completeLoginSecondFactor(answer, it.serverUrl) }
+
+    /**
+     * `login`, saying that this app can ask for a code when the server knows
+     * two-step sign-in. A server that doesn't, or doesn't say in time, gets
+     * the request it always got: it would refuse the member.
+     */
+    private suspend fun passwordLogin(username: String, password: String, serverUrl: String): ApiResult<LoginResponse> {
+        val capability = withTimeoutOrNull(SECOND_FACTOR_CAPABILITY_TIMEOUT_MS) { authApi.secondFactorCapability(serverUrl) }
+        val asksForCode = (capability as? ApiResult.Success)?.data?.signIn == true
+        return authApi.login(LoginRequest(username, password, secondFactor = true.takeIf { asksForCode }), serverUrl)
     }
 
     /**
@@ -254,7 +282,17 @@ class AuthRepository(
     }
 
     suspend fun loginForTokens(username: String, password: String, expected: AccountSessionExpectation? = null): ApiResult<LoginResponse> =
-        tokensFor(expected) { serverUrl -> authApi.login(LoginRequest(username, password), serverUrl) }
+        tokensFor(expected) { serverUrl -> passwordLogin(username, password, serverUrl) }
+
+    /** [completeSecondFactor] without saving the session; [expected] is the one the login was made under. */
+    suspend fun completeSecondFactorForTokens(
+        answer: SecondFactorAnswer,
+        expected: AccountSessionExpectation,
+    ): ApiResult<LoginResponse> = tokensFor(expected) { serverUrl -> authApi.completeLoginSecondFactor(answer, serverUrl) }
+
+    /** `verifySecondFactor`: see [RecentSecondFactor]. */
+    suspend fun verifySecondFactor(scope: AuthScopeSnapshot, answer: SecondFactorAnswer): ApiResult<Unit> =
+        authApi.verifySecondFactor(scope, answer)
 
     /**
      * [loginForTokens] for another operation that answers `login`'s token

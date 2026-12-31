@@ -5,6 +5,7 @@ import io.ktor.client.network.sockets.SocketTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import kotlinx.serialization.Serializable
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.model.auth.SecondFactorChallenge
 
 sealed class ApiResult<out T> {
     data class Success<T>(val data: T) : ApiResult<T>()
@@ -20,6 +21,7 @@ sealed class ApiResult<out T> {
      *   so this survives.
      * - [retryAfterSeconds]: how long a v2 server asked to be left alone, from
      *   `Retry-After`; null when it gave no readable number of seconds.
+     * - [secondFactor]: the code a v2 server asks for before it goes on.
      *
      * Code recognises an error by [code] and [error], never by [message].
      */
@@ -30,6 +32,7 @@ sealed class ApiResult<out T> {
         val detail: String = message,
         val text: UiText? = null,
         val retryAfterSeconds: Long? = null,
+        val secondFactor: SecondFactorChallenge? = null,
     ) : ApiResult<Nothing>()
     data class NetworkError(val exception: Throwable) : ApiResult<Nothing>()
 }

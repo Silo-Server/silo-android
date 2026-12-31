@@ -26,6 +26,7 @@ import org.siloserver.silo.network.apiv2.ProblemText
 import org.siloserver.silo.network.apiv2.invalidResponse
 import org.siloserver.silo.network.apiv2.SetupStatus
 import org.siloserver.silo.network.apiv2.safeApiV2Call
+import org.siloserver.silo.network.apiv2.toApiV2Error
 
 class AuthApi(
     private val client: HttpClient,
@@ -43,6 +44,54 @@ class AuthApi(
             contentType(ContentType.Application.Json); setBody(request)
         }.requireAuthStatus(200)
     }.map { it.domain() }
+
+    /** Public, and asked before a sign-in: a server without two-step sign-in answers 404. */
+    suspend fun secondFactorCapability(serverUrl: String): ApiResult<SecondFactorCapability> =
+        safeApiV2Call(ApiV2Gate.Unrestricted) {
+            client.get("${serverUrl.trimEnd('/')}/api/v2/auth/second-factor/capability") { skipSiloAuth() }
+        }
+
+    /**
+     * Answers a login's [SecondFactorChallenge] with a code. Sent once: the
+     * server uses the challenge and a recovery code up. The current session
+     * takes no part in it, so a 401 is about the challenge alone.
+     */
+    suspend fun completeLoginSecondFactor(answer: SecondFactorAnswer, serverUrl: String): ApiResult<LoginResponse> =
+        sendSecondFactor(apiV2Gate, { it.bodyAsText().let { body -> SiloJson.decodeFromString<TokenPairV2>(body).domain() } }) {
+            nonReplayingClient.post("${serverUrl.trimEnd('/')}/api/v2/auth/login/second-factor") {
+                skipSiloAuth(); singleAttempt()
+                contentType(ContentType.Application.Json); setBody(answer)
+            }
+        }
+
+    /** Proves the second step for [scope]'s session, before an action that needs a recent one. Sent once. */
+    suspend fun verifySecondFactor(scope: AuthScopeSnapshot, answer: SecondFactorAnswer): ApiResult<Unit> =
+        sendSecondFactor(apiV2Gate.forServer(scope.serverId), { }) {
+            nonReplayingClient.post("/api/v2/account/second-factor/verify") {
+                authScope(scope.withoutProfile()); freshSiloAuth(); singleAttempt()
+                contentType(ContentType.Application.Json); setBody(answer)
+            }
+        }
+
+    /** One code sent once; a 422 at `body.code` is [WRONG_SECOND_FACTOR_CODE]. */
+    private suspend fun <T> sendSecondFactor(
+        gate: ApiV2Gate,
+        decode: suspend (HttpResponse) -> T,
+        send: suspend () -> HttpResponse,
+    ): ApiResult<T> {
+        gate.blocked()?.let { return it }
+        return try {
+            val response = send()
+            if (response.status == HttpStatusCode.OK) return ApiResult.Success(decode(response))
+            val error = response.toApiV2Error()
+            val refused = runCatching { SiloJson.decodeFromString(Problem.serializer(), response.bodyAsText()) }.getOrNull()?.errors.orEmpty()
+            if (error.code == 422 && refused.any { it.location == "body.code" }) error.copy(error = WRONG_SECOND_FACTOR_CODE) else error
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ApiResult.NetworkError(e)
+        }
+    }
 
     suspend fun refresh(request: RefreshRequest): ApiResult<RefreshResponse> = safeApiV2Call(apiV2Gate) {
         client.post("/api/v2/auth/refresh") {

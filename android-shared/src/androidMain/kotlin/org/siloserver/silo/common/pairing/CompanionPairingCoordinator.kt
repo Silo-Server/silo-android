@@ -30,6 +30,8 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.siloserver.silo.common.R
+import org.siloserver.silo.model.auth.RECENT_SECOND_FACTOR_REQUIRED
+import org.siloserver.silo.model.auth.SECOND_FACTOR_CANCELED
 import org.siloserver.silo.model.auth.DeviceCodeFormat
 import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
@@ -359,6 +361,13 @@ interface CompanionDeviceLoginApprover {
     suspend fun approve(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse>
     suspend fun deny(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse>
 
+    /** [approve], closing a code prompt it opened once [abandoned] returns. */
+    suspend fun approve(
+        destination: CompanionPairingDestination,
+        code: String,
+        abandoned: suspend () -> Unit,
+    ): ApiResult<DeviceLoginDecisionResponse> = approve(destination, code)
+
     /**
      * The account approving signs the TV in as, read from the server with
      * that account's credentials (the approval card names it, like the web
@@ -447,6 +456,12 @@ class RepositoryCompanionDeviceLoginApprover(
         destination: CompanionPairingDestination,
         code: String,
     ): ApiResult<DeviceLoginDecisionResponse> = repository.approve(destination.scope(), code)
+
+    override suspend fun approve(
+        destination: CompanionPairingDestination,
+        code: String,
+        abandoned: suspend () -> Unit,
+    ): ApiResult<DeviceLoginDecisionResponse> = repository.approve(destination.scope(), code, abandoned)
 
     override suspend fun deny(
         destination: CompanionPairingDestination,
@@ -895,9 +910,14 @@ class CompanionPairingCoordinator(
             step.position,
             step.total,
         )
-        when (val approved = deviceLoginApprover.approve(destination, started.userCode)) {
+        val approved = deviceLoginApprover.approve(destination, started.userCode) { peer.awaitInterruption(server.url) }
+        when (approved) {
             is ApiResult.Success -> Unit
-            is ApiResult.Error -> targetFailed(approverFailure(approved, target, server, server.named(R.string.pairing_error_approveFailed)))
+            is ApiResult.Error -> {
+                // The TV leaving closes the code prompt too: say that, not "no code was entered".
+                if (approved.error == SECOND_FACTOR_CANCELED) ensureAttemptLive()
+                targetFailed(approverFailure(approved, target, server, server.named(R.string.pairing_error_approveFailed)))
+            }
             is ApiResult.NetworkError -> targetFailed(approverFailure(approved, server))
         }
         if (step.isFirst && trust.binding == null) trust.binding = binding
@@ -1051,6 +1071,9 @@ internal fun approverFailure(
     result.code == 0 && result.error == ApiV2Gate.UPDATE_REQUIRED_ERROR -> CompanionPairingText.Message(R.string.update_body)
     result.code == 503 && result.error == SiloAuthUnavailableException.PROVIDER_UNAVAILABLE_PROBLEM ->
         APPROVER_PROVIDER_UNAVAILABLE
+    result.error == SECOND_FACTOR_CANCELED -> CompanionPairingText.Message(R.string.signIn_twoStep_fresh_canceled)
+    result.error == RECENT_SECOND_FACTOR_REQUIRED && result.text != null ->
+        CompanionPairingText.Message(R.string.signIn_twoStep_noMethod)
     result.code == 401 -> signInAgain(server)
     // Approved, denied, or cancelled on the TV already.
     result.code == 409 -> target.named(R.string.pairing_error_alreadyDecided)

@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.auth.DeviceCodeFormat
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
+import org.siloserver.silo.model.auth.RECENT_SECOND_FACTOR_REQUIRED
+import org.siloserver.silo.model.auth.SECOND_FACTOR_CANCELED
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.SiloAuthUnavailableException
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -99,6 +101,12 @@ sealed interface DevicePairingError {
 
     /** The server's own explanation, or null for a generic failure. */
     data class Server(val message: String?) : DevicePairingError
+
+    /** The person closed the code step before approving: nothing was sent. A note, not a failure. */
+    data object NotConfirmed : DevicePairingError
+
+    /** Approving needs a second step this app can't ask for. */
+    data object NoSecondFactorMethod : DevicePairingError
 }
 
 /** How the TV's request ended after this phone approved it. */
@@ -596,6 +604,10 @@ class DevicePairingViewModel(
     private fun pairingError(error: ApiResult.Error, state: DevicePairingUiState): DevicePairingError =
         if (error.code == 503 && error.error == SiloAuthUnavailableException.PROVIDER_UNAVAILABLE_PROBLEM) {
             DevicePairingError.ProviderUnavailable
+        } else if (error.error == SECOND_FACTOR_CANCELED) {
+            DevicePairingError.NotConfirmed
+        } else if (error.error == RECENT_SECOND_FACTOR_REQUIRED && error.text != null) {
+            DevicePairingError.NoSecondFactorMethod
         } else {
             pairingError(error.code, error.message, state)
         }

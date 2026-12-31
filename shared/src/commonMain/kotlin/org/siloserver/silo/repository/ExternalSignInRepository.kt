@@ -22,6 +22,8 @@ import org.siloserver.silo.network.api.ExternalSignInApi
  */
 class ExternalSignInRepository(
     private val api: ExternalSignInApi,
+    /** Asks for a code when changing how the account signs in needs one. */
+    private val secondFactor: RecentSecondFactor? = null,
 ) {
     /**
      * What to offer on [serverUrl]'s sign-in screen, or null when it couldn't
@@ -62,13 +64,13 @@ class ExternalSignInRepository(
     suspend fun identities(scope: AuthScopeSnapshot): ApiResult<AccountIdentities> = api.listIdentities(scope)
 
     suspend fun disconnect(scope: AuthScopeSnapshot, identityId: String): ApiResult<Unit> =
-        api.deleteIdentity(scope, identityId)
+        changing(scope) { api.deleteIdentity(scope, identityId) }
 
     suspend fun linkTicket(
         scope: AuthScopeSnapshot,
         installationId: String,
         password: String,
-    ): ApiResult<AccountIdentityLinkTicket> = api.createLinkTicket(scope, installationId, password)
+    ): ApiResult<AccountIdentityLinkTicket> = changing(scope) { api.createLinkTicket(scope, installationId, password) }
 
     suspend fun linkWithCredentials(
         scope: AuthScopeSnapshot,
@@ -76,7 +78,9 @@ class ExternalSignInRepository(
         password: String,
         username: String,
         directoryPassword: String,
-    ): ApiResult<AccountIdentity> = api.linkWithCredentials(scope, installationId, password, username, directoryPassword)
+    ): ApiResult<AccountIdentity> = changing(scope) {
+        api.linkWithCredentials(scope, installationId, password, username, directoryPassword)
+    }
 
     /** The token pair for this device's owner at a network provider; see [ExternalSignInApi.signInWithNetworkIdentity]. */
     suspend fun signInWithNetworkIdentity(serverUrl: String, signInPath: String): ApiResult<LoginResponse> =
@@ -86,5 +90,8 @@ class ExternalSignInRepository(
         scope: AuthScopeSnapshot,
         installationId: String,
         password: String,
-    ): ApiResult<AccountIdentity> = api.linkWithNetwork(scope, installationId, password)
+    ): ApiResult<AccountIdentity> = changing(scope) { api.linkWithNetwork(scope, installationId, password) }
+
+    private suspend fun <T> changing(scope: AuthScopeSnapshot, change: suspend () -> ApiResult<T>): ApiResult<T> =
+        secondFactor?.run(scope, action = change) ?: change()
 }

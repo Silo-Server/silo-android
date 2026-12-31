@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.siloserver.silo.model.auth.SecondFactorChallenge
 
 /*
  * Handwritten lenient models for the native API v2. They are decoded
@@ -40,6 +41,7 @@ data class Problem(
     val detail: String = "",
     val instance: String? = null,
     val errors: List<ProblemError> = emptyList(),
+    @SerialName("second_factor") val secondFactor: SecondFactorChallenge? = null,
 ) {
     /** The stable code: the last path segment of [type], e.g. `validation_failed`. */
     val code: String get() = type.trimEnd('/').substringAfterLast('/')

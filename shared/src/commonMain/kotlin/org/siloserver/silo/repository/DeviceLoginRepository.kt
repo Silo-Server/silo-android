@@ -1,6 +1,7 @@
 package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.auth.DeviceLoginCapabilityResponse
+import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
 import org.siloserver.silo.model.auth.DeviceLoginPollResponse
 import org.siloserver.silo.model.auth.DeviceLoginStartResponse
 import org.siloserver.silo.model.auth.DeviceLoginStatus
@@ -216,6 +217,8 @@ class DeviceLoginPoller(
 class DeviceLoginRepository(
     private val api: DeviceLoginApi,
     private val clock: DeviceLoginClock = DeviceLoginClock.System,
+    /** Asks for a code when approving needs one. */
+    private val secondFactor: RecentSecondFactor? = null,
 ) {
     sealed class DeviceLoginState {
         object Idle : DeviceLoginState()
@@ -352,7 +355,7 @@ class DeviceLoginRepository(
         api.lookupDeviceLogin(token = token, code = code)
 
     suspend fun approve(token: String?, code: String?) =
-        api.approveDeviceLogin(token = token, code = code)
+        approving(scope = null) { api.approveDeviceLogin(token = token, code = code) }
 
     suspend fun deny(token: String?, code: String?) =
         api.denyDeviceLogin(token = token, code = code)
@@ -360,8 +363,15 @@ class DeviceLoginRepository(
     suspend fun lookup(scope: AuthScopeSnapshot, code: String) =
         api.lookupDeviceLoginForScope(scope, code)
 
-    suspend fun approve(scope: AuthScopeSnapshot, code: String) =
-        api.approveDeviceLoginForScope(scope, code)
+    /** [abandoned] returns when the device stopped waiting, which closes a code prompt this opened. */
+    suspend fun approve(scope: AuthScopeSnapshot, code: String, abandoned: (suspend () -> Unit)? = null) =
+        approving(scope, abandoned) { api.approveDeviceLoginForScope(scope, code) }
+
+    private suspend fun approving(
+        scope: AuthScopeSnapshot?,
+        abandoned: (suspend () -> Unit)? = null,
+        approve: suspend () -> ApiResult<DeviceLoginDecisionResponse>,
+    ): ApiResult<DeviceLoginDecisionResponse> = secondFactor?.run(scope, abandoned, approve) ?: approve()
 
     suspend fun deny(scope: AuthScopeSnapshot, code: String) =
         api.denyDeviceLoginForScope(scope, code)

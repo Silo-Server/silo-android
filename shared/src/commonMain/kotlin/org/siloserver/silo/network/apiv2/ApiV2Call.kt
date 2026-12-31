@@ -76,6 +76,7 @@ internal suspend fun HttpResponse.toApiV2Error(): ApiResult.Error {
         detail = detail,
         text = PASSWORD_CHANGE_REQUIRED_TEXT.takeIf { code == PASSWORD_CHANGE_REQUIRED },
         retryAfterSeconds = retryAfterSeconds(),
+        secondFactor = problem?.secondFactor,
     )
 }
 

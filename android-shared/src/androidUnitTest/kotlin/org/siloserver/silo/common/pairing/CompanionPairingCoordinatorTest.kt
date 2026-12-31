@@ -279,6 +279,18 @@ class CompanionPairingCoordinatorTest {
         )
     }
 
+    @Test
+    fun aClosedCodeStepSaysNothingWasChanged() = runTest {
+        val approver = object : CompanionDeviceLoginApprover by FakeCompanionApprover() {
+            override suspend fun approve(destination: CompanionPairingDestination, code: String, abandoned: suspend () -> Unit) =
+                ApiResult.Error(0, "second_factor_canceled", "")
+        }
+        val result = pairWithTvThat(approver = approver) { inbound, push ->
+            inbound.send(PairingMessage.DeviceStarted(push.serverURL, "ABCD-0001", "MATCH-1"))
+        }
+        assertEquals(EnglishResult.Failed("Nothing was changed, because no code was entered."), result.inEnglish())
+    }
+
     /** A Roku keeps one server and refuses a second push (silo-roku `docs/companion-pairing.md` section 4). */
     @Test
     fun aRokuIsSentOneServerEvenIfMoreAreChosen() = runTest {
