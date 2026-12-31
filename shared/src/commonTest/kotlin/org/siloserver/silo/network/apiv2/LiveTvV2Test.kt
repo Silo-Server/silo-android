@@ -18,6 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.siloserver.silo.model.livetv.TvChannelQuery
 import org.siloserver.silo.model.livetv.TvGroupList
 import org.siloserver.silo.model.livetv.TvGuideCell
@@ -408,6 +410,42 @@ class LiveTvV2Test {
             assertEquals("installation_changed", assertIs<TvStreamAnswer.Refused>(start("3")).type)
             assertIs<TvStreamAnswer.Session>(start("4"))
             assertEquals(listOf("old", "read", "new"), asked)
+        } finally {
+            c.close()
+        }
+    }
+
+    @Test
+    fun onlyAnExplicitLiveHevcFlagEnablesTheNewStartMembers() = runTest {
+        var capability = "{}"
+        var asked = 0
+        val bodies = mutableListOf<String>()
+        val c = client {
+            when (it.url.encodedPath) {
+                "/api/v2/tv/capabilities" -> json(capability).also { asked++ }
+                "/api/v2/playback/capabilities" -> json("""{"installation_id":"device","allowed":true,"state":"available","protocol_versions":[3],"features":[]}""")
+                else -> {
+                    bodies += assertIs<TextContent>(it.body).text
+                    problem(HttpStatusCode.Forbidden, "playback_not_allowed")
+                }
+            }
+        }
+        try {
+            var service = requireNotNull(LiveTvV2Api(c, tokens, ApiV2Gate.Unrestricted).streamClient())
+            assertFalse(service.takesHevc())
+            service.start("news", "viewer", "1", null) { true }
+            assertEquals(SiloJson.parseToJsonElement("{}"), SiloJson.parseToJsonElement(bodies.single()).jsonObject["client_capabilities"])
+            capability = """{"live_hevc":true}"""
+            service = requireNotNull(LiveTvV2Api(c, tokens, ApiV2Gate.Unrestricted).streamClient())
+            repeat(2) { assertTrue(service.takesHevc()) }
+            assertEquals(2, asked, "A change of channel does not ask again")
+            service.start("news", "viewer", "2", "old", TvHevc(1920, 1080, listOf("hlg"), 2_000_000)) { true }
+            val expected = SiloJson.parseToJsonElement(
+                """{"video_codecs":["hevc"],"max_width":1920,"max_height":1080,"dynamic_ranges":["hlg"],"max_bitrate":2000000}""",
+            )
+            val start = SiloJson.parseToJsonElement(bodies.last()).jsonObject
+            assertEquals(expected, start["client_capabilities"])
+            assertEquals(JsonPrimitive("old"), start["replace_session_id"])
         } finally {
             c.close()
         }

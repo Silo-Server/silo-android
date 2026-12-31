@@ -18,7 +18,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.siloserver.silo.model.livetv.TvCapabilities
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -86,9 +88,21 @@ sealed interface TvStreamAnswer {
 /** How often the picture stalled and for how long, since the session began: a beat sent twice counts nothing twice. */
 data class TvStreamStalls(val count: Int, val stalledMs: Long)
 
+data class TvHevc(val width: Int, val height: Int, val ranges: List<String>, val bitrate: Long?) {
+    fun payload() = buildJsonObject {
+        putJsonArray("video_codecs") { add("hevc") }
+        put("max_width", width)
+        put("max_height", height)
+        putJsonArray("dynamic_ranges") { ranges.forEach { add(it) } }
+        bitrate?.let { put("max_bitrate", it) }
+    }
+}
+
 /** The calls of one player's live sessions; [TvStreamClient] is the transport. */
 interface TvStreamApi {
     fun playlist(session: TvStreamSession): String?
+
+    suspend fun takesHevc(): Boolean
 
     /** [wanted] is asked before each request that could open a session: the viewer may have moved on meanwhile. */
     suspend fun start(
@@ -96,6 +110,7 @@ interface TvStreamApi {
         player: String,
         attempt: String,
         replacing: String?,
+        hevc: TvHevc? = null,
         wanted: () -> Boolean,
     ): TvStreamAnswer
     suspend fun read(id: String): TvStreamAnswer
@@ -116,11 +131,22 @@ class TvStreamClient internal constructor(
 
     override fun playlist(session: TvStreamSession) = session.playlist(owner.serverUrl)
 
+    private var liveHevc: Boolean? = null
+
+    /** Asked once: every change of channel would wait for it. */
+    override suspend fun takesHevc(): Boolean {
+        liveHevc?.let { return it }
+        val answer = call<TvCapabilities>(HttpMethod.Get, "/api/v2/tv/capabilities") {}
+        if (answer is ApiResult.Success) liveHevc = answer.data.liveHevc
+        return liveHevc == true
+    }
+
     override suspend fun start(
         channel: String,
         player: String,
         attempt: String,
         replacing: String?,
+        hevc: TvHevc?,
         wanted: () -> Boolean,
     ): TvStreamAnswer {
         val known = installation ?: when (val read = call<PlaybackCapabilitiesV2>(HttpMethod.Get, "/api/v2/playback/capabilities") {}) {
@@ -133,7 +159,7 @@ class TvStreamClient internal constructor(
             put("installation_id", known)
             put("player_instance_id", player)
             put("attempt_id", attempt)
-            put("client_capabilities", buildJsonObject {})
+            put("client_capabilities", hevc?.payload() ?: buildJsonObject {})
             replacing?.let { put("replace_session_id", it) }
         }
         val path = "/api/v2/tv/channels/${channel.encodeURLPathPart()}/session"

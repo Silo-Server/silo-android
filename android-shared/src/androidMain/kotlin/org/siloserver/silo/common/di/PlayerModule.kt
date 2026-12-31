@@ -7,6 +7,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
+import org.siloserver.silo.common.livetv.liveHevc
 import org.siloserver.silo.common.player.MediaAuthInterceptor
 import org.siloserver.silo.common.player.MediaAuthSession
 import org.siloserver.silo.common.player.PlaybackAnalyticsListener
@@ -74,7 +75,11 @@ val playerModule = module {
     }
 
     single { LiveStreamActivity() }
-    viewModel { LiveStreamPlayer(get(PLAYER_HTTP_DATA_SOURCE_FACTORY_QUALIFIER), get()) }
+    viewModel {
+        LiveStreamPlayer(get(PLAYER_HTTP_DATA_SOURCE_FACTORY_QUALIFIER), get()) { context ->
+            liveHevc(context, get(), get())
+        }
+    }
 
     // Same pool and interceptors; only the per-read wait differs (#458).
     single<HttpDataSource.Factory>(PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER) {
