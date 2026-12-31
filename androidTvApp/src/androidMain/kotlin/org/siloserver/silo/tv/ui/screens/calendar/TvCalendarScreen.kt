@@ -790,7 +790,7 @@ private fun FilterSegment(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun WeekStrip(
+internal fun WeekStrip(
     weekDates: List<String>,
     today: String,
     selectedDay: String,
@@ -808,9 +808,12 @@ private fun WeekStrip(
         LocaleFormat.dateFormatter("yMMMM", "MMMM yyyy", locale)
     }
 
+    val dayToEnter by rememberUpdatedState(selectedDay.takeIf { it in weekDates })
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // Entering the strip lands on the selected day, not on the one below the filter.
+            .focusProperties { onEnter = { if (dayToEnter != null) selectedDayFocusRequester.requestFocus() } }
             .focusGroup(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.md),
@@ -1333,7 +1336,7 @@ private fun CalendarList(
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun DayShelf(
+internal fun DayShelf(
     date: String,
     isToday: Boolean,
     items: List<CalendarItem>,
@@ -1368,7 +1371,14 @@ private fun DayShelf(
     // item 0 first so the first card is composed and its FocusRequester attached
     // — otherwise, after the shelf has been scrolled horizontally, the first
     // card may be off-screen and the request is dropped.
-    val targetCardIndex = focusItemIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    // Without a token it is the card this row was left on, or its first one.
+    // Entering the row lands there, so moving between days keeps each row's place.
+    var lastFocusedItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    val targetCardIndex = if (focusRequest > 0) {
+        focusItemIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    } else {
+        items.indexOfFirst { it.contentId == lastFocusedItemId }.coerceAtLeast(0)
+    }
     val targetItemId by rememberUpdatedState(items.getOrNull(targetCardIndex)?.contentId)
     var shelfHasFocus by remember { mutableStateOf(false) }
     var focusedItemId by remember { mutableStateOf<String?>(null) }
@@ -1423,6 +1433,7 @@ private fun DayShelf(
                 state = rowState,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusProperties { onEnter = { targetCardFocusRequester.requestFocus() } }
                     .focusGroup(),
                 contentPadding = PaddingValues(
                     start = Spacing.safeArea,
@@ -1435,13 +1446,13 @@ private fun DayShelf(
                 itemsIndexed(items, key = { _, it -> "$date-${it.contentId}" }) { index, item ->
                     CalendarEventCard(
                         item = item,
-                        // The card the pending token names holds the requester,
-                        // so one mechanism serves both a week-strip day
-                        // selection and a restored return.
+                        // One requester serves a week-strip day selection, a
+                        // restored return and moving into the row.
                         focusRequester = targetCardFocusRequester.takeIf { index == targetCardIndex },
                         onFocusChanged = { focused ->
                             if (focused) {
                                 focusedItemId = item.contentId
+                                lastFocusedItemId = item.contentId
                             } else if (focusedItemId == item.contentId) {
                                 focusedItemId = null
                             }
