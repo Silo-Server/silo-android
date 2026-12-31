@@ -211,6 +211,8 @@ class TvLoginViewModelRaceTest {
         assertEquals(listOf("credential-access"), tokenManager.savedAccessTokens)
     }
 
+    private var codesSent = 0
+
     private fun codeStep(answer: CompletableDeferred<Pair<HttpStatusCode, String>>, tokens: TokenManager, deviceApi: ControlledDeviceLoginApi): TvLoginViewModel {
         val client = HttpClient(MockEngine) {
             engine {
@@ -220,7 +222,10 @@ class TvLoginViewModelRaceTest {
                         "second-factor/capability" -> HttpStatusCode.OK to """{"sign_in":true}"""
                         "login" -> HttpStatusCode.Forbidden to
                             """{"type":"https://siloserver.org/docs/api/v2/problems/second_factor_required","title":"Refused","status":403,"instance":"urn:test","second_factor":{"challenge":"c1","methods":["totp","recovery_code"]}}"""
-                        "login/second-factor" -> answer.await()
+                        "login/second-factor" -> {
+                            codesSent++
+                            answer.await()
+                        }
                         else -> HttpStatusCode.NotFound to ""
                     }
                     respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -274,6 +279,46 @@ class TvLoginViewModelRaceTest {
         answer.complete(HttpStatusCode.OK to credentialLoginJson("late", "late-r"))
         advanceUntilIdle()
         assertEquals(listOf("qr-access"), tokens.savedAccessTokens)
+        assertTrue(viewModel.uiState.value.loginSuccess)
+    }
+
+    /** The other order: the approval is in before the code is sent, so a recovery code must not be spent. */
+    @Test
+    fun aCodeIsNotSentOnceAPhoneApproved() = runTest(dispatcher) {
+        val saved = RecordingTokenStore()
+        val saving = CompletableDeferred<Unit>()
+        val tokens = object : TokenManager by saved {
+            override suspend fun replaceAccountSession(
+                serverId: String?, serverUrl: String?, accessToken: String, refreshToken: String,
+                expiresIn: Long, profileId: String?, profileToken: String?,
+                expectedIdentity: AccountSessionExpectation?,
+                account: org.siloserver.silo.network.AccountSignIn?,
+            ): String? {
+                saving.await()
+                return saved.replaceAccountSession(serverId, serverUrl, accessToken, refreshToken,
+                    expiresIn, profileId, profileToken, expectedIdentity, account)
+            }
+        }
+        val deviceApi = ControlledDeviceLoginApi()
+        val viewModel = codeStep(CompletableDeferred(HttpStatusCode.OK to credentialLoginJson("late", "late-r")), tokens, deviceApi)
+        openCodeStep(viewModel)
+        viewModel.onSecondFactorMethod(SecondFactorMethod.RecoveryCode)
+        viewModel.onSecondFactorCodeChanged("abcd-efgh")
+        deviceApi.completePoll(DeviceLoginPollResponse(status = "approved", accessToken = "qr-access", refreshToken = "qr-refresh", expiresIn = 3600))
+        runCurrent()
+        viewModel.onSecondFactorSubmit()
+        runCurrent()
+        assertEquals(0, codesSent, "while the approval is being saved")
+
+        saving.complete(Unit)
+        runCurrent()
+        assertEquals(TvSignInStatus.SignedIn, viewModel.deviceSignIn.value.status)
+        assertFalse(viewModel.uiState.value.loginSuccess, "\"Signed in\" is still showing")
+        assertEquals(null, viewModel.uiState.value.secondFactor)
+        viewModel.onSecondFactorSubmit()
+        advanceUntilIdle()
+        assertEquals(0, codesSent)
+        assertEquals(listOf("qr-access"), saved.savedAccessTokens)
         assertTrue(viewModel.uiState.value.loginSuccess)
     }
 

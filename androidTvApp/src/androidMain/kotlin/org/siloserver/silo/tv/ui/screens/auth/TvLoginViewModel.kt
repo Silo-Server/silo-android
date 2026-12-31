@@ -399,6 +399,8 @@ class TvLoginViewModel(
         _uiState.update { it.copy(secondFactor = it.secondFactor?.using(method)) }
 
     fun onSecondFactorSubmit() {
+        // A phone's approval already signed in: a code sent now would be spent for nothing.
+        if (authCompleted) return
         val step = _uiState.value.secondFactor?.submitted() ?: return
         _uiState.update { it.copy(secondFactor = step) }
         if (!step.submitting) return
@@ -822,6 +824,8 @@ class TvLoginViewModel(
             status = TvSignInStatus.SignedIn,
             accountName = response.user?.username?.takeIf { it.isNotBlank() },
         )
+        // The code step has nothing left to ask for.
+        _uiState.update { it.copy(secondFactor = null) }
         // Let "Signed in as …" register before the profile picker replaces it.
         delay(SIGNED_IN_DWELL_MS)
         _uiState.update { it.settled(null).copy(loginSuccess = true) }
