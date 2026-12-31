@@ -2303,7 +2303,11 @@ private fun TvSubtitleSettingsPane(
             title = stringResource(CommonR.string.settings_control_language),
             options = subtitleLanguages.map { PickerOption(it.first, it.second.text()) },
             selectedId = state.subtitleLanguage,
-            onSelect = { onSubtitleLanguageChanged(it); activePicker = null },
+            onSelect = {
+                declinedAlwaysOn = false
+                onSubtitleLanguageChanged(it)
+                activePicker = null
+            },
             onDismiss = { activePicker = null },
         )
         SubtitlePicker.AlwaysOnLanguage -> TvSettingsPickerSheet(
