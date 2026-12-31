@@ -45,6 +45,16 @@ class DamagedVideoRecoveryTest {
     }
 
     @Test
+    fun damagedSamplesCanOnlySkipWithinTheAiredPartOfAChannel() {
+        val plan = original.copy(timeline = PlaybackTimeline(timelineOffsetSeconds = 10.0))
+        fun next(live: Double) = recovery.nextStart("channel", plan, false, 20.0, 20.0, 90.0, channelLiveSeconds = live)
+
+        // Player time 25 is source time 35. A rejected skip must not spend a retry.
+        assertNull(next(34.0))
+        assertEquals(25.0, next(35.0))
+    }
+
+    @Test
     fun noSkipInRoomsOutsideTheSeekWindowOrAcrossHealthyBufferedVideo() {
         fun next(plan: PlaybackExecutionPlan = original, room: Boolean = false, sample: Double = 20.0, end: Double = 40.0) =
             recovery.nextStart("a", plan, room, 20.0, sample, end)

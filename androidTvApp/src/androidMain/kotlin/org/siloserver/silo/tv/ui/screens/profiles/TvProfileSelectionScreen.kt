@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -547,6 +548,15 @@ private fun PickerFooter(
     }
 }
 
+/**
+ * How far a focused tile's name drops to clear the enlarged avatar and its
+ * ring. Drawn as an offset, so the tile keeps its height and no row moves.
+ */
+private val FocusedNameDrop = 9.dp
+
+private fun Modifier.focusedNameDrop(focused: Boolean): Modifier =
+    offset(y = if (focused) FocusedNameDrop else 0.dp)
+
 /** The open account's profiles, up to six columns, then Add. */
 @Composable
 private fun ProfileTileGrid(
@@ -567,10 +577,11 @@ private fun ProfileTileGrid(
     val itemCount = profiles.size + 1
     val rowCount = (itemCount + ProfileGridColumns - 1) / ProfileGridColumns
     // A scrolling viewport clips the focus animation. Reserve space inside
-    // that viewport for the enlarged avatar and ring at both ends.
+    // that viewport for the enlarged avatar and ring at both ends. That also
+    // holds the last row's name drop, which a single row reserves by itself.
     val scrolling = if (rowCount > 1) {
         Modifier.verticalScroll(rememberScrollState()).padding(vertical = 20.dp)
-    } else Modifier
+    } else Modifier.padding(bottom = FocusedNameDrop)
     Column(
         modifier = modifier
             .then(scrolling)
@@ -687,43 +698,48 @@ private fun TvProfileTile(
                 }
             }
         }
-        Text(
-            text = profile.name,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (focused) MarqueeColors.Ink else MarqueeColors.InkSecondary,
-            // Two centered lines, so names that share a beginning stay apart.
-            // Manage mode adds a Delete button under each name, and two full
-            // rows of two-line names plus those buttons push the footer (Done,
-            // Change account, Sign out) off a 540 dp screen.
-            maxLines = if (manageMode) 1 else 2,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = if (focused) 22.dp else 13.dp),
-        )
-        // Not in manage mode, where the Delete buttons need the room.
-        if (isLastUsed && !manageMode) {
+        Column(
+            modifier = Modifier.focusedNameDrop(focused),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Text(
-                text = lastUsed,
-                fontSize = 12.sp,
-                color = MarqueeColors.InkTertiary,
-                maxLines = 1,
-                modifier = Modifier.padding(top = 2.dp),
+                text = profile.name,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (focused) MarqueeColors.Ink else MarqueeColors.InkSecondary,
+                // Two centered lines, so names that share a beginning stay apart.
+                // Manage mode adds a Delete button under each name, and two full
+                // rows of two-line names plus those buttons push the footer (Done,
+                // Change account, Sign out) off a 540 dp screen.
+                maxLines = if (manageMode) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 13.dp),
             )
-        }
-        // The server never deletes the primary profile (409
-        // primary_profile_protected), so don't offer it.
-        if (manageMode && !profile.isPrimary) {
-            TvMarqueeButton(
-                text = stringResource(CommonR.string.profiles_delete_action),
-                onClick = onDelete,
-                kind = TvMarqueeButtonKind.Plain,
-                compact = true,
-                icon = Icons.Filled.Delete,
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .onFocusChanged { onDeleteFocusChanged(it.hasFocus) },
-            )
+            // Not in manage mode, where the Delete buttons need the room.
+            if (isLastUsed && !manageMode) {
+                Text(
+                    text = lastUsed,
+                    fontSize = 12.sp,
+                    color = MarqueeColors.InkTertiary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            // The server never deletes the primary profile (409
+            // primary_profile_protected), so don't offer it.
+            if (manageMode && !profile.isPrimary) {
+                TvMarqueeButton(
+                    text = stringResource(CommonR.string.profiles_delete_action),
+                    onClick = onDelete,
+                    kind = TvMarqueeButtonKind.Plain,
+                    compact = true,
+                    icon = Icons.Filled.Delete,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .onFocusChanged { onDeleteFocusChanged(it.hasFocus) },
+                )
+            }
         }
     }
 }
@@ -776,7 +792,7 @@ private fun TvAddTile(
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = MarqueeColors.Ink.copy(alpha = if (focused) 1f else 0.62f),
-            modifier = Modifier.padding(top = if (focused) 22.dp else 13.dp),
+            modifier = Modifier.focusedNameDrop(focused).padding(top = 13.dp),
         )
     }
 }

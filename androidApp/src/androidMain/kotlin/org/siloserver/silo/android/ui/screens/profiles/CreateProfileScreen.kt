@@ -70,6 +70,8 @@ fun CreateProfileScreen(
     viewModel: CreateProfileViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val formScroll = rememberScrollState()
+    val errors = rememberProfileFormErrors(formScroll, state.error)
 
     LaunchedEffect(state.createSuccess) {
         if (state.createSuccess) {
@@ -107,7 +109,7 @@ fun CreateProfileScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(formScroll)
                 .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp),
@@ -152,6 +154,8 @@ fun CreateProfileScreen(
                 value = state.name,
                 onValueChange = viewModel::onNameChanged,
                 label = stringResource(CommonR.string.profiles_form_name),
+                modifier = errors.nameField,
+                error = state.nameError?.text(),
             )
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -223,7 +227,10 @@ fun CreateProfileScreen(
 
             SiloButton(
                 text = stringResource(CommonR.string.newProfile_create),
-                onClick = viewModel::onCreateClick,
+                onClick = {
+                    viewModel.onCreateClick()
+                    errors.reveal(viewModel.uiState.value.nameError, viewModel.uiState.value.error)
+                },
                 isLoading = state.isLoading,
             )
 

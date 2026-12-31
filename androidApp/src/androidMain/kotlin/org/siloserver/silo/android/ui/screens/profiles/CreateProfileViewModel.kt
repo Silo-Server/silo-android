@@ -44,6 +44,8 @@ data class CreateProfileUiState(
     val requestsAllowedSupported: Boolean? = null,
     val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
     val isLoading: Boolean = false,
+    /** Why [name] was refused, shown under its field. */
+    val nameError: UiText? = null,
     val error: UiText? = null,
     val createSuccess: Boolean = false,
 )
@@ -108,7 +110,7 @@ class CreateProfileViewModel(
     }
 
     fun onNameChanged(value: String) {
-        _uiState.update { it.copy(name = value, error = null) }
+        _uiState.update { it.copy(name = value, nameError = null, error = null) }
     }
 
     fun onAvatarSelected(preset: FarmAvatar?) {
@@ -182,11 +184,11 @@ class CreateProfileViewModel(
         if (current.isLoading) return
 
         if (current.name.isBlank()) {
-            _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
+            _uiState.update { it.copy(nameError = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
             return
         }
         if (existingProfiles.hasProfileNamed(current.name)) {
-            _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameTaken)) }
+            _uiState.update { it.copy(nameError = UiText.Res(CommonR.string.profiles_error_nameTaken)) }
             return
         }
         if (current.pinEnabled && current.pin.length != 4) {

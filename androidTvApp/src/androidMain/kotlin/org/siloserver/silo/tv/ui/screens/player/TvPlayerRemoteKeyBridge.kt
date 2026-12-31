@@ -6,7 +6,7 @@ import org.siloserver.silo.common.player.DisplayModeSwitchGuard
 /**
  * Activity-level escape hatch for player remote keys when an AndroidView-backed
  * PlayerView has focus and Compose onPreviewKeyEvent does not see the first
- * D-pad event. Registered only while TvPlayerScreen is mounted.
+ * D-pad event. The library player or the Live TV destination owns it.
  */
 internal object TvPlayerRemoteKeyBridge {
     private var handler: ((KeyEvent) -> Boolean)? = null

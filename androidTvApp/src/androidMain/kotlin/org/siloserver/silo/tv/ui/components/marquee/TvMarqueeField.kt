@@ -107,7 +107,8 @@ fun TvMarqueeField(
             autoCorrectEnabled = false,
             showKeyboardOnFocus = false,
         ),
-        keyboardActions = KeyboardActions(onAny = { onImeAction?.invoke() }),
+        // An empty action would replace the keyboard's own: Next moves to the next field.
+        keyboardActions = onImeAction?.let { action -> KeyboardActions(onAny = { action() }) } ?: KeyboardActions.Default,
         modifier = modifier
             .fillMaxWidth()
             .height(TvMarqueeMetrics.FieldHeight)

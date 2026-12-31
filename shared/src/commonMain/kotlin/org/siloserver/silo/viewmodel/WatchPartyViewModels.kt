@@ -322,8 +322,11 @@ class WatchPartyHubViewModel(
 /** How the room socket is doing, for the reconnect notice. */
 sealed interface WatchPartyConnectionStatus {
     data object Connected : WatchPartyConnectionStatus
-    /** [sinceMs] is monotonic; show a notice only once it has lasted 2 s. */
-    data class Reconnecting(val sinceMs: Long) : WatchPartyConnectionStatus
+    /**
+     * [sinceMs] is monotonic; show a notice only once it has lasted 2 s.
+     * [firstConnect]: this stay in the room has not been connected yet.
+     */
+    data class Reconnecting(val sinceMs: Long, val firstConnect: Boolean) : WatchPartyConnectionStatus
 }
 
 /**
@@ -528,7 +531,7 @@ private fun WatchTogetherConnectionState.status(): WatchPartyConnectionStatus =
     if (writable) {
         WatchPartyConnectionStatus.Connected
     } else {
-        WatchPartyConnectionStatus.Reconnecting(disconnectedAtMs ?: 0L)
+        WatchPartyConnectionStatus.Reconnecting(disconnectedAtMs ?: 0L, firstConnect = !everConnected)
     }
 
 /**

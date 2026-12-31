@@ -258,7 +258,7 @@ private fun BoxSetContent(
                         },
                         upFocusRequester = playFocus.takeIf { next != null },
                         firstItemFocusRequester = firstMovieFocus,
-                        restoreFocusIndex = returnIndex,
+                        restoreFocusIndex = { returnIndex },
                         restoreFocusRequester = movieReturnFocus.takeIf { returnIndex >= 0 },
                         restoreFocusRequest = restoreRequest.takeIf { returnIndex >= 0 } ?: 0,
                         onItemFocusedAtIndex = { _, index -> focusedMovieIndex = index },

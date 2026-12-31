@@ -19,9 +19,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
+import coil3.size.Precision
 import coil3.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,7 +81,14 @@ private val GlowCache = LruCache<String, ImageBitmap>(16)
 private suspend fun blurredCover(context: Context, url: String, aspect: Float): ImageBitmap? {
     // A failed load comes back as an error result; cancellation propagates.
     val result = SingletonImageLoader.get(context).execute(
-        ImageRequest.Builder(context).data(url).allowHardware(false).size(128).build(),
+        ImageRequest.Builder(context)
+            .data(url)
+            .allowHardware(false)
+            .size(128)
+            // A copy this small must not take the cover's place in memory.
+            .precision(Precision.INEXACT)
+            .memoryCachePolicy(CachePolicy.READ_ONLY)
+            .build(),
     )
     val thumbnail = (result as? SuccessResult)?.image?.toBitmap() ?: return null
 

@@ -6,6 +6,7 @@ import org.siloserver.silo.model.catalog.PlaybackEdition
 import org.siloserver.silo.model.catalog.PlaybackVariant
 import org.siloserver.silo.model.catalog.playbackEditions
 import org.siloserver.silo.model.settings.QualityPresets
+import kotlin.math.abs
 
 /**
  * The file a detail page shows, and that its Play and Download use. Edition is
@@ -82,6 +83,54 @@ fun detailPlaybackFileId(
     tracksPicked: Boolean,
     lastFileId: Int?,
 ): Int? = displayed?.fileId?.takeIf { pinned || tracksPicked || it != lastFileId }
+
+/**
+ * [detailPlaybackFileId] for a start from the beginning: unless a version is
+ * [pinned], a later part of a multi-part item gives way to the first one. The
+ * displayed file is the part the viewer stopped in, and a track pick sends it.
+ */
+fun detailStartOverFileId(
+    versions: List<FileVersion>,
+    displayed: FileVersion?,
+    pinned: Boolean,
+    tracksPicked: Boolean,
+    lastFileId: Int?,
+): Int? {
+    val fileId = detailPlaybackFileId(displayed, pinned, tracksPicked, lastFileId)
+    if (pinned || fileId == null || displayed == null) return fileId
+    return firstPlaybackPart(versions, displayed).fileId
+}
+
+/**
+ * How far apart two versions' lengths can be for either to fill the same slot
+ * of a channel. The server allows the same difference.
+ */
+const val SLOT_LENGTH_TOLERANCE_SECONDS = 5.0
+
+/**
+ * The file a channel starts for the program on air: Version Auto within the
+ * edition of the file its schedule was built from, among the versions as long
+ * as that file. A longer or shorter one is left for the server to fall back
+ * to. Null when the title no longer lists the scheduled file.
+ */
+fun selectChannelVersion(
+    scheduledFileId: Int,
+    versions: List<FileVersion>,
+    variants: List<PlaybackVariant>,
+    preferredQuality: String?,
+): FileVersion? {
+    val scheduled = versions.firstOrNull { it.fileId == scheduledFileId } ?: return null
+    val edition = playbackEditions(versions, variants).firstOrNull { scheduledFileId in it.fileIds }
+    val sameLength = edition?.versions.orEmpty().filter {
+        scheduled.duration > 0 && it.duration > 0 && (it.presentationPartTotal ?: 0) <= 1 &&
+            abs(it.duration - scheduled.duration) <= SLOT_LENGTH_TOLERANCE_SECONDS
+    }
+    return if (sameLength.isEmpty()) scheduled else autoFile(sameLength, qualityCap(preferredQuality))
+}
+
+/** Whether every version is 4K or larger. */
+fun List<FileVersion>.areOnly4K(): Boolean =
+    isNotEmpty() && all { resolutionRank(it.resolution) >= resolutionRank("2160p") }
 
 /** The last-played edition: [lastEditionKey] when it names one, else the edition of [lastFileId]. */
 private fun lastPlayedEdition(

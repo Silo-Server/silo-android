@@ -71,6 +71,20 @@ fun decodePlaybackFrame(json: Json, raw: String): PlaybackRealtimeEvent? {
     }
 }
 
+/** The close reason for a session the server says is gone for good. */
+internal const val PLAYBACK_SESSION_ENDED = "playback_session_ended"
+
+/** The problem codes of the 410 for such a session: it was stopped, or left paused too long. */
+private val SESSION_ENDED_CODES = setOf(PLAYBACK_SESSION_ENDED, "playback_session_paused_timeout")
+
+/** Why no control ticket came back. Every answer but an ended session is worth another try. */
+internal fun controlTicketFailureReason(result: ApiResult<*>): String =
+    if (result is ApiResult.Error && result.code == HttpStatusCode.Gone.value && result.error in SESSION_ENDED_CODES) {
+        PLAYBACK_SESSION_ENDED
+    } else {
+        "control_ticket_unavailable"
+    }
+
 /** One owner-bound v2 ticket and one upgrade per collection. Controllers own reconnect. */
 interface PlaybackRealtimeClient {
     fun connect(sessionId: String): Flow<PlaybackRealtimeEvent>
@@ -131,7 +145,7 @@ class DefaultPlaybackRealtimeClient(
         }) {
             is ApiResult.Success -> result.data
             else -> {
-                trySend(PlaybackRealtimeEvent.Closed("control_ticket_unavailable"))
+                trySend(PlaybackRealtimeEvent.Closed(controlTicketFailureReason(result)))
                 close()
                 return@callbackFlow
             }

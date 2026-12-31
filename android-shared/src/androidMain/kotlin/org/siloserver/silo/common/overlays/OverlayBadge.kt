@@ -4,7 +4,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.MutableFloatState
@@ -22,6 +21,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -58,6 +58,8 @@ import coil3.size.Size as CoilSize
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.uppercaseForUi
+import org.siloserver.silo.common.ui.LabelText
+import org.siloserver.silo.common.ui.plainBackground
 import org.siloserver.silo.overlays.CardOverlayPrefs
 import org.siloserver.silo.overlays.OverlayBadgePaint
 import org.siloserver.silo.overlays.OverlayColor
@@ -370,7 +372,7 @@ private fun TextBadge(
                 iconId != null -> OverlayIcon(iconId, wordmark, textColor, metrics, shadow)
             }
             if (shown != null) {
-                BasicText(
+                LabelText(
                     text = shown,
                     style = style,
                     maxLines = 1,
@@ -379,13 +381,13 @@ private fun TextBadge(
                 )
             }
             if (stackedScoreFallback) {
-                BasicText(
+                LabelText(
                     text = if (preset.uppercase) sourceMark.uppercaseForUi() else sourceMark,
                     style = style,
                     maxLines = 1,
                     softWrap = false,
                 )
-                BasicText(
+                LabelText(
                     text = if (preset.uppercase) score.uppercaseForUi() else score,
                     style = style,
                     maxLines = 1,
@@ -515,7 +517,7 @@ internal data class BadgeMeasurePolicy(
  * border sits inside the box, as CSS draws it. A rail tab has square corners
  * and no border on the edge side.
  */
-private class BadgeFrame(
+private data class BadgeFrame(
     val background: Color,
     val border: Color?,
     val accentBar: Color?,
@@ -527,9 +529,14 @@ private class BadgeFrame(
     val boxShadow: BoxShadow?,
 ) {
     fun draw(scope: CacheDrawScope): DrawResult = with(scope) {
+        if (size.width <= 0f || size.height <= 0f) return onDrawBehind {}
+        val image = BoxShadowImage.shared(this@BadgeFrame to size) { image(size) }
+        onDrawBehind { image?.draw(this) }
+    }
+
+    private fun image(size: Size): BoxShadowImage? {
         val w = size.width
         val h = size.height
-        if (w <= 0f || h <= 0f) return onDrawBehind {}
         val r = min(radius ?: (h / 2f), min(w, h) / 2f)
         val left = if (rail == OverlayRail.Left) 0f else r
         val right = if (rail == OverlayRail.Right) 0f else r
@@ -583,8 +590,7 @@ private class BadgeFrame(
         } else {
             null
         }
-        val image = BoxShadowImage.of(outer, size, listOfNotNull(boxShadow), box)
-        onDrawBehind { image?.draw(this) }
+        return BoxShadowImage.of(outer, size, listOfNotNull(boxShadow), box)
     }
 }
 
@@ -603,13 +609,13 @@ private fun SourceChip(mark: String, color: OverlayColor, metrics: OverlayMetric
             letterSpacingEm = metrics.preset.letterSpacingEm,
         )
     }
-    BasicText(
+    LabelText(
         text = mark,
         style = style,
         maxLines = 1,
         softWrap = false,
         modifier = Modifier
-            .background(color.toCompose(), shape)
+            .plainBackground(color.toCompose(), shape)
             .padding(
                 horizontal = with(density) { (em * 0.35f).toDp() },
                 vertical = with(density) { (em * 0.15f).toDp() },
@@ -635,7 +641,7 @@ private fun OverlayIcon(iconId: OverlayIconId, wordmark: String?, tint: Color, m
                 letterSpacingEm = if (iconId == OverlayIconId.Atmos) ATMOS_TRACKING else 0.0,
             ).copy(lineHeight = metrics.fixedSize(size.toFloat()))
         }
-        BasicText(text = wordmark, style = style, maxLines = 1, softWrap = false)
+        LabelText(text = wordmark, style = style, maxLines = 1, softWrap = false)
     } else {
         val density = LocalDensity.current
         OverlayIconGlyph(iconId = iconId, size = with(density) { size.toDp() }, tint = tint)

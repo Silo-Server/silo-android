@@ -40,10 +40,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -63,6 +63,8 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.ui.plainBackground
+import org.siloserver.silo.common.ui.plainClip
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.tv.ui.shell.TvLibraryPill
 import org.siloserver.silo.tv.ui.shell.TvLibraryTabType
@@ -709,8 +711,8 @@ private fun CascadeRowChrome(
     var rowModifier = Modifier
         .fillMaxWidth()
         .padding(vertical = 2.dp)
-        .clip(shape)
-        .background(if (isFocused) SiloOnSurface else Color.Transparent)
+        .plainClip(shape)
+        .plainBackground(if (isFocused) SiloOnSurface else Color.Transparent, RectangleShape)
 
     if (onTopChanged != null) {
         rowModifier = rowModifier.onGloballyPositioned { onTopChanged(it.positionInParent().y) }
@@ -735,7 +737,7 @@ private fun CascadeRowChrome(
             tint = contentColor,
             modifier = Modifier.size(iconSize),
         )
-        Text(
+        TvText(
             text = title,
             color = contentColor,
             fontWeight = FontWeight.SemiBold,
@@ -749,7 +751,7 @@ private fun CascadeRowChrome(
             Icon(
                 imageVector = trailingIcon,
                 contentDescription = null,
-                tint = contentColor.copy(alpha = if (isFocused) 1f else 0.5f),
+                    tint = contentColor.copy(alpha = if (isFocused) 1f else 0.5f),
                 modifier = Modifier.size(trailingIconSize),
             )
         }
