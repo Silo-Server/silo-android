@@ -126,7 +126,8 @@ fun WatchPartyLobbyScreen(
     }
 
     val connection = state.connection
-    val reconnectSince = (connection as? WatchPartyConnectionStatus.Reconnecting)?.sinceMs
+    val reconnecting = connection as? WatchPartyConnectionStatus.Reconnecting
+    val reconnectSince = reconnecting?.sinceMs
     val showReconnect = rememberWatchPartyReconnectNotice(
         disconnected = room != null && reconnectSince != null,
         since = reconnectSince,
@@ -211,7 +212,7 @@ fun WatchPartyLobbyScreen(
         eligibility = eligibility,
         connected = connection is WatchPartyConnectionStatus.Connected,
         showReconnect = showReconnect,
-        firstConnect = reconnectSince == 0L,
+        firstConnect = reconnecting?.firstConnect == true,
         actions = actions,
         onBack = onBack,
         extraBanner = state.suggestionRetry?.let { draft ->

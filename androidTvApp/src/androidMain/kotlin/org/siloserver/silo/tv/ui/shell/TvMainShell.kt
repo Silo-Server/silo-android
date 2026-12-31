@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.shell
 
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -170,6 +171,7 @@ import org.siloserver.silo.tv.ui.screens.requests.TvRequestDetailScreen
 import org.siloserver.silo.tv.ui.screens.requests.TvRequestsPage
 import org.siloserver.silo.tv.ui.screens.search.TvSearchScreen
 import org.siloserver.silo.tv.ui.screens.settings.TvSettingsScreen
+import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.TvSkyline
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.koin.compose.koinInject
@@ -190,6 +192,8 @@ import org.siloserver.silo.viewmodel.HomeViewModel
  * screen genuinely has nothing focusable and retrying cannot help.
  */
 private const val CONTENT_HANDOFF_ATTEMPTS = 3
+
+private val ArrowKeys = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
 
 /**
  * Main authenticated TV shell. Mirrors `TVMainTabView` on tvOS: a content
@@ -243,6 +247,9 @@ fun TvMainShell(
     onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     /** Open the Watch Party hub. */
     onOpenWatchParty: () -> Unit,
+    /** Open the Live TV guide, a full-screen page outside the shell. */
+    onOpenLiveTv: () -> Unit = {},
+    liveNavigation: TvLiveNavigation,
     // Plays the first pick of a shuffle started from a library screen.
     onPlayShuffle: (shuffle: org.siloserver.silo.model.shuffle.Shuffle, libraryId: Int?) -> Unit = { _, _ -> },
     onOpenPersonDetail: (personId: Long) -> Unit,
@@ -269,6 +276,8 @@ fun TvMainShell(
     }
     val requestsEnabled by requestsFeatureStore.isEnabled.collectAsState()
     val requestsKnownUnavailable by requestsFeatureStore.isKnownUnavailable.collectAsState()
+    val liveTvStore: org.siloserver.silo.livetv.LiveTvStore = koinInject()
+    val liveTvAvailable by liveTvStore.available.collectAsState()
     val activeServerEntry by serverRegistry.activeEntry.collectAsState()
     val tvLibraryScopeStore: TvLibraryScopeStore = koinInject()
     // One shell-scoped Home owner feeds both the Home screen and General's
@@ -437,6 +446,9 @@ fun TvMainShell(
         metadataAiFeatureStore.refresh()
         shuffleFeatureStore.reset()
         shuffleFeatureStore.refresh()
+        // A profile switch already dropped the previous profile's Live TV
+        // state (LiveTvForegroundStarter); this reads the tab's answer.
+        liveTvStore.refreshCapability()
     }
 
     val focusManager = LocalFocusManager.current
@@ -545,17 +557,18 @@ fun TvMainShell(
         // future real resumes (playback/background) should refresh normally.
         suppressFeedRefreshAfterDetail = false
     }
-    val openHomeItemDetail: (String, Int?) -> Unit = { contentId, libraryId ->
+    fun prepareHomeReturn() {
         restoreContentAfterDetail = true
         detailReturnRoot = TvMainRoute.Home.route
         suppressFeedRefreshAfterDetail = true
+    }
+    val openHomeItemDetail: (String, Int?) -> Unit = { contentId, libraryId ->
+        prepareHomeReturn()
         onOpenLibraryItemDetail(contentId, libraryId)
     }
     val openHomeItemDetailSelection: (String, Int?, String?, Int?) -> Unit =
         { contentId, seasonNumber, episodeContentId, libraryId ->
-            restoreContentAfterDetail = true
-            detailReturnRoot = TvMainRoute.Home.route
-            suppressFeedRefreshAfterDetail = true
+            prepareHomeReturn()
             onOpenItemDetailSelection(contentId, seasonNumber, episodeContentId, libraryId)
         }
     val openForYouItemDetail: (String) -> Unit = { contentId ->
@@ -612,9 +625,7 @@ fun TvMainShell(
         // Null for a personal collection. Decoding drops server collections
         // without a library; guard anyway.
         val libraryId = if (card.isUserCollection) null else card.libraryIdInt ?: return@open
-        restoreContentAfterDetail = true
-        detailReturnRoot = TvMainRoute.Home.route
-        suppressFeedRefreshAfterDetail = true
+        prepareHomeReturn()
         if (libraryId == null) {
             onOpenCollectionDetail(card.id, card.title)
         } else {
@@ -622,14 +633,19 @@ fun TvMainShell(
             onOpenLibraryCollectionDetail(libraryId, card.id, card.title, libraryType, "library_collection", null)
         }
     }
+    val homeLiveNavigation = liveNavigation.takeIf { liveTvAvailable && activeServerEntry?.profileId != null }
+    val openLiveRow: () -> Unit = {
+        if (liveTvAvailable) {
+            prepareHomeReturn()
+            onOpenLiveTv()
+        }
+    }
     // A row's full page is an outer route like a detail page, so it takes the
     // same hand-back: Home's feed restores focus to the row's "Explore all"
     // card, and a library's feed does the same through its own return target.
     val context = LocalContext.current
     val openHomeSection: (org.siloserver.silo.model.section.ResolvedSection) -> Unit = { section ->
-        restoreContentAfterDetail = true
-        detailReturnRoot = TvMainRoute.Home.route
-        suppressFeedRefreshAfterDetail = true
+        prepareHomeReturn()
         onOpenSectionBrowse(
             section.tvHomeBrowseSectionId(),
             context.sectionTitle(section),
@@ -684,6 +700,10 @@ fun TvMainShell(
     // the loose bag of counters + booleans this file used to mutate from a dozen
     // sites (the source of a long "fix focus" tail). See [TvShellFocusState].
     val focusState = rememberTvShellFocusState()
+    // Home places the start focus late, once its rows are in. By then the
+    // viewer may have moved on: an arrow was pressed and something has the focus.
+    var arrowPressed by remember { mutableStateOf(false) }
+    val viewerMoved = { arrowPressed && (contentHasFocus || focusState.mode != TvShellMode.Content) }
     // Bumped when the user SELECTS a tab from the nav bar: the QA back-stack
     // model wants Select-from-menu to land on the top-left item (scrolled to
     // top), while ordinary content re-entry keeps the focusRestorer()'s
@@ -714,8 +734,11 @@ fun TvMainShell(
     val tabAnchors = remember { mutableStateMapOf<TvTopMenuPanel, LayoutCoordinates>() }
     val panelScope = rememberCoroutineScope()
 
-    val accountSnapshot by produceState(
-        initialValue = TvAccountState(),
+    // The navigation object belongs to one server, account and profile. Keep its
+    // avatar through a return from playback while the next profile read finishes.
+    val accountSnapshot = liveNavigation.account
+    LaunchedEffect(
+        liveNavigation,
         authRepository,
         profileRepository,
         activeServerEntry,
@@ -725,7 +748,7 @@ fun TvMainShell(
             // Transient /me failure (offline blip, server restart): keep the
             // previous snapshot instead of blanking it — otherwise the account
             // header flickers out on every hiccup.
-            return@produceState
+            return@LaunchedEffect
         }
         val user = userResult.data
         val activeProfile = profileRepository.getActiveProfile()
@@ -756,7 +779,7 @@ fun TvMainShell(
         } else {
             null
         }
-        value = TvAccountState(
+        liveNavigation.account = TvAccountState(
             displayName = activeProfile?.name ?: user?.username,
             // Ref + presigned URL travel together; the shell re-fetches this on
             // every profile switch / server change, which is also what hands the
@@ -767,6 +790,9 @@ fun TvMainShell(
         )
     }
 
+    androidx.compose.runtime.SideEffect {
+        if (librariesLoaded) liveNavigation.roots = visibleRoots
+    }
     val selectedRoot by remember(currentRoute) {
         derivedStateOf { mapRouteToRoot(currentRoute) }
     }
@@ -1073,6 +1099,26 @@ fun TvMainShell(
         }
     }
 
+    // A library tab may have been selected while the shell was off screen.
+    // Wait for this profile's library visibility before honoring that choice.
+    LaunchedEffect(liveNavigation.pending, librariesLoaded, showAudiobooksTabResolved) {
+        when (val target = liveNavigation.takePending(visibleRoots, librariesLoaded && showAudiobooksTabResolved)) {
+            null -> Unit
+            is TvLiveNavigation.Target.Root -> {
+                val root = target.destination
+                val library = (root as? TvRootDestination.LibraryType)?.let { activeLibrary(it.type) }
+                if (root is TvRootDestination.LibraryType && library != null) {
+                    commitScope(root.type, library, TvLibraryPill.Recommended)
+                } else onSelectRoot(root)
+            }
+            is TvLiveNavigation.Target.Panel -> {
+                if (target.panel == TvTopMenuPanel.Profile) focusState.enterProfileMenu()
+                else focusState.enterPanel(target.panel)
+            }
+            TvLiveNavigation.Target.Search -> onSearchPressed()
+        }
+    }
+
     fun closeMenuAnd(action: () -> Unit): () -> Unit = {
         focusState.closeProfileMenuForContent()
         action()
@@ -1291,6 +1337,7 @@ fun TvMainShell(
             // Keep the key-event path as a pre-Android-16 remote/keyboard
             // fallback. API 36 Back presses arrive through BackHandler above.
             .onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key in ArrowKeys) arrowPressed = true
                 if (ev.type == KeyEventType.KeyUp &&
                     (ev.key == Key.Back || ev.key == Key.Escape)
                 ) {
@@ -1307,6 +1354,16 @@ fun TvMainShell(
                 }
             },
     ) {
+        // The offline pill sits right under the bar. Search has its controls
+        // there, so it moves them down as far as it takes to clear the pill.
+        var offlinePillHeightPx by remember { mutableIntStateOf(0) }
+        val offlinePillInset = rememberUpdatedState(if (reachabilityStatus == ServerReachabilityStatus.Unreachable) {
+            val pillBottom = TvSkyline.dropdownTopInset + with(LocalDensity.current) { offlinePillHeightPx.toDp() }
+            (pillBottom + Spacing.md - TvTopMenuLayout.contentTopInset).coerceAtLeast(0.dp)
+        } else {
+            0.dp
+        })
+
         // Content layer — full-bleed, no left rail reserve. Up-arrow inside the
         // content's preview key handler routes focus to the menu when the user
         // is at the top row.
@@ -1400,6 +1457,9 @@ fun TvMainShell(
             ) {
                 shellComposable(TvMainRoute.Video.route) {
                     TvHomeScreen(
+                        liveNavigation = homeLiveNavigation,
+                        onOpenLiveRow = openLiveRow,
+                        viewerMoved = viewerMoved,
                         viewModel = homeViewModel,
                         onItemClick = openHomeItemDetail,
                         onItemDetailSelection = openHomeItemDetailSelection,
@@ -1424,6 +1484,9 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Home.route) {
                     TvHomeScreen(
+                        liveNavigation = homeLiveNavigation,
+                        onOpenLiveRow = openLiveRow,
+                        viewerMoved = viewerMoved,
                         viewModel = homeViewModel,
                         onItemClick = openHomeItemDetail,
                         onItemDetailSelection = openHomeItemDetailSelection,
@@ -1448,6 +1511,7 @@ fun TvMainShell(
                 }
                 shellComposable(TvMainRoute.Search.route) {
                     TvSearchScreen(
+                        extraTopInset = offlinePillInset.value,
                         onResultClick = { item ->
                             openBrowseItem(
                                 item = item,
@@ -1753,6 +1817,8 @@ fun TvMainShell(
                 }
             },
             onSearchClick = onSearchPressed,
+            // The tab shows only while the profile has Live TV.
+            onLiveTvClick = onOpenLiveTv.takeIf { liveTvAvailable },
             onProfileClick = focusState::enterProfileMenu,
             onProfileDwell = focusState::previewProfileMenu,
             onProfileBlur = focusState::closeProfilePreview,
@@ -1803,7 +1869,8 @@ fun TvMainShell(
                 onRetry = { panelScope.launch { reachabilityMonitor.retryNow() } },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 92.dp)
+                    .padding(top = TvSkyline.dropdownTopInset)
+                    .onSizeChanged { offlinePillHeightPx = it.height }
                     .zIndex(1.5f),
             )
         }

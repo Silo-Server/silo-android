@@ -125,15 +125,24 @@ data class StagedVideoReplan(
  * it as a consequence of remounting the player. A callback that changes only
  * those fields must not erase the failed-plan history and reopen a fallback
  * route that just failed.
+ *
+ * Nor is a move between outputs that only play decoded audio, such as
+ * headphones and the speaker: the server reads the sink type only to recognize
+ * a cast, so the plan stays the same and the video must not reload. A sink that
+ * takes passthrough can fail where another works, so changing it still counts.
  */
 internal fun PlaybackOutputContext.hasSamePlanningRouteAs(other: PlaybackOutputContext): Boolean =
     copy(
+        sinkType = if (playsOnlyDecodedAudio() && other.playsOnlyDecodedAudio()) other.sinkType else sinkType,
         outputContextId = null,
         audioPassthrough = audioPassthrough?.copy(spatializerEnabled = false),
     ) == other.copy(
         outputContextId = null,
         audioPassthrough = other.audioPassthrough?.copy(spatializerEnabled = false),
     )
+
+private fun PlaybackOutputContext.playsOnlyDecodedAudio(): Boolean =
+    audioPassthrough?.let { it.passthroughCodecs.isEmpty() && it.entries.isEmpty() } == true
 
 /**
  * Manages the playback session lifecycle: creation, progress reporting,
@@ -1675,6 +1684,8 @@ open class PlaybackSessionManager(
          * phone and TV video players do; Cast and audiobook starts keep false.
          */
         pausedTimeout: Boolean = false,
+        /** `tv` for a Live TV channel play, which also needs client-owned progress; null is a library play. */
+        origin: String? = null,
         /**
          * Ask for credential-free media URLs
          * ([org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE]
@@ -1755,17 +1766,17 @@ open class PlaybackSessionManager(
             // The ending plan's summary goes first: the server plans this start
             // from the headroom it carries, as the probe's estimate does.
             planSummaryWrites.awaitWrites()
-            // Read before the probe hears of the start, which only stops a
-            // running probe; the cached estimate stays. Only a reading for the
-            // server and route this start's media takes goes with it.
-            val probeEstimateKbps = bandwidthEstimates.freshEstimateKbps(
+            // A replacement attempt or a fallback from Direct can start after
+            // the original probe expired or the network changed.
+            suspend fun currentEstimate() = bandwidthEstimates.freshEstimateKbps(
                 tokenManager.snapshotCurrentScope()?.serverId, allowsLocalRoute,
             )
+            val initialEstimate = currentEstimate()
             bandwidthEstimates.playbackStarting()
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
             val owedClear = takeOwedClear(profileId)
-            suspend fun newRequest() = PlaybackStartRequestV3(
+            suspend fun newRequest(probeEstimateKbps: Int?) = PlaybackStartRequestV3(
                 fileId = fileId,
                 profileId = profileId,
                 playbackAttemptId = remoteAttempt ?: UUID.randomUUID().toString(),
@@ -1796,12 +1807,13 @@ open class PlaybackSessionManager(
                 capabilities = capabilities,
                 clientPlaybackContext = clientPlaybackContext,
                 allowAlternateVersions = allowAlternateVersions,
+                origin = origin,
                 watchPartyPreparation = watchPartyPreparation,
                 watchParty = watchParty,
             )
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-            var request = newRequest()
+            var request = newRequest(initialEstimate)
             var result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute)
             // A replayed start the device may no longer use: a new attempt, once, with no error shown.
             if (remoteAttempt == null && result.isReplacementRequired()) {
@@ -1812,7 +1824,7 @@ open class PlaybackSessionManager(
                 }
                 if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                     return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-                request = newRequest()
+                request = newRequest(currentEstimate())
                 result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute)
             }
             // Contract v1 step 7: the start's plan is opened as the player adopts it. A Direct plan the
@@ -1842,7 +1854,7 @@ open class PlaybackSessionManager(
                 }
                 if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                     return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-                request = newRequest()
+                request = newRequest(currentEstimate())
                 result = playbackRepository.startPlaybackV3(request, expectedMetadataOwner, allowsLocalRoute, regularTransport = true)
             }
             val playbackAttemptId = request.playbackAttemptId

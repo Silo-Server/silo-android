@@ -72,6 +72,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.model.catalog.personInitials
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.personMetadataBadges
@@ -277,14 +278,9 @@ private fun TvPersonDetailContent(
             horizontalSpacing = PersonGridItemSpacing,
             verticalSpacing = Spacing.sectionSpacing,
             artworkAspectRatioForItem = ::personWorkCardAspectRatio,
+            keepHeaderInView = true,
             header = {
-                // The chips live in this header and the flag belongs to the
-                // screen, so observe here: "focus is in the header" is the
-                // criterion the retries above are actually protecting.
-                Column(
-                    modifier = Modifier.onFocusChanged { filterRowHasFocus = it.hasFocus },
-                    verticalArrangement = Arrangement.spacedBy(24.dp),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     PersonHeader(person = person, bioFocusRequester = bioFocusRequester)
                     FilmographyHeader(
                         selected = state.selectedFilter,
@@ -295,6 +291,9 @@ private fun TvPersonDetailContent(
                         selectedFilterFocusRequester = selectedFilterFocusRequester,
                         onMoveUp = if (hasBio) focusBio else restoreHeaderTop,
                         onSelect = onFilterSelected,
+                        // Only the chips count: the bio above them can take
+                        // focus first, and entry must still move on to a chip.
+                        modifier = Modifier.onFocusChanged { filterRowHasFocus = it.hasFocus },
                     )
                     state.pagingError?.let { error ->
                         Text(
@@ -557,24 +556,13 @@ private fun PersonPortrait(person: Person) {
             )
         } else {
             Text(
-                text = person.initials(),
+                text = personInitials(person.name),
                 fontSize = 42.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = PersonSecondaryText,
             )
         }
     }
-}
-
-private fun Person.initials(): String {
-    val letters = name
-        .split(" ")
-        .filter { it.isNotBlank() }
-        .take(2)
-        .mapNotNull { it.firstOrNull() }
-        .joinToString("")
-        .uppercase()
-    return letters.ifEmpty { "?" }
 }
 
 // tvOS metadata badge (20pt small font, 16×8 capsule padding), sized up from
@@ -618,13 +606,14 @@ private fun FilmographyHeader(
     selectedFilterFocusRequester: FocusRequester,
     onMoveUp: () -> Unit,
     onSelect: (TvPersonMediaFilter) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     // tvOS `filmographyHeader` at half scale: title-case 36pt semibold
     // headline with the count label sitting beside it at the baseline,
     // 20pt gap down to the filter chips.
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Row(
             verticalAlignment = Alignment.Bottom,

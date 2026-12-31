@@ -44,6 +44,8 @@ data class CreateProfileUiState(
     val requestsAllowedSupported: Boolean? = null,
     val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
     val isLoading: Boolean = false,
+    /** Why [name] was refused, shown under its field. */
+    val nameError: UiText? = null,
     val error: UiText? = null,
     val createSuccess: Boolean = false,
 )
@@ -108,7 +110,7 @@ class CreateProfileViewModel(
     }
 
     fun onNameChanged(value: String) {
-        _uiState.update { it.copy(name = value, error = null) }
+        _uiState.update { it.copy(name = value, nameError = null, error = null) }
     }
 
     fun onAvatarSelected(preset: FarmAvatar?) {
@@ -161,14 +163,19 @@ class CreateProfileViewModel(
         _uiState.update { it.copy(language = language) }
     }
 
-    fun onSubtitleLanguageSelected(language: String?) {
-        _uiState.update { it.copy(subtitleLanguage = language) }
+    /** Always on, with the preferred subtitle [language] it needs. */
+    fun onAlwaysOnWithLanguageSelected(language: String) {
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = "always") }
     }
 
     fun onSubtitleModeSelected(mode: String) {
         _uiState.update {
             // "Off" goes out as "off": for a missing mode the server applies its own default.
-            it.copy(subtitleMode = mode.lowercase().replace(" ", "_"))
+            it.copy(
+                subtitleMode = mode.lowercase().replace(" ", "_"),
+                // Only chosen for Always, so it goes with it.
+                subtitleLanguage = it.subtitleLanguage.takeIf { mode == "Always" },
+            )
         }
     }
 
@@ -177,11 +184,11 @@ class CreateProfileViewModel(
         if (current.isLoading) return
 
         if (current.name.isBlank()) {
-            _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
+            _uiState.update { it.copy(nameError = UiText.Res(CommonR.string.profiles_error_nameRequired)) }
             return
         }
         if (existingProfiles.hasProfileNamed(current.name)) {
-            _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameTaken)) }
+            _uiState.update { it.copy(nameError = UiText.Res(CommonR.string.profiles_error_nameTaken)) }
             return
         }
         if (current.pinEnabled && current.pin.length != 4) {

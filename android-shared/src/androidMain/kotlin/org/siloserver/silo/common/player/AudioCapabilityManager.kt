@@ -84,7 +84,7 @@ internal fun audioPlanningRouteIdentity(
  *
  * Backed by [AudioCapabilitiesReceiver], which monitors:
  * - `Intent.ACTION_HDMI_AUDIO_PLUG` (TV form factor — AVR power on/off, EDID renegotiation)
- * - `AudioDeviceCallback` adds/removes (Q+ in Media3; pre-Q registered here)
+ * - `AudioDeviceCallback` adds/removes (also registered here, see [deviceCallback])
  * - Global surround settings (pre-Q evidence is invalidated here independently of Media3)
  * - `Spatializer.OnSpatializerStateChangedListener` on Android 12+
  *
@@ -358,9 +358,10 @@ class AudioCapabilityManager(
         }
     }
 
-    // Media3 only registers its device callback on Q+. Before Q a USB,
-    // Bluetooth, wired or line output can own playback while HDMI stays plugged.
-    private val preQDeviceCallback = object : AudioDeviceCallback() {
+    // Media3 only registers its device callback on Q+, and reports a new sink
+    // only when its merged capabilities change. A move between outputs it calls
+    // equal, such as Bluetooth and the speaker, must still refresh the route.
+    private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) =
             scheduleRouteRefresh(audio = true, probeCapabilities = true)
         override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
@@ -375,18 +376,6 @@ class AudioCapabilityManager(
         if (devices.any { !it.isSource && sinkCategory(it) in HDMI_SINK_TYPES }) {
             appPackedPassthrough.invalidateHdmi(disconnected = true)
         }
-    }
-
-    private val appPackedDeviceCallback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) = refreshAppPackedRoute()
-        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
-            handleRemovedOutputs(removedDevices)
-            refreshAppPackedRoute()
-        }
-    }
-
-    private fun refreshAppPackedRoute() {
-        if (appPackedPassthrough.enabled) scheduleRouteRefresh(audio = true)
     }
 
     private val preQSurroundSettingsObserver = object : ContentObserver(mainHandler) {
@@ -420,15 +409,13 @@ class AudioCapabilityManager(
         // later changes. Discarding this value leaves a stable HDMI route at
         // the empty default forever because no route-change callback follows.
         val initialCapabilities = receiver.register()
+        audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            audioManager.registerAudioDeviceCallback(preQDeviceCallback, mainHandler)
             for (setting in PRE_Q_SURROUND_SETTINGS) {
                 appContext.contentResolver.registerContentObserver(
                     Settings.Global.getUriFor(setting), false, preQSurroundSettingsObserver,
                 )
             }
-        } else {
-            audioManager.registerAudioDeviceCallback(appPackedDeviceCallback, mainHandler)
         }
         synchronized(stateLock) {
             hdmiPlug = appContext.registerReceiver(

@@ -19,7 +19,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.LibraryPlaybackPrefRequest
+import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SettingScopeIdentity
+import org.siloserver.silo.model.settings.SettingValueChange
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeAttributeKey
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -214,6 +216,28 @@ class SettingsApiValuesTest {
         assertEquals("mobile", assertIs<ApiResult.Success<org.siloserver.silo.model.settings.StoredSettingValue>>(api.put("ui.theme", SettingScopeIdentity.profileClient(), JsonPrimitive("dark"), null, scope)).data.clientFamily)
         receiptIdentity = "\"client_family\":\"tv\""
         assertIs<ApiResult.Error>(api.put("ui.theme", SettingScopeIdentity.profileClient(), JsonPrimitive("dark"), null, scope))
+    }
+
+    @Test
+    fun `putValues sends writes and clears as the entries of one request`() = runTest {
+        val (api, captured) = api(responseBody = """{"items":[]}""")
+
+        val result = api.putValues(
+            listOf(
+                SettingValueChange("playback.subtitle_mode", SettingScope.PROFILE, JsonPrimitive("always")),
+                SettingValueChange("playback.subtitle_mode", SettingScope.PROFILE_DEVICE, null),
+            ),
+            profileId = "p1",
+        )
+
+        assertIs<ApiResult.Success<*>>(result)
+        assertEquals(HttpMethod.Put, captured.method)
+        assertEquals("/api/v2/settings/values/batch", captured.path)
+        assertEquals(
+            """{"entries":[{"key":"playback.subtitle_mode","scope":"profile","profile_id":"p1","value":"always"},""" +
+                """{"key":"playback.subtitle_mode","scope":"profile_device","profile_id":"p1","delete":true}]}""",
+            captured.body,
+        )
     }
 
     // ---- deletes ----

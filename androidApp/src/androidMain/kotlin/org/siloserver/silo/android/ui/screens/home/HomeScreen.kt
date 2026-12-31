@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.shape.CircleShape
@@ -24,9 +23,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -58,7 +59,10 @@ import coil3.request.ImageRequest
 import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.navigation.SmallVideoEndedEffect
+import org.siloserver.silo.android.ui.components.TabContentGap
 import org.siloserver.silo.android.ui.components.TabContentTop
+import org.siloserver.silo.android.ui.components.TabHeaderPillGap
+import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
 import org.siloserver.silo.android.ui.components.TopBarRemoteControl
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -89,6 +93,10 @@ import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrol
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.profile.Profile
+import org.siloserver.silo.model.livetv.TvHomeRow
+import org.siloserver.silo.livetv.LiveTvStore
+import org.siloserver.silo.common.livetv.rememberLiveTvHomeRows
+import org.siloserver.silo.android.ui.screens.livetv.HomeOnNowRow
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.viewmodel.HomeViewModel
@@ -129,6 +137,8 @@ private data class WarmedSeriesArtwork(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
+    onLiveTvClick: ((TvHomeRow?) -> Unit)?,
+    onLiveChannelClick: (TvHomeRow, String) -> Unit,
     /** Opens a title's detail, in the row's library when the row names one ([ResolvedSection.libraryIdInt]). */
     onItemClick: (contentId: String, libraryId: Int?) -> Unit,
     onContinueWatchingItemClick: (item: SectionItem, libraryId: Int?) -> Unit,
@@ -165,6 +175,12 @@ fun HomeScreen(
     // another row. The server already orders and hides rows for this
     // profile, so Home shows its populated rows exactly in that order.
     val regularSections = remember(sections) { sections.filter { it.hasCards } }
+    val liveRows = rememberLiveTvHomeRows(
+        store = koinInject<LiveTvStore>(),
+        identity = profileScopeId?.let { Triple(activeServerId, activeAccountId, it) },
+        sectionIds = regularSections.map { it.id },
+    ).placements
+    val emptyHome = regularSections.isEmpty() && liveRows.isEmpty()
     val context = LocalContext.current
     val catalogRepository: CatalogRepository = koinInject()
     val catalogLanguage: CatalogLanguageRevision = koinInject()
@@ -257,9 +273,9 @@ fun HomeScreen(
     // sits on the fixed page canvas so scrolling the row never recolors the
     // page (silo-apple PR #222).
     val diagnosticsContentState = when {
-        state.isLoading && regularSections.isEmpty() -> DiagnosticsHomeContentState.LOADING
-        state.error != null && regularSections.isEmpty() -> DiagnosticsHomeContentState.ERROR
-        regularSections.isEmpty() -> DiagnosticsHomeContentState.EMPTY
+        state.isLoading && emptyHome -> DiagnosticsHomeContentState.LOADING
+        state.error != null && emptyHome -> DiagnosticsHomeContentState.ERROR
+        emptyHome -> DiagnosticsHomeContentState.EMPTY
         else -> DiagnosticsHomeContentState.READY
     }
     LaunchedEffect(diagnosticsContentState) {
@@ -289,11 +305,12 @@ fun HomeScreen(
                 val currentSections = currentDiagnosticsSections
                 val sectionCount = currentSections.size
                 val firstVisibleItem = listState.firstVisibleItemIndex
-                val visibleRowOrdinal = (firstVisibleItem - 1).takeIf(currentSections.indices::contains)
+                val firstKey = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
+                val visibleRowOrdinal = currentSections.indexOfFirst { it.id == firstKey }.takeIf { it >= 0 }
                 val region = when {
                     sectionCount == 0 -> DiagnosticsHomeScrollRegion.UNKNOWN
                     firstVisibleItem <= 1 -> DiagnosticsHomeScrollRegion.TOP
-                    firstVisibleItem >= sectionCount -> DiagnosticsHomeScrollRegion.END
+                    firstVisibleItem >= listState.layoutInfo.totalItemsCount - 2 -> DiagnosticsHomeScrollRegion.END
                     else -> DiagnosticsHomeScrollRegion.CONTENT
                 }
                 DiagnosticsHomeLogger.scroll(
@@ -327,22 +344,22 @@ fun HomeScreen(
                 .siloPageBackdrop(),
         ) {
             when {
-                state.isLoading && regularSections.isEmpty() -> MediaRowsSkeleton(
+                state.isLoading && emptyHome -> MediaRowsSkeleton(
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(top = TabContentTop),
                 )
-                state.error != null && regularSections.isEmpty() -> ErrorView(
+                state.error != null && emptyHome -> ErrorView(
                     message = state.error?.text() ?: stringResource(CommonR.string.status_errorGeneric),
                     onRetry = { viewModel.loadSections() },
                 )
-                regularSections.isEmpty() && state.hasHiddenRows -> EmptyStateView(
+                emptyHome && state.hasHiddenRows -> EmptyStateView(
                     title = stringResource(CommonR.string.home_hiddenSections),
                     subtitle = stringResource(CommonR.string.home_hiddenSectionsBody),
                     action = { CustomizeRowsButton(customizeHome, onClick = openEditor) },
                 )
-                regularSections.isEmpty() -> EmptyStateView(
+                emptyHome -> EmptyStateView(
                     title = stringResource(CommonR.string.home_empty),
                     subtitle = stringResource(CommonR.string.home_emptyBody),
                     action = { CustomizeRowsButton(customizeHome, onClick = openEditor) },
@@ -365,14 +382,15 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) {
                             item(key = "headerSpace") {
-                                Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars).height(TabContentTop))
+                                if (onLiveTvClick == null) {
+                                    Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars).height(TabContentTop))
+                                } else {
+                                    HomeLiveTvEntry({ onLiveTvClick(null) }, Modifier.padding(bottom = TabContentGap))
+                                }
                             }
 
-                            items(
-                                items = regularSections,
-                                key = { it.id },
-                                contentType = { "section-row" },
-                            ) { section ->
+                            @Composable
+                            fun HomeSection(section: ResolvedSection) {
                                 val opensUnifiedSeriesDetail =
                                     section.sectionType == "continue_watching" ||
                                         section.sectionType == "in_progress"
@@ -462,6 +480,32 @@ fun HomeScreen(
                                 )
                             }
 
+                            fun liveRowsAfter(anchor: String?) {
+                                if (onLiveTvClick == null) return
+                                liveRows[anchor].orEmpty().forEach { live ->
+                                    item(key = "tv-home-${live.row.id}", contentType = "tv-home") {
+                                        Box(Modifier.padding(bottom = 24.dp)) {
+                                            HomeOnNowRow(live, { onLiveChannelClick(live.row, it) }, { onLiveTvClick(live.row) })
+                                        }
+                                    }
+                                }
+                            }
+                            liveRowsAfter(null)
+                            if (regularSections.isEmpty() && state.error != null) {
+                                item(key = "homeError") {
+                                    ErrorView(
+                                        message = state.error?.text() ?: stringResource(CommonR.string.status_errorGeneric),
+                                        onRetry = { viewModel.loadSections() },
+                                    )
+                                }
+                            }
+                            regularSections.forEach { section ->
+                                item(key = section.id, contentType = "section-row") {
+                                    HomeSection(section)
+                                }
+                                liveRowsAfter(section.id)
+                            }
+
                             item(key = "customize") {
                                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     CustomizeRowsButton(customizeHome, onClick = openEditor)
@@ -480,6 +524,8 @@ fun HomeScreen(
 
         }
 
+        if (emptyHome && onLiveTvClick != null) HomeLiveTvEntry({ onLiveTvClick(null) })
+
         val scrimProgress by rememberTabHeaderScrim(listState)
         MainAppTopBar(
             hazeState = chromeHaze,
@@ -493,6 +539,21 @@ fun HomeScreen(
             onSignOutClick = onSignOutClick,
         )
 
+    }
+}
+
+/** Opens Live TV from the top of Home, just under the pinned header. */
+@Composable
+private fun HomeLiveTvEntry(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    FilledTonalButton(
+        onClick,
+        modifier
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(start = TopBarEdgeMargin, top = TabContentTop - TabContentGap + TabHeaderPillGap),
+    ) {
+        Icon(Icons.Outlined.LiveTv, null, Modifier.size(20.dp))
+        Spacer(Modifier.size(8.dp))
+        Text(stringResource(CommonR.string.tv_title))
     }
 }
 

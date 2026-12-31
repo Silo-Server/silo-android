@@ -48,6 +48,7 @@ class PlaybackRealtimeController(
     fun start() {
         scope.launch {
             var backoff = BACKOFF_START_MS
+            var sessionEnded = false
             while (isActive) {
                 try {
                     client.connect(sessionId).collect { event ->
@@ -58,7 +59,7 @@ class PlaybackRealtimeController(
                             }
                             is PlaybackRealtimeEvent.Command -> handleCommand(event)
                             is PlaybackRealtimeEvent.ServerEvent -> handleServerEvent(event)
-                            is PlaybackRealtimeEvent.Closed -> { /* fall through to reconnect */ }
+                            is PlaybackRealtimeEvent.Closed -> sessionEnded = event.sessionEnded
                         }
                     }
                 } catch (e: CancellationException) {
@@ -68,6 +69,7 @@ class PlaybackRealtimeController(
                     // controller die; fall through to the backoff + reconnect.
                 }
                 // socket closed / errored; back off and retry.
+                if (sessionEnded) break
                 delay(backoff)
                 backoff = (backoff * 2).coerceAtMost(BACKOFF_MAX_MS)
             }

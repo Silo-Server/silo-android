@@ -290,6 +290,7 @@ data class ItemDetail(
      * contract default. Same fields as [WatchDetail]'s.
      */
     @SerialName("effective_subtitle_language") val effectiveSubtitleLanguage: String? = null,
+    @SerialName("effective_subtitle_fallback_language") val effectiveSubtitleFallbackLanguage: String? = null,
     @SerialName("effective_subtitle_mode") val effectiveSubtitleMode: String? = null,
     @SerialName("effective_show_forced_subtitles") val effectiveShowForcedSubtitles: Boolean? = null,
     @SerialName("effective_subtitle_track_signature")
@@ -763,6 +764,7 @@ data class WatchDetail(
     @SerialName("episode_labels") val episodeLabels: String? = null,
     @SerialName("air_date") val airDate: String? = null,
     @SerialName("effective_subtitle_language") val effectiveSubtitleLanguage: String? = null,
+    @SerialName("effective_subtitle_fallback_language") val effectiveSubtitleFallbackLanguage: String? = null,
     @SerialName("effective_subtitle_mode") val effectiveSubtitleMode: String? = null,
     @SerialName("effective_show_forced_subtitles") val effectiveShowForcedSubtitles: Boolean? = null,
     /** The subtitle track this profile last chose for the series (or movie); absent when none. */
