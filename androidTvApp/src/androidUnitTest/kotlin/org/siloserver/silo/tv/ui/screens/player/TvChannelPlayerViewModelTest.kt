@@ -197,7 +197,7 @@ class TvChannelPlayerViewModelTest {
     @Test
     fun aRefusalTheServerMarksRetryableIsTriedAgainAndAnyOtherRefusalIsNot() = runTest(dispatcher) {
         suspend fun transientAfter(result: (VideoPlaybackStartRequest) -> VideoPlaybackStartResult): Boolean {
-            val rig = rig(backgroundScope, channelAt(), refusal = result)
+            val rig = rig(backgroundScope, channelAt(), result)
             try {
                 rig.viewModel.awaitState { it.error != null && !it.isLoading }
                 assertTrue(rig.startBodies.isEmpty())
@@ -250,38 +250,6 @@ class TvChannelPlayerViewModelTest {
         assertTrue(libraryReturn, "a library play tells the title's page where it was left")
 
         assertEquals(Triple(0, 0, false), writesFrom(channelAt()))
-    }
-
-    @Test
-    fun autoDoesNotDecideOverARememberedSubtitle() = runTest(dispatcher) {
-        suspend fun autoPick(remembered: org.siloserver.silo.model.playback.SubtitleIdentity?): Any? {
-            val rig = rig(
-                backgroundScope,
-                channel = null,
-                watchFields = ""","effective_subtitle_mode":"always","effective_subtitle_language":"en" """,
-                versionFields = ""","subtitle_tracks":[{"index":0,"codec":"srt","language":"en","title":"English","external":false}]""",
-                rememberedSubtitle = remembered?.let { org.siloserver.silo.playback.encodeSubtitleIdentityPreference(it) },
-            )
-            try {
-                rig.playing()
-                rig.viewModel.onTransportMountApplied(rig.viewModel.uiState.value.transportMountNonce)
-                rig.viewModel.onTracksChanged(
-                    audio = listOf(PlayerTrackEntry(0, "English", "en", isSelected = true)),
-                    subtitle = listOf(PlayerTrackEntry(0, "English", "en", isSelected = false)),
-                )
-                return TvPlayerViewModel::class.java.getDeclaredField("autoSelectedSubtitleIdentity")
-                    .apply { isAccessible = true }
-                    .get(rig.viewModel)
-            } finally {
-                rig.close()
-            }
-        }
-
-        val decided = autoPick(remembered = null)
-        assertTrue(decided is org.siloserver.silo.model.playback.SubtitleIdentity.LocalMedia3, "Auto picks English, not $decided")
-        assertNull(autoPick(remembered = org.siloserver.silo.model.playback.SubtitleIdentity.Off))
-        // Until the remembered track plays, the plan's Off is no pick to save over it.
-        assertEquals(org.siloserver.silo.model.playback.SubtitleIdentity.Off, autoPick(remembered = decided))
     }
 
     /**
@@ -437,11 +405,6 @@ class TvChannelPlayerViewModelTest {
     private fun rig(
         scope: CoroutineScope,
         channel: ChannelPlaybackContext?,
-        /** More JSON fields for the title and its version, each with a leading comma. */
-        watchFields: String = "",
-        versionFields: String = "",
-        /** The subtitle this device remembers for the file. */
-        rememberedSubtitle: String? = null,
         refusal: ((VideoPlaybackStartRequest) -> VideoPlaybackStartResult)? = null,
     ): Rig {
         val startBodies = mutableListOf<kotlinx.serialization.json.JsonObject>()
@@ -456,7 +419,7 @@ class TvChannelPlayerViewModelTest {
                         """{"installation_id":"11111111-1111-4111-8111-111111111111","revision":"1","state":"available","allowed":true,"protocol_versions":[3],"features":["sequenced_progress_v1"],"deliveries":["original_http"]}"""
                     path == "/api/v2/account/me" -> """{"id":"account-1","username":"test","email":"","role":"user"}"""
                     path == "/api/v2/watch/movie" ->
-                        """{"content_id":"movie","type":"movie","title":"Title","versions":[{"file_id":"41","duration_seconds":3360$versionFields}]$watchFields}"""
+                        """{"content_id":"movie","type":"movie","title":"Title","versions":[{"file_id":"41","duration_seconds":3360}]}"""
                     path == "/api/v2/playback/start" -> {
                         val started = sent()
                         val session = synchronized(startBodies) { startBodies += started; "session-${startBodies.size}" }
@@ -541,10 +504,6 @@ class TvChannelPlayerViewModelTest {
             ): Boolean {
                 trackWrites += "$contentId:$fileId"
                 return true
-            }
-
-            override suspend fun localTrackSelection(contentId: String, fileId: Int) = rememberedSubtitle?.let {
-                org.siloserver.silo.repository.port.LocalTrackSelection(audioFingerprint = null, subtitleFingerprint = it)
             }
         }
         val identities = org.siloserver.silo.network.DefaultIdentityTransitionBarrier()

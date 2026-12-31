@@ -929,15 +929,17 @@ class PlayerViewModel(
 
     /**
      * The subtitle the viewer asked for, by content id: picked here or on the
-     * title page, added by a search or AI job they started, or an Off this
-     * device remembers from an earlier play. No entry while Auto decides.
-     * Keyed because the last write of one item can run after the next one has
-     * started loading.
+     * title page, or added by a search or AI job they started. No entry while
+     * Auto decides. Keyed because the last write of one item can run after the
+     * next one has started loading.
      */
     private val chosenSubtitles = java.util.concurrent.ConcurrentHashMap<String, ChosenSubtitle>()
 
     /** Whether this title was opened with a subtitle the viewer picked on its page. */
     private var openedWithSubtitlePick = false
+
+    /** Titles, by content id, where the viewer asked for no subtitles, now or in what this device remembers. */
+    private val subtitlesTurnedOff = mutableSetOf<String>()
 
     private val mobileSubtitleTransactions = MobileSubtitleTransactionAdapter(
         scope = viewModelScope,
@@ -2412,6 +2414,7 @@ class PlayerViewModel(
         // passes the track that was playing, which isn't a new pick.
         if (!preserveRouteIntent) {
             openedWithSubtitlePick = initialSubtitleTrackIndex != null && subtitlePicked
+            if (initialSubtitleTrackIndex == -1 && subtitlePicked) subtitlesTurnedOff += contentId else subtitlesTurnedOff -= contentId
             chosenSubtitles.remove(contentId)
         }
         browseLibraryId = libraryId
@@ -3156,10 +3159,9 @@ class PlayerViewModel(
                 context = mobileSubtitleContext(mountedState),
                 committedIdentity = committedIdentity,
             )
+            if (freshSubtitleRestore.persistedSelectionIdentity == SubtitleIdentity.Off) subtitlesTurnedOff += playbackState.contentId
             if (explicitSubtitlePickResolved && openedWithSubtitlePick) {
                 chosenSubtitles[playbackState.contentId] = ChosenSubtitle(mountedState.mediaFileId, committedIdentity)
-            } else if (freshSubtitleRestore.persistedSelectionIdentity == SubtitleIdentity.Off) {
-                chosenSubtitles[playbackState.contentId] = ChosenSubtitle(mountedState.mediaFileId, SubtitleIdentity.Off)
             }
             if (
                 explicitSubtitlePickResolved ||
@@ -6713,6 +6715,7 @@ class PlayerViewModel(
             .getOrNull(index)
             ?.let(::mobileSubtitleIdentity)
             ?: SubtitleIdentity.Off
+        if (identity == SubtitleIdentity.Off) subtitlesTurnedOff += state.contentId
         // Staged before the change starts, so its commit finds it.
         chosenSubtitles[state.contentId] = ChosenSubtitle(state.mediaFileId, identity)
         rememberSeriesSubtitleChoice(state, index, identity)
@@ -6817,14 +6820,14 @@ class PlayerViewModel(
      * What a version switch carries to the target file, by identity: the
      * picks made in this player, else the subtitle that plays now — restored
      * from this device's memory, chosen by Auto, or a pick that could not be
-     * described as a series choice. Off is carried only as a pick: it becomes
-     * mode "off", which starts forced subtitles, so where Auto chose no
-     * subtitles it decides again. Null when there is nothing to carry.
+     * described as a series choice. Off is carried only when the viewer asked
+     * for it: it becomes mode "off", which starts forced subtitles, so where
+     * Auto chose no subtitles it decides again. Null when there is nothing to
+     * carry.
      */
     private fun versionSwitchTrackChoices(state: PlayerUiState): org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? {
         val picks = sessionTrackChoices?.takeIf { it.seriesKey == trackChoiceKey(state) }
-        val autoChoseOff = state.committedSubtitleIdentity == SubtitleIdentity.Off &&
-            chosenSubtitles[state.contentId]?.identity != SubtitleIdentity.Off
+        val autoChoseOff = state.committedSubtitleIdentity == SubtitleIdentity.Off && state.contentId !in subtitlesTurnedOff
         val playingSubtitle = if (state.pendingSubtitleIdentity == null && !autoChoseOff) {
             org.siloserver.silo.model.playback.SeriesSubtitleChoice.of(state.committedSubtitleIdentity, state.subtitleTracks)
         } else {

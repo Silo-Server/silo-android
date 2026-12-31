@@ -713,13 +713,13 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     @Test
     fun retryCarriesOffOnlyWhenTheViewerPickedIt() = runTest(dispatcher) {
         val off = org.siloserver.silo.model.playback.SubtitleIdentity.Off
-        val expectedToCarry = mapOf("auto" to false, "failed pick" to false, "picked" to true, "remembered" to true)
+        val expectedToCarry = mapOf("auto" to false, "auto, failed pick" to false, "picked" to true, "remembered" to true, "remembered, failed pick" to true)
         for ((case, carries) in expectedToCarry) {
             val starter = DeferredNonCooperativeStarter()
             val memory = object : UserItemStatePort by NoOpUserItemStatePort {
                 override suspend fun localTrackSelection(contentId: String, fileId: Int) = LocalTrackSelection(
                     audioFingerprint = null,
-                    subtitleFingerprint = org.siloserver.silo.playback.encodeSubtitleIdentityPreference(off).takeIf { case == "remembered" },
+                    subtitleFingerprint = org.siloserver.silo.playback.encodeSubtitleIdentityPreference(off).takeIf { case.startsWith("remembered") },
                 )
             }
             val fixture = playerViewModel(starter, backgroundScope, userItemStatePort = memory)
@@ -734,11 +734,12 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 val mount = viewModel.uiState.value.mediaMountGeneration
                 viewModel.onMediaMountApplied(mount)
                 viewModel.onFirstVideoFrameRendered(mount)
-                when (case) {
-                    "picked" -> viewModel.onSelectSubtitle(-1)
-                    // The pick is noted at once; a failed one leaves Auto's Off playing.
-                    "failed pick" -> viewModel.privateField<MutableMap<String, ChosenSubtitle>>("chosenSubtitles")["movie"] =
-                        ChosenSubtitle(1, org.siloserver.silo.model.playback.SubtitleIdentity.ServerSidecar(0))
+                if (case == "picked") viewModel.onSelectSubtitle(-1)
+                if (case.endsWith("failed pick")) {
+                    viewModel.mutableUiState().update { it.copy(subtitleTracks = listOf(PlayerSubtitleInfo(index = 0, language = "en", codec = "srt", url = ""))) }
+                    viewModel.onSelectSubtitle(0)
+                    // The track never loads, so what played before the pick is back.
+                    viewModel.mutableUiState().update { it.copy(committedSubtitleIdentity = off, pendingSubtitleIdentity = null) }
                 }
                 viewModel.mutableUiState().update { it.copy(error = PlayerMessage.Raw("stopped"), playbackPlan = null) }
 
