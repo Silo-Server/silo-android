@@ -3247,7 +3247,6 @@ fun TvPlayerScreen(
                             seriesTitle = state.seriesTitle,
                             year = state.year,
                             overview = state.overview,
-                            positionSec = clock.position,
                             durationSec = clock.duration,
                             seasonNumber = state.seasonNumber,
                             episodeNumber = state.episodeNumber,
@@ -3359,7 +3358,6 @@ fun TvPlayerScreen(
                             dolbyVisionEnabled = dolbyVisionEnabled,
                             onDolbyVisionEnabledChanged = viewModel::onSetDolbyVisionEnabled,
                             dolbyVisionSwitchInFlight = dolbyVisionSwitchInFlight,
-                            chapters = state.chapters,
                             onDismiss = { viewModel.closeHUD() },
                         )
                         }

@@ -74,13 +74,7 @@ class LiveVerticalPress(
             if (!isActive()) return false
             pressed = key
             timer = scope.launch {
-                delay(HOLD_MS)
-                // Late means the main thread was busy, and a release may be waiting behind this. Let it in first.
-                while (true) {
-                    val from = System.nanoTime()
-                    delay(RELEASE_ROOM_MS)
-                    if ((System.nanoTime() - from) / 1_000_000 < 2 * RELEASE_ROOM_MS) break
-                }
+                awaitHold()
                 if (!isActive()) return@launch
                 held = true
                 onHold()
@@ -109,6 +103,17 @@ class LiveVerticalPress(
 
         /** One or two frames, for a release that is already on its way. */
         private const val RELEASE_ROOM_MS = 32L
+
+        /** Returns once a key that went down just now counts as held. */
+        suspend fun awaitHold() {
+            delay(HOLD_MS)
+            // Late means the main thread was busy, and a release may be waiting behind this. Let it in first.
+            while (true) {
+                val from = System.nanoTime()
+                delay(RELEASE_ROOM_MS)
+                if ((System.nanoTime() - from) / 1_000_000 < 2 * RELEASE_ROOM_MS) break
+            }
+        }
     }
 }
 

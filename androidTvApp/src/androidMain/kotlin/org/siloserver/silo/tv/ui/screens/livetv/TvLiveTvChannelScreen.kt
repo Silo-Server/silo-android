@@ -293,6 +293,7 @@ private fun TvChannelPlayer(
                         isPlaying = now.isPlaying, isPaused = now.isPaused,
                     ),
                     LocalResources.current,
+                    tv = true,
                 )
             }
             viewer.scheduledStatus = StreamStatus(
@@ -332,6 +333,8 @@ private fun TvLivePicture(stream: LiveStreamPlayer, picture: TvChannelPicture, s
     val off = stringResource(R.string.player_tracks_subtitlesOff)
     val audioName = audio.firstOrNull { it.selected }?.name
     val subtitleName = captions.firstOrNull { it.selected }?.name ?: off
+    // Off comes first. The Info row only says whether they show; Stats names them.
+    val subtitlesOn = stringResource(if (captions.indexOfFirst { it.selected } > 0) R.string.options_on else R.string.options_off)
     // The timer goes on from one kind of channel to the other. Each player pauses its own picture.
     LaunchedEffect(stream) { sleepTimer.configure { stream.pause() } }
     LaunchedEffect(picture.fillMode) { stream.resizeMode = resizeModeForVideoFillMode(picture.fillMode) }
@@ -344,9 +347,9 @@ private fun TvLivePicture(stream: LiveStreamPlayer, picture: TvChannelPicture, s
     SideEffect {
         picture.audio = audio
         picture.subtitles = captions
-        picture.facts = { tvPlayingFacts(liveStats(stream)?.first ?: PlayerStatsSnapshot(), null, audioName, subtitleName) }
+        picture.facts = { tvPlayingFacts(liveStats(stream)?.first ?: PlayerStatsSnapshot(), null, audioName, subtitlesOn) }
         picture.stats = {
-            liveStats(stream)?.let { (stats, context) -> stats.sections(context.copy(subtitles = subtitleName), LocalResources.current) }.orEmpty()
+            liveStats(stream)?.let { (stats, context) -> stats.sections(context.copy(subtitles = subtitleName), LocalResources.current, tv = true) }.orEmpty()
         }
     }
 }
