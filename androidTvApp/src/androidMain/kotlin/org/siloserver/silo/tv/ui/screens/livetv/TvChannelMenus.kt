@@ -77,7 +77,6 @@ import org.siloserver.silo.tv.ui.screens.player.HudPickerOptionRow
 import org.siloserver.silo.tv.ui.screens.player.HudPickerPresentation
 import org.siloserver.silo.tv.ui.screens.player.HudPickerWidth
 import org.siloserver.silo.tv.ui.screens.player.HudQualityRow
-import org.siloserver.silo.tv.ui.screens.player.HudSectionSpacer
 import org.siloserver.silo.tv.ui.screens.player.HudSleepTimerRow
 import org.siloserver.silo.tv.ui.screens.player.HudStatsPanel
 import org.siloserver.silo.tv.ui.screens.player.HudSubtitlePage
@@ -101,8 +100,6 @@ import org.siloserver.silo.tv.ui.screens.player.labelRes
 import org.siloserver.silo.tv.ui.screens.player.outerShadow
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.model.catalog.EpisodeLabel
-import org.siloserver.silo.model.catalog.VersionChapter
-import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.screens.player.tvChapterTitle
 import org.siloserver.silo.tv.ui.screens.player.tvLabelResources
 import org.siloserver.silo.tv.ui.theme.LeftToRight
