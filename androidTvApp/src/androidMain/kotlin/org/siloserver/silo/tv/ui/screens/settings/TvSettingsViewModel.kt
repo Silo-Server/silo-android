@@ -150,6 +150,9 @@ class TvSettingsViewModel(
         val subtitleLanguage: String = "",
         /** False until the server or this device has said which language the profile has, or that it has none. */
         val subtitleLanguageKnown: Boolean = false,
+        val subtitleFallbackLanguage: String = "",
+        /** False until the server says it has the setting. */
+        val subtitleFallbackSupported: Boolean = false,
         val subtitleLanguageSuggestions: List<String> = emptyList(),
         // Metadata AI: preferred description/metadata language ("" = server default).
         val metadataLanguage: String = "",
@@ -397,6 +400,7 @@ class TvSettingsViewModel(
             val snapshot = result.shown(
                 ProfileSettingsController.Snapshot(
                     subtitleLanguage = state.subtitleLanguage,
+                    subtitleFallbackLanguage = state.subtitleFallbackLanguage,
                     subtitleMode = state.subtitleMode.wireValue,
                     showForcedSubtitles = state.showForcedSubtitles,
                     metadataLanguage = state.metadataLanguage,
@@ -407,9 +411,11 @@ class TvSettingsViewModel(
             )
             state.copy(
                 settingsAvailability = result.availability,
+                subtitleFallbackSupported = result.subtitleFallbackSupported ?: state.subtitleFallbackSupported,
+                subtitleLanguageKnown = state.subtitleLanguageKnown || result.knowsSubtitleLanguage,
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 subtitleLanguage = snapshot.subtitleLanguage,
-                subtitleLanguageKnown = state.subtitleLanguageKnown || result.knowsSubtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
                 metadataLanguage = snapshot.metadataLanguage,
                 showForcedSubtitles = snapshot.showForcedSubtitles,
                 audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
@@ -449,6 +455,7 @@ class TvSettingsViewModel(
             state.copy(
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
                 metadataLanguage = snapshot.metadataLanguage,
                 showForcedSubtitles = snapshot.showForcedSubtitles,
                 audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
@@ -802,6 +809,22 @@ class TvSettingsViewModel(
                 }
             } else {
                 applyResolved(result.snapshot, edited = value) { it.subtitleLanguage }
+            }
+        }
+    }
+
+    fun onSubtitleFallbackLanguageChanged(value: String) {
+        val previous = _uiState.value.subtitleFallbackLanguage
+        _uiState.update { it.copy(subtitleFallbackLanguage = value) }
+        viewModelScope.launch {
+            val result = profileSettings.setSubtitleFallbackLanguage(value)
+            if (result.waiting) return@launch
+            if (!result.succeeded) {
+                _uiState.update {
+                    if (it.subtitleFallbackLanguage == value) it.copy(subtitleFallbackLanguage = previous) else it
+                }
+            } else {
+                applyResolved(result.snapshot, edited = value) { it.subtitleFallbackLanguage }
             }
         }
     }

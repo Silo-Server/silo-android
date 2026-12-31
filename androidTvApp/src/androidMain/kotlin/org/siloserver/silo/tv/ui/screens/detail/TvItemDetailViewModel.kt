@@ -311,6 +311,7 @@ internal fun TvItemDetailUiState.subtitleAutoContext(
         showForced = detail?.effectiveShowForcedSubtitles ?: showForcedSubtitles,
         audioLanguage = audioLanguage,
         trackSignature = detail?.effectiveSubtitleTrackSignature,
+        fallbackLanguage = detail?.effectiveSubtitleFallbackLanguage?.takeIf { it.isNotBlank() },
     )
 }
 
@@ -3067,6 +3068,9 @@ class TvItemDetailViewModel(
         val carriedSubtitle = resolveEpisodeSubtitleIntent(
             intent = handoff?.subtitle ?: EpisodeSubtitleIntent.auto(),
             targetSubtitles = targetSubtitleChoices,
+            preferredLanguage = detail.effectiveSubtitleLanguage,
+            subtitleMode = detail.effectiveSubtitleMode,
+            fallbackLanguage = detail.effectiveSubtitleFallbackLanguage,
         )
         val durable = userItemState.localTrackSelection(episodeContentId, selectedVersion.fileId)
             ?.withSeriesTrackChoices(

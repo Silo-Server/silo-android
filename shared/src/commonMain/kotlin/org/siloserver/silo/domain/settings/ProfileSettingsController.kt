@@ -56,6 +56,8 @@ class ProfileSettingsController(
     data class Snapshot(
         /** BCP 47 tag; "" is "no subtitle preference". */
         val subtitleLanguage: String = "",
+        /** Tried when a title has nothing in [subtitleLanguage]; "" for none. */
+        val subtitleFallbackLanguage: String = "",
         /** One of "auto", "always", "off". */
         val subtitleMode: String = DEFAULT_SUBTITLE_MODE,
         val showForcedSubtitles: Boolean = true,
@@ -68,6 +70,7 @@ class ProfileSettingsController(
         /** This with [values] in place of its own. */
         internal fun with(values: Map<String, String>): Snapshot = copy(
             subtitleLanguage = values[SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE] ?: subtitleLanguage,
+            subtitleFallbackLanguage = values[SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE] ?: subtitleFallbackLanguage,
             subtitleMode = values[SettingKeys.PLAYBACK_SUBTITLE_MODE]?.let(::normalizeSubtitleMode) ?: subtitleMode,
             showForcedSubtitles = values[SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES]?.toBooleanStrictOrNull() ?: showForcedSubtitles,
             metadataLanguage = values[SettingKeys.CATALOG_METADATA_LANGUAGE] ?: metadataLanguage,
@@ -75,6 +78,7 @@ class ProfileSettingsController(
 
         internal fun values(): Map<String, String> = mapOf(
             SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to subtitleLanguage,
+            SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE to subtitleFallbackLanguage,
             SettingKeys.PLAYBACK_SUBTITLE_MODE to subtitleMode,
             SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES to showForcedSubtitles.toString(),
             SettingKeys.CATALOG_METADATA_LANGUAGE to metadataLanguage,
@@ -85,6 +89,8 @@ class ProfileSettingsController(
     data class LoadResult(
         val availability: Availability,
         val snapshot: Snapshot?,
+        /** Whether the server has the fallback subtitle language, as it last said; null when it never did. */
+        val subtitleFallbackSupported: Boolean?,
         /**
          * What this knows, by key: changes not saved yet, and else what the
          * server answered. A setting changed since the read began isn't in it.
@@ -100,6 +106,7 @@ class ProfileSettingsController(
         /** [profile], which offline playback reads, with the subtitle settings this knows. */
         fun appliedTo(profile: Profile): Profile = profile.copy(
             subtitleLanguage = known[SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE] ?: profile.subtitleLanguage,
+            subtitleFallbackLanguage = known[SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE] ?: profile.subtitleFallbackLanguage,
             subtitleMode = known[SettingKeys.PLAYBACK_SUBTITLE_MODE]?.let(::normalizeSubtitleMode) ?: profile.subtitleMode,
             showForcedSubtitles = known[SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES]?.toBooleanStrictOrNull() ?: profile.showForcedSubtitles,
         )
@@ -140,18 +147,20 @@ class ProfileSettingsController(
             is ApiResult.Success -> Availability.AVAILABLE
             is ApiResult.Error, is ApiResult.NetworkError -> Availability.UNAVAILABLE
         }
-        var result = if (availability == Availability.AVAILABLE) repository.getEffectiveValues(PROFILE_KEYS) else null
+        val owner = captureAuthority?.invoke()
+        val fallbackSupported = storesFallback(owner)
+        var result = if (availability == Availability.AVAILABLE) repository.getEffectiveValues(readableKeys(owner), authority = owner) else null
         // Read after the server's answer, so a change that lands meanwhile is in one or the other.
         val unsaved = unsavedValues()
         // The answer can be older than a change that left the queue meanwhile.
         if (result is ApiResult.Success && !unsaved.keys.containsAll(unsavedBefore.keys)) {
-            result = repository.getEffectiveValues(PROFILE_KEYS)
+            result = repository.getEffectiveValues(readableKeys(owner), authority = owner)
         }
         return if (result is ApiResult.Success) {
             val snapshot = snapshotOf(result.data).with(unsaved)
-            LoadResult(availability, snapshot, snapshot.values().unchangedSince(before))
+            LoadResult(availability, snapshot, fallbackSupported, snapshot.values().unchangedSince(before))
         } else {
-            LoadResult(Availability.UNAVAILABLE, null, unsaved.unchangedSince(before))
+            LoadResult(Availability.UNAVAILABLE, null, fallbackSupported, unsaved.unchangedSince(before))
         }
     }
 
@@ -167,7 +176,7 @@ class ProfileSettingsController(
         val before = changes.value
         val values = discard() ?: return null
         val server = PROFILE_KEYS.filter { it in values }.associateWith { values.stringOrEmpty(it) }
-        return LoadResult(availability, null, server.unchangedSince(before))
+        return LoadResult(availability, null, null, server.unchangedSince(before))
     }
 
     private fun changed(key: String) = changes.update { it + (key to (it[key] ?: 0) + 1) }
@@ -175,6 +184,27 @@ class ProfileSettingsController(
     private fun Map<String, String>.unchangedSince(before: Map<String, Int>): Map<String, String> {
         val now = changes.value
         return filterKeys { now[it] == before[it] }
+    }
+
+    private suspend fun storesFallback(owner: AuthScopeSnapshot?): Boolean? =
+        owner?.let { queue?.stores(it, SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE) }
+
+    /** A server that lacks a key answers a read naming it with 404 for every key. */
+    private suspend fun readableKeys(owner: AuthScopeSnapshot?): List<String> =
+        if (storesFallback(owner) == true) PROFILE_KEYS else PROFILE_KEYS - SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE
+
+    /**
+     * The active profile's fallback subtitle language, a change not saved yet
+     * included; "" for none, null when the server can't say. The server's
+     * profile doesn't carry it.
+     */
+    suspend fun subtitleFallbackLanguage(): String? {
+        val key = SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE
+        val owner = captureAuthority?.invoke() ?: return null
+        queue?.unsavedValues(owner, listOf(key))?.get(key)?.let { return it }
+        if (storesFallback(owner) != true) return null
+        val result = repository.getEffectiveValues(listOf(key), authority = owner)
+        return (result as? ApiResult.Success)?.data?.stringOrEmpty(key)
     }
 
     private suspend fun unsavedValues(): Map<String, String> =
@@ -197,7 +227,7 @@ class ProfileSettingsController(
      * still the best guess until the next load.
      */
     private suspend fun reresolve(authority: AuthScopeSnapshot? = null): Snapshot? =
-        when (val result = repository.getEffectiveValues(PROFILE_KEYS, authority = authority)) {
+        when (val result = repository.getEffectiveValues(readableKeys(authority), authority = authority)) {
             is ApiResult.Success -> snapshotOf(result.data)
             is ApiResult.Error, is ApiResult.NetworkError -> null
         }
@@ -205,6 +235,10 @@ class ProfileSettingsController(
     /** [language] is a BCP 47 tag, or "" for no preference. */
     suspend fun setSubtitleLanguage(language: String): WriteResult =
         saveSubtitle(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, language.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive))
+
+    /** [language] is a BCP 47 tag, or "" for none. */
+    suspend fun setSubtitleFallbackLanguage(language: String): WriteResult =
+        saveSubtitle(SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE, language.trim().takeIf { it.isNotEmpty() }?.let(::JsonPrimitive))
 
     suspend fun setSubtitleMode(mode: String): WriteResult =
         saveSubtitle(SettingKeys.PLAYBACK_SUBTITLE_MODE, JsonPrimitive(normalizeSubtitleMode(mode)))
@@ -242,7 +276,7 @@ class ProfileSettingsController(
 
         // The profile edit already landed. A lost delete response does not
         // imply that a device override still shadows it.
-        val readback = repository.getEffectiveValues(PROFILE_KEYS, authority = owner)
+        val readback = repository.getEffectiveValues(readableKeys(owner), authority = owner)
         if (readback !is ApiResult.Success) return WriteResult(false, null)
         val effective = readback.data[key] ?: return WriteResult(false, null)
         val device = SettingScope.PROFILE_DEVICE.wire
@@ -318,6 +352,7 @@ class ProfileSettingsController(
     private fun snapshotOf(effective: Map<String, EffectiveSettingValue>): Snapshot =
         Snapshot(
             subtitleLanguage = effective.stringOrEmpty(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE),
+            subtitleFallbackLanguage = effective.stringOrEmpty(SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE),
             subtitleMode = normalizeSubtitleMode(
                 effective.stringOrEmpty(SettingKeys.PLAYBACK_SUBTITLE_MODE),
             ),
@@ -347,6 +382,7 @@ class ProfileSettingsController(
         val PROFILE_KEYS: List<String> = listOf(
             SettingKeys.PLAYBACK_AUDIO_LANGUAGE,
             SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE,
+            SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE,
             SettingKeys.PLAYBACK_SUBTITLE_MODE,
             SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES,
             SettingKeys.CATALOG_METADATA_LANGUAGE,

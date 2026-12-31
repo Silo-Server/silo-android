@@ -288,9 +288,19 @@ fun resolveEpisodeSourceIntent(
         ?.fileId
 }
 
+/**
+ * Where a full track was chosen and only a forced one is left in its language,
+ * a full track in [fallbackLanguage] goes first: no index then, so Auto picks
+ * it. Auto goes by the item's [preferredLanguage] and [subtitleMode], and a
+ * saved choice is that language, always on. One that couldn't be saved keeps
+ * the forced track.
+ */
 fun resolveEpisodeSubtitleIntent(
     intent: EpisodeSubtitleIntent,
     targetSubtitles: List<PlayerSubtitleInfo>,
+    preferredLanguage: String? = null,
+    subtitleMode: String? = null,
+    fallbackLanguage: String? = null,
 ): ResolvedEpisodeSubtitle = when (intent.mode) {
     EpisodeSubtitleMode.AUTO -> ResolvedEpisodeSubtitle(
         trackIndex = null,
@@ -310,10 +320,22 @@ fun resolveEpisodeSubtitleIntent(
                     .filter { episodeSubtitleMatchComparator.compare(it, best) == 0 }
                     .singleOrNull()
                     ?.track
+                    ?.takeUnless { track ->
+                        track.forced == true && intent.forced != true &&
+                            subtitleMode == "always" && canonicalSubtitleLanguage(preferredLanguage) == intent.language &&
+                            canonicalSubtitleLanguage(fallbackLanguage) != intent.language &&
+                            !targetSubtitles.hasFullTrackIn(intent.language) &&
+                            targetSubtitles.hasFullTrackIn(fallbackLanguage)
+                    }
                     ?.index
             },
         intentSpecified = true,
     )
+}
+
+private fun List<PlayerSubtitleInfo>.hasFullTrackIn(language: String?): Boolean {
+    val wanted = canonicalSubtitleLanguage(language) ?: return false
+    return any { it.forced != true && !it.unplayable && canonicalSubtitleLanguage(it.language) == wanted }
 }
 
 private fun FileVersion.matchesEpisodeVideoCodec(intent: EpisodeSourceIntent): Boolean =

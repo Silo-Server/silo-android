@@ -642,6 +642,7 @@ internal fun resolveTvAutoSubtitleIdentity(
      * mounted selection when unknown.
      */
     intendedAudioLanguage: String? = null,
+    fallbackLanguage: String? = null,
 ): SubtitleIdentity {
     val context = AutoSubtitleContext(
         preferredLanguage = preferredLanguage,
@@ -650,6 +651,7 @@ internal fun resolveTvAutoSubtitleIdentity(
         audioLanguage = intendedAudioLanguage?.takeIf { it.isNotBlank() }
             ?: audioTracks.firstOrNull { it.isSelected }?.language,
         trackSignature = trackSignature,
+        fallbackLanguage = fallbackLanguage,
     )
     if (subtitleRows.isNotEmpty()) {
         val winner = resolveAutoSubtitle(
@@ -1683,6 +1685,8 @@ class TvPlayerViewModel(
         val hudOpen: Boolean = false,
         val preferredAudioLanguage: String? = null,
         val preferredTextLanguage: String? = null,
+        /** Tried when no subtitle is in [preferredTextLanguage]. */
+        val fallbackTextLanguage: String? = null,
         val preferredSubtitleMode: String? = null,
         val showForcedSubtitles: Boolean = true,
         /** The series' remembered subtitle track, from the watch detail. */
@@ -3994,6 +3998,7 @@ class TvPlayerViewModel(
                                 subtitleUrls = hydratedSubtitleUrls,
                                 preferredAudioLanguage = result.preferredAudioLanguage,
                                 preferredTextLanguage = result.preferredTextLanguage,
+                                fallbackTextLanguage = result.fallbackTextLanguage,
                                 preferredSubtitleMode = result.preferredSubtitleMode,
                                 showForcedSubtitles = result.showForcedSubtitles,
                                 preferredSubtitleTrackSignature = result.preferredSubtitleTrackSignature,
@@ -7811,6 +7816,7 @@ class TvPlayerViewModel(
             subtitleMode = state.preferredSubtitleMode,
             showForced = state.showForcedSubtitles,
             trackSignature = state.preferredSubtitleTrackSignature,
+            fallbackLanguage = state.fallbackTextLanguage,
             intendedAudioLanguage = state.desiredAudioOrdinal
                 ?.let { catalogAudioTracks(state).getOrNull(it) }
                 ?.language,

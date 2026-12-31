@@ -175,8 +175,8 @@ fun PinnedSubtitlePreview(
 }
 
 /**
- * Subtitles → Tracks: Subtitle language, inline Subtitle mode (`Off | Auto | Always`),
- * and Forced subtitles. Edits write at `profile` scope and clear any stale
+ * Subtitles → Tracks: inline Subtitle mode (`Off | Auto | Always`), Subtitle language,
+ * its fallback, and Forced subtitles. Edits write at `profile` scope and clear any stale
  * `profile_device` override automatically (`gpt-4`). Choosing Always while the
  * profile has no language asks for one first.
  */
@@ -185,9 +185,12 @@ fun SubtitleTracksSection(
     subtitleLanguage: String,
     subtitleLanguageKnown: Boolean,
     subtitleLanguageSuggestions: List<String>,
+    /** Null hides the fallback, for a server without it. */
+    subtitleFallbackLanguage: String?,
     subtitleMode: SubtitleMode,
     showForcedSubtitles: Boolean,
     onLanguageChanged: (String) -> Unit,
+    onFallbackLanguageChanged: (String) -> Unit,
     onModeChanged: (SubtitleMode) -> Unit,
     onAlwaysOnWithLanguage: (String) -> Unit,
     onForcedSubtitlesChanged: (Boolean) -> Unit,
@@ -204,9 +207,32 @@ fun SubtitleTracksSection(
         title = stringResource(CommonR.string.settings_subtitles_profile),
         modifier = modifier,
     ) {
+        val hasNoLanguage = subtitleLanguageKnown && subtitleLanguage.isEmpty()
+        var choosingLanguage by remember { mutableStateOf(false) }
+        Box {
+            SettingsSegmentedRow(
+                label = stringResource(CommonR.string.settings_control_behavior),
+                options = SubtitleMode.entries.map { stringResource(it.label) },
+                selectedIndex = subtitleMode.ordinal,
+                onIndexSelected = {
+                    val mode = SubtitleMode.entries[it]
+                    if (mode == SubtitleMode.ALWAYS && hasNoLanguage) choosingLanguage = true else onModeChanged(mode)
+                },
+                showDivider = false,
+            )
+            SubtitleLanguageMenu(
+                expanded = choosingLanguage,
+                onDismiss = { choosingLanguage = false },
+                onChosen = onAlwaysOnWithLanguage,
+                suggestions = subtitleLanguageSuggestions,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
+        }
+
+        // Off uses neither language. They stay stored for when it is left.
+        val languagesUsed = subtitleMode != SubtitleMode.OFF
         val languageValue = LanguageOptions.label(subtitleLanguage, SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE)
         val languageLabels = subtitleLanguageOptions.map { it.second }
-        val hasNoLanguage = subtitleLanguageKnown && subtitleLanguage.isEmpty()
         SettingsIndexedDropdownRow(
             label = stringResource(CommonR.string.settings_control_language),
             value = languageValue.text(),
@@ -218,26 +244,25 @@ fun SubtitleTracksSection(
             } else {
                 null
             },
-            showDivider = false,
+            enabled = languagesUsed,
         )
-
-        var choosingLanguage by remember { mutableStateOf(false) }
-        Box {
-            SettingsSegmentedRow(
-                label = stringResource(CommonR.string.settings_control_behavior),
-                options = SubtitleMode.entries.map { stringResource(it.label) },
-                selectedIndex = subtitleMode.ordinal,
-                onIndexSelected = {
-                    val mode = SubtitleMode.entries[it]
-                    if (mode == SubtitleMode.ALWAYS && hasNoLanguage) choosingLanguage = true else onModeChanged(mode)
-                },
-            )
-            SubtitleLanguageMenu(
-                expanded = choosingLanguage,
-                onDismiss = { choosingLanguage = false },
-                onChosen = onAlwaysOnWithLanguage,
-                suggestions = subtitleLanguageSuggestions,
-                modifier = Modifier.align(Alignment.BottomEnd),
+        if (subtitleFallbackLanguage != null) {
+            val fallbackOptions = remember(subtitleFallbackLanguage, subtitleLanguageSuggestions) {
+                LanguageOptions.options(
+                    key = SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE,
+                    currentValue = subtitleFallbackLanguage,
+                    runtimeValues = subtitleLanguageSuggestions,
+                )
+            }
+            SettingsIndexedDropdownRow(
+                label = stringResource(CommonR.string.settingsManifest_playback_subtitle_fallback_language_label),
+                description = stringResource(CommonR.string.settingsManifest_playback_subtitle_fallback_language_description),
+                value = LanguageOptions.label(subtitleFallbackLanguage, SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE).text(),
+                options = fallbackOptions.map { it.second.text() },
+                selectedIndex = fallbackOptions.indexOfFirst { it.first == subtitleFallbackLanguage },
+                onIndexSelected = { onFallbackLanguageChanged(fallbackOptions[it].first) },
+                // Nor does it do anything without a preferred language.
+                enabled = languagesUsed && !hasNoLanguage,
             )
         }
 

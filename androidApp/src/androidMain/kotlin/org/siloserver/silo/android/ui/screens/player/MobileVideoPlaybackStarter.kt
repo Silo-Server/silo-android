@@ -702,6 +702,7 @@ internal class MobileVideoPlaybackStarter(
                 // nobody ever set), so the profile's language must not replace it.
                 preferredTextLanguage = (watchDetail.effectiveSubtitleLanguage ?: activeProfile?.subtitleLanguage)
                     .orNullIfBlank(),
+                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles

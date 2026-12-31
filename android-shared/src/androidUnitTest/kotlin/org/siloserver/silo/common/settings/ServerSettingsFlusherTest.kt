@@ -743,6 +743,41 @@ class ServerSettingsFlusherTest {
     }
 
     @Test
+    fun `clearing the fallback language leaves settings saved together waiting`() = runTest {
+        val fallback = SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE
+        for (batches in listOf(true, false)) {
+            val api = RecordingSettingsApi().apply {
+                manifestRevision(SettingKeys.REVISION)
+                if (batches) {
+                    batchesWrites()
+                    batchAnswers += listOf(offline, offline)
+                } else {
+                    failNextPuts(2, offline)
+                }
+            }
+            val owner = signedIn()
+            val flusher = flusher(api, MemoryJournal(), { owner })
+            flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
+
+            flusher.save(fallback, "", clearDevice = false, owner)
+            assertEquals(alwaysOnInEnglish.toMap(), flusher.unsavedValues(owner, alwaysOnInEnglish.keys))
+            flusher.flushNow()
+            flusher.flushNow()
+
+            assertTrue(flusher.unsaved.value.isEmpty())
+            if (batches) {
+                assertEquals(
+                    alwaysOnInEnglish.mapValues { JsonPrimitive(it.value) },
+                    api.batches.last().associate { it.key to it.value },
+                )
+            } else {
+                assertEquals(alwaysOnInEnglish.keys.toList(), api.calls.map { it.key }.filter { it != fallback }.takeLast(2))
+            }
+        }
+        coroutineContext.cancelChildren()
+    }
+
+    @Test
     fun `a server without batched writes gets the next setting only once the first is saved`() = runTest {
         val api = RecordingSettingsApi().apply { failNextPuts(1, offline) }
         val owner = signedIn()

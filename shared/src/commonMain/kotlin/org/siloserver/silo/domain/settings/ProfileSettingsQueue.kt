@@ -24,6 +24,9 @@ interface ProfileSettingsQueue {
     /** The values [owner]'s profile has changed for [keys] and not saved yet. */
     fun unsavedValues(owner: AuthScopeSnapshot, keys: Collection<String>): Map<String, String>
 
+    /** Whether [owner]'s server has the setting [key], or null while that is unknown. */
+    suspend fun stores(owner: AuthScopeSnapshot, key: String): Boolean?
+
     enum class Save {
         SAVED,
 

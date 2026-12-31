@@ -228,6 +228,9 @@ class TvVideoPlaybackStarter(
                 preferredQuality = preferredQuality,
                 fromBeginning = isExplicitStartOver(request.resumePositionOverride),
                 targetVariants = watchDetail.playbackVariants,
+                preferredSubtitleLanguage = watchDetail.effectiveSubtitleLanguage,
+                subtitleMode = watchDetail.effectiveSubtitleMode,
+                fallbackSubtitleLanguage = watchDetail.effectiveSubtitleFallbackLanguage,
             )
             val version = watchDetail.versions.first { it.fileId == resolvedEpisodeSelection.fileId }
             // The server rejects -1, while the Ready result retains it for the
@@ -563,6 +566,7 @@ class TvVideoPlaybackStarter(
                 // nobody ever set), so the profile's language must not replace it.
                 preferredTextLanguage = (watchDetail.effectiveSubtitleLanguage ?: activeProfile?.subtitleLanguage)
                     .orNullIfBlank(),
+                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles
@@ -702,6 +706,9 @@ fun resolveTvPlaybackStartSelection(
     /** A start from the beginning opens a multi-part item at its first part. */
     fromBeginning: Boolean = false,
     targetVariants: List<org.siloserver.silo.model.catalog.PlaybackVariant> = emptyList(),
+    preferredSubtitleLanguage: String? = null,
+    subtitleMode: String? = null,
+    fallbackSubtitleLanguage: String? = null,
 ): ResolvedEpisodeSelection {
     require(targetVersions.isNotEmpty()) { "targetVersions must not be empty" }
 
@@ -722,6 +729,9 @@ fun resolveTvPlaybackStartSelection(
             catalogTracks = selectedVersion.subtitleTracks.orEmpty(),
             plannedTracks = emptyList(),
         ),
+        preferredLanguage = preferredSubtitleLanguage,
+        subtitleMode = subtitleMode,
+        fallbackLanguage = fallbackSubtitleLanguage,
     )
     // Audio travels the same way subtitles do — by what the track IS, not where
     // it sat. The next episode's list is a different list, so a remembered

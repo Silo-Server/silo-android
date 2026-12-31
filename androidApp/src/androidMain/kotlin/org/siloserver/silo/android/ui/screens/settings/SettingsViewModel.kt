@@ -191,6 +191,9 @@ data class SettingsUiState(
     val subtitleLanguage: String = "",
     /** False until the server or this device has said which language the profile has, or that it has none. */
     val subtitleLanguageKnown: Boolean = false,
+    val subtitleFallbackLanguage: String = "",
+    /** False until the server says it has the setting. */
+    val subtitleFallbackSupported: Boolean = false,
     val subtitleLanguageSuggestions: List<String> = emptyList(),
     // Metadata AI: preferred description/metadata language.
     // ISO 639-1 code; "" = inherit library metadata language.
@@ -249,9 +252,11 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     private var subtitleLanguageEditGeneration = 0L
+    private var subtitleFallbackEditGeneration = 0L
     private var subtitleModeEditGeneration = 0L
     private var forcedSubtitlesEditGeneration = 0L
     private var subtitleLanguageConfirmedGeneration = 0L
+    private var subtitleFallbackConfirmedGeneration = 0L
     private var subtitleModeConfirmedGeneration = 0L
     private var forcedSubtitlesConfirmedGeneration = 0L
 
@@ -360,6 +365,7 @@ class SettingsViewModel(
             val snapshot = result.shown(
                 ProfileSettingsController.Snapshot(
                     subtitleLanguage = state.subtitleLanguage,
+                    subtitleFallbackLanguage = state.subtitleFallbackLanguage,
                     subtitleMode = state.subtitleMode.wire,
                     showForcedSubtitles = state.showForcedSubtitles,
                     metadataLanguage = state.metadataLanguage,
@@ -370,8 +376,10 @@ class SettingsViewModel(
             )
             state.copy(
                 settingsAvailability = result.availability,
-                subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackSupported = result.subtitleFallbackSupported ?: state.subtitleFallbackSupported,
                 subtitleLanguageKnown = state.subtitleLanguageKnown || result.knowsSubtitleLanguage,
+                subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 showForcedSubtitles = snapshot.showForcedSubtitles,
                 metadataLanguage = snapshot.metadataLanguage,
@@ -950,6 +958,33 @@ class SettingsViewModel(
         }
     }
 
+    /** [language] is a BCP 47 tag, or "" for none. */
+    fun setSubtitleFallbackLanguage(language: String) {
+        val editGeneration = ++subtitleFallbackEditGeneration
+        val previous = _uiState.value.subtitleFallbackLanguage
+        _uiState.update { it.copy(subtitleFallbackLanguage = language) }
+        viewModelScope.launch {
+            val result = profileSettings.setSubtitleFallbackLanguage(language)
+            if (result.waiting) {
+                if (editGeneration > subtitleFallbackConfirmedGeneration) {
+                    subtitleFallbackConfirmedGeneration = editGeneration
+                    activeProfileStore.update { it.copy(subtitleFallbackLanguage = language) }
+                }
+                return@launch
+            }
+            if (!result.succeeded) {
+                _uiState.update {
+                    if (it.subtitleFallbackLanguage == language) it.copy(subtitleFallbackLanguage = previous) else it
+                }
+            } else if (editGeneration > subtitleFallbackConfirmedGeneration) {
+                applyResolved(result.snapshot, edited = language) { it.subtitleFallbackLanguage }
+                subtitleFallbackConfirmedGeneration = editGeneration
+                val confirmed = result.snapshot?.subtitleFallbackLanguage ?: language
+                activeProfileStore.update { it.copy(subtitleFallbackLanguage = confirmed) }
+            }
+        }
+    }
+
     fun setSubtitleMode(mode: SubtitleMode) {
         val editGeneration = ++subtitleModeEditGeneration
         val previous = _uiState.value.subtitleMode
@@ -1069,6 +1104,7 @@ class SettingsViewModel(
         _uiState.update { state ->
             state.copy(
                 subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 showForcedSubtitles = snapshot.showForcedSubtitles,
                 metadataLanguage = snapshot.metadataLanguage,

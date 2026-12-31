@@ -640,6 +640,9 @@ class DefaultServerSettingsFlusher(
             .toMap()
     }
 
+    override suspend fun stores(owner: AuthScopeSnapshot, key: String): Boolean? =
+        contractRevision.storesKey(owner.serverUrl, key)
+
     override suspend fun flushNow() {
         synchronized(lock) {
             flushJob?.cancel()
@@ -1178,6 +1181,7 @@ private val NULLABLE_LANGUAGE_KEYS: Set<String> = setOf(
     SettingKeys.CATALOG_METADATA_LANGUAGE,
     SettingKeys.PLAYBACK_AUDIO_LANGUAGE,
     SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE,
+    SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE,
 )
 
 /**

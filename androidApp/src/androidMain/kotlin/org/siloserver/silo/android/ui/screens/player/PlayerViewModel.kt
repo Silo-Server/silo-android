@@ -3012,6 +3012,7 @@ class PlayerViewModel(
                 subtitleMode = playbackState.preferredSubtitleMode,
                 showForcedSubtitles = playbackState.showForcedSubtitles,
                 trackSignature = seriesSubtitleSignature,
+                fallbackLanguage = playbackState.fallbackTextLanguage,
             )
         } else {
             MobileSubtitleAutoSelection.NoChange
@@ -9385,6 +9386,7 @@ class PlayerViewModel(
             preferredLanguage = preferences.preferredLanguage,
             subtitleMode = preferences.mode,
             showForcedSubtitles = preferences.showForced,
+            fallbackLanguage = preferences.fallbackLanguage,
         )
         return when (selection) {
             is MobileSubtitleAutoSelection.Select ->
@@ -9419,6 +9421,11 @@ class PlayerViewModel(
             preferredLanguage = (language ?: profile?.subtitleLanguage).orNullIfBlank(),
             mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
             showForced = forced ?: profile?.showForcedSubtitles ?: true,
+            fallbackLanguage = if (watchDetail != null) {
+                watchDetail.effectiveSubtitleFallbackLanguage
+            } else {
+                profile?.subtitleFallbackLanguage
+            }.orNullIfBlank(),
         )
     }
 

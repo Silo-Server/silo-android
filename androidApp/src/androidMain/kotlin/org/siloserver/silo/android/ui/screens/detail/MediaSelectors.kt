@@ -603,6 +603,7 @@ internal fun subtitleAutoContext(
         showForced = showForced ?: profile?.showForcedSubtitles ?: true,
         audioLanguage = (audio ?: audioTracks.firstOrNull())?.language,
         trackSignature = detail.effectiveSubtitleTrackSignature,
+        fallbackLanguage = detail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
     )
 }
 
