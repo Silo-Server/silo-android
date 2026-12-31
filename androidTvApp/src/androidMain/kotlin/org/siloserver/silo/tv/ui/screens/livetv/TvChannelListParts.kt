@@ -45,8 +45,8 @@ import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
@@ -629,11 +629,11 @@ private fun Rail(
         top.forEach { RailIcon(it.icon, if (it == TvListMenuEntry.Kind) kind != null else it == current) }
         if (collections.isNotEmpty()) {
             Divider(15.dp)
-            RailIcon(Icons.Rounded.Layers, used is GuideFilter.Collection)
+            RailIcon(Icons.Outlined.Layers, used is GuideFilter.Collection)
         }
         if (groups.isNotEmpty()) {
             Divider(15.dp)
-            RailIcon(Icons.Rounded.Folder, used is GuideFilter.Group)
+            RailIcon(Icons.Outlined.Folder, used is GuideFilter.Group)
         }
     }
 }
@@ -749,8 +749,8 @@ private val TvListMenuEntry.icon: ImageVector
         TvListMenuEntry.Recent -> Icons.Rounded.Schedule
         is TvListMenuEntry.Listed -> if (filter == GuideFilter.Favorites) Icons.Rounded.StarBorder else Icons.AutoMirrored.Rounded.List
         TvListMenuEntry.Kind -> Icons.Rounded.FilterList
-        TvListMenuEntry.EveryCollection -> Icons.Rounded.Layers
-        TvListMenuEntry.EveryGroup -> Icons.Rounded.Folder
+        TvListMenuEntry.EveryCollection -> Icons.Outlined.Layers
+        TvListMenuEntry.EveryGroup -> Icons.Outlined.Folder
         TvListMenuEntry.HideTips -> Icons.Rounded.Close
     }
 
