@@ -1455,7 +1455,8 @@ private fun DayShelf(
                         item = item,
                         // The card the pending token names holds the requester,
                         // so one mechanism serves both a week-strip day
-                        // selection and a restored return.
+                        // selection and a restored return. Without a token that
+                        // is the first card, where a new row is entered.
                         focusRequester = targetCardFocusRequester.takeIf { index == targetCardIndex },
                         placeModifier = place.card(item.contentId),
                         onFocusChanged = { focused ->

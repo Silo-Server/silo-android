@@ -28,7 +28,8 @@ import androidx.compose.ui.platform.InspectorInfo
  * card: moving up through Home landed on a row's ninth card.
  *
  * Like the restorer, it answers every entry into the row from outside, so a
- * request for one card must be made after the row itself has focus.
+ * request for one card must be made after the row itself has focus, or after
+ * [moveTo] names that card.
  */
 internal class TvRowPlace(private var key: String? = null) {
     private val requesters = mutableMapOf<String, FocusRequester>()
