@@ -3955,18 +3955,6 @@ internal fun tvPlayerEyebrow(state: TvPlayerViewModel.UiState): String? {
     return listOfNotNull(kind, state.year?.let { LocaleFormat.integer(it, currentNumberLocale()) }).joinToString(" · ").ifBlank { null }
 }
 
-@Composable
-private fun formatSleepCountdown(seconds: Int): String {
-    val s = seconds.coerceAtLeast(0)
-    val m = s / 60
-    val sec = LocaleFormat.integer(s % 60)
-    return if (m > 0) {
-        stringResource(CommonR.string.catalog_runtimeMinutesSeconds, LocaleFormat.integer(m), sec)
-    } else {
-        stringResource(CommonR.string.catalog_runtimeSeconds, sec)
-    }
-}
-
 /**
  * Top-end Watch Party pill: the live member count, and the party code for a
  * member who can manage the room (host).
@@ -4860,11 +4848,7 @@ private fun TvPlayerViewModel.UiState.toSiloCastPlaybackState(
         playbackSpeed = if (supportsPlaybackSpeed) playbackSpeed else 1.0,
         supportsPlaybackSpeed = supportsPlaybackSpeed,
         // Wire values are tvOS VideoGravity raw values: fit, fill, stretch.
-        videoGravity = when (videoFillMode) {
-            VideoFillMode.Fit -> "fit"
-            VideoFillMode.Zoom -> "fill"
-            VideoFillMode.Stretch -> "stretch"
-        },
+        videoGravity = videoFillMode.wireValue,
         hdrEnabled = hdrEnabled,
         supportsVideoGravity = true,
         // Remotes no longer offer the toggle (Apple dropped it too); the key
@@ -5433,7 +5417,7 @@ private fun pictureLift(pictures: List<androidx.media3.common.text.Cue>, heightP
 }
 
 /** The playing audio track's language: the title's own track, which a transcode's stream may not name. */
-private fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
+internal fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
     val file = fileVersions.firstOrNull { it.fileId == (selectedFileId ?: mediaFileId) }
     val ordinal = desiredAudioOrdinal ?: playbackPlan?.selectedTracks?.audioIndex ?: 0
     return file?.audioTracks?.getOrNull(ordinal)?.language ?: audioTracks.firstOrNull { it.isSelected }?.language
@@ -5442,7 +5426,7 @@ private fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
 /** What is left of the sleep timer, under the clock. */
 @Composable
 internal fun TvSleepChip(remainingSeconds: Int, modifier: Modifier = Modifier) {
-    TvPlayerCapsule(icon = Icons.Filled.Bedtime, text = formatSleepCountdown(remainingSeconds), modifier = modifier)
+    TvPlayerCapsule(icon = Icons.Filled.Bedtime, text = formatSleepRemaining(remainingSeconds), modifier = modifier)
 }
 
 /** Under the time of day and when what plays ends. */

@@ -750,16 +750,20 @@ private fun PlayerTrackEntry.toMountedSubtitleTrack(): MountedSubtitleTrack =
     )
 
 /**
- * How the video surface scales to fill the player area. Session-scoped
- * (resets to [Fit] on each new playback) — matches tvOS behavior.
+ * How the video surface scales to fill the player area. One saved choice for
+ * films and channels, as on tvOS. [wireValue] is the setting's own name for it.
  */
-enum class VideoFillMode {
+enum class VideoFillMode(val wireValue: String) {
     /** Letterbox: preserve aspect ratio, may show bars. Default. */
-    Fit,
+    Fit("fit"),
     /** Zoom: preserve aspect ratio, fill screen, may crop edges. */
-    Zoom,
+    Zoom("fill"),
     /** Stretch: fill screen ignoring aspect ratio (matches phone "Stretch"). */
-    Stretch,
+    Stretch("stretch");
+
+    companion object {
+        fun fromWire(value: String): VideoFillMode = entries.firstOrNull { it.wireValue == value } ?: Fit
+    }
 }
 
 /** The in-player notice for an AI subtitle job that failed out of sight. */
@@ -2821,6 +2825,11 @@ class TvPlayerViewModel(
                 }
                 .distinctUntilChanged()
                 .collect { (mediaFileId, syncKeys) -> subtitleSync.bind(mediaFileId, syncKeys) }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.videoGravityFlow.collect { gravity ->
+                _uiState.update { it.copy(videoFillMode = VideoFillMode.fromWire(gravity)) }
+            }
         }
         // Up Next follows Auto-play while it shows, whether the viewer changes
         // it there, in the player's settings or on another device.
@@ -8381,6 +8390,7 @@ class TvPlayerViewModel(
 
     fun onVideoFillModeChanged(mode: VideoFillMode) {
         _uiState.update { it.copy(videoFillMode = mode) }
+        viewModelScope.launch { playerSettingsStore.setVideoGravity(mode.wireValue) }
     }
 
     /**
