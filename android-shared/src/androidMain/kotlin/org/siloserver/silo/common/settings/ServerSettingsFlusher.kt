@@ -138,9 +138,9 @@ interface ServerSettingsFlusher {
 
     /**
      * Lets [ownerKey]'s held changes to [keys] be sent again. A held change to
-     * the whole profile waits for this or for a newer edit: another device may
-     * have saved a newer value meanwhile, which only the viewer can decide to
-     * replace.
+     * the whole profile waits for this or for a newer edit, also of a setting
+     * it was saved together with: another device may have saved a newer value
+     * meanwhile, which only the viewer can decide to replace.
      */
     fun releaseHeld(ownerKey: String, keys: Set<String>, authority: AuthScopeSnapshot?) = Unit
 
@@ -306,7 +306,8 @@ private sealed interface Sent {
  * key survives a drain. Transient failures receive bounded retries, then the
  * op is held: it stays queued and shows as unsaved. The next trigger tries a
  * device value again, but a value for the whole profile waits until the
- * viewer tries it again or edits it, because it could replace a newer one from
+ * viewer tries it again, edits it or edits a setting it was saved together
+ * with, because it could replace a newer one from
  * another device. No stored receipt replay or cross-client ordering guarantee.
  *
  * With a [journal], a saved account's op is only ever sent as the profile that
@@ -710,9 +711,10 @@ class DefaultServerSettingsFlusher(
                     val queued = (taken as? PendingOp.Set)?.keepingGroupOf(retryable[composite]) ?: taken
                     val group = (queued as? PendingOp.Set)?.group
                     for ((slot, failed) in retryable) {
-                        if (group == null || slot in snapshot || (failed as? PendingOp.Set)?.group?.id != group.id) continue
+                        if (failed !is PendingOp.Set || group == null || failed.group?.id != group.id || slot in snapshot) continue
                         val deviceWrote = deviceWroteSinceFailure(slot) || slot.copy(profileLevel = false) in sending
-                        val left = if (deviceWrote) failed.supersededByDeviceIntent(slot.key) else failed
+                        val again = failed.copy(held = false)
+                        val left = if (deviceWrote) again.supersededByDeviceIntent(slot.key) else again
                         if (left != null) sending[slot] = left
                     }
                     sending[composite] = queued

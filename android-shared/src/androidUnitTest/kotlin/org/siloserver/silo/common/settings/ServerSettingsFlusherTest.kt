@@ -867,19 +867,24 @@ class ServerSettingsFlusherTest {
     }
 
     @Test
-    fun `a change to one of the settings held together sends both again`() = runTest {
+    fun `a change to one of the settings held together sends both again, also after a profile switch`() = runTest {
         val api = RecordingSettingsApi().apply {
             batchesWrites()
             repeat(20) { batchAnswers += offline }
         }
         val owner = signedIn()
-        val flusher = flusher(api, MemoryJournal(), { owner })
+        var active = owner
+        val flusher = flusher(api, MemoryJournal(), { active })
         flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
         advanceUntilIdle()
         assertEquals(alwaysOnInEnglish.keys, flusher.unsaved.value.values.single().held)
-        api.batchAnswers.clear()
 
         flusher.save(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, "fr", clearDevice = false, owner)
+        active = signedIn("p2", generation = 2)
+        flusher.flushNow()
+        api.batchAnswers.clear()
+        active = signedIn(generation = 3)
+        flusher.flushNow()
 
         assertEquals(
             listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr"), mode to JsonPrimitive("always")),
