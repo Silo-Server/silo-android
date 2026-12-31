@@ -67,6 +67,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusDirection
@@ -2091,6 +2092,21 @@ private fun TvSubtitleSettingsPane(
         )
     }
 
+    // Without a preferred language the fallback does nothing, but stays stored.
+    val fallbackEnabled = state.subtitleLanguage.isNotBlank()
+    val latestFallbackEnabled by rememberUpdatedState(fallbackEnabled)
+    var fallbackRowFocused by remember { mutableStateOf(false) }
+    // A refused save can put the language back to None while the row is in use.
+    LaunchedEffect(fallbackEnabled) {
+        if (fallbackEnabled) return@LaunchedEffect
+        val pickerOpen = activePicker == SubtitlePicker.FallbackLanguage
+        if (!pickerOpen && !fallbackRowFocused) return@LaunchedEffect
+        if (pickerOpen) activePicker = null
+        fallbackRowFocused = false
+        withFrameNanos { }
+        firstFocusRequester.claimFocusOrReport(target = "settings_subtitle_language", action = "fallback_row_disabled")
+    }
+
     val subtitleModeOptions = listOf(
         SubtitleMode.Off to stringResource(subtitleModeLabel(SubtitleMode.Off)),
         SubtitleMode.Auto to stringResource(subtitleModeLabel(SubtitleMode.Auto)),
@@ -2153,6 +2169,9 @@ private fun TvSubtitleSettingsPane(
                             ).text(),
                             onClick = { activePicker = SubtitlePicker.FallbackLanguage },
                             caption = stringResource(CommonR.string.settingsManifest_playback_subtitle_fallback_language_description),
+                            enabled = fallbackEnabled,
+                            // Losing focus because the row was disabled doesn't count.
+                            modifier = Modifier.onFocusChanged { if (latestFallbackEnabled) fallbackRowFocused = it.isFocused },
                         )
                     }
                     TvSettingsSegmentedRow(
@@ -3129,6 +3148,9 @@ internal fun SettingsValueRow(
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
             .heightIn(min = RowHeight)
+            .alpha(if (enabled) 1f else 0.45f)
+            // A disabled TV Surface still takes focus.
+            .focusProperties { canFocus = enabled }
             .onFocusChanged {
                 if (it.isFocused) {
                     reportDetailFocus(true)

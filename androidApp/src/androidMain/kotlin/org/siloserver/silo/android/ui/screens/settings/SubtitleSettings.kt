@@ -226,6 +226,8 @@ fun SubtitleTracksSection(
                 options = fallbackOptions.map { it.second.text() },
                 selectedIndex = fallbackOptions.indexOfFirst { it.first == subtitleFallbackLanguage },
                 onIndexSelected = { onFallbackLanguageChanged(fallbackOptions[it].first) },
+                // It does nothing without a preferred language, but stays stored.
+                enabled = subtitleLanguage.isNotBlank(),
             )
         }
 

@@ -176,6 +176,23 @@ class ProfileSettingsControllerTest {
     }
 
     @Test
+    fun `clearing the preferred language offline leaves the stored fallback alone`() = runTest {
+        val saved = mutableListOf<Pair<String, String>>()
+        val queue = object : ProfileSettingsQueue {
+            override suspend fun save(key: String, value: String, clearDevice: Boolean, owner: AuthScopeSnapshot): ProfileSettingsQueue.Save {
+                saved += key to value
+                return ProfileSettingsQueue.Save.WAITING
+            }
+            override fun unsavedValues(owner: AuthScopeSnapshot, keys: Collection<String>) = emptyMap<String, String>()
+            override suspend fun stores(owner: AuthScopeSnapshot, key: String) = true
+        }
+        val owner = AuthScopeSnapshot("server", "a", "https://example.test", null)
+        val controller = ProfileSettingsController(SettingsRepository(FakeSettingsApi()), captureAuthority = { owner }, queue = queue)
+        controller.setSubtitleLanguage("")
+        assertEquals(listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to ""), saved)
+    }
+
+    @Test
     fun `cancellation after committed language write still finishes durable invalidation`() = runTest {
         val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
         val release = kotlinx.coroutines.CompletableDeferred<Unit>()
