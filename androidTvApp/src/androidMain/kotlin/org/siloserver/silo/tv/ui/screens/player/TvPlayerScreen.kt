@@ -196,6 +196,7 @@ import org.siloserver.silo.common.player.SiloPlaybackService
 import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.livetv.LocalLiveControlsReachPx
+import org.siloserver.silo.common.livetv.TV_CAPTION_LIFT
 import org.siloserver.silo.common.ui.components.rememberNoticeCountdownFill
 import org.siloserver.silo.common.player.SubtitleFontsNotice
 import org.siloserver.silo.common.player.SubtitleManager
@@ -3165,7 +3166,7 @@ fun TvPlayerScreen(
                                 // still flows through the MediaController.
                                 view.player = sessionPlayer
                                 applyPlayerViewVideoFillMode(view, if (state.showNextUp) VideoFillMode.Fit else state.videoFillMode)
-                                subtitleManager.syncSubtitleVideoBounds(view, channelControlsReachPx)
+                                subtitleManager.syncSubtitleVideoBounds(view, channelControlsReachPx, maxLift = TV_CAPTION_LIFT)
                             },
                             onRelease = { view ->
                                 view.player = null
@@ -3995,18 +3996,6 @@ internal fun tvPlayerEyebrow(state: TvPlayerViewModel.UiState): String? {
     }
     val kind = stringResource(CommonR.string.player_eyebrow_movie).takeIf { state.contentType == "movie" }
     return listOfNotNull(kind, state.year?.let { LocaleFormat.integer(it, currentNumberLocale()) }).joinToString(" · ").ifBlank { null }
-}
-
-@Composable
-private fun formatSleepCountdown(seconds: Int): String {
-    val s = seconds.coerceAtLeast(0)
-    val m = s / 60
-    val sec = LocaleFormat.integer(s % 60)
-    return if (m > 0) {
-        stringResource(CommonR.string.catalog_runtimeMinutesSeconds, LocaleFormat.integer(m), sec)
-    } else {
-        stringResource(CommonR.string.catalog_runtimeSeconds, sec)
-    }
 }
 
 /**
@@ -4902,11 +4891,7 @@ private fun TvPlayerViewModel.UiState.toSiloCastPlaybackState(
         playbackSpeed = if (supportsPlaybackSpeed) playbackSpeed else 1.0,
         supportsPlaybackSpeed = supportsPlaybackSpeed,
         // Wire values are tvOS VideoGravity raw values: fit, fill, stretch.
-        videoGravity = when (videoFillMode) {
-            VideoFillMode.Fit -> "fit"
-            VideoFillMode.Zoom -> "fill"
-            VideoFillMode.Stretch -> "stretch"
-        },
+        videoGravity = videoFillMode.wireValue,
         hdrEnabled = hdrEnabled,
         supportsVideoGravity = true,
         // Remotes no longer offer the toggle (Apple dropped it too); the key
@@ -5455,7 +5440,7 @@ private fun liftSubtitlesClearOfControls(
 }
 
 /** The playing audio track's language: the title's own track, which a transcode's stream may not name. */
-private fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
+internal fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
     val file = fileVersions.firstOrNull { it.fileId == (selectedFileId ?: mediaFileId) }
     val ordinal = desiredAudioOrdinal ?: playbackPlan?.selectedTracks?.audioIndex ?: 0
     return file?.audioTracks?.getOrNull(ordinal)?.language ?: audioTracks.firstOrNull { it.isSelected }?.language
@@ -5464,7 +5449,7 @@ private fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
 /** What is left of the sleep timer, under the clock. */
 @Composable
 internal fun TvSleepChip(remainingSeconds: Int, modifier: Modifier = Modifier) {
-    TvPlayerCapsule(icon = Icons.Filled.Bedtime, text = formatSleepCountdown(remainingSeconds), modifier = modifier)
+    TvPlayerCapsule(icon = Icons.Filled.Bedtime, text = formatSleepRemaining(remainingSeconds), modifier = modifier)
 }
 
 /** Under the time of day and when what plays ends. */

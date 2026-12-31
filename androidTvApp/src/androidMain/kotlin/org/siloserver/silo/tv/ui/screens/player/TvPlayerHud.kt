@@ -1026,7 +1026,6 @@ private fun HudPlaybackMenu(
 ) {
     val playbackText = org.siloserver.silo.tv.ui.screens.detail.rememberTvPlaybackText()
     val versionLabel = stringResource(CommonR.string.detail_version)
-    val qualityLabel = stringResource(CommonR.string.options_quality)
     val playbackSpeedTitle = stringResource(CommonR.string.player_speed_title)
     val normalSpeedLabel = stringResource(CommonR.string.player_settings_speedNormal)
 
@@ -1068,31 +1067,12 @@ private fun HudPlaybackMenu(
             )
         }
 
-        // Quality — the plan's quality menu: Auto, then the server's entries
-        // in its order, each re-planned on the server when picked. Hidden
-        // only when there is no plan.
+        // Hidden only when there is no plan.
         if (videoQualities.isNotEmpty()) {
-            val selectedQuality = videoQualities.firstOrNull { it.isSelected }
-            HudFocusedSettingRow(
-                label = qualityLabel,
+            HudQualityRow(
+                videoQualities, videoQualityPreference, onSelectVideoQuality, enabled, onPresentPicker,
                 entryFocusRequester = entryFocusRequester.takeIf { entersAtQuality },
                 modifier = if (entersAtQuality) entryModifier else Modifier,
-                // No row lit: a saved resolution the source plays under.
-                value = selectedQuality?.label ?: QualityChoices.resolutionLabel(videoQualityPreference).text(),
-                enabled = enabled,
-                onActivate = {
-                    onPresentPicker(
-                        HudPickerPresentation(
-                            title = qualityLabel,
-                            options = videoQualities.map {
-                                HudPickerOption(id = it.id, label = it.label, trailing = it.bitrateLabel)
-                            },
-                            selectedId = selectedQuality?.id.orEmpty(),
-                            dismissesHud = true,
-                            onSelect = { id -> onSelectVideoQuality(id) },
-                        ),
-                    )
-                },
             )
         }
 
@@ -1204,6 +1184,43 @@ private fun HudPlaybackMenu(
     }
 }
 
+/**
+ * The plan's quality menu: Auto, then the server's entries in its order, each
+ * re-planned on the server when picked.
+ */
+@Composable
+internal fun HudQualityRow(
+    qualities: List<VideoQualityOption>,
+    preference: String?,
+    onSelect: (String) -> Unit,
+    enabled: Boolean,
+    onPresentPicker: (HudPickerPresentation) -> Unit,
+    entryFocusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    val title = stringResource(CommonR.string.options_quality)
+    val selected = qualities.firstOrNull { it.isSelected }
+    HudFocusedSettingRow(
+        label = title,
+        entryFocusRequester = entryFocusRequester,
+        modifier = modifier,
+        // No row lit: a saved resolution the source plays under.
+        value = selected?.label ?: QualityChoices.resolutionLabel(preference).text(),
+        enabled = enabled,
+        onActivate = {
+            onPresentPicker(
+                HudPickerPresentation(
+                    title = title,
+                    options = qualities.map { HudPickerOption(id = it.id, label = it.label, trailing = it.bitrateLabel) },
+                    selectedId = selected?.id.orEmpty(),
+                    dismissesHud = true,
+                    onSelect = onSelect,
+                ),
+            )
+        },
+    )
+}
+
 @Composable
 internal fun HudAspectRow(
     fillMode: VideoFillMode,
@@ -1244,33 +1261,20 @@ internal fun HudSleepTimerRow(
     onPresentPicker: (HudPickerPresentation) -> Unit,
 ) {
     val title = stringResource(CommonR.string.player_sleepTimer_title)
-    val cancelLabel = stringResource(CommonR.string.player_sleepTimer_cancel)
-    val offLabel = stringResource(CommonR.string.player_sleepTimer_off)
-    val presetLabels = SLEEP_TIMER_PRESETS.map { hoursMinutesLabel(it) }
-    val active = state as? SleepTimerState.Active
+    val options = SLEEP_TIMER_CHOICES.map { HudPickerOption(it.toString(), sleepTimerLabel(it)) }
+    val remaining = (state as? SleepTimerState.Active)?.remainingSeconds ?: 0
     HudFocusedSettingRow(
         label = title,
-        value = active?.let {
-            stringResource(CommonR.string.player_sleepTimer_sleepingIn, formatSleepRemaining(it.remainingSeconds))
-        } ?: offLabel,
+        value = if (remaining > 0) formatSleepRemaining(remaining) else sleepTimerLabel(0),
         enabled = enabled,
         onActivate = {
             onPresentPicker(
                 HudPickerPresentation(
                     title = title,
-                    options = buildList {
-                        if (active != null) add(HudPickerOption("cancel", cancelLabel))
-                        add(HudPickerOption("off", offLabel))
-                        addAll(SLEEP_TIMER_PRESETS.zip(presetLabels) { minutes, label -> HudPickerOption(minutes.toString(), label) })
-                    },
-                    selectedId = if (active != null) "cancel" else "off",
+                    options = options,
+                    selectedId = sleepTimerChoice(remaining).toString(),
                     dismissesHud = true,
-                    onSelect = { id ->
-                        when (id) {
-                            "cancel", "off" -> onCancel()
-                            else -> id.toIntOrNull()?.let(onStart)
-                        }
-                    },
+                    onSelect = { id -> id.toIntOrNull()?.let { if (it == 0) onCancel() else onStart(it) } },
                 ),
             )
         },
@@ -1283,7 +1287,7 @@ internal fun HudSleepTimerRow(
  * pages take the menu's place; Back steps out (handled by the HUD).
  */
 @Composable
-private fun HudSubtitlesMenu(
+internal fun HudSubtitlesMenu(
     presentation: TvSubtitleHudPresentation,
     secondary: List<TvSecondarySubtitleOption>,
     page: HudSubtitlePage,
@@ -2077,20 +2081,25 @@ private fun speedOptionId(speed: Double): String =
 private fun formatTvPlaybackSpeed(speed: Double): String =
     "${LocaleFormat.decimal(speed, maxFractionDigits = 2)}×"
 
-/** Sleep-timer presets (minutes) — mirrors the phone SleepTimerSheet. */
-internal val SLEEP_TIMER_PRESETS = listOf(15, 30, 45, 60, 90)
+/** What the sleep timer offers, in minutes, as on tvOS. 0 is Off. */
+private val SLEEP_TIMER_CHOICES = listOf(0, 5, 15, 30, 45, 60, 120)
+
+/** The choice a running timer is checked at: the shortest that covers what is left. */
+internal fun sleepTimerChoice(remainingSeconds: Int): Int {
+    val minutes = (remainingSeconds + 59) / 60
+    return SLEEP_TIMER_CHOICES.firstOrNull { it >= minutes } ?: SLEEP_TIMER_CHOICES.last()
+}
 
 @Composable
-internal fun formatSleepRemaining(totalSeconds: Int): String {
-    val s = totalSeconds.coerceAtLeast(0)
-    val m = s / 60
-    val sec = LocaleFormat.integer(s % 60)
-    return if (m > 0) {
-        stringResource(CommonR.string.catalog_runtimeMinutesSeconds, LocaleFormat.integer(m), sec)
-    } else {
-        stringResource(CommonR.string.catalog_runtimeSeconds, sec)
-    }
+private fun sleepTimerLabel(minutes: Int): String = when {
+    minutes == 0 -> stringResource(CommonR.string.player_sleepTimer_off)
+    minutes < 60 -> pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, minutes, minutes)
+    else -> pluralStringResource(CommonR.plurals.player_sleepTimer_hours, minutes / 60, minutes / 60)
 }
+
+/** "14:59", and more than an hour in minutes too. */
+internal fun formatSleepRemaining(totalSeconds: Int): String =
+    totalSeconds.coerceAtLeast(0).let { LocaleFormat.clock(0, it / 60, it % 60) }
 
 @Composable
 internal fun hoursMinutesLabel(minutes: Int): String = when {
@@ -2106,8 +2115,8 @@ internal fun hoursMinutesLabel(minutes: Int): String = when {
 /** Aspect (video-gravity) option labels — mirrors tvOS VideoGravity. */
 @StringRes
 internal fun fillModeLabel(mode: VideoFillMode): Int = when (mode) {
-    VideoFillMode.Fit -> CommonR.string.player_hud_aspectLetterbox
-    VideoFillMode.Zoom -> CommonR.string.player_hud_aspectZoom
+    VideoFillMode.Fit -> CommonR.string.player_aspect_fit
+    VideoFillMode.Zoom -> CommonR.string.player_aspect_fill
     VideoFillMode.Stretch -> CommonR.string.player_aspect_stretch
 }
 
@@ -2805,8 +2814,6 @@ internal data class HudPickerOption(
     val detail: String? = null,
     /** A short value at the row's end, such as "1×" beside "Normal" or a bitrate. */
     val trailing: String? = null,
-    /** More than one for names that must be readable in full. */
-    val labelLines: Int = 1,
     /** False lists the option dimmed, out of focus and Select. */
     val enabled: Boolean = true,
 )
@@ -3133,7 +3140,7 @@ internal fun HudPickerOptionRow(
                 text = option.label,
                 style = TvPlayerType.Row,
                 color = colors.content,
-                maxLines = option.labelLines,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             option.detail?.let { detail ->

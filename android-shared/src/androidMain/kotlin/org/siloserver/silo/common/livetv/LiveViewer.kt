@@ -134,9 +134,12 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     /** The live channel stopped and says why. It stays so until the viewer picks a channel or tries again. */
     internal var liveStopped by mutableStateOf(false)
 
-    /** Where a second quick press of Play/Pause goes: the channel watched before this one. */
+    /**
+     * Where a second quick press of Play/Pause goes: the channel watched before this one. While a channel
+     * tunes, that is the one that showed a picture last.
+     */
     internal var previousChannel: TvChannel? = null
-        get() = (field ?: earlierChannel)?.takeIf { it.id != channel?.id }
+        get() = listOf(shown, field, earlierChannel).firstOrNull { it != null && it.id != channel?.id }
         private set
 
     /** The channel list was opened over the bare picture, where closing it returns. */

@@ -1,7 +1,10 @@
 package org.siloserver.silo.tv.ui.screens.livetv
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +35,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -42,6 +46,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -57,9 +62,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.livetv.LiveControlsEntry
 import org.siloserver.silo.common.livetv.LiveListChoice
 import org.siloserver.silo.common.livetv.LiveSkipLimit
@@ -85,6 +94,7 @@ import org.siloserver.silo.tv.ui.screens.player.ChapterInfo
 import org.siloserver.silo.tv.ui.screens.player.LiveRed
 import org.siloserver.silo.tv.ui.screens.player.TvChannelBar
 import org.siloserver.silo.tv.ui.screens.player.TvClockTexts
+import org.siloserver.silo.tv.ui.screens.player.TvHoldSeekIndicator
 import org.siloserver.silo.tv.ui.screens.player.TvPausedLabel
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerControlsFrame
@@ -96,6 +106,7 @@ import org.siloserver.silo.tv.ui.screens.player.TvPlayerScrubber
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerShelf
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerTransportCluster
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerType
+import org.siloserver.silo.tv.ui.screens.player.TvPlayerViewModel
 import org.siloserver.silo.tv.ui.screens.player.TvReturnButton
 import org.siloserver.silo.tv.ui.screens.player.TvShelfRow
 import org.siloserver.silo.tv.ui.screens.player.TvShelfState
@@ -118,7 +129,10 @@ import org.siloserver.silo.viewmodel.GuideFilter
  * is: the live one, or the library's for a scheduled channel.
  */
 @Stable
-internal class TvChannelPicture {
+internal class TvChannelPicture(
+    /** Saved for films and channels alike. */
+    val chooseFillMode: (VideoFillMode) -> Unit = {},
+) {
     var audio by mutableStateOf<List<LiveTrack>>(emptyList())
 
     /** Off first. Nothing but Off is no choice. */
@@ -127,8 +141,10 @@ internal class TvChannelPicture {
     /** Chapters of a scheduled channel's program. */
     var chapters by mutableStateOf<List<VersionChapter>>(emptyList())
 
-    /** Kept from one program and one channel to the next. */
     var fillMode by mutableStateOf(VideoFillMode.Fit)
+
+    /** The library's player, which a scheduled channel plays in. */
+    var library by mutableStateOf<TvPlayerViewModel?>(null)
 
     /** Read where they are drawn: they change all the time, and mostly nobody looks. */
     var facts: @Composable () -> List<Pair<String, String>> by mutableStateOf({ emptyList() })
@@ -155,16 +171,19 @@ internal data class TvChannelStretch(val start: Double, val end: Double) {
 /**
  * The program that is on. A viewer who went back past its start still finds
  * their place, and a channel without listings shows what can be rewound.
+ * With a place [picked] before all that, it goes back to the oldest moment, so
+ * that the place can be seen to move.
  */
-internal fun tvChannelStretch(span: LiveSpan, program: OnNowProgram?, nowMs: Long): TvChannelStretch =
+internal fun tvChannelStretch(span: LiveSpan, program: OnNowProgram?, nowMs: Long, picked: Double? = null): TvChannelStretch {
     if (program == null || nowMs !in program.startMs until program.endMs) {
-        TvChannelStretch(span.start, maxOf(span.live, span.start + 1))
-    } else {
-        TvChannelStretch(
-            start = minOf(span.live - (nowMs - program.startMs) / 1_000.0, span.position),
-            end = span.live + (program.endMs - nowMs) / 1_000.0,
-        )
+        return TvChannelStretch(span.start, maxOf(span.live, span.start + 1))
     }
+    val start = minOf(span.live - (nowMs - program.startMs) / 1_000.0, span.position)
+    return TvChannelStretch(
+        start = if (picked != null && picked < start) minOf(start, span.earliest) else start,
+        end = span.live + (program.endMs - nowMs) / 1_000.0,
+    )
+}
 
 /**
  * A channel's controls, laid out as the library player's are. Apple TV's
@@ -184,6 +203,8 @@ internal fun BoxScope.TvChannelControls(
     val actions = controls.actions
     val format = controls.format
     val visible = controls.visible
+    val live = controls.station.mode == "live"
+    val library = picture.library
     val shelfRows by rows.state.collectAsState()
     val marks by store.favoriteMarks.collectAsState()
     val shelfState = remember { TvShelfState() }
@@ -206,6 +227,8 @@ internal fun BoxScope.TvChannelControls(
     var panelReady by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
     var picked by remember { mutableDoubleStateOf(0.0) }
+    val noThumbnail = remember { MutableStateFlow<ImageBitmap?>(null) }
+    val thumbnail by (library?.trickplayThumbnail ?: noThumbnail).collectAsState()
     var moves by remember { mutableIntStateOf(0) }
 
     var note by remember { mutableStateOf<LiveSkipLimit?>(null) }
@@ -220,23 +243,33 @@ internal fun BoxScope.TvChannelControls(
         note = null
     }
 
-    // After a skip over the picture the timeline shows by itself.
+    val scope = rememberCoroutineScope()
+    val latestSpan by rememberUpdatedState(actions.span)
+    val run = remember(controls.station.id) { TvChannelRun(scope, { latestSpan() }) }
+    val hidden = !visible && !controls.listOpen && controls.status.hasPicture
+    LaunchedEffect(run, hidden) { if (!hidden) run.stop() }
+    DisposableEffect(run) { onDispose(run::stop) }
+
+    // After a skip over the picture, or a run, the timeline shows by itself.
     var peek by remember(controls.station.id) { mutableStateOf(false) }
-    LaunchedEffect(controls.skips) {
-        if (controls.skips == 0) return@LaunchedEffect
-        tell(controls.limit)
+    var runs by remember(controls.station.id) { mutableIntStateOf(0) }
+    LaunchedEffect(controls.skips) { if (controls.skips != 0) tell(controls.limit) }
+    LaunchedEffect(controls.skips, runs) {
+        if (visible || controls.skips + runs == 0) return@LaunchedEffect
         peek = true
         delay(NOTE_MS)
         peek = false
     }
-    val peeks = peek && !visible && !controls.listOpen && !controls.status.tuning
+    LaunchedEffect(visible) { if (visible) peek = false }
+    // A scheduled channel's run has a card of its own, as over a film.
+    val peeks = (peek || run.isRunning && live) && !visible && !controls.listOpen && !controls.status.tuning
 
     // Followed only while something shows it.
-    val follows = visible || peeks
+    val follows = visible || peeks || run.isRunning
     // Only the timeline and the badge read it: it ticks, and the rest stays as it is.
     val clock = produceState(
         remember { actions.span() to controls.serverNow() },
-        follows, controls.station.id, controls.status, controls.skips, moves,
+        follows, controls.station.id, controls.status, controls.skips, moves, runs,
     ) {
         while (follows) {
             value = actions.span() to controls.serverNow()
@@ -255,11 +288,17 @@ internal fun BoxScope.TvChannelControls(
     }
     var enteredEntry by remember { mutableIntStateOf(-1) }
 
+    /** Where the controls open, if on one of the first two buttons. */
+    fun openingButton(): Place.Button? = when (link.entry) {
+        LiveControlsEntry.Pause -> Place.Button(TvTransportTarget.PlayPause)
+        LiveControlsEntry.Channels -> Place.Button(TvTransportTarget.Channels)
+        else -> null
+    }
+
     /** Where focus is on its way to, and null once it is there. Quick presses go on from it. */
     fun awaited(): Place? = when {
         !visible -> null
-        link.entryNonce != enteredEntry && link.entryNonce != passedEntry && link.entry == LiveControlsEntry.Pause ->
-            Place.Button(TvTransportTarget.PlayPause)
+        link.entryNonce != enteredEntry && link.entryNonce != passedEntry && openingButton() != null -> openingButton()
         landing != null && landing?.nonce != landed -> landing?.place
         else -> null
     }
@@ -279,7 +318,7 @@ internal fun BoxScope.TvChannelControls(
 
     val hasSubtitles = picture.subtitles.size > 1
     // One service has nothing to choose, so its button turns it on and off.
-    val togglesSubtitles = picture.subtitles.size == 2 && controls.station.mode == "live"
+    val togglesSubtitles = picture.subtitles.size == 2 && live
     val menus = remember(hasSubtitles, picture.audio.size > 1) {
         buildList {
             if (hasSubtitles) add(TvPlayerMenu.Subtitles)
@@ -353,7 +392,7 @@ internal fun BoxScope.TvChannelControls(
             menu != null -> if (!menuState.back()) closeMenu()
             panel != null -> closePanel()
             picking -> cancelPick()
-            shelfState.focused != null -> land(buttonLeft())
+            shelfState.focused != null -> land(if (live) buttonLeft() else Place.Button(TvTransportTarget.PlayPause))
             else -> return false
         }
         return true
@@ -373,14 +412,15 @@ internal fun BoxScope.TvChannelControls(
         link.hasFocus = { awaited() == null }
         link.onEarlySideways = { right ->
             val buttons = listOf(TvTransportTarget.PlayPause, TvTransportTarget.Channels) + menus.map { TvTransportTarget.Menu(it) }
-            val by = if (right != rtl) 1 else -1
             val place = awaited()
             if (place is Place.Row) {
+                val by = if (right != rtl) 1 else -1
                 val last = (shelfState.counts[place.row] ?: Int.MAX_VALUE) - 1
                 land(place.copy(index = (place.index + by).coerceIn(0, last.coerceAtLeast(0))))
             } else {
                 val at = buttons.indexOf((place as? Place.Button)?.target).coerceAtLeast(0)
-                land(Place.Button(buttons[(at + by).coerceIn(buttons.indices)]))
+                // The buttons run left to right in every language.
+                land(Place.Button(buttons[(at + if (right) 1 else -1).coerceIn(buttons.indices)]))
             }
         }
         link.onEarlySelect = {
@@ -400,6 +440,17 @@ internal fun BoxScope.TvChannelControls(
                 else -> place != null
             }
         }
+        link.isRunning = { run.isRunning }
+        link.onRun = { forward, held ->
+            if (!held) run.changeSpeed(forward) else if (live || !run.isRunning) run.start(forward, speedsUp = !live)
+        }
+        link.onRunEnds = { goThere ->
+            if (run.isRunning) {
+                if (goThere) actions.seekTo(run.at)
+                run.stop()
+                if (live) runs++
+            }
+        }
         link.onListOpens = { returnPlace = lastPlace }
         link.modal = visible && (menu != null || panel != null)
         link.picking = visible && picking
@@ -408,6 +459,8 @@ internal fun BoxScope.TvChannelControls(
         val reach = when {
             // Info stands alone, with nothing under it.
             menu == TvPlayerMenu.Info -> 0.dp
+            visible && menu != null && menuState.showsChapters -> TvPlayerMetrics.MenuBottom + ChapterStripHeight
+            visible && picking && thumbnail != null -> TvPlayerMetrics.DockHeight + PreviewReach
             visible && rowsOpen -> TvPlayerMetrics.DockHeight + TvPlayerMetrics.ShelfRise
             visible -> TvPlayerMetrics.DockHeight
             peeks -> TvPlayerMetrics.PeekHeight
@@ -422,6 +475,9 @@ internal fun BoxScope.TvChannelControls(
             link.hasFocus = null
             link.onEarlySideways = null
             link.onEarlySelect = null
+            link.isRunning = null
+            link.onRun = null
+            link.onRunEnds = null
             link.onListOpens = null
             link.modal = false
             link.picking = false
@@ -438,7 +494,6 @@ internal fun BoxScope.TvChannelControls(
         panelReady = false
         picking = false
         note = null
-        shelfState.reset()
         passedEntry = -1
         enteredEntry = -1
         // The list leads back to where it was opened from.
@@ -446,6 +501,9 @@ internal fun BoxScope.TvChannelControls(
             lastButton = TvTransportTarget.PlayPause
             lastPlace = Place.Button(TvTransportTarget.PlayPause)
         }
+        // The rows stay where they are while the controls fade.
+        delay(TvPlayerMetrics.HIDE_MS.toLong())
+        shelfState.reset()
     }
     LaunchedEffect(visible, controls.station.id) { if (visible) rows.refresh(controls.station) }
     LaunchedEffect(visible, link.entryNonce) {
@@ -454,8 +512,7 @@ internal fun BoxScope.TvChannelControls(
         // A second press went on already.
         if (passedEntry == link.entryNonce) return@LaunchedEffect
         when (link.entry) {
-            LiveControlsEntry.Pause -> land(Place.Button(TvTransportTarget.PlayPause))
-            LiveControlsEntry.Timeline -> land(if (canSeek) Place.Timeline else Place.Button(TvTransportTarget.PlayPause))
+            LiveControlsEntry.Pause, LiveControlsEntry.Channels -> openingButton()?.let(::land)
             LiveControlsEntry.Info -> land(Place.Row(TvShelfRow.Info, 0))
             LiveControlsEntry.WhereLeft -> land(returnPlace)
             LiveControlsEntry.Subtitles -> {
@@ -501,12 +558,26 @@ internal fun BoxScope.TvChannelControls(
             if (visible && timelineHasFocus) land(Place.Button(TvTransportTarget.PlayPause))
         }
     }
+    // The channel went on to a program or a stream without the choice.
+    LaunchedEffect(menu, menus) {
+        if (menu != null && menu != TvPlayerMenu.Info && menu !in menus) closeMenu()
+    }
+    // A scheduled channel's picture stands still while a place is picked. Play from elsewhere drops the place.
+    LaunchedEffect(controls.status.paused) {
+        if (!controls.status.paused && picking && !live) cancelPick()
+    }
+    LaunchedEffect(library, run) {
+        if (library == null) return@LaunchedEffect
+        snapshotFlow { if (picking) picked else run.at.takeIf { run.isRunning } }.distinctUntilChanged().drop(1).collect(library::showTrickplay)
+    }
     val behind = visible && isBehind
     LaunchedEffect(behind) {
         if (!behind && focusedButton == TvTransportTarget.Corner) land(Place.Button(TvTransportTarget.PlayPause))
     }
 
     val program = controls.program
+    // As last read: while the controls are hidden, nothing asks the player.
+    val lastFacts = remember { arrayOf(emptyList<Pair<String, String>>()) }
     val description by produceState(
         program?.summary?.overview ?: program?.program?.description, visible, program?.program?.id,
     ) {
@@ -524,17 +595,18 @@ internal fun BoxScope.TvChannelControls(
             chapters = picture.chapters,
             clock = clock,
             note = note,
-            picking = picking && interactive,
-            picked = picked,
+            picking = if (interactive) picking else run.isRunning,
+            picked = if (interactive) picked else run.at,
+            runRate = if (interactive) 0 else run.rate,
+            preview = thumbnail.takeIf { interactive },
             overPicture = !interactive,
             focus = timelineFocus,
             focusEnabled = interactive && visible && menu == null && panel == null,
             skipBackSeconds = skipBackSeconds,
             skipForwardSeconds = skipForwardSeconds,
-            onSkip = {
-                tell(actions.skip(it))
-                moves++
-            },
+            onSkip = actions.skip,
+            onPlayPause = actions.playPause,
+            playIntent = { library?.currentPlayIntent ?: 0L },
             onPick = { picking = true },
             onPicked = { picked = it; actions.interact() },
             onCommit = {
@@ -555,7 +627,10 @@ internal fun BoxScope.TvChannelControls(
         )
     }
 
-    TvPlayerControlsFrame(
+    // Built with the first opening and kept, asleep, for the next.
+    var built by remember { mutableStateOf(false) }
+    SideEffect { if (visible) built = true }
+    if (visible || built) TvPlayerControlsFrame(
         visible = visible,
         shelfOpen = rowsOpen,
         menuOpen = menu != null || panel != null,
@@ -579,31 +654,34 @@ internal fun BoxScope.TvChannelControls(
                 LeftToRight { timeline(true) }
                 Spacer(Modifier.height(TvPlayerMetrics.ButtonSpacing))
                 Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = TvPlayerChrome.SideInset)) {
-                    TvPlayerTransportCluster(
-                        isPlaying = !controls.status.paused,
-                        onPlayPause = actions.playPause,
-                        menus = menus,
-                        openMenu = menu,
-                        onOpenMenu = ::openMenu,
-                        onNextEpisode = null,
-                        enabled = visible && menu == null && !panelReady && !picking,
-                        focus = buttonFocus,
-                        onMoveUp = { move(up = true) },
-                        onMoveDown = { move(up = false) },
-                        onFocusedTarget = {
-                            focusedButton = it
-                            lastButton = it
-                            lastPlace = Place.Button(it)
-                        },
-                        onMenuPlaced = { which, x -> menuStarts[which] = x },
-                        onChannels = { actions.openList(null, null) },
-                        subtitlesLabel = if (!togglesSubtitles) null else stringResource(
-                            if (picture.subtitles.first().selected) R.string.tv_player_subtitlesOff else R.string.tv_player_subtitlesOn,
-                        ),
-                        modifier = Modifier
-                            .onFocusChanged { if (it.hasFocus) shelfState.onLeft() else focusedButton = null }
-                            .graphicsLayer { alpha = if (picking) 0f else 1f },
-                    )
+                    LeftToRight {
+                        TvPlayerTransportCluster(
+                            isPlaying = !controls.status.paused,
+                            onPlayPause = actions.playPause,
+                            dimsPlayPause = live && !controls.status.hasPicture,
+                            menus = menus,
+                            openMenu = menu,
+                            onOpenMenu = ::openMenu,
+                            onNextEpisode = null,
+                            enabled = visible && menu == null && !panelReady && !picking,
+                            focus = buttonFocus,
+                            onMoveUp = { move(up = true) },
+                            onMoveDown = { move(up = false) },
+                            onFocusedTarget = {
+                                focusedButton = it
+                                lastButton = it
+                                lastPlace = Place.Button(it)
+                            },
+                            onMenuPlaced = { which, x -> menuStarts[which] = x },
+                            onChannels = { actions.openList(null, null) },
+                            subtitlesLabel = if (!togglesSubtitles) null else stringResource(
+                                if (picture.subtitles.first().selected) R.string.tv_player_subtitlesOff else R.string.tv_player_subtitlesOn,
+                            ),
+                            modifier = Modifier
+                                .onFocusChanged { if (it.hasFocus) shelfState.onLeft() else focusedButton = null }
+                                .graphicsLayer { alpha = if (picking) 0f else 1f },
+                        )
+                    }
                     if (picking) Text(stringResource(R.string.player_scrubber_hint), style = TvPlayerType.ControlLabel, maxLines = 1)
                 }
                 Spacer(Modifier.height(TvPlayerMetrics.ShelfSpacing))
@@ -614,7 +692,7 @@ internal fun BoxScope.TvChannelControls(
                     title = { row ->
                         when (row) {
                             TvShelfRow.RecentChannels -> stringResource(R.string.tv_player_recentChannels)
-                            TvShelfRow.Neighbours -> stringResource(R.string.tv_player_moreIn, neighbours?.scope?.name.orEmpty())
+                            TvShelfRow.Neighbours -> stringResourceWithNames(R.string.tv_player_moreIn, neighbours?.scope?.name.orEmpty())
                             else -> stringResource(R.string.options_tabInfo)
                         }
                     },
@@ -633,7 +711,7 @@ internal fun BoxScope.TvChannelControls(
                     if (row == TvShelfRow.Info) {
                         TvPlayerInfoCard(
                             overview = description,
-                            facts = channelFacts(controls, picture),
+                            facts = if (visible) channelFacts(controls, picture).also { lastFacts[0] = it } else lastFacts[0],
                             onClick = { openMenu(TvPlayerMenu.Info) },
                             focus = focus.onFocusChanged { if (it.hasFocus) lastPlace = Place.Row(row, index) },
                             modifier = Modifier.fillParentCardWidth(),
@@ -675,7 +753,8 @@ internal fun BoxScope.TvChannelControls(
                     }
                 }
             }
-            if (behind && !picking) {
+            // A menu reaches over the end of the button row. On a live channel the button stays under it.
+            if (behind && !picking && (menu == null || live)) {
                 TvReturnButton(
                     label = stringResource(R.string.tv_player_goLive),
                     icon = Icons.Rounded.Sensors,
@@ -708,15 +787,35 @@ internal fun BoxScope.TvChannelControls(
                 .padding(horizontal = TvPlayerChrome.SideInset).padding(top = TvPlayerMetrics.Top),
         ) { TvChannelHeader(controls, behind = { null }) }
     }
-    if (peeks) {
+    AnimatedVisibility(
+        visible = peeks,
+        enter = fadeIn(tween(TvPlayerMetrics.PEEK_FADE_MS)),
+        exit = fadeOut(tween(TvPlayerMetrics.PEEK_FADE_MS)),
+        modifier = Modifier.align(Alignment.BottomCenter),
+    ) {
         Box(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            Modifier.fillMaxWidth()
                 .tvPeekShade()
                 // Only a limit is worth saying: TalkBack reads it, not the bar.
                 .semantics { liveRegion = LiveRegionMode.Polite },
         ) { LeftToRight { timeline(false) } }
     }
-    if (!visible && !controls.listOpen && controls.status.paused) TvPausedLabel()
+    if (run.isRunning && !live) {
+        Box(Modifier.align(Alignment.TopCenter).padding(top = 80.dp)) {
+            LeftToRight {
+                val (span, nowMs) = clock.value
+                TvHoldSeekIndicator(
+                    isVisible = true,
+                    rate = run.rate,
+                    previewTimeSec = run.at,
+                    durationSec = span?.let { tvChannelStretch(it, controls.program, nowMs).end } ?: 0.0,
+                    thumbnail = thumbnail,
+                )
+            }
+        }
+    }
+    // A run says itself where it is, and a live channel's timeline stands in for the word.
+    if (hidden && controls.status.paused && !run.isRunning && !(if (live) peeks else controls.status.loading)) TvPausedLabel()
     if (visible && menu != TvPlayerMenu.Info) TvChannelSleepChip(sleepTimer)
 
     menu?.takeIf { visible }?.let { open ->
@@ -727,7 +826,6 @@ internal fun BoxScope.TvChannelControls(
             controls = controls,
             picture = picture,
             description = description,
-            span = { clock.value.first },
             sleepTimer = sleepTimer,
             onSeek = {
                 actions.seekTo(it)
@@ -764,6 +862,9 @@ internal fun BoxScope.TvChannelControls(
 /** As the viewer left it: [marks] know of a change that the entry's answer can't. */
 internal fun LiveTvStore.isFavorite(entry: OnNowEntry, marks: Map<String, FavoriteMark>): Boolean =
     if (entry.channel.id in marks) withFavorites(entry.channel, entry.readStamp).favorite else entry.channel.favorite
+
+/** How far the preview of a picked place reaches above the timeline. */
+private val PreviewReach = 130.dp
 
 private const val NOTE_MS = 3_000L
 private const val ROW_FOCUS_MS = 1_000L
@@ -809,10 +910,10 @@ private fun TvChannelHeader(controls: LiveTvControls, behind: () -> Double?, mod
                 station.name, style = TvPlayerType.HeaderLine, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (!controls.status.tuning) TvLiveBadge(behind)
+            if (controls.status.hasPicture) TvLiveBadge(behind)
         }
         // "Live" beside the channel says where the viewer is, and there is only one of them.
-        val mark = program?.mark(controls.now)?.takeUnless { it == ProgramMark.Live && atLive && !controls.status.tuning }
+        val mark = program?.mark(controls.now)?.takeUnless { it == ProgramMark.Live && atLive && controls.status.hasPicture }
         MarkedTitle(mark, Modifier.widthIn(max = TvPlayerHeaderWidth), size = 13) {
             Text(
                 controls.title, it, style = TvPlayerType.HeaderTitle,
@@ -866,12 +967,17 @@ private fun TvChannelTimeline(
     note: LiveSkipLimit?,
     picking: Boolean,
     picked: Double,
+    runRate: Int,
+    /** What the program shows at [picked]. */
+    preview: ImageBitmap?,
     overPicture: Boolean,
     focus: FocusRequester,
     focusEnabled: Boolean,
     skipBackSeconds: Int,
     skipForwardSeconds: Int,
     onSkip: (Double) -> Unit,
+    onPlayPause: () -> Unit,
+    playIntent: () -> Long,
     onPick: () -> Unit,
     onPicked: (Double) -> Unit,
     onCommit: () -> Unit,
@@ -883,36 +989,38 @@ private fun TvChannelTimeline(
     val (span, nowMs) = clock.value
     val format = controls.format
     val program = controls.program
+    val live = controls.station.mode == "live"
     // Without rewind the bar only shows how far the program is.
     val shownSpan = span ?: LiveSpan(0.0, 0.0, 0.0)
-    val stretch = if (span == null && program == null) TvChannelStretch(-1.0, 0.0) else tvChannelStretch(shownSpan, program, nowMs)
+    val stretch = if (span == null && program == null) TvChannelStretch(-1.0, 0.0) else {
+        tvChannelStretch(shownSpan, program, nowMs, picked.takeIf { picking })
+    }
     val position = if (picking) picked else shownSpan.position
     fun moment(at: Double): String = format.time(nowMs + ((at - shownSpan.live) * 1_000).toLong())
-    val leading = if (!picking) moment(stretch.start) else {
-        val behind = shownSpan.live - picked
-        if (behind <= LiveSpan.AT_LIVE) stringResource(R.string.tv_player_live)
-        else moment(picked) + "   " + stringResource(R.string.tv_live_atPosition, formatScrubberTime(behind))
+    val limit = when (note) {
+        LiveSkipLimit.Live -> stringResource(R.string.tv_player_live)
+        LiveSkipLimit.Unavailable -> stringResource(R.string.tv_player_rewindUnavailable)
+        null -> null
     }
+    val lag = if (picking && live) stringResource(R.string.tv_live_atPosition, formatScrubberTime(shownSpan.live - picked)) else null
     val middle = when {
-        note == LiveSkipLimit.Live -> stringResource(R.string.tv_player_live)
-        note != null -> stringResource(R.string.tv_player_rewindUnavailable)
+        lag != null || limit != null -> lag ?: limit
         chapters.isNotEmpty() -> tvChapterTitle(chapters[chapterIndexAt(chapters, position)])
-        span != null && !picking && (span.earliest - stretch.start) / stretch.length > 0.015 ->
+        live && span != null && (span.earliest - stretch.start) / stretch.length > 0.015 ->
             stringResource(R.string.tv_player_rewindFrom, moment(span.earliest))
         else -> null
     }
-    val ticks = remember(chapters, stretch.start, stretch.end) {
-        chapters.map { ChapterInfo(it.startSeconds - stretch.start, null) }.filter { it.timeSec in 0.0..stretch.length }
-    }
+    val ticks = remember(chapters) { chapters.map { ChapterInfo(it.startSeconds, null) } }
     TvPlayerScrubber(
         modifier = Modifier
             .padding(horizontal = TvPlayerChrome.SideInset)
             .then(if (focusEnabled) Modifier.onFocusChanged { onFocused(it.hasFocus) } else Modifier.clearAndSetSemantics { }),
-        positionSec = shownSpan.position - stretch.start,
+        positionSec = shownSpan.position,
         durationSec = stretch.length,
         bufferedAheadSec = 0.0,
         isScrubbing = picking,
-        scrubPreviewSec = picked - stretch.start,
+        scrubPreviewSec = picked,
+        previewThumbnail = preview,
         chapters = ticks,
         cancelOnBlur = true,
         skipBackSeconds = skipBackSeconds,
@@ -924,26 +1032,31 @@ private fun TvChannelTimeline(
             onPick()
             true
         },
-        onUpdateScrub = { onPicked(shownSpan.clamped(stretch.start + it)) },
+        onUpdateScrub = { onPicked(shownSpan.clamped(it)) },
         onCommitScrub = onCommit,
         onCancelScrub = onCancel,
         onRequestFocus = focus,
-        onPlayPause = {},
+        onPlayPause = onPlayPause,
         isPaused = controls.status.paused,
-        // The channel goes on, and a pause would put the viewer behind it.
-        pausesToPick = false,
+        // A live channel goes on, and a pause would put the viewer behind it.
+        pausesToPick = !live,
+        playIntent = playIntent,
         onMoveDownToTransport = { onLeave() },
         onExitWhenIdle = onHide,
         focusEnabled = focusEnabled && span != null,
         overPicture = overPicture,
         channel = TvChannelBar(
-            earliestSec = shownSpan.earliest - stretch.start,
-            liveSec = span?.let { it.live - stretch.start },
-            isLive = controls.station.mode == "live",
-            leading = leading,
-            middle = middle,
-            trailing = program?.let { format.timeLeft(it.endMs, nowMs) },
-            isMiddleNote = note != null,
+            startSec = stretch.start,
+            earliestSec = shownSpan.earliest,
+            liveSec = span?.live,
+            isLive = live,
+            // Without a program or rewind there is no time to name, and a note stands in its place.
+            leading = if (span == null && program == null) middle.orEmpty() else moment(if (picking) picked else stretch.start),
+            middle = middle.takeUnless { span == null && program == null },
+            // The last minute counts until the next program is here.
+            trailing = program?.let { format.timeLeft(maxOf(it.endMs, nowMs + 1), nowMs) },
+            isMiddleNote = lag != null || limit != null,
+            runRate = runRate,
         ),
     )
 }

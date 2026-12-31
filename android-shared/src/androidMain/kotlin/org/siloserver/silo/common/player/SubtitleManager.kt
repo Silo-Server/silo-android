@@ -40,6 +40,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import org.siloserver.silo.common.livetv.CAPTION_LIFT
 import org.siloserver.silo.common.player.subtitle.ClockedCueTrack
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.libass.LibassBridge
@@ -436,7 +437,13 @@ class SubtitleManager(
      * this after PlayerView/player/resize-mode changes; the installed sync also
      * reacts to later layout and video-size callbacks.
      */
-    fun syncSubtitleVideoBounds(playerView: PlayerView, controlsReachPx: Int? = null, besideDrawer: Boolean? = null) {
+    fun syncSubtitleVideoBounds(
+        playerView: PlayerView,
+        controlsReachPx: Int? = null,
+        besideDrawer: Boolean? = null,
+        /** How far up the screen the controls can push subtitles, as a share of it. */
+        maxLift: Float? = null,
+    ) {
         playerView.subtitleView?.let { libassBridge?.attachTo(it) }
         val existing = videoRectSyncs[playerView]
         val sync = if (existing?.isDisposed == true || existing == null) {
@@ -463,6 +470,7 @@ class SubtitleManager(
         }
         // An appearance refresh can run during a pause. Keep the current overlay until the host hides it.
         if (controlsReachPx != null) sync.controlsReachPx = controlsReachPx
+        if (maxLift != null) sync.maxLift = maxLift
         if (besideDrawer != null) sync.besideDrawer = besideDrawer
         sync.updateAndReconcileAfterLayout()
     }
@@ -1138,6 +1146,7 @@ internal fun subtitleBottomPaddingFractionForCanvas(
     playerHeight: Int,
     controlsReachPx: Int = 0,
     drawerPictureBottom: Int? = null,
+    maxLift: Float = CAPTION_LIFT,
 ): Float {
     if (
         position != SubtitlePositionPreset.Bottom ||
@@ -1152,7 +1161,7 @@ internal fun subtitleBottomPaddingFractionForCanvas(
     val targetBottom = minOf(
         drawerPictureBottom?.let { it + canvasHeight * .10f } ?: playerHeight.toFloat(),
         playerHeight * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION),
-        playerHeight - controlsReachPx.coerceIn(0, playerHeight / 2).toFloat(),
+        playerHeight - controlsReachPx.coerceIn(0, (playerHeight * maxLift).toInt()).toFloat(),
     )
     return ((canvasBottomInPlayerSpace - targetBottom) / canvasHeight)
         .coerceIn(MIN_SUBTITLE_BOTTOM_PADDING, 1f)
@@ -1610,6 +1619,7 @@ private class SubtitleVideoRectSync(
     /** Mirrors the content frame's `clipChildren`, which starts out enabled. */
     private var contentFrameClipped = true
     var controlsReachPx = 0
+    var maxLift = CAPTION_LIFT
     var besideDrawer = false
     var textScale = 1f
 
@@ -2181,6 +2191,7 @@ private class SubtitleVideoRectSync(
             playerHeight = playerHeight,
             controlsReachPx = controlsReachPx,
             drawerPictureBottom = drawerPictureBottom,
+            maxLift = maxLift,
         )
         subtitleView.setBottomPaddingFraction(fraction)
         canvasBottomPaddingFraction = fraction

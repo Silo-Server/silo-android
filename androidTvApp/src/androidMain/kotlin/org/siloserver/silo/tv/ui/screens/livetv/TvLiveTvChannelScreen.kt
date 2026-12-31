@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
@@ -26,17 +27,23 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.livetv.LiveSpan
+import org.siloserver.silo.common.player.ActivePlayerHolder
 import org.siloserver.silo.common.player.PlaybackStatsContext
+import org.siloserver.silo.common.player.PlaybackStatsSection
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.common.player.sections
+import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.livetv.PlayerRows
 import org.siloserver.silo.livetv.RecentChannelIds
 import org.siloserver.silo.model.livetv.TvChannel
+import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.tv.ui.screens.player.LEGACY_TV_VIDEO_SEEK_INTERVALS
 import org.siloserver.silo.tv.ui.screens.player.resizeModeForVideoFillMode
 import org.siloserver.silo.tv.ui.screens.player.tvPlayingFacts
@@ -67,8 +74,10 @@ import org.siloserver.silo.tv.ui.screens.player.TvPlayerLaunchArgs
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerRemoteKeyBridge
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerScreen
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerViewModel
+import org.siloserver.silo.tv.ui.screens.player.VideoFillMode
 import org.siloserver.silo.tv.ui.screens.player.audioChoiceLabel
 import org.siloserver.silo.tv.ui.screens.player.buildTvSubtitleHudOptions
+import org.siloserver.silo.tv.ui.screens.player.playingAudioLanguage
 import org.siloserver.silo.tv.ui.screens.player.selectedServerAudioTrackIndex
 import org.siloserver.silo.tv.ui.screens.player.tvLabelResources
 import org.siloserver.silo.tv.ui.screens.watchparty.TvWatchPartyPlayGuardDialog
@@ -212,7 +221,8 @@ private fun TvChannelPlayer(
                 )
             },
         )
-        val ui by playerViewModel.uiState.collectAsState()
+        // Without the clock, which only what is on screen follows.
+        val ui by playerViewModel.presentationState.collectAsState()
         ReportScheduledPause(viewModel, ui.isPaused, ui.sessionId)
         val resources = tvLabelResources()
         val catalog = ui.fileVersions.firstOrNull { it.fileId == (ui.selectedFileId ?: ui.mediaFileId) }?.audioTracks.orEmpty()
@@ -237,35 +247,28 @@ private fun TvChannelPlayer(
         val subtitles = remember(
             ui.subtitleTracks, ui.subtitleUrls, ui.committedSubtitleIdentity, ui.preferredTextLanguage, resources,
         ) {
-            buildTvSubtitleHudOptions(ui.subtitleUrls, ui.subtitleTracks, ui.preferredTextLanguage, resources)
-                .filterNot { it.unplayable }
-                .map { option ->
-                    LiveTrack(option.label, option.plays(ui.committedSubtitleIdentity)) {
-                        playerViewModel.selectSubtitleOption(option.identity)
-                    }
+            buildTvSubtitleHudOptions(ui.subtitleUrls, ui.subtitleTracks, ui.preferredTextLanguage, resources).map { option ->
+                LiveTrack(option.label, option.plays(ui.committedSubtitleIdentity)) {
+                    playerViewModel.selectSubtitleOption(option.identity)
                 }
+            }
         }
         DisposableEffect(playerViewModel) {
             viewer.scheduledToggle = playerViewModel::onPlayPause
-            // A stream starts some seconds late. That is live, until the viewer pauses or goes back.
-            var moved = false
             viewer.scheduledSpan = {
-                val at = playerViewModel.playbackClock.value.position
                 val live = context.livePositionSeconds()
-                if (playerViewModel.uiState.value.isPaused) moved = true
-                if (live - at <= LiveSpan.AT_LIVE) moved = false
-                val behind = moved || viewModel.state.value.behindLive
-                LiveSpan(start = 0.0, live = live, position = if (behind) at.coerceAtMost(live) else live)
-                    .takeIf { !playerViewModel.uiState.value.awaitingFirstFrame }
+                LiveSpan(
+                    start = 0.0, live = live, position = playerViewModel.playbackClock.value.position.coerceAtMost(live),
+                    lag = LiveSpan.SCHEDULED_LAG,
+                ).takeIf { !playerViewModel.uiState.value.awaitingFirstFrame }
             }
-            viewer.scheduledSeek = {
-                moved = true
-                playerViewModel.seekImmediate(it.coerceIn(0.0, context.livePositionSeconds()))
-            }
+            viewer.scheduledSeek = { playerViewModel.seekImmediate(it.coerceIn(0.0, context.livePositionSeconds())) }
+            picture.library = playerViewModel
             onDispose {
                 viewer.scheduledToggle = null
                 viewer.scheduledSpan = null
                 viewer.scheduledSeek = null
+                picture.library = null
                 picture.audio = emptyList()
                 picture.subtitles = emptyList()
                 picture.chapters = emptyList()
@@ -273,28 +276,42 @@ private fun TvChannelPlayer(
                 picture.stats = { emptyList() }
             }
         }
-        LaunchedEffect(playerViewModel, picture.fillMode) { playerViewModel.onVideoFillModeChanged(picture.fillMode) }
         val subtitlesOff = stringResource(R.string.player_tracks_subtitlesOff)
         val audioName = audio.firstOrNull { it.selected }?.name
         val subtitleName = subtitles.firstOrNull { it.selected }?.name ?: subtitlesOff
-        SideEffect {
-            picture.audio = audio
-            picture.subtitles = subtitles
-            picture.chapters = ui.chapters
-            picture.facts = {
-                val now by playerViewModel.uiState.collectAsState()
+        val activePlayer = koinInject<ActivePlayerHolder>()
+        // The same ones as long as the names are, or the controls would be drawn again with each change here.
+        val facts: @Composable () -> List<Pair<String, String>> = remember(playerViewModel, audioName, subtitleName) {
+            {
+                val now by playerViewModel.presentationState.collectAsState()
                 tvPlayingFacts(now.stats, now.playbackPlan, audioName, subtitleName)
             }
-            picture.stats = {
-                val now by playerViewModel.uiState.collectAsState()
+        }
+        val stats: @Composable () -> List<PlaybackStatsSection> = remember(playerViewModel, subtitleName) {
+            {
+                val now by playerViewModel.presentationState.collectAsState()
+                val buffered by produceState(activePlayer.bufferedAheadSeconds()) {
+                    while (true) {
+                        delay(1_000)
+                        value = activePlayer.bufferedAheadSeconds()
+                    }
+                }
                 now.stats.sections(
                     PlaybackStatsContext(
                         plan = now.playbackPlan, container = now.container, subtitles = subtitleName,
-                        isPlaying = now.isPlaying, isPaused = now.isPaused,
+                        audioLanguage = trackLanguageDisplayName(now.playingAudioLanguage(), LocaleFormat.interfaceLocale()),
+                        isPlaying = now.isPlaying, isPaused = now.isPaused, bufferedAheadSeconds = buffered,
                     ),
                     LocalResources.current,
                 )
             }
+        }
+        SideEffect {
+            picture.audio = audio
+            picture.subtitles = subtitles
+            picture.chapters = ui.chapters
+            picture.facts = facts
+            picture.stats = stats
             viewer.scheduledStatus = StreamStatus(
                 loading = !moves || (ui.isBuffering && !ui.isPlaying),
                 tuning = !moves,
@@ -312,6 +329,9 @@ private fun TvChannelPlayer(
         )
     }
 }
+
+private fun ActivePlayerHolder.bufferedAheadSeconds(): Double? =
+    player.value?.let { (it.bufferedPosition - it.currentPosition).coerceAtLeast(0L) / 1_000.0 }
 
 /** What the live player tells the controls about its picture. */
 @Composable
@@ -341,13 +361,19 @@ private fun TvLivePicture(stream: LiveStreamPlayer, picture: TvChannelPicture, s
             picture.subtitles = emptyList()
         }
     }
+    val facts: @Composable () -> List<Pair<String, String>> = remember(stream, audioName, subtitleName) {
+        { tvPlayingFacts(liveStats(stream)?.first ?: PlayerStatsSnapshot(), null, audioName, subtitleName) }
+    }
+    val stats: @Composable () -> List<PlaybackStatsSection> = remember(stream, subtitleName) {
+        {
+            liveStats(stream)?.let { (stats, context) -> stats.sections(context.copy(subtitles = subtitleName), LocalResources.current) }.orEmpty()
+        }
+    }
     SideEffect {
         picture.audio = audio
         picture.subtitles = captions
-        picture.facts = { tvPlayingFacts(liveStats(stream)?.first ?: PlayerStatsSnapshot(), null, audioName, subtitleName) }
-        picture.stats = {
-            liveStats(stream)?.let { (stats, context) -> stats.sections(context.copy(subtitles = subtitleName), LocalResources.current) }.orEmpty()
-        }
+        picture.facts = facts
+        picture.stats = stats
     }
 }
 
@@ -427,9 +453,18 @@ fun LiveTvDestination(
         request.details?.let(guide::selectOnNow)
     }
     val display = rememberChannelDisplay(viewer, scheduled)
-    val picture = remember { TvChannelPicture() }
+    val settings = koinInject<PlayerSettingsStore>()
+    val scope = rememberCoroutineScope()
+    val picture = remember { TvChannelPicture { mode -> scope.launch { settings.setVideoGravity(mode.wireValue) } } }
+    LaunchedEffect(settings) { settings.videoGravityFlow.collect { picture.fillMode = VideoFillMode.fromWire(it) } }
     val rows: TvPlayerRows = koinViewModel()
     val sleepTimer = koinInject<SleepTimerController>()
+    // It goes on from one channel to the next, and ends with the last: it must not pause a film started later.
+    val isWatching = viewer.channel != null
+    val activity = androidx.activity.compose.LocalActivity.current
+    DisposableEffect(isWatching) {
+        onDispose { if (isWatching && activity?.isChangingConfigurations != true) sleepTimer.cancel() }
+    }
     val seekIntervals = koinInject<SeekIntervalStore>()
     fun skipSteps() = seekIntervals.state.value.video(LEGACY_TV_VIDEO_SEEK_INTERVALS)
     DisposableEffect(viewer, rows) {

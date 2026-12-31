@@ -29,6 +29,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
@@ -108,6 +109,8 @@ internal fun TvPlayerTransportCluster(
     subtitlesLabel: String? = null,
     /** A shuffle of films has no next episode to name, only another pick. */
     picksAnother: Boolean = false,
+    /** A channel on its way has nothing to pause yet. The button keeps its focus. */
+    dimsPlayPause: Boolean = false,
 ) {
     Row(
         modifier = modifier.height(TvPlayerMetrics.ButtonHeight),
@@ -124,6 +127,7 @@ internal fun TvPlayerTransportCluster(
             onMoveUp = onMoveUp,
             onMoveDown = onMoveDown,
             onFocusedTarget = onFocusedTarget,
+            modifier = if (dimsPlayPause) Modifier.alpha(0.5f) else Modifier,
         )
         if (onChannels != null) {
             TvPlayerButton(
