@@ -206,16 +206,17 @@ fun SubtitleTracksSection(
     ) {
         val languageValue = LanguageOptions.label(subtitleLanguage, SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE)
         val languageLabels = subtitleLanguageOptions.map { it.second }
+        val hasNoLanguage = subtitleLanguageKnown && subtitleLanguage.isEmpty()
         SettingsIndexedDropdownRow(
             label = stringResource(CommonR.string.settings_control_language),
             value = languageValue.text(),
             options = languageLabels.map { it.text() },
             selectedIndex = languageLabels.indexOf(languageValue),
             onIndexSelected = { onLanguageChanged(subtitleLanguageOptions[it].first) },
+            description = if (hasNoLanguage) stringResource(CommonR.string.settings_subtitles_chooseLanguageNote) else null,
             showDivider = false,
         )
 
-        val hasNoLanguage = subtitleLanguageKnown && subtitleLanguage.isEmpty()
         var choosingLanguage by remember { mutableStateOf(false) }
         Box {
             SettingsSegmentedRow(
@@ -225,11 +226,6 @@ fun SubtitleTracksSection(
                 onIndexSelected = {
                     val mode = SubtitleMode.entries[it]
                     if (mode == SubtitleMode.ALWAYS && hasNoLanguage) choosingLanguage = true else onModeChanged(mode)
-                },
-                description = if (subtitleMode == SubtitleMode.ALWAYS && hasNoLanguage) {
-                    stringResource(CommonR.string.settings_subtitles_chooseLanguageNote)
-                } else {
-                    null
                 },
             )
             SubtitleLanguageMenu(
