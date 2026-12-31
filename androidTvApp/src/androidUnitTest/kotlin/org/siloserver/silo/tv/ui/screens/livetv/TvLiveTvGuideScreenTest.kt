@@ -279,6 +279,12 @@ class TvLiveTvGuideScreenTest {
                 assertOn("Chan$channel.")
             }
         }
+        // Choosing the guide starts it over, though the rows held begin far down the lineup.
+        viewModel!!.setView(GuideView.FullGuide)
+        settle()
+        goBack()
+        press(Key.DirectionCenter)
+        assertOn("Chan0.", "Film")
     }
 
     @Test
@@ -290,13 +296,18 @@ class TvLiveTvGuideScreenTest {
         press(Key.DirectionDown)
         assertOn("Chan12.")
 
-        // Whoever goes on along the controls comes down on Now, the way they lie on the screen.
+        // Choosing the view on screen starts it over: the first channel, at now.
+        press(Key.DirectionRight, times = 3)
+        assertOn("Chan12.", "Show 2")
         goBack()
-        press(Key.DirectionRight, times = 2)
-        assertOn("All")
-        press(Key.DirectionLeft, times = 2)
+        press(Key.DirectionCenter)
+        assertOn("Chan0.", "Film")
+
+        // Nothing lies between the first channel and the controls.
+        press(Key.DirectionUp)
+        assertOn("Full Guide")
         press(Key.DirectionDown)
-        assertOn("Now")
+        assertOn("Chan0.", "Film")
 
         press(Key.DirectionUp)
         press(Key.DirectionRight)

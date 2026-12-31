@@ -397,6 +397,51 @@ class LiveTvGuideViewModelTest {
     }
 
     @Test
+    fun choosingTheGuideStartsItOverAndDropsWhatWasOnItsWay() = guide(server = { rig ->
+        rig.api.guideAnswer = { query ->
+            rig.queries += query
+            val offset = query.around?.let { (it.toInt() - 20).coerceAtLeast(0) } ?: query.offset
+            val rows = (offset until offset + query.limit).map { org.siloserver.silo.model.livetv.TvGuideRow(tvChannel("$it"), emptyList()) }
+            ApiResult.Success(guidePage(rows, query.startMs, query.endMs).copy(position = TvListPosition(offset, 5_000)))
+        }
+    }) { rig ->
+        val opened = guideWindowStart(T0)
+        val tomorrow = opened + 24 * 60 * MINUTE
+        // The guide was opened around a channel far down, and shows other hours there.
+        rig.viewModel.goTo("900")
+        runCurrent()
+        rig.viewModel.lookAtGrid(900, 906, tomorrow, tomorrow + 150 * MINUTE)
+        runCurrent()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        rig.api.guideGate = gate
+        rig.viewModel.lookAtGrid(1_400, 1_406, tomorrow, tomorrow + 150 * MINUTE)
+        runCurrent()
+
+        assertTrue(rig.viewModel.setView(GuideView.FullGuide))
+        // The rows on screen stay until the first ones arrive.
+        assertTrue(rig.state.guide!!.start > 0)
+        // A fling that still runs, and a second press, change nothing about what is read.
+        rig.viewModel.lookAtGrid(1_410, 1_416, tomorrow, tomorrow + 150 * MINUTE)
+        assertTrue(rig.viewModel.setView(GuideView.FullGuide))
+        assertTrue(rig.state.guide!!.start > 0)
+        gate.complete(Unit)
+        runCurrent()
+        val guide = rig.state.guide!!
+        assertEquals(0, guide.start)
+        assertEquals(0, guide.move.by)
+        assertTrue(guide.move.glide)
+        assertEquals("0", guide[0]?.channel?.id)
+        assertEquals(0, rig.queries.last().offset)
+        assertTrue(rig.queries.last().let { T0 in it.startMs until it.endMs })
+
+        // At the top and at now already, there is nothing to read again.
+        val reads = rig.queries.size
+        rig.viewModel.setView(GuideView.FullGuide)
+        runCurrent()
+        assertEquals(reads, rig.queries.size)
+    }
+
+    @Test
     fun aQueuedRefreshWaitsUntilTheGuideReturns() = guide { rig ->
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         rig.api.guideGate = gate

@@ -387,6 +387,60 @@ class AutoSubtitleResolverTest {
                 AutoSubtitleContext(preferredLanguage = "en", mode = "always", showForced = false, audioLanguage = "ja"),
             ).selectedCandidate()?.selectionIndex,
         )
+        // 14. auto_no_preferred_match_ignores_unrelated_forced_track
+        assertNull(
+            resolveAutoSubtitle(
+                listOf(candidate(0, "en", forced = true)),
+                AutoSubtitleContext(preferredLanguage = "es", mode = "auto", showForced = true, audioLanguage = "ja"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+        // 15. auto_no_preferred_match_keeps_audio_language_forced_track
+        assertEquals(
+            1,
+            resolveAutoSubtitle(
+                listOf(candidate(0, "fr", forced = true), candidate(1, "de", forced = true)),
+                AutoSubtitleContext(preferredLanguage = "en", mode = "auto", showForced = true, audioLanguage = "de"),
+            ).selectedCandidate()?.selectionIndex,
+        )
+    }
+
+    @Test
+    fun noForcedTrackStartsWhenTheAudioLanguageIsUnknown() {
+        for (audioLanguage in listOf(null, "und")) {
+            assertNull(
+                resolveAutoSubtitle(
+                    catalogAutoSubtitleCandidates(listOf(track(lang = "eng").copy(forced = true), track(lang = "und").copy(forced = true))),
+                    AutoSubtitleContext(preferredLanguage = "es", mode = "auto", showForced = true, audioLanguage = audioLanguage),
+                ).selectedCandidate(),
+            )
+        }
+    }
+
+    @Test
+    fun withoutAPreferredLanguageOnlyTheForcedTrackForTheAudioStarts() {
+        val tracks = listOf(
+            track(lang = "por", title = "Default").copy(isDefault = true),
+            track(lang = "eng", title = "English"),
+            track(lang = "eng", title = "English forced").copy(forced = true),
+            track(lang = "kor", title = "Korean forced").copy(forced = true),
+        )
+        // Never set, and set to none.
+        val withoutLanguage = listOf("auto", "always").flatMap { listOf(it to null, it to "") }
+        for ((mode, language) in withoutLanguage) {
+            fun resolve(audio: String?, showForced: Boolean = true, signature: SubtitleTrackSignature? = null) = resolveAutoSubtitle(
+                catalogAutoSubtitleCandidates(tracks),
+                AutoSubtitleContext(preferredLanguage = language, mode = mode, showForced = showForced, audioLanguage = audio, trackSignature = signature),
+            )
+
+            assertEquals("Korean forced", resolve(audio = "ko").selectedCandidate()?.title, "$mode, $language")
+            // Disable, not NoChange: a track that is already on has to go off.
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ko", showForced = false), "$mode, $language")
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ja"), "$mode, $language")
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "und"), "$mode, $language")
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = null), "$mode, $language")
+            // A track picked for the series still wins.
+            assertEquals("English", resolve(audio = "ko", signature = tracks[1].subtitleTrackSignature()).selectedCandidate()?.title, "$mode, $language")
+        }
     }
 
     /** Catalog ordinal of the resolved track — no externals, so ordinal == combined. */

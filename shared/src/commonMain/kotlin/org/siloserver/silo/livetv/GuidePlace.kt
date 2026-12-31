@@ -40,6 +40,12 @@ fun guideHoursFor(fromMs: Long, toMs: Long, heldStartMs: Long, nowMs: Long): Lon
 }
 
 /**
+ * How far from Now a guide that starts over begins its way back, at most: the hours read around
+ * Now ([guideHoursFor]) hold all it passes.
+ */
+fun guideGlideLimit(viewMs: Long): Long = ((GUIDE_WINDOW_MS - viewMs) / 2 - GUIDE_STEP_MS).coerceAtLeast(0).coerceAtMost(viewMs)
+
+/**
  * One press of Right ([direction] 1) or Left (-1) on a row of the guide, with
  * [viewMs] of time on screen. The answer is the program beside the one the
  * viewer is on, brought on screen. A program or an empty stretch longer than

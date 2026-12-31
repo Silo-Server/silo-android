@@ -204,8 +204,8 @@ data class TvItemDetailUiState(
     // the player would auto-select. Resolved canonically — see
     // [loadSubtitlePreferences]; the profile columns are only the fallback for
     // a server that cannot resolve. `preferredSubtitleLanguage` null is "no
-    // preference" and "" is "no subtitles"; showForced defaults to true when
-    // unset, as the player state does.
+    // preference"; showForced defaults to true when unset, as the player state
+    // does.
     val preferredSubtitleLanguage: String? = null,
     val subtitleMode: String? = null,
     val showForcedSubtitles: Boolean = true,
@@ -305,8 +305,8 @@ internal fun TvItemDetailUiState.subtitleAutoContext(
             ?.let(subtitleOverlayFor(playbackDetail)::get),
     )
     return TvPlaybackFormatting.SubtitleAutoContext(
-        preferredLanguage = detail?.effectiveSubtitleLanguage?.takeIf { it.isNotBlank() }
-            ?: preferredSubtitleLanguage,
+        // Empty is the viewer's own None, which the profile's language must not replace.
+        preferredLanguage = detail?.effectiveSubtitleLanguage ?: preferredSubtitleLanguage,
         mode = detail?.effectiveSubtitleMode?.takeIf { it.isNotBlank() } ?: subtitleMode,
         showForced = detail?.effectiveShowForcedSubtitles ?: showForcedSubtitles,
         audioLanguage = audioLanguage,
@@ -626,10 +626,8 @@ class TvItemDetailViewModel(
             if (resolved != null) {
                 _uiState.update {
                     it.copy(
-                        // The snapshot spells "no preference" as "", the Auto
-                        // preview spells it as null (it reads "" as "no subs",
-                        // matching the profile column, which the server omits
-                        // when empty). Translate rather than leak the wrong one.
+                        // The snapshot spells "no preference" as "", this
+                        // state as null.
                         preferredSubtitleLanguage = resolved.subtitleLanguage.ifBlank { null },
                         subtitleMode = resolved.subtitleMode,
                         showForcedSubtitles = resolved.showForcedSubtitles,
