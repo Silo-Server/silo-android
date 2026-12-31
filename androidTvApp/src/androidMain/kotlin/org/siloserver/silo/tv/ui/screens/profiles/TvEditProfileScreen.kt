@@ -96,7 +96,9 @@ fun TvEditProfileScreen(
             qualityPreference = state.qualityPreference,
             subtitleMode = state.subtitleMode,
             requestsAllowedSupported = requestsAllowedSupported,
-            pinHelper = stringResource(CommonR.string.profiles_edit_pinHintTv),
+            pinHelper = stringResource(
+                if (state.hasPin) CommonR.string.profiles_edit_pinHintTv else CommonR.string.profiles_form_pin,
+            ),
             submitLabel = stringResource(CommonR.string.profiles_edit_save),
             isSubmitting = state.isSaving,
             error = state.error?.text(),
