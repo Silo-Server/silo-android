@@ -341,9 +341,6 @@ class OnboardingTourViewModel(
             "auto_skip_credits" -> UpdateProfileRequest(autoSkipCredits = value.toBoolean())
             else -> return
         }
-        request.subtitleLanguage?.let { language ->
-            _uiState.update { it.copy(profileSubtitleLanguage = language, pendingSubtitleLanguage = null) }
-        }
         viewModelScope.launch {
             withContext(NonCancellable) {
                 if (!scopeCurrent(scope)) return@withContext
@@ -366,7 +363,11 @@ class OnboardingTourViewModel(
                 // what this device plays back with, and Settings re-syncs
                 // from the server later. A rejected PUT here shouldn't trap
                 // the user in a tour they can't leave.
-                if (scopeCurrent(scope)) profileRepository.updateActiveProfile(request)
+                if (!scopeCurrent(scope)) return@withContext
+                val saved = profileRepository.updateActiveProfile(request) is ApiResult.Success
+                if (saved) request.subtitleLanguage?.let { language ->
+                    _uiState.update { it.copy(profileSubtitleLanguage = language) }
+                }
             }
         }
     }

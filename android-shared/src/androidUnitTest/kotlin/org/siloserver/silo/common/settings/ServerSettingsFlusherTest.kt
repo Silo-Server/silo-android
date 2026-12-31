@@ -755,6 +755,21 @@ class ServerSettingsFlusherTest {
         assertTrue(flusher.unsaved.value.isEmpty())
         coroutineContext.cancelChildren()
     }
+
+    @Test
+    fun `a server whose storage can't batch gets the settings one by one`() = runTest {
+        val api = RecordingSettingsApi().apply {
+            batchesWrites()
+            batchAnswers += ApiResult.Error(501, "capability_unsupported", "no")
+        }
+        val owner = signedIn()
+        val flusher = flusher(api, MemoryJournal(), { owner })
+
+        assertEquals(ProfileSettingsQueue.Save.SAVED, flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner))
+
+        assertEquals(alwaysOnInEnglish.keys.toList(), api.calls.map { it.key })
+        coroutineContext.cancelChildren()
+    }
 }
 
 /**

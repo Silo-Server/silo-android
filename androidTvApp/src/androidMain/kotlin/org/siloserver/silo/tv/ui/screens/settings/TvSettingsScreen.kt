@@ -2150,7 +2150,7 @@ private fun TvSubtitleSettingsPane(
                             }
                         },
                         caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
-                        passOver = SubtitleMode.Always.takeIf { declinedAlwaysOn },
+                        passOver = SubtitleMode.Always.takeIf { hasNoLanguage && declinedAlwaysOn },
                     )
                     if (state.subtitleMode == SubtitleMode.Always && hasNoLanguage) {
                         SettingsFooterText(text = stringResource(CommonR.string.settings_subtitles_chooseLanguageNote))
