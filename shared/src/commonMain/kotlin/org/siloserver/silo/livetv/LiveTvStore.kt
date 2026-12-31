@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import org.siloserver.silo.model.livetv.TvCapabilities
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.livetv.TvChannelQuery
 import org.siloserver.silo.model.livetv.TvCollection
@@ -103,6 +104,11 @@ class LiveTvStore(
 
     /** The server's own extra buffer for live channels, or null where the profile has no such choice. */
     val liveBufferDefault: StateFlow<Int?> = _liveBufferDefault.asStateFlow()
+
+    private val _liveChannels = MutableStateFlow(true)
+
+    /** False once the server says it has scheduled channels only. */
+    val liveChannels: StateFlow<Boolean> = _liveChannels.asStateFlow()
 
     private val _homeRowsAvailable = MutableStateFlow(false)
     val homeRowsAvailable: StateFlow<Boolean> = _homeRowsAvailable.asStateFlow()
@@ -270,6 +276,7 @@ class LiveTvStore(
         beside = null
         _available.value = false
         _liveBufferDefault.value = null
+        _liveChannels.value = true
         setHomeRowsAvailable(false)
         _knownUnavailable.value = false
         _lineup.value = TvLineup()
@@ -289,6 +296,7 @@ class LiveTvStore(
                 capabilityServed = true
                 setAvailable(answer.data.isAvailable)
                 _liveBufferDefault.value = answer.data.offeredLiveBuffer
+                _liveChannels.value = TvCapabilities.MODE_LIVE in answer.data.supportedModes
                 setHomeRowsAvailable(answer.data.isAvailable && answer.data.homeRows)
             }
             // The server answered: one without TV channels has no such route.

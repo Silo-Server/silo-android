@@ -567,6 +567,8 @@ internal fun TvListMenu(
     current: TvListMenuEntry,
     kind: TvProgramKind?,
     hasRecent: Boolean,
+    /** Scheduled channels alone have no types to choose from. */
+    hasKinds: Boolean,
     collections: List<TvListMenuEntry>,
     groups: List<TvListMenuEntry>,
     lineup: TvLineup,
@@ -580,7 +582,7 @@ internal fun TvListMenu(
         if (hasRecent) add(TvListMenuEntry.Recent)
         add(TvListMenuEntry.Listed(GuideFilter.Favorites))
         add(TvListMenuEntry.Listed(GuideFilter.All))
-        add(TvListMenuEntry.Kind)
+        if (hasKinds) add(TvListMenuEntry.Kind)
     }
     val width = animateDpAsState(if (open) LiveTvListMetrics.WideRail else LiveTvListMetrics.Rail, tween(120, easing = EaseOut))
     Box(

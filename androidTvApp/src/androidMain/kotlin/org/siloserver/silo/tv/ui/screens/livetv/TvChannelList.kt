@@ -603,6 +603,7 @@ internal fun BoxScope.TvChannelList(
             current = current,
             kind = kind,
             hasRecent = recent?.isNotEmpty() ?: hadRecent,
+            hasKinds = store.liveChannels.collectAsState().value,
             collections = tvListNames(lineup.collections.map { GuideFilter.Collection(it.id) }, filter, TvListMenuEntry.EveryCollection),
             groups = tvListNames(lineup.groups.map { GuideFilter.Group(it.name) }, filter, TvListMenuEntry.EveryGroup),
             lineup = lineup,
