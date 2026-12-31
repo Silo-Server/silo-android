@@ -758,6 +758,52 @@ class ServerSettingsFlusherTest {
     }
 
     @Test
+    fun `without batched writes a newer first setting still goes out before the next`() = runTest {
+        val api = RecordingSettingsApi().apply { failNextPuts(1, offline) }
+        val owner = signedIn()
+        val flusher = flusher(api, MemoryJournal(), { owner })
+        flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
+
+        flusher.save(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, "fr", clearDevice = false, owner)
+
+        assertEquals(
+            listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr"), mode to JsonPrimitive("always")),
+            api.calls.drop(1).map { it.key to it.value },
+        )
+        coroutineContext.cancelChildren()
+    }
+
+    @Test
+    fun `a change made while settings are sent together is retried with the rest`() = runTest {
+        val owner = signedIn()
+        lateinit var flusher: DefaultServerSettingsFlusher
+        val api = RecordingSettingsApi().apply {
+            batchesWrites()
+            batchAnswers += offline
+            failNextPuts(1, offline)
+            onBatch = {
+                if (batches.size == 1) {
+                    flusher.enqueue(
+                        "p1", SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, "fr", owner.serverUrl, owner, SettingWriteScope.Profile(clearDevice = false),
+                    )
+                }
+            }
+        }
+        flusher = flusher(api, MemoryJournal(), { owner })
+
+        flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
+        flusher.flushNow()
+
+        assertEquals(
+            listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr"), mode to JsonPrimitive("always")),
+            api.batches.last().map { it.key to it.value },
+        )
+        assertEquals(2, api.batches.size)
+        assertTrue(flusher.unsaved.value.isEmpty())
+        coroutineContext.cancelChildren()
+    }
+
+    @Test
     fun `a server whose storage can't batch gets the settings one by one`() = runTest {
         val api = RecordingSettingsApi().apply {
             batchesWrites()
@@ -823,6 +869,9 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
     /** What the next batched writes answer; saved once these run out. */
     val batchAnswers = ArrayDeque<ApiResult<Unit>>()
 
+    /** Runs while a batched write is on its way. */
+    var onBatch: () -> Unit = {}
+
     fun batchesWrites() {
         capabilities = ApiResult.Success(
             SettingsContractCapabilities(apiVersion = 1, manifestRevision = SettingKeys.REVISION, supportsBatchedWrites = true),
@@ -835,6 +884,7 @@ private class RecordingSettingsApi : SettingsApi(org.siloserver.silo.network.api
         authority: AuthScopeSnapshot?,
     ): ApiResult<Unit> {
         batches += changes
+        onBatch()
         return batchAnswers.removeFirstOrNull() ?: ApiResult.Success(Unit)
     }
 

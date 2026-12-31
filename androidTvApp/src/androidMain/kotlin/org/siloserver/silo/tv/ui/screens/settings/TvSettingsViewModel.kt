@@ -794,13 +794,13 @@ class TvSettingsViewModel(
         _uiState.update { it.copy(subtitleLanguage = value) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleLanguage(value)
+            if (result.waiting || result.succeeded) _uiState.update { it.copy(subtitleLanguageKnown = true) }
             if (result.waiting) return@launch
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.subtitleLanguage == value) it.copy(subtitleLanguage = previous) else it
                 }
             } else {
-                _uiState.update { it.copy(subtitleLanguageKnown = true) }
                 applyResolved(result.snapshot, edited = value) { it.subtitleLanguage }
             }
         }

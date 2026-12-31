@@ -206,7 +206,7 @@ private sealed class PendingOp {
         /** Completed once the server has answered for good; see [DefaultServerSettingsFlusher.save]. */
         val answer: CompletableDeferred<ProfileSettingsQueue.Save>? = null,
         /** Shared by the ops of one [DefaultServerSettingsFlusher.saveTogether] call. */
-        val group: String? = null,
+        val group: SettingWriteGroup? = null,
     ) : PendingOp()
 
     /**
@@ -598,11 +598,11 @@ class DefaultServerSettingsFlusher(
         owner: AuthScopeSnapshot,
     ): ProfileSettingsQueue.Save {
         val profileId = owner.profileId ?: return ProfileSettingsQueue.Save.REFUSED
-        val group = UUID.randomUUID().toString()
-        val ops = values.mapValues { (_, value) ->
-            PendingOp.Set(
-                value, owner.serverUrl, owner, SettingWriteScope.Profile(clearDevice),
-                answer = CompletableDeferred(), group = group,
+        val id = UUID.randomUUID().toString()
+        val ops = values.entries.withIndex().associate { (position, entry) ->
+            entry.key to PendingOp.Set(
+                entry.value, owner.serverUrl, owner, SettingWriteScope.Profile(clearDevice),
+                answer = CompletableDeferred(), group = SettingWriteGroup(id, position),
             )
         }
         // One step, so no drain takes some of them without the others.
@@ -685,8 +685,9 @@ class DefaultServerSettingsFlusher(
                     val failedEarlier = retryable[composite]
                     return when {
                         failedEarlier == null -> queued
-                        queued is PendingOp.Set && !deviceWroteSinceFailure(composite) ->
-                            queued.keepingDeviceClearOf(failedEarlier)
+                        queued is PendingOp.Set ->
+                            (if (deviceWroteSinceFailure(composite)) queued else queued.keepingDeviceClearOf(failedEarlier))
+                                .keepingGroupOf(failedEarlier)
                         // A revision-gated clear enqueued while the device
                         // write it replaces was on the wire never saw it in
                         // the queue; it still owes that write where the
@@ -702,12 +703,12 @@ class DefaultServerSettingsFlusher(
                     val op = takingOver(composite, queued)
                     val group = (op as? PendingOp.Set)?.group
                     if (group != null && composite !in sentTogether) {
-                        val ops = LinkedHashMap<PendingKey, PendingOp.Set>()
-                        for ((slot, other) in snapshot) {
-                            if (slot.owner != composite.owner || (other as? PendingOp.Set)?.group != group) continue
-                            ops[slot] = takingOver(slot, other) as PendingOp.Set
-                        }
-                        // The rest of it was replaced by newer changes.
+                        val ops = snapshot.filterKeys { it.owner == composite.owner }
+                            .mapNotNull { (slot, other) -> (takingOver(slot, other) as? PendingOp.Set)?.let { slot to it } }
+                            .filter { (_, other) -> other.group?.id == group.id }
+                            .sortedBy { (_, other) -> other.group?.position }
+                            .toMap()
+                        // The rest of it is already saved, or failed earlier in this drain.
                         if (ops.size > 1) sentTogether += flushTogether(ops)
                     }
                     val sent = sentTogether[composite] ?: flushOne(composite, op)
@@ -744,8 +745,8 @@ class DefaultServerSettingsFlusher(
                         // A newer op enqueued during the flush wins over the
                         // failed one — it is newer content with its own id —
                         // but still owes the failed one's device clear.
-                        if (!newerDeviceIntent && newer is PendingOp.Set) {
-                            pending[composite] = newer.keepingDeviceClearOf(op)
+                        if (newer is PendingOp.Set) {
+                            pending[composite] = (if (newerDeviceIntent) newer else newer.keepingDeviceClearOf(op)).keepingGroupOf(op)
                         } else if (newer is PendingOp.Delete) {
                             pending[composite] = newer.keepingReplacedSetOf(op)
                         }

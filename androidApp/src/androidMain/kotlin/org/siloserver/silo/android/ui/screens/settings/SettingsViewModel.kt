@@ -930,6 +930,7 @@ class SettingsViewModel(
         _uiState.update { it.copy(subtitleLanguage = language) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleLanguage(language)
+            if (result.waiting || result.succeeded) _uiState.update { it.copy(subtitleLanguageKnown = true) }
             if (result.waiting) {
                 activeProfileStore.update { it.copy(subtitleLanguage = language) }
                 return@launch
@@ -939,7 +940,6 @@ class SettingsViewModel(
                     if (it.subtitleLanguage == language) it.copy(subtitleLanguage = previous) else it
                 }
             } else {
-                _uiState.update { it.copy(subtitleLanguageKnown = true) }
                 if (editGeneration > subtitleLanguageConfirmedGeneration) {
                     applyResolved(result.snapshot, edited = language) { it.subtitleLanguage }
                     subtitleLanguageConfirmedGeneration = editGeneration
