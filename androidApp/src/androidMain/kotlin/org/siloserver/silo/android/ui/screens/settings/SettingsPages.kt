@@ -681,6 +681,7 @@ private fun SettingsSubtitlesHost(
             UnsavedSettingsCard(SettingsPage.Subtitles, state, viewModel)
             SubtitleTracksSection(
                 subtitleLanguage = state.subtitleLanguage,
+                subtitleLanguageKnown = state.subtitleLanguageKnown,
                 subtitleLanguageSuggestions = state.subtitleLanguageSuggestions,
                 subtitleFallbackLanguage = state.subtitleFallbackLanguage.takeIf { state.subtitleFallbackSupported },
                 subtitleMode = state.subtitleMode,

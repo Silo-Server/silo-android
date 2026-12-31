@@ -148,6 +148,8 @@ class TvSettingsViewModel(
         val maxBitrateKbps: Int? = null,
         val subtitleMode: SubtitleMode = SubtitleMode.Auto,
         val subtitleLanguage: String = "",
+        /** False until the server or this device has said which language the profile has, or that it has none. */
+        val subtitleLanguageKnown: Boolean = false,
         val subtitleFallbackLanguage: String = "",
         /** False until the server says it has the setting. */
         val subtitleFallbackSupported: Boolean = false,
@@ -410,6 +412,7 @@ class TvSettingsViewModel(
             state.copy(
                 settingsAvailability = result.availability,
                 subtitleFallbackSupported = result.subtitleFallbackSupported ?: state.subtitleFallbackSupported,
+                subtitleLanguageKnown = state.subtitleLanguageKnown || result.knowsSubtitleLanguage,
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 subtitleLanguage = snapshot.subtitleLanguage,
                 subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
@@ -776,6 +779,7 @@ class TvSettingsViewModel(
         _uiState.update { it.copy(subtitleLanguage = value) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleLanguage(value)
+            if (result.waiting || result.succeeded) _uiState.update { it.copy(subtitleLanguageKnown = true) }
             if (result.waiting) return@launch
             if (!result.succeeded) {
                 _uiState.update {

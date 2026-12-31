@@ -179,6 +179,7 @@ fun PinnedSubtitlePreview(
 @Composable
 fun SubtitleTracksSection(
     subtitleLanguage: String,
+    subtitleLanguageKnown: Boolean,
     subtitleLanguageSuggestions: List<String>,
     /** Null hides the fallback, for a server without it. */
     subtitleFallbackLanguage: String?,
@@ -227,7 +228,7 @@ fun SubtitleTracksSection(
                 selectedIndex = fallbackOptions.indexOfFirst { it.first == subtitleFallbackLanguage },
                 onIndexSelected = { onFallbackLanguageChanged(fallbackOptions[it].first) },
                 // It does nothing without a preferred language, but stays stored.
-                enabled = subtitleLanguage.isNotBlank(),
+                enabled = !(subtitleLanguageKnown && subtitleLanguage.isEmpty()),
             )
         }
 

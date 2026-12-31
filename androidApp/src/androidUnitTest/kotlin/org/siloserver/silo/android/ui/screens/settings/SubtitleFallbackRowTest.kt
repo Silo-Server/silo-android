@@ -25,9 +25,11 @@ class SubtitleFallbackRowTest {
     @Test
     fun theFallbackIsDisabledWithoutAPreferredLanguageAndStillShown() {
         var language by mutableStateOf("")
+        var known by mutableStateOf(false)
         composeRule.setContent {
             SubtitleTracksSection(
                 subtitleLanguage = language,
+                subtitleLanguageKnown = known,
                 subtitleLanguageSuggestions = emptyList(),
                 subtitleFallbackLanguage = "en",
                 subtitleMode = SubtitleMode.AUTO,
@@ -39,6 +41,10 @@ class SubtitleFallbackRowTest {
             )
         }
         val fallback = composeRule.onNode(hasText("Fallback subtitle language") and hasText("English"))
+        // Not known yet, such as offline: it may well have one.
+        fallback.assertIsEnabled()
+
+        known = true
         fallback.assertIsNotEnabled()
 
         language = "nl"

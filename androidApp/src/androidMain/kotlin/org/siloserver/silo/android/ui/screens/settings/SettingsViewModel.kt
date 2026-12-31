@@ -189,6 +189,8 @@ data class SettingsUiState(
     // Subtitles
     // BCP 47 tag, "" = off. The picker converts to and from labels.
     val subtitleLanguage: String = "",
+    /** False until the server or this device has said which language the profile has, or that it has none. */
+    val subtitleLanguageKnown: Boolean = false,
     val subtitleFallbackLanguage: String = "",
     /** False until the server says it has the setting. */
     val subtitleFallbackSupported: Boolean = false,
@@ -375,6 +377,7 @@ class SettingsViewModel(
             state.copy(
                 settingsAvailability = result.availability,
                 subtitleFallbackSupported = result.subtitleFallbackSupported ?: state.subtitleFallbackSupported,
+                subtitleLanguageKnown = state.subtitleLanguageKnown || result.knowsSubtitleLanguage,
                 subtitleLanguage = snapshot.subtitleLanguage,
                 subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
@@ -935,6 +938,7 @@ class SettingsViewModel(
         _uiState.update { it.copy(subtitleLanguage = language) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleLanguage(language)
+            if (result.waiting || result.succeeded) _uiState.update { it.copy(subtitleLanguageKnown = true) }
             if (result.waiting) {
                 activeProfileStore.update { it.copy(subtitleLanguage = language) }
                 return@launch

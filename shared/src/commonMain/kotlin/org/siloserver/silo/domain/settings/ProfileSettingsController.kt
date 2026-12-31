@@ -97,6 +97,9 @@ class ProfileSettingsController(
          */
         private val known: Map<String, String>,
     ) {
+        /** Whether this says which subtitle language the profile has, or that it has none. */
+        val knowsSubtitleLanguage: Boolean get() = SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE in known
+
         /** What to show where the screen shows [current], which stays for what this doesn't know. */
         fun shown(current: Snapshot): Snapshot = (snapshot ?: current).with(current.values() + known)
 

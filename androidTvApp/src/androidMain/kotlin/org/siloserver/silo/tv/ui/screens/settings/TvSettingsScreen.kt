@@ -2093,7 +2093,7 @@ private fun TvSubtitleSettingsPane(
     }
 
     // Without a preferred language the fallback does nothing, but stays stored.
-    val fallbackEnabled = state.subtitleLanguage.isNotBlank()
+    val fallbackEnabled = !(state.subtitleLanguageKnown && state.subtitleLanguage.isEmpty())
     val latestFallbackEnabled by rememberUpdatedState(fallbackEnabled)
     var fallbackRowFocused by remember { mutableStateOf(false) }
     // A refused save can put the language back to None while the row is in use.
