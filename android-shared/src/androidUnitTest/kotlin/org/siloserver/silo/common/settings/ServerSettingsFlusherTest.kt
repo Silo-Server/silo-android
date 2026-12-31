@@ -803,6 +803,29 @@ class ServerSettingsFlusherTest {
     }
 
     @Test
+    fun `a change to one of the settings held together sends both again`() = runTest {
+        val api = RecordingSettingsApi().apply {
+            batchesWrites()
+            repeat(20) { batchAnswers += offline }
+        }
+        val owner = signedIn()
+        val flusher = flusher(api, MemoryJournal(), { owner })
+        flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
+        advanceUntilIdle()
+        assertEquals(alwaysOnInEnglish.keys, flusher.unsaved.value.values.single().held)
+        api.batchAnswers.clear()
+
+        flusher.save(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, "fr", clearDevice = false, owner)
+
+        assertEquals(
+            listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr"), mode to JsonPrimitive("always")),
+            api.batches.last().map { it.key to it.value },
+        )
+        assertTrue(api.calls.isEmpty())
+        assertTrue(flusher.unsaved.value.isEmpty())
+    }
+
+    @Test
     fun `a server whose storage can't batch gets the settings one by one`() = runTest {
         val api = RecordingSettingsApi().apply {
             batchesWrites()

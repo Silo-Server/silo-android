@@ -41,7 +41,7 @@ data class JournaledSettingWrite(
     /** The device value such a clear replaced before it was sent. */
     val replacedValue: String? = null,
     val held: Boolean = false,
-    /** Shared by the writes that are sent together. */
+    /** Its place among the writes that are sent together. */
     val group: SettingWriteGroup? = null,
 )
 

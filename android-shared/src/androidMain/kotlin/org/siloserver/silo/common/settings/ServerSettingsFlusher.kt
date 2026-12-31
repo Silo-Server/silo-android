@@ -201,11 +201,11 @@ private sealed class PendingOp {
         val scope: SettingWriteScope = SettingWriteScope.Device,
         val deviceWroteAfter: Boolean = false,
         override val held: Boolean = false,
-        /** The viewer asked to send it again. Not in the journal, so after a profile switch it waits again. */
+        /** The viewer asked to send it again, or changed a setting it was saved together with. Not in the journal, so after a profile switch it waits again. */
         val released: Boolean = false,
         /** Completed once the server has answered for good; see [DefaultServerSettingsFlusher.save]. */
         val answer: CompletableDeferred<ProfileSettingsQueue.Save>? = null,
-        /** Shared by the ops of one [DefaultServerSettingsFlusher.saveTogether] call. */
+        /** From [DefaultServerSettingsFlusher.saveTogether]. A newer value for the same setting takes it over. */
         val group: SettingWriteGroup? = null,
     ) : PendingOp()
 
@@ -363,7 +363,7 @@ class DefaultServerSettingsFlusher(
         enqueueSet(profileId, key, PendingOp.Set(value, serverUrl, authority, scope))
     }
 
-    private fun enqueueSet(profileId: String, key: String, op: PendingOp.Set) {
+    private fun enqueueSet(profileId: String, key: String, op: PendingOp.Set) = synchronized(lock) {
         val owner = settingsOwnerKey(profileId, op.serverUrl, op.authority)
         val composite = PendingKey(owner, profileId, key, profileLevel = op.scope is SettingWriteScope.Profile)
         scheduleDebounced(composite, op.authority) { existing ->
@@ -377,6 +377,11 @@ class DefaultServerSettingsFlusher(
             } else {
                 next
             }
+        }
+        val group = (pending[composite] as? PendingOp.Set)?.group ?: return@synchronized
+        for (entry in pending) {
+            val (slot, other) = entry
+            if (slot.owner == owner && other is PendingOp.Set && other.held && other.group?.id == group.id) entry.setValue(other.copy(released = true))
         }
     }
 
@@ -877,7 +882,7 @@ class DefaultServerSettingsFlusher(
     }
 
     /**
-     * Sends the [ops] of one [saveTogether] call in one write, so none is
+     * Sends the [ops] of one [SettingWriteGroup] in one write, so none is
      * stored without the others. A server that can't do that gets them in
      * order, and the rest only once those before are stored. Their keys must
      * not depend on the server's manifest revision.
