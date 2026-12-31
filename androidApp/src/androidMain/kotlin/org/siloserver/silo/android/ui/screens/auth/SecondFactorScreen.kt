@@ -135,8 +135,7 @@ fun SecondFactorHost(secondFactor: RecentSecondFactor = koinInject()) {
 private fun CodeField(step: SecondFactorStep, onCodeChanged: (String) -> Unit, onSubmit: () -> Unit) {
     val focus = remember { FocusRequester() }
     val isTotp = step.method == SecondFactorMethod.Totp
-    // Also after a refused code: the field was disabled while it was checked.
-    LaunchedEffect(step.method, step.submitting) { if (!step.submitting) runCatching { focus.requestFocus() } }
+    LaunchedEffect(step.method) { runCatching { focus.requestFocus() } }
     MarqueeErrorHaptic(step.error)
     MarqueeTextField(
         value = step.code,
@@ -149,7 +148,7 @@ private fun CodeField(step: SecondFactorStep, onCodeChanged: (String) -> Unit, o
         imeAction = ImeAction.Go,
         onImeAction = onSubmit,
         isError = step.error != null,
-        enabled = !step.submitting,
+        // Enabled while a code is checked, so focus and the keyboard stay. The step ignores typing meanwhile.
         focusRequester = focus,
     )
     step.error?.let {
