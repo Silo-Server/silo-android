@@ -2326,8 +2326,13 @@ class TvItemDetailViewModel(
         val result = catalogRepository.getEpisodes(series.contentId, season, libraryId = libraryId, fresh = true, surface = episodeArtwork)
         if (result !is ApiResult.Success) return
         val episodes = withLocalProgress(result.data.episodes)
-        // Selected meanwhile, the season has a read of its own.
-        if (identityTransitions.generation.value != identityGeneration || season == _uiState.value.selectedSeason) return
+        if (identityTransitions.generation.value != identityGeneration) return
+        if (season == _uiState.value.selectedSeason) {
+            // Selected meanwhile. Picked, it has a read of its own; reached by
+            // focus, it shows the rows from before the playback, so read it again.
+            if (episodeLoadJob?.isActive != true) loadEpisodes(series.contentId, season, quiet = true, freshRead = true)
+            return
+        }
         val shown = episodeWindow.get(season)?.associateBy { it.contentId } ?: return
         val translated = descriptionRevision != (episodeDescriptionRevisions[season] ?: 0L)
         episodeWindow.put(season, episodes.map { row -> shown[row.contentId]?.takeIf { translated }?.let(row::withTranslatedDescription) ?: row })
