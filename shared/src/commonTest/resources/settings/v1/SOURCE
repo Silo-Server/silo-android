@@ -11,8 +11,8 @@ generated SettingKeys.REVISION stop agreeing, which is the whole point of
 carrying the pair rather than the fixture alone.
 
 Revision 40 adds playback.subtitle_fallback_language. Both files are from server
-commit 9871bcd0a2e7a4decb460280fbac0919e74d637d
-(feat/issue-7211-fallback-subtitle-language).
+commit 98c7625a6e9cc46d96d44c3e81b9793549f1c18c
+(main).
 
 manifest.json is vendored whole, including the maintainer `notes` the server
 strips before serving /api/v1/settings/contract. Keeping it byte-identical is
