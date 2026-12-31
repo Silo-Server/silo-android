@@ -85,6 +85,23 @@ fun detailPlaybackFileId(
 ): Int? = displayed?.fileId?.takeIf { pinned || tracksPicked || it != lastFileId }
 
 /**
+ * [detailPlaybackFileId] for a start from the beginning: unless a version is
+ * [pinned], a later part of a multi-part item gives way to the first one. The
+ * displayed file is the part the viewer stopped in, and a track pick sends it.
+ */
+fun detailStartOverFileId(
+    versions: List<FileVersion>,
+    displayed: FileVersion?,
+    pinned: Boolean,
+    tracksPicked: Boolean,
+    lastFileId: Int?,
+): Int? {
+    val fileId = detailPlaybackFileId(displayed, pinned, tracksPicked, lastFileId)
+    if (pinned || fileId == null || displayed == null) return fileId
+    return firstPlaybackPart(versions, displayed).fileId
+}
+
+/**
  * How far apart two versions' lengths can be for either to fill the same slot
  * of a channel. The server allows the same difference.
  */

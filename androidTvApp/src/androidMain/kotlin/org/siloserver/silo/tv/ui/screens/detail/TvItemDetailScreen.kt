@@ -191,6 +191,9 @@ import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
 import org.siloserver.silo.playback.detailPlaybackFileId
+import org.siloserver.silo.playback.detailStartOverFileId
+import org.siloserver.silo.common.player.video.startOverAudioIndex
+import org.siloserver.silo.common.player.video.startOverSubtitleIndex
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalConfiguration
@@ -2386,6 +2389,13 @@ private fun HeroActionRow(
         tracksPicked = hasTrackOverride,
         lastFileId = selectorDetail?.userData?.lastFileId,
     )
+    val startOverFileId = detailStartOverFileId(
+        versions = selectorVersions,
+        displayed = selectedVersion,
+        pinned = selectorSelectedFileId != null,
+        tracksPicked = hasTrackOverride,
+        lastFileId = selectorDetail?.userData?.lastFileId,
+    )
     // Only a version the viewer picked pins the file; a track override's file is the automatic one.
     val playVersionChosen = selectorSelectedFileId != null
     // No separate next-up autofocus: the Play button is always rendered and
@@ -2492,10 +2502,13 @@ private fun HeroActionRow(
                                 if (playReady && !playLaunchPending) {
                                     playLaunchPending = true
                                     onPlay(
-                                        playContentId, playFileId, playVersionChosen,
-                                        selectorAudioIndex,
+                                        playContentId, startOverFileId, playVersionChosen,
+                                        startOverAudioIndex(selectorVersions, selectedVersion, startOverFileId, selectorAudioIndex),
                                         selectorAudioPicked,
-                                        subtitleLaunchSelection,
+                                        subtitleLaunchSelection?.let { shown ->
+                                            startOverSubtitleIndex(selectorVersions, selectedVersion, startOverFileId, shown.selectionIndex)
+                                                ?.let { shown.copy(selectionIndex = it) }
+                                        },
                                         playType, 0.0,
                                     )
                                 }

@@ -6,6 +6,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.catalog.FileVersion
+import org.siloserver.silo.model.catalog.SubtitleTrack
 import org.siloserver.silo.model.catalog.VideoTrack
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 
@@ -23,6 +24,30 @@ class EpisodeSelectionHandoffTest {
 
         assertEquals(0, resolveAudioSelectionAcrossVersions(source, 1, target))
         assertNull(resolveAudioSelectionAcrossVersions(source, null, target))
+    }
+
+    @Test
+    fun startOverKeepsThePickedTracksWhenTheFirstPartOrdersThemDifferently() {
+        val french = AudioTrack(codec = "aac", channels = 2, language = "fra")
+        val english = AudioTrack(codec = "aac", channels = 2, language = "eng")
+        val frenchText = SubtitleTrack(codec = "srt", language = "fra")
+        val englishText = SubtitleTrack(codec = "srt", language = "eng")
+        val first = FileVersion(fileId = 1, audioTracks = listOf(english, french),
+            subtitleTracks = listOf(frenchText, englishText.copy(external = true)))
+        val second = FileVersion(fileId = 2, audioTracks = listOf(french, english), subtitleTracks = listOf(frenchText, englishText))
+        val parts = listOf(first, second)
+
+        assertEquals(1, startOverAudioIndex(parts, second, startFileId = 1, picked = 0))
+        // The first part's external track counts before its embedded one.
+        assertEquals(1, startOverSubtitleIndex(parts, second, startFileId = 1, picked = 0))
+        assertEquals(0, startOverSubtitleIndex(parts, second, startFileId = 1, picked = 1))
+        assertEquals(-1, startOverSubtitleIndex(parts, second, startFileId = 1, picked = -1))
+        // The displayed file itself, or no file, keeps the pick.
+        assertEquals(0, startOverAudioIndex(parts, second, startFileId = 2, picked = 0))
+        assertEquals(0, startOverAudioIndex(parts, second, startFileId = null, picked = 0))
+        // Tracks nothing tells apart stay in their place.
+        val alike = FileVersion(fileId = 3, audioTracks = listOf(english, english))
+        assertEquals(1, startOverAudioIndex(listOf(alike, alike.copy(fileId = 4)), alike.copy(fileId = 4), startFileId = 3, picked = 1))
     }
 
     @Test

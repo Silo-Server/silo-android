@@ -3,7 +3,9 @@ package org.siloserver.silo.common.player.video
 import org.siloserver.silo.common.player.normalizedSubtitleCodecFamily
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.catalog.FileVersion
+import org.siloserver.silo.model.catalog.SubtitleTrack
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
+import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.player.DolbyVisionDetection
 import org.siloserver.silo.playback.canonicalSubtitleLanguage
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
@@ -163,6 +165,41 @@ fun resolveAudioSelectionAcrossVersions(
         },
     )
 }
+
+/**
+ * The audio pick for a start over that sends [startFileId], a list position in
+ * that file. The viewer picked it in [displayed], which can be a later part of
+ * the same item with its tracks in another order.
+ */
+fun startOverAudioIndex(versions: List<FileVersion>, displayed: FileVersion?, startFileId: Int?, picked: Int?): Int? {
+    val target = startOverTarget(versions, displayed, startFileId) ?: return picked
+    val from = displayed?.audioTracks.orEmpty()
+    val to = target.audioTracks.orEmpty()
+    val source = picked?.let(from::getOrNull) ?: return picked
+    // Two tracks can look alike; the one in the same place is then the pick.
+    val sameTrack = to.getOrNull(picked)?.let {
+        it.language == source.language && it.codec == source.codec && it.channels == source.channels && it.title == source.title
+    } == true
+    return if (sameTrack) picked else resolveAudioSelectionAcrossVersions(from, picked, to)
+}
+
+/** [startOverAudioIndex] for a subtitle's combined index. Off, and a track the catalog doesn't list, stay as they are. */
+fun startOverSubtitleIndex(versions: List<FileVersion>, displayed: FileVersion?, startFileId: Int?, picked: Int?): Int? {
+    val target = startOverTarget(versions, displayed, startFileId) ?: return picked
+    val from = displayed?.subtitleTracks.orEmpty()
+    val source = from.getOrNull(combinedSubtitleSelectionIndexes(from).indexOf(picked ?: return null)) ?: return picked
+    val to = target.subtitleTracks.orEmpty()
+    val indexes = combinedSubtitleSelectionIndexes(to)
+    val alike = to.indices.filter { to[it].isSameChoiceAs(source) }.map(indexes::get)
+    return picked.takeIf { it in alike } ?: alike.singleOrNull()
+}
+
+private fun startOverTarget(versions: List<FileVersion>, displayed: FileVersion?, startFileId: Int?): FileVersion? =
+    versions.firstOrNull { it.fileId == startFileId && it.fileId != displayed?.fileId }
+
+private fun SubtitleTrack.isSameChoiceAs(other: SubtitleTrack): Boolean =
+    canonicalSubtitleLanguage(language) == canonicalSubtitleLanguage(other.language) &&
+        forced == other.forced && hearingImpaired == other.hearingImpaired && title == other.title
 
 data class EpisodeSourceIntent(
     val resolution: String,
