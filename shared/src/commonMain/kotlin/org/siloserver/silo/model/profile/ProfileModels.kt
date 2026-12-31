@@ -32,6 +32,11 @@ data class Profile(
     @SerialName("quality_preference") val qualityPreference: String? = null,
     val language: String? = null,
     @SerialName("subtitle_language") val subtitleLanguage: String? = null,
+    /**
+     * The fallback subtitle language, "" for none. The server's profile doesn't
+     * carry it: [ActiveProfileStore] reads it from the settings. Null is unknown.
+     */
+    @kotlinx.serialization.Transient val subtitleFallbackLanguage: String? = null,
     @SerialName("preferred_metadata_language") val preferredMetadataLanguage: String? = null,
     @SerialName("subtitle_mode") val subtitleMode: String? = null,
     @SerialName("show_forced_subtitles") val showForcedSubtitles: Boolean? = null,

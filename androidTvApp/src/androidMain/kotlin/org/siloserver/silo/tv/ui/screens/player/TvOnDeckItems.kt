@@ -7,7 +7,6 @@ import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.overlays.OverlayDataExtractor
 import org.siloserver.silo.tv.ui.util.visibleOnTv
-import org.siloserver.silo.common.i18n.LocaleFormat
 
 /** One On Deck card on the Up Next overlay (tvOS `nextUpCarouselItems` parity). */
 data class TvOnDeckItem(
@@ -37,6 +36,7 @@ data class TvOnDeckItem(
     val episodeLabels: String? = null,
     /** The episode's air date, YYYY-MM-DD. */
     val airDate: String? = null,
+    val runtimeMinutes: Int = 0,
 )
 
 /**
@@ -77,6 +77,7 @@ internal fun List<ResolvedSection>.toTvOnDeckItems(contentId: String, seriesId: 
                 episodeNumber = item.episodeNumber.takeIf { item.seasonNumber != null },
                 episodeLabels = item.episodeLabels,
                 airDate = item.airDate,
+                runtimeMinutes = item.durationSeconds?.let { (it / 60).toInt() } ?: 0,
                 artUrl = item.backdropUrl,
                 artThumbhash = item.backdropThumbhash,
                 progressFraction = progress,

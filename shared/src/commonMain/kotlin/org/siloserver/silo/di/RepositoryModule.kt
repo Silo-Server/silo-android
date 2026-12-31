@@ -139,7 +139,11 @@ val repositoryModule = module {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
         )
     }
-    single { ActiveProfileStore(get()) }
+    single {
+        ActiveProfileStore(get(), readSubtitleFallback = {
+            get<org.siloserver.silo.domain.settings.ProfileSettingsController>().subtitleFallbackLanguage()
+        })
+    }
     single { org.siloserver.silo.repository.NotInterestedActions(get(), get(), get(), get<PersonalDataRepository>().memberships) }
     single { org.siloserver.silo.repository.TitleRatings(get(), get()) }
     single { org.siloserver.silo.repository.MetadataAiRepository(get()) }

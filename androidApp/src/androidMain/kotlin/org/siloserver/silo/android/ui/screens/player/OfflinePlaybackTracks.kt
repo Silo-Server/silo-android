@@ -21,6 +21,8 @@ internal data class OfflineSubtitlePreferences(
     val preferredLanguage: String?,
     val mode: String?,
     val showForced: Boolean,
+    /** Tried when the download has no subtitle in [preferredLanguage]. */
+    val fallbackLanguage: String? = null,
 )
 
 /**

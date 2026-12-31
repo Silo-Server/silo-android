@@ -40,6 +40,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import org.siloserver.silo.common.livetv.CAPTION_LIFT
 import org.siloserver.silo.common.player.subtitle.ClockedCueTrack
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.libass.LibassBridge
@@ -400,6 +401,15 @@ class SubtitleManager(
         }
 
     /**
+     * How much of the canvas's bottom controls cover, for pictures of text:
+     * those in the lower half stand above it, and signs at the top stay where
+     * they are. Padding would squash them.
+     */
+    fun liftBitmapCues(coveredPx: Int) {
+        videoRectSyncs.values.forEach { it.coveredBottomPx = coveredPx }
+    }
+
+    /**
      * Pads the cue canvas's bottom by [liftPx] so Media3's text cues sit above
      * on-screen controls; 0 removes the lift. The libass overlay is scaled
      * evenly to fit above the padding instead, so the whole ASS script stays
@@ -427,7 +437,13 @@ class SubtitleManager(
      * this after PlayerView/player/resize-mode changes; the installed sync also
      * reacts to later layout and video-size callbacks.
      */
-    fun syncSubtitleVideoBounds(playerView: PlayerView, controlsReachPx: Int? = null, besideDrawer: Boolean? = null) {
+    fun syncSubtitleVideoBounds(
+        playerView: PlayerView,
+        controlsReachPx: Int? = null,
+        besideDrawer: Boolean? = null,
+        /** How far up the screen the controls can push subtitles, as a share of it. */
+        maxLift: Float? = null,
+    ) {
         playerView.subtitleView?.let { libassBridge?.attachTo(it) }
         val existing = videoRectSyncs[playerView]
         val sync = if (existing?.isDisposed == true || existing == null) {
@@ -454,6 +470,7 @@ class SubtitleManager(
         }
         // An appearance refresh can run during a pause. Keep the current overlay until the host hides it.
         if (controlsReachPx != null) sync.controlsReachPx = controlsReachPx
+        if (maxLift != null) sync.maxLift = maxLift
         if (besideDrawer != null) sync.besideDrawer = besideDrawer
         sync.updateAndReconcileAfterLayout()
     }
@@ -1129,6 +1146,7 @@ internal fun subtitleBottomPaddingFractionForCanvas(
     playerHeight: Int,
     controlsReachPx: Int = 0,
     drawerPictureBottom: Int? = null,
+    maxLift: Float = CAPTION_LIFT,
 ): Float {
     if (
         position != SubtitlePositionPreset.Bottom ||
@@ -1143,7 +1161,7 @@ internal fun subtitleBottomPaddingFractionForCanvas(
     val targetBottom = minOf(
         drawerPictureBottom?.let { it + canvasHeight * .10f } ?: playerHeight.toFloat(),
         playerHeight * (1f - SUBTITLE_BOTTOM_SCREEN_FRACTION),
-        playerHeight - controlsReachPx.coerceIn(0, playerHeight / 2).toFloat(),
+        playerHeight - controlsReachPx.coerceIn(0, (playerHeight * maxLift).toInt()).toFloat(),
     )
     return ((canvasBottomInPlayerSpace - targetBottom) / canvasHeight)
         .coerceIn(MIN_SUBTITLE_BOTTOM_PADDING, 1f)
@@ -1381,6 +1399,34 @@ internal class BitmapCueDimmer(
 }
 
 @UnstableApi
+/**
+ * [cues] with the pictures of text in the lower half moved up, all by the same
+ * amount, until the lowest clears the bottom [covered] of the canvas.
+ */
+internal fun liftBitmapCues(cues: List<Cue>, covered: Float): List<Cue> {
+    if (covered <= 0f) return cues
+    fun place(cue: Cue): Pair<Float, Float>? {
+        val height = cue.bitmapHeight.takeIf { cue.bitmap != null && isUsableCueFraction(it) } ?: return null
+        val line = cue.line.takeIf { it != Cue.DIMEN_UNSET && cue.lineType == Cue.LINE_TYPE_FRACTION } ?: return null
+        val top = when (cue.lineAnchor) {
+            Cue.ANCHOR_TYPE_END -> line - height
+            Cue.ANCHOR_TYPE_MIDDLE -> line - height / 2
+            else -> line
+        }
+        return (top to top + height).takeIf { top + height / 2 > 0.5f }
+    }
+    val lowest = cues.mapNotNull { place(it)?.second }.maxOrNull() ?: return cues
+    val lift = lowest - (1f - covered)
+    if (lift <= 0f) return cues
+    return cues.map { cue ->
+        val (top, _) = place(cue) ?: return@map cue
+        cue.buildUpon()
+            .setLine((top - lift).coerceAtLeast(0f), Cue.LINE_TYPE_FRACTION)
+            .setLineAnchor(Cue.ANCHOR_TYPE_START)
+            .build()
+    }
+}
+
 internal fun remapBitmapCues(
     cueGroup: CueGroup,
     appearance: SubtitleAppearance,
@@ -1573,6 +1619,7 @@ private class SubtitleVideoRectSync(
     /** Mirrors the content frame's `clipChildren`, which starts out enabled. */
     private var contentFrameClipped = true
     var controlsReachPx = 0
+    var maxLift = CAPTION_LIFT
     var besideDrawer = false
     var textScale = 1f
 
@@ -1896,6 +1943,7 @@ private class SubtitleVideoRectSync(
             brightness = brightness,
             dimBitmap = bitmapDimmer::dimmed,
         ).cues
+            .let { if (subtitleView.height > 0) liftBitmapCues(it, coveredBottomPx / subtitleView.height.toFloat()) else it }
         bitmapDimmer.retainOnly(cueGroup.cues)
         val cues = primaryCues + placedSecondaryCues(playerView, subtitleView, primaryCues)
         logSubtitleCueGeometry(cues)
@@ -1936,6 +1984,14 @@ private class SubtitleVideoRectSync(
             )
         }
     }
+
+    /** See [SubtitleManager.liftBitmapCues]. */
+    var coveredBottomPx = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            reforwardLastCues()
+        }
 
     fun onCanvasPadded(subtitleView: SubtitleView) {
         if (playerViewRef.get()?.subtitleView === subtitleView) placeSecondaryCuesAgain()
@@ -2135,6 +2191,7 @@ private class SubtitleVideoRectSync(
             playerHeight = playerHeight,
             controlsReachPx = controlsReachPx,
             drawerPictureBottom = drawerPictureBottom,
+            maxLift = maxLift,
         )
         subtitleView.setBottomPaddingFraction(fraction)
         canvasBottomPaddingFraction = fraction

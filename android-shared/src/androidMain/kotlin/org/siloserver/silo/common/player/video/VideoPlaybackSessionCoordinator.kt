@@ -39,6 +39,7 @@ class VideoPlaybackSessionCoordinator(
                     subtitleUrls = result.subtitleUrls,
                     preferredAudioLanguage = result.preferredAudioLanguage,
                     preferredTextLanguage = result.preferredTextLanguage,
+                    fallbackTextLanguage = result.fallbackTextLanguage,
                     preferredSubtitleMode = result.preferredSubtitleMode,
                     preferredSubtitleTrackSignature = result.preferredSubtitleTrackSignature,
                     showForcedSubtitles = result.showForcedSubtitles,

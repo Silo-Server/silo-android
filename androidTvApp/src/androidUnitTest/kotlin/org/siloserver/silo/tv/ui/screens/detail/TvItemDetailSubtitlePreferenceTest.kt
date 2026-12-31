@@ -92,8 +92,7 @@ class TvItemDetailSubtitlePreferenceTest {
     @Test
     fun `a resolved empty language reads as no preference, not as no subtitles`() =
         runDetailTest {
-            // The canonical snapshot spells "no preference" as ""; the Auto
-            // preview spells it as null and reads "" as "turn subtitles off".
+            // The canonical snapshot spells "no preference" as "", the state as null.
             val viewModel = createViewModel(
                 settingsApi = FakeSettingsApi(
                     effective = effectiveOf(
@@ -106,6 +105,17 @@ class TvItemDetailSubtitlePreferenceTest {
 
             assertEquals(null, viewModel.uiState.value.preferredSubtitleLanguage)
         }
+
+    @Test
+    fun `an item set to no language is not given the profile's`() {
+        val state = TvItemDetailUiState(preferredSubtitleLanguage = "en")
+        val item = org.siloserver.silo.model.catalog.ItemDetail(contentId = CONTENT_ID, type = "movie", title = "Movie")
+        fun language(effective: String?) =
+            state.subtitleAutoContext(item.copy(effectiveSubtitleLanguage = effective), audioLanguage = "ja").preferredLanguage
+
+        assertEquals("", language(effective = ""))
+        assertEquals("en", language(effective = null))
+    }
 
     // ------------------------------------------------------------------
 

@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.livetv.TvListPosition
+import org.siloserver.silo.model.livetv.TvProgramKind
 import org.siloserver.silo.network.ApiResult
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -121,5 +122,48 @@ class OnNowListTest {
         val rows = list.state.value.window!!.items
         assertEquals("38", list.state.value.window!![38]?.channel?.id)
         assertEquals(emptyList(), rows.filter { it.channel.favorite }.map { it.channel.id })
+    }
+
+    @Test
+    fun aListOfOneTypeIsReadAgainByTheClockAndKeepsItsRowsThroughAnUnfinishedAnswer() = runTest {
+        val api = FakeLiveTvApi()
+        var channels = listOf("1", "2")
+        var partial = false
+        val kinds = mutableSetOf<TvProgramKind?>()
+        api.onNowAnswer = { query ->
+            kinds += query.programKind
+            // No program on screen ends while the test runs.
+            val items = channels.map { onNowItem(it, "p", endMs = T0 + 600 * MINUTE) }
+            ApiResult.Success(onNowPage(items).copy(position = TvListPosition(0, items.size), searchRevision = "$channels", searchPartial = partial))
+        }
+        val now = { T0 + testScheduler.currentTime }
+        val store = LiveTvStore(api, FakeLiveTvSettings(), backgroundScope, now, noFrames)
+        val list = OnNowList(store, backgroundScope, now) { filter, ask -> store.onNow(filter, ask, null) }
+        fun shown() = list.state.value.window?.items?.map { it.channel.id }
+        list.open(ListFilter(kind = TvProgramKind.Movie))
+        list.setActive(true)
+        runCurrent()
+        assertEquals(listOf("1", "2"), shown())
+        assertEquals(setOf<TvProgramKind?>(TvProgramKind.Movie), kinds)
+
+        channels = listOf("1", "2", "3")
+        advanceTimeBy(31_000)
+        assertEquals(listOf("1", "2", "3"), shown())
+
+        // The server had no time to look: that says nothing about the channels.
+        channels = emptyList()
+        partial = true
+        advanceTimeBy(30_000)
+        assertEquals(listOf("1", "2", "3"), shown())
+        partial = false
+        advanceTimeBy(2_000)
+        assertEquals(emptyList(), shown())
+
+        // Without a type nothing is read by the clock.
+        list.open(ListFilter())
+        runCurrent()
+        val reads = api.count("on-now")
+        advanceTimeBy(5 * MINUTE)
+        assertEquals(reads, api.count("on-now"))
     }
 }
