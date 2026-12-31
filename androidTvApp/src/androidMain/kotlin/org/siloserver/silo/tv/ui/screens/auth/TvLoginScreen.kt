@@ -774,7 +774,7 @@ private fun TvDeviceSignInUi.statusText(serverHost: String): String = when (stat
 private fun TvLoginError.message(providerName: String?, externalName: String?): String {
     val external = externalName ?: stringResource(CommonR.string.tvSignIn_providerFallback)
     return when (this) {
-        TvLoginError.UsernameRequired -> stringResource(CommonR.string.tvSignIn_error_usernameRequired)
+        TvLoginError.UsernameRequired -> stringResource(CommonR.string.signIn_forgot_error_loginRequired)
         TvLoginError.PasswordRequired -> stringResource(CommonR.string.tvSignIn_error_passwordRequired)
         TvLoginError.InvalidCredentials -> if (providerName != null) {
             stringResource(CommonR.string.tvSignIn_error_invalidCredentialsProvider, providerName)
@@ -892,7 +892,7 @@ private fun PasswordScreen(
                             value = state.username,
                             onValueChange = onUsernameChanged,
                             icon = Icons.Outlined.Person,
-                            placeholder = stringResource(CommonR.string.tvSignIn_form_usernamePlaceholder),
+                            placeholder = stringResource(CommonR.string.signIn_forgot_loginPlaceholder),
                             isError = state.error == TvLoginError.UsernameRequired,
                             enabled = !state.signingIn,
                             focusRequester = usernameFocus,

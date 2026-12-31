@@ -185,6 +185,16 @@ data class RequestProgress(
     /** One or two words for card captions. */
     val shortText: UiText get() = UiText.Key(phase.short)
 
+    /**
+     * [step]'s name on the track. The current step reads as what's happening
+     * now: "Declined" instead of "Approved", "Queued" instead of "Downloading".
+     */
+    fun stepTitle(step: RequestStep): UiText = when {
+        step != currentStep -> step.text
+        display is RequestDisplayState.NeedsAttention || display == RequestDisplayState.OnTheWay -> shortText
+        else -> step.text
+    }
+
     /** A plain-language phrase for list rows and the TV preview panel; an unavailable title gives its reason. */
     val longText: UiText
         get() {

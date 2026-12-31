@@ -486,7 +486,7 @@ fun TvCalendarScreen(
                 .onFocusChanged { if (!it.hasFocus) calendarFilterHasFocus = false },
         ) {
             TvRootHeroBackdrop(
-                content = null,
+                content = { null },
                 emptyWashColor = Color(0xFF14365A),
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1548,10 +1548,11 @@ private fun CalendarEventCard(
     // tvOS FocusableCalendarCard: the poster alone is the focus-lifted
     // button; the caption sits OUTSIDE it and brightens on focus.
     val posterFocus = siloCardDefaults(shape = posterShape)
+    // A watched entry dims its artwork and caption, never the badges, the
+    // check or the air time over the artwork: those must stay readable.
+    val watchedAlpha = if (item.watched) 0.65f else 1f
     Column(
-        modifier = Modifier
-            .width(posterWidth)
-            .alpha(if (item.watched) 0.65f else 1f),
+        modifier = Modifier.width(posterWidth),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Card(
@@ -1572,7 +1573,7 @@ private fun CalendarEventCard(
                     thumbhash = item.posterThumbhash,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().alpha(watchedAlpha),
                     defaultArtwork = DefaultArtworkKind.forItemType(item.type),
                 )
 
@@ -1636,7 +1637,10 @@ private fun CalendarEventCard(
 
         // Caption below the poster: titles may wrap to two lines, but a
         // one-line title does not reserve an empty second line before detail.
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(
+            modifier = Modifier.alpha(watchedAlpha),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = item.title,
                 style = MaterialTheme.typography.labelLarge.copy(

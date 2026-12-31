@@ -15,6 +15,7 @@ import org.siloserver.silo.model.watchtogether.Suggestion
 import org.siloserver.silo.network.AccessChangeSignals
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.isAccessRefusal
+import org.siloserver.silo.repository.ArtworkSurface
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.viewmodel.WatchPartyItem
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
@@ -74,7 +75,7 @@ internal fun rememberTvStagedPreview(
         // may still see the title, and after the party plays it a fresh read
         // carries the watch state spoiler protection needs. The cached copy
         // must not stand in for a failed read: it would undo a refusal.
-        val result = catalog.getItemDetail(id, libraryId, fresh = true)
+        val result = catalog.getItemDetail(id, libraryId, surface = ArtworkSurface.WATCH_PARTY)
         when {
             result is ApiResult.Success -> value = TvStagedRead(id, result.data)
             result.isAccessRefusal() -> value = TvStagedRead(id, unavailable = true)

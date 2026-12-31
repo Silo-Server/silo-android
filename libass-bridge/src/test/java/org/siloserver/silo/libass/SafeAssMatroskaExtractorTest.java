@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 import org.junit.Test;
 
@@ -36,12 +37,8 @@ public final class SafeAssMatroskaExtractorTest {
         }
 
         @Override
-        public boolean isNativeAssInitialized() {
-            return false;
-        }
-
-        @Override
-        public void clearNativeFonts() {
+        public boolean addAfterClearing(BooleanSupplier add) {
+            return add.getAsBoolean();
         }
 
         @Override
@@ -151,7 +148,8 @@ public final class SafeAssMatroskaExtractorTest {
         }
     }
 
-    private SafeAssMatroskaExtractor newExtractor(AssFontSession session, long generation) {
+    private SafeAssMatroskaExtractor newExtractor(AssFontSession session) {
+        session.onFilmChanged(1L);
         AssHandler lazyHandler = new AssHandler(
                 AssRenderType.OVERLAY_CANVAS,
                 new AssHandlerConfig()
@@ -160,7 +158,7 @@ public final class SafeAssMatroskaExtractorTest {
                 new DefaultSubtitleParserFactory(),
                 lazyHandler,
                 session,
-                generation,
+                1L,
                 0
         );
     }
@@ -169,7 +167,7 @@ public final class SafeAssMatroskaExtractorTest {
     public void reorderedFileDataBeforeMetadataLoadsFontWithoutCrash() {
         RecordingSink sink = new RecordingSink();
         AssFontSession session = new AssFontSession(sink);
-        SafeAssMatroskaExtractor extractor = newExtractor(session, session.currentMediaGeneration());
+        SafeAssMatroskaExtractor extractor = newExtractor(session);
         byte[] fontBytes = "OTF-REORDERED".getBytes(StandardCharsets.UTF_8);
         FakeExtractorInput input = new FakeExtractorInput(fontBytes);
 
@@ -189,7 +187,7 @@ public final class SafeAssMatroskaExtractorTest {
     public void reorderedCoverImageAndMissingMetadataDoNotCrashOrAddFont() {
         RecordingSink sink = new RecordingSink();
         AssFontSession session = new AssFontSession(sink);
-        SafeAssMatroskaExtractor extractor = newExtractor(session, session.currentMediaGeneration());
+        SafeAssMatroskaExtractor extractor = newExtractor(session);
 
         // Case 1: FileData before image/jpeg MIME.
         byte[] coverBytes = "JPEGDATA".getBytes(StandardCharsets.UTF_8);
@@ -219,7 +217,7 @@ public final class SafeAssMatroskaExtractorTest {
     public void oversizedSingleAttachmentAndCumulativeBudgetSkipWithoutAllocating() {
         RecordingSink sink = new RecordingSink();
         AssFontSession session = new AssFontSession(sink, /* maxSingleFontBytes= */ 10, /* maxTotalFontBytes= */ 16);
-        SafeAssMatroskaExtractor extractor = newExtractor(session, session.currentMediaGeneration());
+        SafeAssMatroskaExtractor extractor = newExtractor(session);
 
         // 11-byte attachment exceeds 10-byte single-font cap -> skipped without reading.
         FakeExtractorInput oversized = new FakeExtractorInput(new byte[0]);
@@ -268,7 +266,7 @@ public final class SafeAssMatroskaExtractorTest {
     public void ioAndEofExceptionsPropagateUnwrappedToMedia3Loader() {
         RecordingSink sink = new RecordingSink();
         AssFontSession session = new AssFontSession(sink);
-        SafeAssMatroskaExtractor extractor = newExtractor(session, session.currentMediaGeneration());
+        SafeAssMatroskaExtractor extractor = newExtractor(session);
 
         // EOFException during readFully propagates unwrapped.
         FakeExtractorInput eofRead = new FakeExtractorInput(new byte[0]);

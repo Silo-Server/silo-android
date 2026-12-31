@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -54,7 +55,10 @@ import org.siloserver.silo.network.IdentityTransition
 import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionPhase
 import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.tv.ui.components.LocalTvTweens
+import org.siloserver.silo.tv.ui.components.rememberTvTweens
 import org.siloserver.silo.tv.ui.focus.TvFocusLog
+import org.siloserver.silo.tv.ui.focus.quietAccessibilityWhileMoving
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.requiresApproval
 import org.siloserver.silo.repository.AccountProfilesRefresher
@@ -237,9 +241,11 @@ class MainTvActivity : ComponentActivity() {
                                 TvFocusLog.d { "key swallowed by splash gate" }
                             }
                             splashVisible || profileCoverVisible
-                        },
+                        }
+                        .quietAccessibilityWhileMoving(),
                 ) {
-                    if (resolvedRoute != null) {
+                    val tweens = rememberTvTweens()
+                    if (resolvedRoute != null) CompositionLocalProvider(LocalTvTweens provides tweens) {
                         // Compose the real app UNDER the splash overlay so Home
                         // fetches, paints its rows/hero art, and settles entry
                         // focus while the animation plays. Lifting the overlay

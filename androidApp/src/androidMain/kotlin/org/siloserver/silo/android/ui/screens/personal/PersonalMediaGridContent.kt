@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.personal
 
+import org.siloserver.silo.android.ui.components.RetryWhenServerReturns
 import org.siloserver.silo.android.ui.components.cardArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.cardCaption
 import org.siloserver.silo.viewmodel.DetailSeeds
@@ -269,6 +270,7 @@ private fun PersonalMediaGridContent(
             null -> state.items
         }
     }
+    RetryWhenServerReturns(failed = state.error != null, onRetry = onRetry)
     LaunchedEffect(visibleItems.isEmpty(), state.hasMore, state.isLoadingMore, state.isLoading) {
         if (visibleItems.isEmpty() && state.hasMore && !state.isLoadingMore && !state.isLoading) {
             onLoadMore()

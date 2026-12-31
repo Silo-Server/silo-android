@@ -19,6 +19,9 @@ object DeviceSettingRevisions {
     /** Revision that introduced `playback.next_up_enabled`. */
     const val NEXT_UP_ENABLED = 33
 
+    /** Revision that introduced `tv.live_buffer_seconds`. */
+    const val LIVE_BUFFER = 39
+
     /** Revision that introduced `playback.subtitle_fallback_language`. */
     const val SUBTITLE_FALLBACK_LANGUAGE = 40
 
@@ -28,5 +31,6 @@ object DeviceSettingRevisions {
             ?: THEME_MUSIC.takeIf { key in THEME_MUSIC_KEYS }
             ?: SUBTITLE_BRIGHTNESS.takeIf { key == SettingKeys.PLAYBACK_SUBTITLE_BRIGHTNESS }
             ?: NEXT_UP_ENABLED.takeIf { key == SettingKeys.PLAYBACK_NEXT_UP_ENABLED }
+            ?: LIVE_BUFFER.takeIf { key == SettingKeys.TV_LIVE_BUFFER_SECONDS }
             ?: SUBTITLE_FALLBACK_LANGUAGE.takeIf { key == SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE }
 }

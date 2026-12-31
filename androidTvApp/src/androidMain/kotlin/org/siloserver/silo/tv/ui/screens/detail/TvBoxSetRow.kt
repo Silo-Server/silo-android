@@ -78,7 +78,7 @@ internal fun TvBoxSetRowSection(
                 rowTopPadding = 0.dp,
                 onDirectionUp = onReturnToHero,
                 // The row speaks indexes into the movies it shows.
-                restoreFocusIndex = shownRestoreIndex,
+                restoreFocusIndex = { shownRestoreIndex },
                 restoreFocusRequester = restoreFocusRequester.takeIf { shownRestoreIndex >= 0 },
                 restoreFocusRequest = restoreFocusRequest,
                 onItemFocused = onItemFocused,

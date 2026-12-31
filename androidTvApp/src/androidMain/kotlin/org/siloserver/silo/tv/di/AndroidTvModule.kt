@@ -617,7 +617,7 @@ val androidTvModule = module {
     viewModel {
         CalendarViewModel(
             repository = get(),
-            timezoneId = java.util.TimeZone.getDefault().id,
+            timezoneProvider = { java.util.TimeZone.getDefault().id },
             todayProvider = { java.time.LocalDate.now().toString() },
             filterStore = org.siloserver.silo.tv.ui.screens.calendar.TvCalendarFilterStore(
                 org.siloserver.silo.common.calendar.CalendarPrefsStore(androidContext()),
@@ -738,6 +738,27 @@ val androidTvModule = module {
             },
         )
     }
+    viewModel {
+        org.siloserver.silo.viewmodel.LiveTvGuideViewModel(
+            store = get(),
+            catalog = get(),
+            viewPreference = org.siloserver.silo.common.livetv.DeviceGuideViewPreference(androidContext()),
+        )
+    }
+    viewModel {
+        org.siloserver.silo.viewmodel.LiveTvChannelViewModel(
+            store = get(),
+            // One line per tune, play start, file end and stop, for counting rollovers.
+            log = { android.util.Log.i("SiloLiveTv", it) },
+        )
+    }
+    single {
+        org.siloserver.silo.common.livetv.LiveTvForegroundStarter(
+            store = get(),
+            profileSwitches = get<org.siloserver.silo.repository.ProfileRepository>().profileSwitches,
+            identityTransitions = get(),
+        )
+    }
     viewModel { params ->
         TvPlayerViewModel(
             videoPlaybackCoordinator = get(),
@@ -818,6 +839,7 @@ val androidTvModule = module {
             playbackConnection = get(),
             bandwidthProbe = get(),
             advisoryAgeStore = get(),
+            liveTvStore = get(),
         )
     }
     viewModel { TvDiagnosticsViewModel(get()) }
