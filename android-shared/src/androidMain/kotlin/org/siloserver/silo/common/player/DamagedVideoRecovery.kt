@@ -46,6 +46,7 @@ class DamagedVideoRecovery {
         playerSeconds: Double,
         sampleSeconds: Double?,
         durationSeconds: Double,
+        channelLiveSeconds: Double? = null,
     ): Double? {
         if (inRoom || sessionId.isNullOrBlank() || plan?.delivery != PlaybackDelivery.ORIGINAL_HTTP) return null
         if (sessionId != session) {
@@ -68,6 +69,8 @@ class DamagedVideoRecovery {
         if (next <= playerSeconds || !next.isFinite()) return null
         val source = plan.timeline.sourcePositionForPlayer(next) ?: return null
         if (!durationSeconds.isFinite() || source >= durationSeconds - 1.0) return null
+        // A scheduled channel can skip damage only in footage that has aired.
+        if (channelLiveSeconds != null && (!channelLiveSeconds.isFinite() || source > channelLiveSeconds)) return null
         if (plan.timeline.decideSeek(source) !is PlaybackSeekDecision.NativeSeek) return null
         target = next
         attempts++

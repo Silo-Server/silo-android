@@ -330,6 +330,9 @@ class AndroidPlayerSettingsStore(
             }.distinctUntilChanged()
         }
 
+    override val liveBufferSecondsFlow: Flow<Int?> =
+        profileScopedFlow(null) { p, s -> p[intPreferencesKey(s.keyPrefix + PlaybackSettingsKeys.LiveBufferSeconds)] }
+
     override val nextUpEnabledFlow: Flow<Boolean> =
         combine(
             nextUpEnabledSupportedFlow,
@@ -633,6 +636,10 @@ class AndroidPlayerSettingsStore(
 
     override suspend fun setAutoPlayNext(value: Boolean) =
         writeBool(PlaybackSettingsKeys.AutoPlayNext, value)
+
+    override suspend fun setLiveBufferSeconds(seconds: Int?) =
+        if (seconds == null) resetDeviceSetting(PlaybackSettingsKeys.LiveBufferSeconds)
+        else writeInt(PlaybackSettingsKeys.LiveBufferSeconds, seconds.coerceIn(0, 10))
 
     override suspend fun setNextUpEnabled(value: Boolean) =
         writeMode(PlaybackSettingsKeys.NextUpEnabled to value)
@@ -1748,7 +1755,7 @@ class AndroidPlayerSettingsStore(
         val BOOLEAN_KEYS: Set<String> = SettingKeys.BOOLEAN_KEYS +
             setOf(PlaybackSettingsKeys.SubtitleTextOutline)
 
-        val INT_KEYS: Set<String> = SettingKeys.INT_KEYS +
+        val INT_KEYS: Set<String> = SettingKeys.INT_KEYS + PlaybackSettingsKeys.NumberChoiceKeys +
             setOf(PlaybackSettingsKeys.SubtitleBackgroundOpacity)
 
         val DOUBLE_KEYS: Set<String> = SettingKeys.DOUBLE_KEYS

@@ -1675,6 +1675,8 @@ open class PlaybackSessionManager(
          * phone and TV video players do; Cast and audiobook starts keep false.
          */
         pausedTimeout: Boolean = false,
+        /** `tv` for a Live TV channel play, which also needs client-owned progress; null is a library play. */
+        origin: String? = null,
         /**
          * Ask for credential-free media URLs
          * ([org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE]
@@ -1796,6 +1798,7 @@ open class PlaybackSessionManager(
                 capabilities = capabilities,
                 clientPlaybackContext = clientPlaybackContext,
                 allowAlternateVersions = allowAlternateVersions,
+                origin = origin,
                 watchPartyPreparation = watchPartyPreparation,
                 watchParty = watchParty,
             )

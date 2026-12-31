@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.player.MediaAuthInterceptor
 import org.siloserver.silo.common.player.MediaAuthSession
 import org.siloserver.silo.common.player.PlaybackAnalyticsListener
@@ -14,11 +15,13 @@ import org.siloserver.silo.common.player.PlaybackNetworkMonitor
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.buildPlayerOkHttpClient
 import org.siloserver.silo.common.player.buildPlayerRefreshOkHttpClient
+import org.siloserver.silo.common.player.probe.LiveStreamActivity
 import org.siloserver.silo.common.player.withSidecarSubtitleTimeouts
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.libass.LibassBridge
 import okhttp3.OkHttpClient
 import org.koin.android.ext.koin.androidContext
+import org.koin.core.module.dsl.viewModel
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
@@ -69,6 +72,9 @@ val playerModule = module {
     single<HttpDataSource.Factory>(PLAYER_HTTP_DATA_SOURCE_FACTORY_QUALIFIER) {
         OkHttpDataSource.Factory(org.siloserver.silo.common.player.auxiliaryAwareCallFactory(get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER)))
     }
+
+    single { LiveStreamActivity() }
+    viewModel { LiveStreamPlayer(get(PLAYER_HTTP_DATA_SOURCE_FACTORY_QUALIFIER), get()) }
 
     // Same pool and interceptors; only the per-read wait differs (#458).
     single<HttpDataSource.Factory>(PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER) {
