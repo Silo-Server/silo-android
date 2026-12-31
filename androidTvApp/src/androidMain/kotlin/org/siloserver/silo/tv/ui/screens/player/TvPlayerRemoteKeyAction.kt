@@ -13,11 +13,6 @@ internal enum class TvPlayerRemoteKeyAction {
      */
     OpenPlaybackMenu,
     /**
-     * Down from clean playback: opens Info at the top of the screen, matching
-     * tvOS `openHUD(.info)`.
-     */
-    OpenInfo,
-    /**
      * The remote's Stop key. Ends playback and leaves the player, the same as
      * Back from a paused frame. Left unmapped, the key reaches the Media3
      * session, which calls `Player.stop()`: the picture freezes like a pause
@@ -41,8 +36,7 @@ internal enum class TvPlayerRemoteKeyAction {
  * Compose focus navigation. The dedicated transport seek keys
  * (rewind/fast-forward/skip) are never focus navigation, so they skip in
  * every surface state and deliberately ignore [dpadHorizontalSeek]. Down
- * focuses the transport, or opens Info from clean playback when
- * [dpadDownOpensInfo] is set; Menu/Settings open the Playback menu on key UP.
+ * focuses the transport; Menu/Settings open the Playback menu on key UP.
  *
  * A null action is what lets the player bridge reveal the controls for an
  * unknown key from clean playback and swallow the press — so every key that
@@ -56,10 +50,6 @@ internal fun tvPlayerRemoteKeyAction(
     // overlay, HUD, Up Next) is on screen. When one is, Left/Right must fall
     // through so Compose focus navigation keeps moving the selection.
     dpadHorizontalSeek: Boolean = true,
-    // Down opens Info only from clean playback. With the transport overlay up,
-    // Down still belongs to it — that is the press that reaches the buttons
-    // under the scrubber.
-    dpadDownOpensInfo: Boolean = false,
     metaState: Int = 0,
 ): TvPlayerRemoteKeyAction? = if (
     // Ctrl+Space (and Alt/Meta+Space) are system shortcuts such as switching
@@ -83,13 +73,12 @@ internal fun tvPlayerRemoteKeyAction(
         TvPlayerRemoteKeyAction.ConsumeOnly
     }
 
-    // From clean playback Down opens Info, the tvOS idiom. Once the overlay
-    // is up Down belongs to it again, moving focus into the transport row.
+    // Down shows the controls, or moves focus into the transport row once they
+    // are up.
     KeyEvent.KEYCODE_DPAD_DOWN ->
         when {
             action != KeyEvent.ACTION_DOWN -> null
             repeatCount != 0 -> TvPlayerRemoteKeyAction.ConsumeOnly
-            dpadDownOpensInfo -> TvPlayerRemoteKeyAction.OpenInfo
             else -> TvPlayerRemoteKeyAction.FocusTransport
         }
 

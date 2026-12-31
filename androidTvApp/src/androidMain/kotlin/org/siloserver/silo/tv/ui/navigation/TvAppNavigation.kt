@@ -2202,14 +2202,29 @@ fun TvAppNavigation(
                 // Up Next On Deck pick: replace this player with the pick's.
                 // No resume override: the On Deck snapshot dates from when
                 // this item started, so the player reads the saved position.
-                onPlayOnDeckItem = { pickContentId, pickType ->
+                onPlayOnDeckItem = { pickContentId, pickType, pickLibraryId ->
                     navController.navigateToTvPlayback(
                         destination = tvPlayDestinationFor(
                             itemType = pickType,
                             contentId = pickContentId,
                             fileId = null,
+                            resumePositionSeconds = null,
+                            libraryId = pickLibraryId,
                         ),
                         contentId = pickContentId,
+                        lastPlaybackNavigation = lastPlaybackNavigation,
+                    )
+                },
+                onReturnToTitle = { left ->
+                    navController.navigateToTvPlayback(
+                        destination = tvPlayDestinationFor(
+                            itemType = left.itemType,
+                            contentId = left.contentId,
+                            fileId = left.fileId,
+                            resumePositionSeconds = left.position,
+                            libraryId = left.libraryId,
+                        ),
+                        contentId = left.contentId,
                         lastPlaybackNavigation = lastPlaybackNavigation,
                     )
                 },

@@ -114,6 +114,7 @@ object LanguageOptions {
         when (key) {
             SettingKeys.PLAYBACK_AUDIO_LANGUAGE -> SharedString.AudioLanguageUnset
             SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE -> SharedString.SubtitleLanguageUnset
+            SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE -> SharedString.SubtitleFallbackLanguageUnset
             SettingKeys.CATALOG_METADATA_LANGUAGE -> SharedString.MetadataLanguageUnset
             SettingKeys.UI_APP_LANGUAGE -> SharedString.AppLanguageUnset
             else -> SharedString.LanguageUnset

@@ -698,16 +698,11 @@ internal class MobileVideoPlaybackStarter(
                 // resolve for this item; the columns stay only as the fallback
                 // for a server too old to send them.
                 //
-                // Blank is normalized to null on every rung, matching the audio
-                // language above. A canonical row holding JSON null (the
-                // contract's spelling of "no preference") unmarshals to "" on
-                // the server and arrives here as a present-but-empty string, and
-                // `resolveMobileAutoSubtitleSelection` reads a non-null blank
-                // language as an explicit "subtitles off" — so passing it
-                // through would turn auto-selection off for a user who never
-                // chose a language.
-                preferredTextLanguage = watchDetail.effectiveSubtitleLanguage.orNullIfBlank()
-                    ?: activeProfile?.subtitleLanguage.orNullIfBlank(),
+                // An empty language is the viewer's own None (the server omits one
+                // nobody ever set), so the profile's language must not replace it.
+                preferredTextLanguage = (watchDetail.effectiveSubtitleLanguage ?: activeProfile?.subtitleLanguage)
+                    .orNullIfBlank(),
+                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles

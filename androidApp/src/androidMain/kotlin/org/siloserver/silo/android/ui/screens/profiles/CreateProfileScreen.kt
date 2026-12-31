@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.profiles
 
+import androidx.compose.foundation.layout.Box
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,7 @@ import org.siloserver.silo.android.ui.screens.auth.AuthErrorBanner
 import org.siloserver.silo.android.ui.screens.auth.SiloButton
 import org.siloserver.silo.android.ui.screens.auth.SiloTextField
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.android.ui.screens.settings.SubtitleLanguageMenu
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
@@ -214,12 +216,11 @@ fun CreateProfileScreen(
             Spacer(modifier = Modifier.height(24.dp))
 
             // -- Subtitle mode --
-            DropdownField(
-                label = stringResource(CommonR.string.profiles_form_subtitles),
-                selected = subtitleModeLabel(subtitleModeOption(state.subtitleMode)),
-                options = SUBTITLE_MODES,
-                optionLabel = { subtitleModeLabel(it) },
-                onSelected = viewModel::onSubtitleModeSelected,
+            SubtitleModeField(
+                mode = state.subtitleMode,
+                language = state.subtitleLanguage,
+                onModeSelected = viewModel::onSubtitleModeSelected,
+                onAlwaysOnWithLanguage = viewModel::onAlwaysOnWithLanguageSelected,
             )
 
             Spacer(modifier = Modifier.height(32.dp))
@@ -344,6 +345,43 @@ internal fun <T> DropdownField(
                 )
             }
         }
+    }
+}
+
+/**
+ * Subtitles in both forms. Choosing Always for a profile without a preferred
+ * subtitle [language] asks for one, and the form saves both.
+ */
+@Composable
+internal fun SubtitleModeField(
+    mode: String?,
+    language: String?,
+    onModeSelected: (String) -> Unit,
+    onAlwaysOnWithLanguage: (String) -> Unit,
+) {
+    var choosingLanguage by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        DropdownField(
+            label = stringResource(CommonR.string.profiles_form_subtitles),
+            selected = subtitleModeLabel(subtitleModeOption(mode)),
+            options = SUBTITLE_MODES,
+            optionLabel = { subtitleModeLabel(it) },
+            onSelected = { if (it == "Always" && language.isNullOrBlank()) choosingLanguage = true else onModeSelected(it) },
+        )
+        SubtitleLanguageMenu(
+            expanded = choosingLanguage,
+            onDismiss = { choosingLanguage = false },
+            onChosen = onAlwaysOnWithLanguage,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
+    }
+    if (mode == "always" && language.isNullOrBlank()) {
+        Text(
+            text = stringResource(CommonR.string.settings_subtitles_chooseLanguageNote),
+            fontSize = 12.sp,
+            color = AuthColors.OnSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }
 

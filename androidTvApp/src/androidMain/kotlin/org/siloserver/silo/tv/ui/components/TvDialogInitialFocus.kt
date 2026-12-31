@@ -104,11 +104,12 @@ private val SelectKeys = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
  * Swallows what is left of the Select press that opened an overlay. A hold
  * opens it while Select is still down, and its first row takes focus at once,
  * so the repeats and the key-up would act on that row as a fresh selection. A
- * press that begins in the overlay is the viewer's own and ends the wait.
+ * press that begins in the overlay is the viewer's own and ends the wait. A
+ * new [key] starts another wait, for a row that focus is sent to again.
  */
 @Composable
-internal fun Modifier.ignoreOpeningSelectPress(): Modifier {
-    var awaitingRelease by remember { mutableStateOf(true) }
+internal fun Modifier.ignoreOpeningSelectPress(key: Any? = Unit): Modifier {
+    var awaitingRelease by remember(key) { mutableStateOf(true) }
     return onPreviewKeyEvent { event ->
         if (!awaitingRelease || event.key !in SelectKeys) return@onPreviewKeyEvent false
         val newPress = event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0

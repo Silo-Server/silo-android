@@ -189,6 +189,11 @@ data class SettingsUiState(
     // Subtitles
     // BCP 47 tag, "" = off. The picker converts to and from labels.
     val subtitleLanguage: String = "",
+    /** False until the server or this device has said which language the profile has, or that it has none. */
+    val subtitleLanguageKnown: Boolean = false,
+    val subtitleFallbackLanguage: String = "",
+    /** False until the server says it has the setting. */
+    val subtitleFallbackSupported: Boolean = false,
     val subtitleLanguageSuggestions: List<String> = emptyList(),
     // Metadata AI: preferred description/metadata language.
     // ISO 639-1 code; "" = inherit library metadata language.
@@ -247,9 +252,11 @@ class SettingsViewModel(
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     private var subtitleLanguageEditGeneration = 0L
+    private var subtitleFallbackEditGeneration = 0L
     private var subtitleModeEditGeneration = 0L
     private var forcedSubtitlesEditGeneration = 0L
     private var subtitleLanguageConfirmedGeneration = 0L
+    private var subtitleFallbackConfirmedGeneration = 0L
     private var subtitleModeConfirmedGeneration = 0L
     private var forcedSubtitlesConfirmedGeneration = 0L
 
@@ -358,6 +365,7 @@ class SettingsViewModel(
             val snapshot = result.shown(
                 ProfileSettingsController.Snapshot(
                     subtitleLanguage = state.subtitleLanguage,
+                    subtitleFallbackLanguage = state.subtitleFallbackLanguage,
                     subtitleMode = state.subtitleMode.wire,
                     showForcedSubtitles = state.showForcedSubtitles,
                     metadataLanguage = state.metadataLanguage,
@@ -368,7 +376,10 @@ class SettingsViewModel(
             )
             state.copy(
                 settingsAvailability = result.availability,
+                subtitleFallbackSupported = result.subtitleFallbackSupported ?: state.subtitleFallbackSupported,
+                subtitleLanguageKnown = state.subtitleLanguageKnown || result.knowsSubtitleLanguage,
                 subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 showForcedSubtitles = snapshot.showForcedSubtitles,
                 metadataLanguage = snapshot.metadataLanguage,
@@ -927,6 +938,7 @@ class SettingsViewModel(
         _uiState.update { it.copy(subtitleLanguage = language) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleLanguage(language)
+            if (result.waiting || result.succeeded) _uiState.update { it.copy(subtitleLanguageKnown = true) }
             if (result.waiting) {
                 activeProfileStore.update { it.copy(subtitleLanguage = language) }
                 return@launch
@@ -942,6 +954,33 @@ class SettingsViewModel(
                     val confirmed = result.snapshot?.subtitleLanguage ?: language
                     activeProfileStore.update { it.copy(subtitleLanguage = confirmed) }
                 }
+            }
+        }
+    }
+
+    /** [language] is a BCP 47 tag, or "" for none. */
+    fun setSubtitleFallbackLanguage(language: String) {
+        val editGeneration = ++subtitleFallbackEditGeneration
+        val previous = _uiState.value.subtitleFallbackLanguage
+        _uiState.update { it.copy(subtitleFallbackLanguage = language) }
+        viewModelScope.launch {
+            val result = profileSettings.setSubtitleFallbackLanguage(language)
+            if (result.waiting) {
+                if (editGeneration > subtitleFallbackConfirmedGeneration) {
+                    subtitleFallbackConfirmedGeneration = editGeneration
+                    activeProfileStore.update { it.copy(subtitleFallbackLanguage = language) }
+                }
+                return@launch
+            }
+            if (!result.succeeded) {
+                _uiState.update {
+                    if (it.subtitleFallbackLanguage == language) it.copy(subtitleFallbackLanguage = previous) else it
+                }
+            } else if (editGeneration > subtitleFallbackConfirmedGeneration) {
+                applyResolved(result.snapshot, edited = language) { it.subtitleFallbackLanguage }
+                subtitleFallbackConfirmedGeneration = editGeneration
+                val confirmed = result.snapshot?.subtitleFallbackLanguage ?: language
+                activeProfileStore.update { it.copy(subtitleFallbackLanguage = confirmed) }
             }
         }
     }
@@ -967,6 +1006,43 @@ class SettingsViewModel(
                     val confirmed = result.snapshot?.subtitleMode ?: mode.wire
                     activeProfileStore.update { it.copy(subtitleMode = confirmed) }
                 }
+            }
+        }
+    }
+
+    /** Always on and the preferred [language] it needs, saved together. */
+    fun setAlwaysOnWithLanguage(language: String) {
+        val languageGeneration = ++subtitleLanguageEditGeneration
+        val modeGeneration = ++subtitleModeEditGeneration
+        val mode = SubtitleMode.ALWAYS
+        val previous = _uiState.value
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = mode) }
+        viewModelScope.launch {
+            val result = profileSettings.setAlwaysOnWithLanguage(language)
+            if (result.waiting) {
+                activeProfileStore.update { it.copy(subtitleLanguage = language, subtitleMode = mode.wire) }
+                return@launch
+            }
+            if (!result.succeeded) {
+                _uiState.update {
+                    it.copy(
+                        subtitleLanguage = if (it.subtitleLanguage == language) previous.subtitleLanguage else it.subtitleLanguage,
+                        subtitleMode = if (it.subtitleMode == mode) previous.subtitleMode else it.subtitleMode,
+                    )
+                }
+                return@launch
+            }
+            if (languageGeneration > subtitleLanguageConfirmedGeneration) {
+                applyResolved(result.snapshot, edited = language) { it.subtitleLanguage }
+                subtitleLanguageConfirmedGeneration = languageGeneration
+                val confirmed = result.snapshot?.subtitleLanguage ?: language
+                activeProfileStore.update { it.copy(subtitleLanguage = confirmed) }
+            }
+            if (modeGeneration > subtitleModeConfirmedGeneration) {
+                applyResolved(result.snapshot, edited = mode.wire) { it.subtitleMode }
+                subtitleModeConfirmedGeneration = modeGeneration
+                val confirmed = result.snapshot?.subtitleMode ?: mode.wire
+                activeProfileStore.update { it.copy(subtitleMode = confirmed) }
             }
         }
     }
@@ -1028,6 +1104,7 @@ class SettingsViewModel(
         _uiState.update { state ->
             state.copy(
                 subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 showForcedSubtitles = snapshot.showForcedSubtitles,
                 metadataLanguage = snapshot.metadataLanguage,

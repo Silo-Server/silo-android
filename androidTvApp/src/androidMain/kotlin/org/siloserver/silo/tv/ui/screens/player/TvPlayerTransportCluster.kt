@@ -1,7 +1,5 @@
 package org.siloserver.silo.tv.ui.screens.player
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -9,17 +7,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -34,10 +29,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -46,17 +41,19 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onClick as onAccessibilityClick
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.tv.ui.components.TvSeekIntervalIcon
 
 /**
  * One focus requester per transport control, kept by the overlay so a closing
@@ -67,145 +64,128 @@ internal class TvTransportFocus {
     private val requesters = mutableMapOf<TvTransportTarget, FocusRequester>()
 
     fun requester(target: TvTransportTarget): FocusRequester = requesters.getOrPut(target) { FocusRequester() }
+
+    /**
+     * The press that moved focus here from the timeline or a row. Buttons act
+     * on release, and this one is spent. It is named rather than the presses a
+     * button saw go down: one can start before focus has settled.
+     */
+    var arrivedBy = -1L
 }
 
 /**
- * Bottom transport row mirroring `iosApp/.../tvOS/TVPlayerTransportCluster.swift`.
- *
- * Skip back, play/pause and skip forward on the left; on the right Up Next,
- * the player menus (Audio, Subtitles, Playback) and Close. The menu buttons
- * carry their name beside the icon; the others are discs. At rest every
- * button is a dark disc with a faint ring, so it reads over a letterbox bar as
- * well as over the picture. Focus inverts to Paper with an Ink glyph, never a
- * scale. While a menu is open the row stays on screen out of the focus graph,
- * and the open menu's button keeps a light wash.
+ * The buttons under the timeline, mirroring
+ * `iosApp/.../tvOS/TVPlayerTransportCluster.swift`: Pause, the menus, then Next
+ * episode, each with its name. Left and Right skip and Back closes, so nothing
+ * here does. Focus inverts a button to white with a black glyph, never a scale.
+ * While a menu is open the row stays on screen out of the focus graph, and the
+ * open menu's button keeps a light wash.
  */
 @Composable
 internal fun TvPlayerTransportCluster(
     isPlaying: Boolean,
-    onSkipBack: () -> Unit,
     onPlayPause: () -> Unit,
-    onSkipForward: () -> Unit,
     menus: List<TvPlayerMenu>,
     /** The menu open above the row, or null. */
     openMenu: TvPlayerMenu?,
     onOpenMenu: (TvPlayerMenu) -> Unit,
-    /**
-     * Non-null only when there is a next episode to show. Mirrors
-     * silo-apple#86: the automatic trigger fires at the credits, and this lets
-     * a viewer who is already done reach it early.
-     */
-    onUpNext: (() -> Unit)? = null,
-    onClose: () -> Unit,
+    /** Non-null only when there is a next title to show. */
+    onNextEpisode: (() -> Unit)?,
+    enabled: Boolean,
     focus: TvTransportFocus,
-    onMoveUpToScrubber: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     /** Reports each control as it takes focus. */
-    onFocusedTarget: (TvTransportTarget) -> Unit = {},
+    onFocusedTarget: (TvTransportTarget) -> Unit,
+    /** Where a menu's button starts, for the menu to stand above it. */
+    onMenuPlaced: (TvPlayerMenu, Int) -> Unit,
     modifier: Modifier = Modifier,
-    // Resolved video intervals behind [onSkipBack]/[onSkipForward].
-    skipBackSeconds: Int = 10,
-    skipForwardSeconds: Int = 30,
+    /** "Return to E1" after a pick from a row, while it is offered. */
+    titleReturnLabel: String? = null,
+    onReturnToTitle: () -> Unit = {},
+    /** Non-null on channels: the channel list. */
+    onChannels: (() -> Unit)? = null,
+    /** In place of "Subtitles", where the button turns the only ones on and off. */
+    subtitlesLabel: String? = null,
+    /** A shuffle of films has no next episode to name, only another pick. */
+    picksAnother: Boolean = false,
+    /** A channel on its way has nothing to pause yet. The button keeps its focus. */
+    dimsPlayPause: Boolean = false,
 ) {
-    val enabled = openMenu == null
-    // The groups sit at opposite ends of the row. Left/Right cross the gap
-    // between them explicitly; a plain search from skip-forward can land on
-    // the scrubber above instead.
-    val firstSecondary = when {
-        onUpNext != null -> TvTransportTarget.UpNext
-        menus.isNotEmpty() -> TvTransportTarget.Menu(menus.first())
-        else -> TvTransportTarget.Close
-    }
-    val skipForwardFocus = focus.requester(TvTransportTarget.SkipForward)
-    fun leftNeighborOf(target: TvTransportTarget) = skipForwardFocus.takeIf { target == firstSecondary }
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.height(TvPlayerMetrics.ButtonHeight),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TransportButton(
-                target = TvTransportTarget.SkipBack,
+        TvPlayerButton(
+            label = stringResource(if (isPlaying) CommonR.string.player_controls_pause else CommonR.string.player_controls_play),
+            icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            target = TvTransportTarget.PlayPause,
+            focus = focus,
+            enabled = enabled,
+            onClick = onPlayPause,
+            onMoveUp = onMoveUp,
+            onMoveDown = onMoveDown,
+            onFocusedTarget = onFocusedTarget,
+            modifier = if (dimsPlayPause) Modifier.alpha(0.5f) else Modifier,
+        )
+        if (onChannels != null) {
+            TvPlayerButton(
+                label = stringResource(CommonR.string.tv_player_channels),
+                icon = Icons.AutoMirrored.Rounded.List,
+                target = TvTransportTarget.Channels,
                 focus = focus,
                 enabled = enabled,
-                seekGlyph = SeekGlyph(forward = false, seconds = skipBackSeconds),
-                description = pluralStringResource(CommonR.plurals.player_audio_skipBack, skipBackSeconds, skipBackSeconds),
-                onClick = onSkipBack,
-                onMoveUp = onMoveUpToScrubber,
-                onFocusedTarget = onFocusedTarget,
-            )
-            DockGap()
-            TransportButton(
-                target = TvTransportTarget.PlayPause,
-                focus = focus,
-                enabled = enabled,
-                icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                description = stringResource(
-                    if (isPlaying) CommonR.string.player_audio_pause else CommonR.string.player_audio_play,
-                ),
-                onClick = onPlayPause,
-                isPrimary = true,
-                onMoveUp = onMoveUpToScrubber,
-                onFocusedTarget = onFocusedTarget,
-            )
-            DockGap()
-            TransportButton(
-                target = TvTransportTarget.SkipForward,
-                focus = focus,
-                enabled = enabled,
-                seekGlyph = SeekGlyph(forward = true, seconds = skipForwardSeconds),
-                description = pluralStringResource(CommonR.plurals.player_audio_skipForward, skipForwardSeconds, skipForwardSeconds),
-                onClick = onSkipForward,
-                rightNeighbor = focus.requester(firstSecondary),
-                onMoveUp = onMoveUpToScrubber,
+                onClick = onChannels,
+                onMoveUp = onMoveUp,
+                onMoveDown = onMoveDown,
                 onFocusedTarget = onFocusedTarget,
             )
         }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            onUpNext?.let { showUpNext ->
-                TransportButton(
-                    target = TvTransportTarget.UpNext,
+        if (titleReturnLabel != null) {
+            key(TvTransportTarget.ReturnToTitle) {
+                TvPlayerButton(
+                    label = titleReturnLabel,
+                    icon = Icons.AutoMirrored.Rounded.Undo,
+                    target = TvTransportTarget.ReturnToTitle,
                     focus = focus,
                     enabled = enabled,
-                    icon = Icons.Rounded.SkipNext,
-                    description = stringResource(CommonR.string.player_audio_upNext),
-                    onClick = showUpNext,
-                    leftNeighbor = leftNeighborOf(TvTransportTarget.UpNext),
-                    onMoveUp = onMoveUpToScrubber,
+                    onClick = onReturnToTitle,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown,
                     onFocusedTarget = onFocusedTarget,
                 )
-                DockGap()
             }
-            menus.forEach { menu ->
-                // Keyed, so a button that appears ahead of the focused one
-                // does not take over its slot and its focus.
-                key(menu) {
-                    val target = TvTransportTarget.Menu(menu)
-                    TransportButton(
-                        target = target,
-                        focus = focus,
-                        enabled = enabled,
-                        icon = menu.icon,
-                        description = stringResource(menu.labelRes),
-                        label = stringResource(menu.labelRes),
-                        isOpen = openMenu == menu,
-                        onClick = { onOpenMenu(menu) },
-                        leftNeighbor = leftNeighborOf(target),
-                        onMoveUp = onMoveUpToScrubber,
-                        onFocusedTarget = onFocusedTarget,
-                    )
-                    DockGap()
-                }
+        }
+        menus.forEach { menu ->
+            // Keyed, so a button that appears ahead of the focused one
+            // does not take over its slot and its focus.
+            key(menu) {
+                TvPlayerButton(
+                    label = subtitlesLabel?.takeIf { menu == TvPlayerMenu.Subtitles } ?: stringResource(menu.labelRes),
+                    icon = menu.icon,
+                    target = TvTransportTarget.Menu(menu),
+                    focus = focus,
+                    enabled = enabled,
+                    isOpen = openMenu == menu,
+                    onClick = { onOpenMenu(menu) },
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown,
+                    onFocusedTarget = onFocusedTarget,
+                    modifier = Modifier.onPlaced { onMenuPlaced(menu, it.positionInRoot().x.toInt()) },
+                )
             }
-            TransportButton(
-                target = TvTransportTarget.Close,
+        }
+        if (onNextEpisode != null) {
+            TvPlayerButton(
+                label = stringResource(if (picksAnother) CommonR.string.upNext_pickAnother else CommonR.string.settings_playback_nextEpisode),
+                icon = Icons.Rounded.SkipNext,
+                target = TvTransportTarget.NextEpisode,
                 focus = focus,
                 enabled = enabled,
-                icon = Icons.Rounded.Close,
-                description = stringResource(CommonR.string.player_audio_close),
-                onClick = onClose,
-                leftNeighbor = leftNeighborOf(TvTransportTarget.Close),
-                onMoveUp = onMoveUpToScrubber,
+                onClick = onNextEpisode,
+                onMoveUp = onMoveUp,
+                onMoveDown = onMoveDown,
                 onFocusedTarget = onFocusedTarget,
             )
         }
@@ -229,120 +209,89 @@ internal val TvPlayerMenu.labelRes: Int
     }
 
 /** The open menu's button: lighter than rest, darker than focus. */
-private val OpenMenuFill = Color.White.copy(alpha = 0.22f)
+private val OpenMenuFill = Color.White.copy(alpha = 0.26f)
 
+/** A button of the player's row: a capsule with its icon and name. */
 @Composable
-private fun DockGap() {
-    Spacer(modifier = Modifier.size(width = 10.dp, height = 1.dp))
-}
-
-@Composable
-private fun TransportButton(
+internal fun TvPlayerButton(
+    label: String,
+    icon: ImageVector,
     target: TvTransportTarget,
     focus: TvTransportFocus,
     enabled: Boolean,
-    description: String,
     onClick: () -> Unit,
     onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onFocusedTarget: (TvTransportTarget) -> Unit,
-    icon: ImageVector? = null,
-    seekGlyph: SeekGlyph? = null,
-    // Explicit Left/Right targets where the default search would go astray.
-    leftNeighbor: FocusRequester? = null,
-    rightNeighbor: FocusRequester? = null,
-    isPrimary: Boolean = false,
-    // Shown beside the glyph; null keeps the button a disc.
-    label: String? = null,
+    modifier: Modifier = Modifier,
     isOpen: Boolean = false,
+    /** Stands out from the picture, for a button that comes by itself. */
+    isProminent: Boolean = false,
+    /** Drawn as the target of OK while the picture has the remote. */
+    isLit: Boolean = false,
+    /** For a button that leaves by itself: how much of its time is over. Drawn like the skip pills' fill. */
+    progress: (() -> Float)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
-    LaunchedEffect(isFocused) {
-        if (isFocused) onFocusedTarget(target)
+    val hasFocus by interactionSource.collectIsFocusedAsState()
+    val isFocused = hasFocus || isLit
+    LaunchedEffect(hasFocus) {
+        if (hasFocus) onFocusedTarget(target)
     }
-
-    // Uniform sizes across all buttons so the row reads as one transport group.
-    val metrics = tvTransportControlMetrics(isPrimary)
-    val buttonSize = metrics.buttonSizeDp.dp
-    val symbolSize = metrics.symbolSizeDp.dp
+    // The color changes at once. Animated, it would trail behind the row as
+    // the rows open, and look as if the button slid.
+    val fill = when {
+        isFocused && progress == null -> Color.White
+        isOpen -> OpenMenuFill
+        isProminent -> Color.Black.copy(alpha = 0.8f)
+        else -> TvPlayerChrome.ButtonRest
+    }
+    val tint = if (isFocused && progress == null) Color.Black else Color.White
     val shape = RoundedCornerShape(percent = 50)
-
-    // Focus inverts the disc to Paper — no scale, so a button never crosses
-    // its own hit target or nudges its neighbours.
-    val fill by animateColorAsState(
-        targetValue = when {
-            isFocused -> TvPlayerChrome.Paper
-            isOpen -> OpenMenuFill
-            else -> TvPlayerChrome.ButtonRest
-        },
-        animationSpec = tween(120),
-        label = "transportBg",
-    )
-    val tint = if (isFocused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
-
     Row(
-        modifier = Modifier
-            .height(buttonSize)
-            .widthIn(min = buttonSize)
-            .then(if (isFocused) Modifier.shadow(10.dp, shape, clip = false) else Modifier)
-            .clip(shape)
-            .background(fill)
-            .then(if (isFocused) Modifier else Modifier.border(1.dp, TvPlayerChrome.ButtonRing, shape))
+        modifier = modifier
+            .height(TvPlayerMetrics.ButtonHeight)
+            .background(fill, shape)
+            .then(
+                if (progress == null) Modifier else Modifier.clip(shape).drawBehind {
+                    drawRect(
+                        Color.White.copy(alpha = if (isFocused) 0.40f else 0.14f),
+                        size = size.copy(width = size.width * progress().coerceIn(0f, 1f)),
+                    )
+                },
+            )
+            .then(
+                if (isFocused) {
+                    if (progress == null) Modifier else Modifier.border(1.5.dp, Color.White, shape)
+                } else Modifier.border(0.75.dp, if (isProminent) Color.White.copy(alpha = 0.6f) else TvPlayerChrome.ButtonRing, shape),
+            )
             .focusRequester(focus.requester(target))
-            .focusProperties {
-                leftNeighbor?.let { left = it }
-                rightNeighbor?.let { right = it }
-            }
             .focusable(enabled = enabled, interactionSource = interactionSource)
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyUp) return@onPreviewKeyEvent false
-                when (event.key) {
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        onClick()
-                        true
-                    }
-                    Key.DirectionUp -> {
-                        onMoveUp()
-                        true
-                    }
-                    else -> false
+                val key = event.key
+                val select = key == Key.DirectionCenter || key == Key.Enter || key == Key.NumPadEnter
+                if (!select && key != Key.DirectionUp && key != Key.DirectionDown) return@onPreviewKeyEvent false
+                if (event.type == KeyEventType.KeyDown) {
+                    if (key == Key.DirectionDown && event.nativeKeyEvent.repeatCount == 0) onMoveDown()
+                } else if (event.type == KeyEventType.KeyUp && event.nativeKeyEvent.downTime != focus.arrivedBy) {
+                    if (select) onClick() else if (key == Key.DirectionUp) onMoveUp()
                 }
+                true
             }
-            .semantics {
-                contentDescription = description
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
                 role = Role.Button
+                // Lit, it answers OK over the bare picture without focus.
+                if (enabled || isLit) onAccessibilityClick {
+                    onClick()
+                    true
+                } else disabled()
             }
-            .padding(horizontal = if (label != null) 15.dp else 0.dp),
-        horizontalArrangement = Arrangement.Center,
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (seekGlyph != null) {
-            TvSeekIntervalIcon(
-                forward = seekGlyph.forward,
-                seconds = seekGlyph.seconds,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(symbolSize),
-            )
-        } else if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tint,
-                modifier = Modifier.size(symbolSize),
-            )
-        }
-        if (label != null) {
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = TvPlayerType.ButtonLabel.copy(color = tint),
-                maxLines = 1,
-                modifier = Modifier.padding(end = 2.dp),
-            )
-        }
+        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+        Text(text = label, style = TvPlayerType.ControlLabel.copy(color = tint), maxLines = 1)
     }
 }
-
-/** A relative-seek button's glyph: the interval it actually skips. */
-private data class SeekGlyph(val forward: Boolean, val seconds: Int)
