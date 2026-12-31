@@ -34,10 +34,11 @@ class PlaybackRealtimeDecodeTest {
         ).sessionEnded
 
         assertTrue(ended(410, "playback_session_ended"))
+        assertTrue(ended(410, "playback_session_paused_timeout"))
         // The session is alive but not rebuilt yet, or the answer says nothing about it.
         assertFalse(ended(503, "dependency_unavailable"))
         assertFalse(ended(404, "not_found"))
-        assertFalse(ended(410, "playback_session_paused_timeout"))
+        assertFalse(ended(410, "gone"))
         assertFalse(PlaybackRealtimeEvent.Closed(controlTicketFailureReason(ApiResult.NetworkError(Exception()))).sessionEnded)
     }
 }
