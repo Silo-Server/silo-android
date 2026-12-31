@@ -16,6 +16,7 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
@@ -47,6 +48,9 @@ class LiveTvV2Test {
     private val tokens = object : TokenManager by TokenManagerImpl() {
         override suspend fun snapshotCurrentScope() = owner
     }
+
+    /** A start gives up on a slow answer. On a test's own clock, which runs ahead, each answer is slow. */
+    private fun onRealTime(test: suspend () -> Unit) = runTest { withContext(Dispatchers.Default) { test() } }
 
     private fun client(handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData) =
         HttpClient(MockEngine(handler)) { install(ContentNegotiation) { json(SiloJson) } }
@@ -355,7 +359,7 @@ class LiveTvV2Test {
     }
 
     @Test
-    fun aStartNobodyWantsAnyMoreIsNotSentAndNotRepeated() = runTest {
+    fun aStartNobodyWantsAnyMoreIsNotSentAndNotRepeated() = onRealTime {
         // The viewer moves on while the start waits for the capabilities, or once its connection broke.
         for (leavesAt in listOf("/api/v2/playback/capabilities", "/api/v2/tv/channels/ch1/session", null)) {
             var posts = 0
@@ -382,7 +386,7 @@ class LiveTvV2Test {
     }
 
     @Test
-    fun theInstallationIsReadOnceForAPlayerAndAgainWhenTheServerSaysItChanged() = runTest {
+    fun theInstallationIsReadOnceForAPlayerAndAgainWhenTheServerSaysItChanged() = onRealTime {
         val asked = mutableListOf<String>()
         var installed = "old"
         val c = client {
@@ -420,14 +424,15 @@ class LiveTvV2Test {
     }
 
     @Test
-    fun aQuickStartIsAskedForOnlyWhereItIsOfferedAndDroppedOnceAServerRefusesIt() = runTest {
+    fun aQuickStartIsAskedForOnlyWhereItIsOfferedAndDroppedOnceAServerRefusesIt() = onRealTime {
         var capability = """{"live_quick_start":true}"""
         var refuses = false
+        var hangs = false
         val asked = mutableListOf<String>()
         val session = """{"id":"s","channel_id":"news","state":"starting","heartbeat_interval_seconds":10,"quick_start":true}"""
         val c = client {
             when (it.url.encodedPath) {
-                "/api/v2/tv/capabilities" -> json(capability)
+                "/api/v2/tv/capabilities" -> if (hangs) awaitCancellation() else json(capability)
                 "/api/v2/playback/capabilities" -> json("""{"installation_id":"device","allowed":true,"state":"available","protocol_versions":[3],"features":[]}""")
                 else -> {
                     val body = (it.body as? TextContent)?.text
@@ -462,13 +467,20 @@ class LiveTvV2Test {
             service.start("news", "viewer", "4", null) { true }
             service.read("s", waitSeconds = 8)
             assertEquals(listOf("{}", ""), asked)
+
+            // The answer never comes: the channel starts without it.
+            asked.clear()
+            hangs = true
+            service = service()
+            assertIs<TvStreamAnswer.Session>(service.start("news", "viewer", "5", null) { true })
+            assertEquals(listOf("{}"), asked)
         } finally {
             c.close()
         }
     }
 
     @Test
-    fun onlyAnExplicitLiveHevcFlagEnablesTheNewStartMembers() = runTest {
+    fun onlyAnExplicitLiveHevcFlagEnablesTheNewStartMembers() = onRealTime {
         var capability = "{}"
         var asked = 0
         val bodies = mutableListOf<String>()
@@ -504,7 +516,7 @@ class LiveTvV2Test {
     }
 
     @Test
-    fun liveStreamUsesOneProfileAndOnlyAcceptsDeliveryFromItsServer() = runTest {
+    fun liveStreamUsesOneProfileAndOnlyAcceptsDeliveryFromItsServer() = onRealTime {
         val requests = mutableListOf<String>()
         val session = """{"id":"s1","channel_id":"ch1","state":"ready","heartbeat_interval_seconds":15,"master_url":"/api/v2/tv/live/s/test/master.m3u8"}"""
         val c = client {
@@ -573,7 +585,7 @@ class LiveTvV2Test {
     }
 
     @Test
-    fun aRefusedLiveStartKeepsItsReasonAndItsWait() = runTest {
+    fun aRefusedLiveStartKeepsItsReasonAndItsWait() = onRealTime {
         var refusal = """{"type":"https://example.invalid/problems/tv_stream_limit_reached","title":"t","status":409,"detail":"for logs","errors":[{"location":"body","code":"conversion_limit"}]}"""
         val c = client {
             when (it.url.encodedPath) {

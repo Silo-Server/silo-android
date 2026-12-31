@@ -149,8 +149,9 @@ class TvStreamClient internal constructor(
     /** A server of the cluster refused a member that belongs to quick starts: it is older than the one that offered them. */
     private var refusedQuickStart = false
 
+    /** The channel does not wait long for the answer: it starts without this too. */
     private suspend fun startsQuickly(): Boolean =
-        !refusedQuickStart && capabilities()?.liveQuickStart == true
+        !refusedQuickStart && withTimeoutOrNull(CAPABILITY_MS) { capabilities() }?.liveQuickStart == true
 
     override suspend fun start(
         channel: String,
