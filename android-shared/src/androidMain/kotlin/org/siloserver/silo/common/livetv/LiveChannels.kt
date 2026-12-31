@@ -131,13 +131,15 @@ fun LiveSearch(
     onCancel: (() -> Unit)?,
     /** False when the field was already open: the viewer returned to its results. */
     takeFocus: Boolean = true,
+    label: String = stringResource(R.string.nav_search),
+    /** Counts the times the viewer asked for a field that can already be on screen. Each takes focus there. */
+    asked: Int = 0,
     onDown: (() -> Unit)? = null,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val field = remember { FocusRequester() }
     val clear = remember { FocusRequester() }
     val cancel = remember { FocusRequester() }
-    val label = stringResource(R.string.nav_search)
     val towardsButtons =
         if (LocalLayoutDirection.current == LayoutDirection.Rtl) Key.DirectionLeft else Key.DirectionRight
     var focused by remember { mutableStateOf(false) }
@@ -181,13 +183,13 @@ fun LiveSearch(
         }
         if (onCancel != null) LiveAction(stringResource(R.string.common_cancel), Modifier.focusRequester(cancel), tv = tv, onClick = onCancel)
     }
-    LaunchedEffect(Unit) { if (takeFocus) field.requestFocus() }
+    LaunchedEffect(asked) { if (takeFocus || asked > 0) field.requestFocus() }
 }
 
 // The server reads no longer search than this.
 private const val MAX_SEARCH = 200
 
-/** The channels under or beside the player: any filter or search of the lineup, read as it is scrolled. */
+/** The phone's channels under or beside the player: any filter or search of the lineup, read as it is scrolled. */
 @Composable
 fun LiveChannels(
     viewer: LiveViewer,
@@ -195,23 +197,15 @@ fun LiveChannels(
     lineup: TvLineup,
     format: LiveTvFormat,
     now: Long,
-    tv: Boolean,
     onPick: (TvChannel) -> Unit,
     onDone: (() -> Unit)?,
     backHandler: @Composable (Boolean, () -> Unit) -> Unit,
 ) {
     val options = channelFilters(lineup)
-    var selection by remember(viewer) { mutableStateOf(viewer.drawerFilter.takeIf { tv } ?: options.first()) }
+    var selection by remember(viewer) { mutableStateOf(options.first()) }
     val choice = options.firstOrNull { it.filter == selection.filter } ?: options.first()
     var searching by remember { mutableStateOf(false) }
-    var query by remember(viewer) { mutableStateOf(if (tv) viewer.drawerQuery else "") }
-    if (tv) SideEffect {
-        viewer.drawerFilter = choice
-        viewer.drawerQuery = query
-    }
-    val filter = remember { FocusRequester() }
-    val active = remember { FocusRequester() }
-    val results = remember { FocusRequester() }
+    var query by remember(viewer) { mutableStateOf("") }
     val selected = viewer.channel?.id
     val directory = remember(viewer, store) { viewer.directory(store) }
     val state by directory.state.collectAsState()
@@ -233,31 +227,19 @@ fun LiveChannels(
         directory.setActive(opened)
         onStopOrDispose { directory.setActive(false) }
     }
-    // The row the remote is on, and the one it must be put on.
-    var focusedRow by remember { mutableStateOf<Int?>(null) }
-    var focusRow by remember { mutableStateOf<Int?>(null) }
-    FollowList(window?.move, { list.requestScrollToItem(it) }) { rows ->
-        list.requestScrollToItem((list.firstVisibleItemIndex + rows).coerceAtLeast(0), list.firstVisibleItemScrollOffset)
-        focusedRow?.let { focusRow = it + rows }
-    }
+    FollowList(window?.move, list)
     LaunchedEffect(list, directory) {
-        snapshotFlow { list.rowsOnScreen?.let { it to focusedRow } }.filterNotNull().collect { (rows, focused) ->
-            directory.look(rows.first, rows.last, focused?.takeIf { it in rows } ?: rows.first)
-        }
+        snapshotFlow { list.rowsOnScreen }.filterNotNull().collect { directory.look(it.first, it.last) }
     }
     fun cancelSearch() {
         query = ""
         searching = false
     }
     backHandler(searching, ::cancelSearch)
-    // A newly tuned station, or a newly opened list, shows the station. A refresh never moves focus.
+    // A newly tuned station, or a newly opened list, shows the station.
     val nothing = window == null || window.total == 0
     LaunchedEffect(selected, nothing, searching, window?.move?.opened) {
-        if (searching) return@LaunchedEffect
-        if (nothing) {
-            if (tv) filter.requestFocus()
-            return@LaunchedEffect
-        }
+        if (searching || nothing) return@LaunchedEffect
         val row = window?.indexOf(selected) ?: -1
         if (row < 0 && words.isEmpty() && selected != openedAt) {
             // Tuned with the channel keys to a station outside the rows held.
@@ -266,67 +248,33 @@ fun LiveChannels(
             return@LaunchedEffect
         }
         if (row >= 0 && list.rowsOnScreen?.contains(row) == false) list.scrollToItem(row)
-        if (tv) focusRow = if (row >= 0) row else list.firstVisibleItemIndex
-    }
-    LaunchedEffect(focusRow) {
-        val row = focusRow ?: return@LaunchedEffect
-        if (tv) {
-            if (list.rowsOnScreen?.contains(row) != true) list.scrollToItem(row)
-            snapshotFlow { list.rowsOnScreen?.contains(row) == true }.first { it }
-            active.requestFocus()
-        }
-        focusRow = null
     }
     Column(
         Modifier.fillMaxSize().background(Color(0xFF101116))
-            .padding(horizontal = if (tv) 18.dp else 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compact = maxWidth < 390.dp || LocalDensity.current.fontScale > 1.15f
             val title = stringResource(R.string.tv_player_channels)
-            val iconSearch = !tv && (maxWidth < 290.dp || LocalDensity.current.fontScale > 1.15f)
+            val iconSearch = (maxWidth < 290.dp || LocalDensity.current.fontScale > 1.15f)
             val filterWidth = when {
                 iconSearch -> (maxWidth - 56.dp).coerceAtLeast(48.dp)
                 compact -> maxWidth * .60f
                 else -> 152.dp
             }
             @Composable fun Heading(modifier: Modifier) {
-                LiveText(title, modifier.semantics { heading() }, size = if (tv) 22 else 19, bold = true)
+                LiveText(title, modifier.semantics { heading() }, size = 19, bold = true)
             }
             @Composable fun Done() {
-                if (onDone != null) LiveAction(stringResource(R.string.common_done), tv = tv, onClick = onDone)
+                if (onDone != null) LiveAction(stringResource(R.string.common_done), onClick = onDone)
             }
             @Composable fun Filter() {
                 LiveFilterMenu(
-                    choices = options, selected = choice, tv = tv, onChoose = { selection = it },
-                    modifier = Modifier.focusRequester(filter).widthIn(max = filterWidth),
+                    choices = options, selected = choice, tv = false, onChoose = { selection = it },
+                    modifier = Modifier.widthIn(max = filterWidth),
                 )
             }
-            if (tv) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Heading(Modifier.weight(1f))
-                        if (searching) Filter()
-                        Done()
-                    }
-                    if (searching) {
-                        LiveSearch(query, { query = it }, true, ::cancelSearch, onDown = results::requestFocus)
-                    } else {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Filter()
-                            LiveAction(
-                                query.ifBlank { stringResource(R.string.nav_search) }, Modifier.weight(1f, fill = false),
-                                Icons.Rounded.Search, tv = true, showLabel = true, selected = query.isNotBlank(),
-                            ) { searching = true }
-                            if (query.isNotBlank()) LiveAction(
-                                stringResource(R.string.search_clear), icon = Icons.Rounded.Clear, tv = true, onClick = ::cancelSearch,
-                            )
-                        }
-                    }
-                }
-            } else if (searching) {
+            if (searching) {
                 Column {
                     if (choice != options.first()) {
                         LiveText(
@@ -334,7 +282,7 @@ fun LiveChannels(
                             Modifier.padding(bottom = 4.dp), color = Color.LightGray, size = 14,
                         )
                     }
-                    LiveSearch(query, { query = it }, tv, ::cancelSearch)
+                    LiveSearch(query, { query = it }, false, ::cancelSearch)
                 }
             } else {
                 Column {
@@ -345,14 +293,14 @@ fun LiveChannels(
                         }
                     }
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = if (tv) 48.dp else 54.dp),
+                        Modifier.fillMaxWidth().heightIn(min = 54.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (!compact) Heading(Modifier.weight(1f))
                         Filter()
                         LiveAction(
                             stringResource(R.string.nav_search), Modifier.widthIn(max = 112.dp),
-                            Icons.Rounded.Search, tv, showLabel = !iconSearch,
+                            Icons.Rounded.Search, showLabel = !iconSearch,
                         ) { searching = true }
                         if (!compact) Done()
                     }
@@ -370,26 +318,23 @@ fun LiveChannels(
                 choice.filter is GuideFilter.Collection -> R.string.tv_guide_emptyCollection_title
                 else -> R.string.tv_guide_empty_title
             }
-            Column(Modifier.focusRequester(results).fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 BasicText(stringResource(message), style = TextStyle(color = Color.White, fontSize = 15.sp))
                 when {
-                    offline -> LiveAction(stringResource(R.string.common_retry), tv = tv, onClick = directory::retry)
+                    offline -> LiveAction(stringResource(R.string.common_retry), onClick = directory::retry)
                     window == null -> Unit
-                    query.isNotBlank() -> LiveAction(stringResource(R.string.filters_clear), tv = tv) { cancelSearch() }
-                    choice != options.first() -> LiveAction(stringResource(R.string.filters_reset), tv = tv) { selection = options.first() }
+                    query.isNotBlank() -> LiveAction(stringResource(R.string.filters_clear)) { cancelSearch() }
+                    choice != options.first() -> LiveAction(stringResource(R.string.filters_reset)) { selection = options.first() }
                 }
             }
         } else {
-            LazyColumn(modifier = Modifier.focusRequester(results), state = list, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            LazyColumn(state = list, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 // Rows are named by their place, so a row keeps the remote's focus while its channel is read.
                 items(window?.total ?: 0) { index ->
                     val entry = window?.get(index)
                     ChannelRow(
                         entry, format, now, entry != null && entry.channel.id == selected,
-                        Modifier.then(if (index == focusRow) Modifier.focusRequester(active) else Modifier)
-                            .onFocusChanged {
-                                if (it.isFocused) focusedRow = index else if (focusedRow == index) focusedRow = null
-                            },
+                        Modifier,
                         onPick,
                     )
                 }

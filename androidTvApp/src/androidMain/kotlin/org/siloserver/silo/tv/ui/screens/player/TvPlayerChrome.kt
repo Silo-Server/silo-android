@@ -47,8 +47,11 @@ internal object TvPlayerChrome {
     val PanelStroke = Color.White.copy(alpha = 0.10f)
 
     /** Transport buttons at rest: a dark disc and a ring, so they read on letterbox bars. */
-    val ButtonRest = Color.Black.copy(alpha = 0.35f)
-    val ButtonRing = Color.White.copy(alpha = 0.22f)
+    val ButtonRest = Color.Black.copy(alpha = 0.42f)
+    val ButtonRing = Color.White.copy(alpha = 0.20f)
+
+    /** Behind a word over the picture, such as "Paused": tvOS `capsuleFill`. */
+    val CapsuleFill = Color(0xFF141414).copy(alpha = 0.72f)
 
     /** A selected row that does not have focus. */
     val Selected = Color.White.copy(alpha = 0.075f)
@@ -62,7 +65,8 @@ internal object TvPlayerChrome {
     /** Lifts text off a bright picture where the shade behind it is light. */
     val TextShadow = Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 1f), blurRadius = 4f)
 
-    val SideInset = 48.dp
+    /** tvOS `TVPlayerMetrics.margin`. */
+    val SideInset = 40.dp
     val BottomInset = 26.dp
 }
 
@@ -86,6 +90,21 @@ internal class TvPlayerTypeStyles(startAlign: TextAlign) {
         letterSpacing = 0.14.em,
         color = TvPlayerChrome.Graphite,
     )
+    /**
+     * The controls over the picture and their rows, at tvOS's own sizes. The
+     * theme scales text by 0.86 and a dp is two of tvOS's points, so a size
+     * here is the tvOS one divided by 1.72.
+     */
+    val HeaderTitle = base.copy(fontSize = 25.6.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.018).em)
+    val HeaderLine = base.copy(fontSize = 15.7.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
+    val Clock = base.copy(fontSize = 19.8.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+    val TimeRow = base.copy(fontSize = 15.7.sp, lineHeight = 18.6.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+    val ControlLabel = base.copy(fontSize = 14.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+    val ShelfTitle = base.copy(fontSize = 17.4.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+    val CardName = base.copy(fontSize = 15.1.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+    val CardTitle = base.copy(fontSize = 14.sp, lineHeight = 16.7.sp, fontWeight = FontWeight.SemiBold)
+    val CardDetail = base.copy(fontSize = 12.2.sp, lineHeight = 14.6.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+
     val Title = base.copy(fontSize = 27.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.018).em)
     val Time = base.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
     val ButtonLabel = base.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)

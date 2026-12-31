@@ -37,6 +37,7 @@ class OnNowList(
 
     private var active = false
     private var changeJob: Job? = null
+    private var kindJob: Job? = null
 
     /** When the rows on screen were last read because a program ended, and which rows those were. */
     private var lastChangeRead: Pair<IntRange, Long>? = null
@@ -61,6 +62,7 @@ class OnNowList(
         this.filter = filter
         _utcOffsets.value = TvUtcOffsets.None
         pager.open(around)
+        followKind()
     }
 
     /** Puts the screen at [channelId] when this list holds it. */
@@ -78,6 +80,22 @@ class OnNowList(
         if (value) lastChangeRead = pager.screen to now()
         pager.setActive(value)
         if (value) scheduleChangeRead() else changeJob?.cancel()
+        followKind()
+    }
+
+    /**
+     * A channel joins a list of one type when its next program starts, which
+     * no row on screen can tell. So the clock reads such a list again.
+     */
+    private fun followKind() {
+        kindJob?.cancel()
+        if (!active || filter.kind == null) return
+        kindJob = scope.launch {
+            while (true) {
+                delay(KIND_FRESH_MS)
+                pager.refresh()
+            }
+        }
     }
 
     fun retry() = pager.retry()
@@ -112,5 +130,6 @@ class OnNowList(
         const val CHANGE_SLACK_MS = 1_000L
         const val SAME_ROWS_FLOOR_MS = 20_000L
         const val NEW_ROWS_FLOOR_MS = 2_000L
+        const val KIND_FRESH_MS = 30_000L
     }
 }
