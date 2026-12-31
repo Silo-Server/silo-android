@@ -18,20 +18,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -69,8 +65,6 @@ import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeScreen
 import org.siloserver.silo.tv.ui.components.rememberTvImeAwareFormScrollState
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.components.tvImeAwareFieldContext
-import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
-import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.focus.tvModalFocusBoundary
 
 /** Asks for the code after an accepted password, in place of the sign-in form. */
@@ -100,7 +94,7 @@ internal fun TvSecondFactorScreen(
 internal fun TvRecoveryCodeUsedScreen(serverName: String, notices: @Composable () -> Unit, onContinue: () -> Unit) {
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
-    ClaimFocus(Unit, focus) { focused }
+    ClaimInitialFocus(focus, { focused }, "signIn.recoveryUsed")
     TvMarqueeScreen(
         copy = {
             notices()
@@ -174,7 +168,7 @@ private fun ColumnScope.CodeForm(
     val submitFocus = remember { FocusRequester() }
     var fieldFocused by remember { mutableStateOf(false) }
     // The field again after each refused code, which is where the person goes on.
-    ClaimFocus(step.method to step.error, fieldFocus) { fieldFocused }
+    ClaimInitialFocus(fieldFocus, { fieldFocused }, "signIn.code", key = step.method to step.error)
     val keyboard = LocalSoftwareKeyboardController.current
     val isTotp = step.method == SecondFactorMethod.Totp
     TvMarqueeBody(step.method.hint(), Modifier.padding(top = 11.dp), size = 16.sp)
@@ -234,19 +228,4 @@ private fun ServerCard(serverName: String) = TvMarqueeCard {
         textAlign = TextAlign.Center,
         modifier = Modifier.padding(top = 17.dp),
     )
-}
-
-/** Puts D-pad focus on [target] whenever [key] changes; pointer users keep theirs. */
-@Composable
-private fun ClaimFocus(key: Any?, target: FocusRequester, isFocused: () -> Boolean) {
-    val inputMode = LocalInputModeManager.current.inputMode
-    LaunchedEffect(key, inputMode) {
-        if (inputMode == InputMode.Touch) return@LaunchedEffect
-        requestFocusUntilObserved(
-            maxAttempts = TvContentInitialFocusMaxAttempts,
-            awaitAttempt = { withFrameNanos { } },
-            requestFocus = target::requestFocus,
-            isFocused = isFocused,
-        )
-    }
 }

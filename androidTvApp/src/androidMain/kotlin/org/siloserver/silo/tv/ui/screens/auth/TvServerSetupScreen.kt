@@ -268,12 +268,12 @@ private fun rememberTvName(): String {
 /**
  * Lands focus on [requester] for D-pad users once the page is up, and keeps
  * asking for a moment: a request made while the previous page is still
- * fading out can be dropped.
+ * fading out can be dropped. Again whenever [key] changes.
  */
 @Composable
-internal fun ClaimInitialFocus(requester: FocusRequester, isFocused: () -> Boolean, tag: String) {
+internal fun ClaimInitialFocus(requester: FocusRequester, isFocused: () -> Boolean, tag: String, key: Any? = null) {
     val inputMode = LocalInputModeManager.current.inputMode
-    LaunchedEffect(inputMode) {
+    LaunchedEffect(inputMode, key) {
         // Pointer users click what they want, and in touch mode the claim
         // could not land anyway.
         if (inputMode == InputMode.Touch) return@LaunchedEffect
