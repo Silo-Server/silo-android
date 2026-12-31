@@ -121,6 +121,7 @@ internal fun TvDetailHero(
     } else {
         0.dp
     }
+    val textGrowth = tvTextGrowth()
     val seriesGrowth = if (compactSeries) seriesHeroTextGrowth() else 0.dp
     val heroHeight = screenHeight * HERO_HEIGHT_FRACTION + extraHeight - seriesLift + seriesGrowth
 
@@ -190,8 +191,9 @@ internal fun TvDetailHero(
                     top = HERO_TOP_INSET - seriesLift,
                     start = TvDetailHorizontalInset,
                     end = TvDetailHorizontalInset,
-                    // A series hero has a set height, with this room already in it.
-                    bottom = if (compactSeries) 0.dp else HERO_HINT_GAP + HERO_HINT_LINE_HEIGHT * tvTextGrowth(),
+                    // A hero that large text grows would otherwise end at the
+                    // actions. A series hero has a set height, with room of its own.
+                    bottom = if (compactSeries || textGrowth <= 1f) 0.dp else HERO_HINT_GAP + HERO_HINT_LINE_HEIGHT * textGrowth,
                 ),
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(if (compactSeries) 2.dp else HERO_CONTENT_SPACING),
@@ -618,7 +620,7 @@ private const val HERO_HEIGHT_FRACTION = 690f / 1080f
 private const val ARTWORK_WIDTH_FRACTION = 0.64f
 private const val ARTWORK_HEIGHT_FRACTION = 0.70f
 private val HERO_TOP_INSET = 58.dp
-/** Room under the actions for the rating button's hint; a hero at its usual height has more. */
+/** Room under the actions for the rating button's hint. */
 private val HERO_HINT_GAP = 7.dp
 private val HERO_HINT_LINE_HEIGHT = 15.dp
 private val SERIES_LARGE_CARD_LIFT = 16.dp
