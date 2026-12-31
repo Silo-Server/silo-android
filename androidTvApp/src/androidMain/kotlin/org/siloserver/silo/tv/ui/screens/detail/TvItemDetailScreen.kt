@@ -4,6 +4,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.getStringWithNames
 import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.components.DescriptionTranslationAnnouncer
 import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
 import androidx.activity.compose.BackHandler
@@ -1134,6 +1135,11 @@ private fun TvDetailContent(
             seasonTranslationContentId == shownSeasonContentId -> seasonTranslationPhase
             else -> DescriptionTranslationPhase.Idle
         },
+    )
+    DescriptionTranslationAnnouncer(
+        contentId = detail.contentId,
+        translating = translationOffer == DescriptionTranslationPhase.Translating,
+        translated = hasMachineTranslatedOverview(detail.machineTranslatedFields),
     )
     val translationSlot: (@Composable () -> Unit)? =
         translationOffer
