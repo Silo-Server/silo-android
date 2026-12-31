@@ -9405,7 +9405,8 @@ class PlayerViewModel(
     private suspend fun offlineSubtitlePreferences(
         watchDetail: org.siloserver.silo.model.catalog.WatchDetail?,
     ): OfflineSubtitlePreferences {
-        val language = watchDetail?.effectiveSubtitleLanguage.orNullIfBlank()
+        // Empty is the viewer's own None, which the profile's language must not replace.
+        val language = watchDetail?.effectiveSubtitleLanguage
         val mode = watchDetail?.effectiveSubtitleMode.orNullIfBlank()
         val forced = watchDetail?.effectiveShowForcedSubtitles
         val profile = if (language == null || mode == null || forced == null) {
@@ -9415,7 +9416,7 @@ class PlayerViewModel(
             null
         }
         return OfflineSubtitlePreferences(
-            preferredLanguage = language ?: profile?.subtitleLanguage.orNullIfBlank(),
+            preferredLanguage = (language ?: profile?.subtitleLanguage).orNullIfBlank(),
             mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
             showForced = forced ?: profile?.showForcedSubtitles ?: true,
         )

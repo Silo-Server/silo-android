@@ -424,20 +424,22 @@ class AutoSubtitleResolverTest {
             track(lang = "eng", title = "English forced").copy(forced = true),
             track(lang = "kor", title = "Korean forced").copy(forced = true),
         )
-        for (mode in listOf("auto", "always")) {
+        // Never set, and set to none.
+        val withoutLanguage = listOf("auto", "always").flatMap { listOf(it to null, it to "") }
+        for ((mode, language) in withoutLanguage) {
             fun resolve(audio: String?, showForced: Boolean = true, signature: SubtitleTrackSignature? = null) = resolveAutoSubtitle(
                 catalogAutoSubtitleCandidates(tracks),
-                AutoSubtitleContext(preferredLanguage = null, mode = mode, showForced = showForced, audioLanguage = audio, trackSignature = signature),
+                AutoSubtitleContext(preferredLanguage = language, mode = mode, showForced = showForced, audioLanguage = audio, trackSignature = signature),
             )
 
-            assertEquals("Korean forced", resolve(audio = "ko").selectedCandidate()?.title, mode)
+            assertEquals("Korean forced", resolve(audio = "ko").selectedCandidate()?.title, "$mode, $language")
             // Disable, not NoChange: a track that is already on has to go off.
-            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ko", showForced = false), mode)
-            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ja"), mode)
-            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "und"), mode)
-            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = null), mode)
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ko", showForced = false), "$mode, $language")
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ja"), "$mode, $language")
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "und"), "$mode, $language")
+            assertEquals(AutoSubtitleResolution.Disable, resolve(audio = null), "$mode, $language")
             // A track picked for the series still wins.
-            assertEquals("English", resolve(audio = "ko", signature = tracks[1].subtitleTrackSignature()).selectedCandidate()?.title, mode)
+            assertEquals("English", resolve(audio = "ko", signature = tracks[1].subtitleTrackSignature()).selectedCandidate()?.title, "$mode, $language")
         }
     }
 

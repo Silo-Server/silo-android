@@ -557,7 +557,7 @@ object TvPlaybackFormatting {
      * `DetailPlaybackFormatting.SubtitleAutoContext`.
      */
     data class SubtitleAutoContext(
-        /** Cascaded `subtitle_language`. `null` = no preference; empty = "no subs". */
+        /** Cascaded `subtitle_language`. `null` (never set) and empty (set to none) mean the same. */
         val preferredLanguage: String?,
         /** Cascaded `subtitle_mode`. `null`/blank → "auto". */
         val mode: String?,

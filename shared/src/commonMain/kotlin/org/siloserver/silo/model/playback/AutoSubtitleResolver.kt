@@ -75,7 +75,7 @@ enum class AutoSubtitleSource { EMBEDDED, EXTERNAL, DOWNLOADED }
 
 /** Cascaded preference inputs. Same shape on every surface. */
 data class AutoSubtitleContext(
-    /** Cascaded `subtitle_language`. `null` = no preference; empty = "no subs". */
+    /** Cascaded `subtitle_language`. `null` (never set) and empty (set to none) mean the same. */
     val preferredLanguage: String?,
     /** Cascaded `subtitle_mode`. `null`/blank → "auto". */
     val mode: String?,
@@ -111,8 +111,8 @@ fun AutoSubtitleResolution.selectedCandidate(): AutoSubtitleCandidate? =
  *
  * Cascade (unchanged from the detail page):
  * mode `off` → off, or the forced track in the audio's language when forced
- * subs are enabled (web parity); an explicitly empty preferred language → off; no preferred
- * language → the same as mode `off`; audio already in the preferred
+ * subs are enabled (web parity); no preferred language, never set or set to
+ * none → the same as mode `off`; audio already in the preferred
  * language under mode `auto` → off, or the language's forced track when forced
  * subs are enabled; otherwise the best track in the preferred language, falling
  * back to the forced track in the audio's language when forced subs are enabled.
@@ -161,8 +161,6 @@ fun resolveAutoSubtitle(
     signature?.let(playable::matching)?.let { return AutoSubtitleResolution.Select(it) }
 
     val preferred = context.preferredLanguage
-    if (preferred != null && preferred.isBlank()) return AutoSubtitleResolution.Disable
-
     val targetLanguage = autoSubtitleLanguageKey(preferred)
     if (targetLanguage == null) {
         // There is no language to choose by, so no full track starts, and one

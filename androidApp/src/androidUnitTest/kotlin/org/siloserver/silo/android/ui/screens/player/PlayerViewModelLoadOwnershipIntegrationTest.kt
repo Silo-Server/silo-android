@@ -2005,6 +2005,25 @@ class MobileVideoPlaybackStarterSubtitlePreferenceTest {
         assertFalse(ready.showForcedSubtitles)
     }
 
+    @Test
+    fun anItemSetToNoLanguageIsNotGivenTheProfiles() = runTest(dispatcher) {
+        val profile = Profile(id = PROFILE_ID, name = "Profile", subtitleLanguage = "en")
+        val item = org.siloserver.silo.model.catalog.ItemDetail(contentId = "starter", type = "movie", title = "Starter")
+        // The title page and the player it starts.
+        suspend fun languages(effective: String?): Pair<String?, String?> = Pair(
+            org.siloserver.silo.android.ui.screens.detail.subtitleAutoContext(
+                item.copy(effectiveSubtitleLanguage = effective),
+                version = null,
+                selectedAudioIndex = null,
+                profile = profile,
+            )?.preferredLanguage,
+            start(effective = effective?.let { "\"effective_subtitle_language\": \"$it\"," }.orEmpty(), profile = profile).preferredTextLanguage,
+        )
+
+        assertEquals(null to null, languages(effective = ""))
+        assertEquals("en" to "en", languages(effective = null))
+    }
+
     private fun assertChannelStart(allocation: MobileVideoSessionAllocation?, adopted: StartParams?, startPosition: Double) {
         assertEquals(org.siloserver.silo.model.playback.PLAYBACK_ORIGIN_TV, allocation?.origin)
         assertEquals(org.siloserver.silo.model.playback.ProgressPersistenceV3.CLIENT, allocation?.progressPersistence)
