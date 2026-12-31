@@ -138,9 +138,14 @@ fun TvLiveTvGuideScreen(
             )
         },
     )
+    // Guide was chosen with the guide on screen: the remote stays on it until the grid has glided to its start.
+    var startsOver by remember { mutableStateOf(false) }
     FollowList(
         state.guide?.move,
+        glide = { gridFocus.startGlide(gridState) },
         goTo = { row ->
+            gridFocus.gliding = false
+            startsOver = false
             gridFocus.row = row
             gridState.requestScrollToItem((row - 2).coerceAtLeast(0))
         },
@@ -152,7 +157,6 @@ fun TvLiveTvGuideScreen(
         },
     )
     val filterFocus = remember { TvFocusClaim() }
-    val nowFocus = remember { TvFocusClaim() }
     var headerFocused by remember { mutableStateOf(false) }
     var headerRequest by remember { mutableIntStateOf(0) }
     val hasLiveTab = liveTvAvailable && !denied
@@ -160,7 +164,7 @@ fun TvLiveTvGuideScreen(
     // The view on screen, in the controls above the listing: the way in from the menu, and out to it.
     val viewFocus = remember { TvFocusClaim() }
     var controlsFocused by remember { mutableStateOf(false) }
-    // Back led from the listing to the controls: Down returns to the same channel, past what lies between.
+    // Back led from the listing to the controls: Down returns to the same channel, past an open search field.
     var returnsToList by remember { mutableStateOf(false) }
     var listHasFocus by remember { mutableStateOf(false) }
     val searchFocus = remember { TvFocusClaim() }
@@ -283,15 +287,6 @@ fun TvLiveTvGuideScreen(
     ) {
         Column(Modifier.fillMaxSize()) {
             val fullGuide = state.view == GuideView.FullGuide && !denied
-            val enterContent: () -> Unit = {
-                when {
-                    denied -> Unit
-                    searching -> focusScope.launch { searchField.claim() }
-                    fullGuide && (state.guide?.total ?: 0) > 0 -> focusScope.launch { nowFocus.claim() }
-                    !fullGuide && (state.onNow?.total ?: 0) > 0 -> entry++
-                    else -> focusScope.launch { filterFocus.claim() }
-                }
-            }
             val toControls: () -> Unit = { focusScope.launch { viewFocus.claim() } }
             val toTop: () -> Unit = {
                 if (searching) focusScope.launch { searchField.claim() } else toControls()
@@ -326,17 +321,19 @@ fun TvLiveTvGuideScreen(
                     view = state.view,
                     viewFocus = viewFocus,
                     onView = {
-                        viewModel.setView(it)
-                        entry++
+                        if (it == GuideView.FullGuide) gridFocus.forgetSearch()
+                        startsOver = viewModel.setView(it)
+                        if (!startsOver) entry++
                     },
                     onUp = { headerRequest++ },
                     onDown = {
                         when {
                             searching && !returnsToList -> focusScope.launch { searchField.claim() }
                             !hasRows -> return@GuideControls false
-                            returnsToList && !fullGuide -> entry++
-                            returnsToList -> enterGrid()
-                            else -> enterContent()
+                            // The grid takes the remote itself when it is at its start.
+                            startsOver -> Unit
+                            fullGuide -> enterGrid()
+                            else -> entry++
                         }
                         true
                     },
@@ -465,12 +462,16 @@ fun TvLiveTvGuideScreen(
                                     focus = gridFocus,
                                     listState = gridState,
                                     claim = gridClaim,
-                                    nowFocus = nowFocus,
+                                    waiting = startsOver && !gridFocus.gliding,
                                     nowMs = nowMs,
                                     format = format,
                                     onLook = viewModel::lookAtGrid,
-                                    onNow = viewModel::showNow,
                                     onUpFromTop = toTop,
+                                    onStartedOver = {
+                                        // Whoever went on from the switch meanwhile stays where they are.
+                                        if (startsOver && viewFocus.focused) enterGrid()
+                                        startsOver = false
+                                    },
                                     onWatch = { channel -> onWatchChannel(channel.id) },
                                     onDetails = viewModel::select,
                                 )

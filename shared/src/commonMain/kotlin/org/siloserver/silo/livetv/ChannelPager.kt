@@ -67,8 +67,10 @@ data class ListPage<T>(
  * Where a list put the viewer's row, counted since it was last opened. A
  * screen that sees another [opened] goes to row [by]; one that sees another
  * [by] moves by the difference, so the rows on screen stay where they are.
+ * With [glide] the list on screen starts over: it scrolls to its first row
+ * instead of opening there, and a guide with it to Now.
  */
-data class ListMove(val opened: Int = 0, val by: Int = 0)
+data class ListMove(val opened: Int = 0, val by: Int = 0, val glide: Boolean = false)
 
 /** The rows held of a list of [total] rows. Every place has an index; one outside the window is not read yet. */
 data class ListWindow<T>(
@@ -149,6 +151,10 @@ class ChannelPager<T : ListedChannel<T>>(
     /** The channel the viewer was on is no longer in the list: the rows at its place are taken as they are. */
     private var gone: String? = null
 
+    /** The first rows are being read for [goToTop]; the ones on screen stay until they arrive. */
+    var startsOver = false
+        private set
+
     /** The rows, and the viewer's own among them, that [goTo] left for a channel this list may not hold. */
     private var left: Pair<ListWindow<T>, Int>? = null
     private var active = false
@@ -178,6 +184,7 @@ class ChannelPager<T : ListedChannel<T>>(
         showAt(0)
         refresh = null
         gone = null
+        startsOver = false
         this.left = left
         seek = around
         failures = 0
@@ -204,9 +211,33 @@ class ChannelPager<T : ListedChannel<T>>(
         open(channelId, window?.let { it to anchor } ?: left)
     }
 
+    /**
+     * Puts the screen at the first row. A list on screen glides there ([ListMove.glide]), once the rows it
+     * needs are read; the answer says whether it does. One off screen opens there. What is on its way was
+     * asked for another place, so it is dropped. [stale] as in [look].
+     */
+    fun goToTop(stale: Boolean = false): Boolean {
+        val window = held
+        val readsFirst = stale || startsOver || window != null && window.start > 0
+        if (window == null || !active && readsFirst) {
+            open()
+            return false
+        }
+        stop()
+        seek = null
+        gone = null
+        if (readsFirst) {
+            startsOver = true
+            owe(Refresh.All)
+            run()
+        } else standOn(0, glide = active)
+        return active
+    }
+
     /** The screen opens again on [row], which is held. */
-    private fun standOn(row: Int) {
-        move = ListMove(move.opened + 1, row)
+    private fun standOn(row: Int, glide: Boolean = false) {
+        startsOver = false
+        move = ListMove(move.opened + 1, row, glide)
         showAt(row)
         redraw()
         run()
@@ -318,6 +349,8 @@ class ChannelPager<T : ListedChannel<T>>(
                 }
                 else -> {
                     owe(kind)
+                    // The viewer is told, instead of left where they asked to go away from.
+                    if (startsOver) startOver(null)
                     show(loading = false, failed = true)
                     waitAfterFailure()
                 }
@@ -353,7 +386,16 @@ class ChannelPager<T : ListedChannel<T>>(
         }
     }
 
+    /** The list on screen goes on with [rows], its first ones, or with none while they cannot be read. */
+    private fun startOver(rows: ListWindow<T>?) {
+        startsOver = false
+        held = rows
+        move = ListMove(move.opened + 1, 0, glide = true)
+        showAt(0)
+    }
+
     private fun nextAsk(): ListAsk? {
+        if (startsOver) return ListAsk(0, LIST_PAGE)
         seek?.let { return ListAsk(0, LIST_PAGE, it) }
         val window = held ?: return ListAsk(0, LIST_PAGE)
         val lastRow = (window.total - 1).coerceAtLeast(0)
@@ -407,6 +449,7 @@ class ChannelPager<T : ListedChannel<T>>(
         val window = held
         seek = null
         left = null
+        if (startsOver) return startOver(page.window())
         if (window == null) {
             // Just opened: the screen goes to the channel asked for, or to the top.
             val row = ask.around?.let { page.indexOf(it) }?.takeIf { it >= 0 } ?: 0

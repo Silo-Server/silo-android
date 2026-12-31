@@ -1,18 +1,21 @@
 package org.siloserver.silo.tv.ui.screens.livetv
 
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,13 +30,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -43,7 +43,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -63,7 +62,6 @@ import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -91,17 +89,20 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.livetv.LiveAction
+import org.siloserver.silo.common.livetv.GuideGlide
 import org.siloserver.silo.common.livetv.LivePlaceholder
 import org.siloserver.silo.common.livetv.LiveTvChannelColors
 import org.siloserver.silo.common.livetv.LiveTvChannelTile
 import org.siloserver.silo.common.livetv.LiveTvFormat
 import org.siloserver.silo.common.livetv.MarkedTitle
 import org.siloserver.silo.common.livetv.detailCell
+import org.siloserver.silo.common.livetv.glideToTop
+import org.siloserver.silo.common.livetv.prepareGlide
 import org.siloserver.silo.common.livetv.rowsOnScreen
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.livetv.GUIDE_SHIFT_MS
@@ -111,8 +112,9 @@ import org.siloserver.silo.livetv.GuideCell
 import org.siloserver.silo.livetv.GuidePlace
 import org.siloserver.silo.livetv.GuideRow
 import org.siloserver.silo.livetv.ListWindow
-import org.siloserver.silo.livetv.clampGuideView
 import org.siloserver.silo.livetv.guideBlocks
+import org.siloserver.silo.livetv.guideGlideLimit
+import org.siloserver.silo.livetv.guideNowViewStart
 import org.siloserver.silo.livetv.step
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.tv.ui.theme.DarkBackground
@@ -169,6 +171,26 @@ internal class TvGuideFocus(row: Int, place: GuidePlace, onChannel: Boolean) {
         beforeSearch = null
     }
 
+    /** The rows and the hours are on their way to the first channel and to Now. */
+    var gliding by mutableStateOf(false)
+
+    /** Puts the hours the grid draws near Now. */
+    internal var prepareHours: () -> Unit = {}
+
+    /** Before the first rows are laid out: rows and hours farther away are not held any more. */
+    fun startGlide(rows: LazyListState) {
+        row = 0
+        toNow()
+        rows.prepareGlide()
+        prepareHours()
+        gliding = true
+    }
+
+    /** Closing the search does not go back to where it was opened. */
+    fun forgetSearch() {
+        beforeSearch = null
+    }
+
     fun toNow() {
         place = GuidePlace()
         onChannel = false
@@ -206,13 +228,15 @@ internal fun TvGuideGrid(
     listState: LazyListState,
     /** Holds the remote's focus while it is in the grid. */
     claim: TvFocusClaim,
-    nowFocus: TvFocusClaim,
+    /** The guide is to start over, and its first rows are being read. */
+    waiting: Boolean,
     nowMs: Long,
     format: LiveTvFormat,
     /** The rows and the time on screen, and the row the remote is on. */
     onLook: (first: Int, last: Int, fromMs: Long, toMs: Long, anchor: Int) -> Unit,
-    onNow: () -> Unit,
     onUpFromTop: () -> Unit,
+    /** The grid has glided to the first channel and to Now. */
+    onStartedOver: () -> Unit,
     onWatch: (TvChannel) -> Unit,
     onDetails: (TvChannel, GuideCell) -> Unit,
 ) {
@@ -222,7 +246,6 @@ internal fun TvGuideGrid(
     val rowHeight = BaseRowHeight * density.fontScale.coerceIn(1f, 1.6f)
     val rowPx = with(density) { rowHeight.toPx() }
     val channelWidth = ChannelColumnWidth * density.fontScale.coerceIn(1f, 1.5f)
-    val scope = rememberCoroutineScope()
     val row = focus.row.coerceIn(0, (guide.total - 1).coerceAtLeast(0))
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -231,12 +254,28 @@ internal fun TvGuideGrid(
         val viewStartMs = focus.place.viewStartAt(nowMs)
 
         val strip = remember { StripPlace(viewStartMs) }
-        LaunchedEffect(viewStartMs) { strip.goTo(viewStartMs, viewMs, pxPerMs, viewportPx) }
+        LaunchedEffect(viewStartMs, focus.gliding) {
+            if (!focus.gliding) strip.goTo(viewStartMs, viewMs, pxPerMs, viewportPx)
+        }
+        LaunchedEffect(focus.gliding) {
+            if (!focus.gliding) return@LaunchedEffect
+            try {
+                coroutineScope {
+                    launch { listState.glideToTop() }
+                    launch { strip.goTo(viewStartMs, viewMs, pxPerMs, viewportPx, glide = true) }
+                }
+            } finally {
+                focus.gliding = false
+                onStartedOver()
+            }
+        }
+        SideEffect { focus.prepareHours = { strip.prepareGlide(guideNowViewStart(nowMs), viewMs, pxPerMs) } }
         // The time at the left edge as it is drawn.
         val edgeMs = remember(pxPerMs) { { strip.laidOutMs - (strip.slidePx / pxPerMs).toLong() } }
 
         // The row the remote is on is kept in view. A held key outruns an animation; then the list jumps along.
-        LaunchedEffect(row, guide.total > 0) {
+        LaunchedEffect(row, guide.total > 0, focus.gliding) {
+            if (focus.gliding) return@LaunchedEffect
             val layout = listState.layoutInfo
             val height = layout.viewportSize.height - layout.afterContentPadding
             val top = (row - listState.firstVisibleItemIndex) * rowPx - listState.firstVisibleItemScrollOffset
@@ -296,7 +335,7 @@ internal fun TvGuideGrid(
                 }
                 event.key == Key.DirectionDown -> if (down) focus.row = (on + 1).coerceAtMost(guide.total - 1)
                 event.key == Key.DirectionUp -> if (down) {
-                    if (on > 0) focus.row = on - 1 else scope.launch { nowFocus.claim() }
+                    if (on > 0) focus.row = on - 1 else onUpFromTop()
                 }
                 event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter ->
                     when (select.on(down, event.nativeKeyEvent.repeatCount)) {
@@ -329,26 +368,12 @@ internal fun TvGuideGrid(
                 if (shown) drawCircle(Color(0xFFFF4556), 4.dp.toPx(), Offset(lineX, top - 4.dp.toPx()))
             },
         ) {
-            Ruler(edgeMs, viewMs, pxPerMs, nowMs, format, channelWidth) {
-                TimeMenu(
-                    nowFocus = nowFocus,
-                    onUp = onUpFromTop,
-                    // Down goes back to the row and the time the viewer left.
-                    onDown = { scope.launch { claim.claim() } },
-                    onChoose = { direction ->
-                        if (direction == 0) onNow() else {
-                            val view = clampGuideView(viewStartMs + direction * GUIDE_SHIFT_MS, viewMs, nowMs)
-                            focus.place = GuidePlace(view, view)
-                            focus.onChannel = false
-                        }
-                        scope.launch { claim.claim() }
-                    },
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-            }
+            Ruler(edgeMs, viewMs, pxPerMs, nowMs, format, channelWidth)
+            // Only a wait long enough to notice is shown.
+            val shade by animateFloatAsState(if (waiting) .5f else 1f, tween(200, delayMillis = if (waiting) 200 else 0), label = "waiting")
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().then(claim.modifier).onKeyEvent(::onKey).focusable(),
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = shade }.then(claim.modifier).onKeyEvent(::onKey).focusable(),
                 contentPadding = PaddingValues(bottom = 48.dp),
                 userScrollEnabled = false,
             ) {
@@ -409,44 +434,6 @@ private class SelectPress {
     }
 }
 
-/** Now, and the ways to earlier and later hours. */
-@Composable
-private fun TimeMenu(
-    nowFocus: TvFocusClaim,
-    onUp: () -> Unit,
-    onDown: () -> Unit,
-    onChoose: (direction: Int) -> Unit,
-    modifier: Modifier,
-) {
-    var open by remember { mutableStateOf(false) }
-    LiveAction(
-        stringResource(CommonR.string.tv_guide_now),
-        nowFocus.modifier.then(modifier).onPreviewKeyEvent { event ->
-            val action = when (event.key) {
-                Key.DirectionDown -> onDown
-                Key.DirectionUp -> onUp
-                else -> return@onPreviewKeyEvent false
-            }
-            if (event.type == KeyEventType.KeyDown) action()
-            true
-        },
-        icon = Icons.Rounded.Schedule, tv = true, showLabel = true, showChevron = true, compact = true,
-    ) { open = true }
-    if (!open) return
-    val first = remember { TvFocusClaim() }
-    TvGuideMenu(onDismiss = { open = false }) {
-        fun choose(direction: Int) {
-            open = false
-            onChoose(direction)
-        }
-        TvPanelRow(stringResource(CommonR.string.tv_guide_now), { choose(0) }, first.modifier, icon = Icons.Rounded.Schedule)
-        TvPanelRow(stringResource(CommonR.string.tv_guide_earlier), { choose(-1) }, icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft)
-        TvPanelRow(stringResource(CommonR.string.tv_guide_later), { choose(1) }, icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight)
-        TvPanelRow(stringResource(CommonR.string.common_cancel), { open = false }, icon = Icons.Rounded.Close)
-        LaunchedEffect(Unit) { first.claim() }
-    }
-}
-
 @Composable
 private fun Ruler(
     edgeMs: () -> Long,
@@ -455,7 +442,6 @@ private fun Ruler(
     nowMs: Long,
     format: LiveTvFormat,
     channelWidth: Dp,
-    controls: @Composable RowScope.() -> Unit,
 ) {
     val ticks by remember(edgeMs, viewMs) {
         derivedStateOf {
@@ -466,7 +452,7 @@ private fun Ruler(
     // The first label in full view carries the day while the viewer browses another one.
     val firstShown by remember(edgeMs) { derivedStateOf { (edgeMs() + GUIDE_STEP_MS - 1).floorDiv(GUIDE_STEP_MS) * GUIDE_STEP_MS } }
     Row(modifier = Modifier.fillMaxWidth().height(RulerHeight)) {
-        Row(Modifier.width(channelWidth), horizontalArrangement = Arrangement.spacedBy(4.dp)) { controls() }
+        Spacer(Modifier.width(channelWidth))
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
             val labelLimit = constraints.maxWidth.toFloat()
             ticks.forEach { tick ->
@@ -571,14 +557,24 @@ private class StripPlace(startMs: Long) {
     var fromPx by mutableFloatStateOf(0f)
         private set
 
-    suspend fun goTo(startMs: Long, viewMs: Long, pxPerMs: Float, viewportPx: Float) {
+    /** The rows are laid out where a glide ends, and drawn where it begins: no farther than the hours read reach. */
+    fun prepareGlide(startMs: Long, viewMs: Long, pxPerMs: Float) {
+        val limit = guideGlideLimit(viewMs)
+        slidePx += (startMs - laidOutMs) * pxPerMs
+        slidePx = slidePx.coerceIn(-limit * pxPerMs, limit * pxPerMs)
+        fromPx = slidePx
+        laidOutMs = startMs
+        composedMs = startMs
+    }
+
+    suspend fun goTo(startMs: Long, viewMs: Long, pxPerMs: Float, viewportPx: Float, glide: Boolean = false) {
         val shiftMs = startMs - laidOutMs
         if (abs(startMs - composedMs) > viewMs) composedMs = startMs
         laidOutMs = startMs
         val from = if (abs(shiftMs) < GUIDE_SHIFT_MS * 2) (slidePx + shiftMs * pxPerMs).coerceIn(-viewportPx, viewportPx) else 0f
         fromPx = from
         slidePx = from
-        if (from != 0f) animate(1f, 0f) { left, _ -> slidePx = from * left }
+        if (from != 0f) animate(1f, 0f, animationSpec = if (glide) GuideGlide else spring()) { left, _ -> slidePx = from * left }
         slidePx = 0f
         fromPx = 0f
         composedMs = startMs

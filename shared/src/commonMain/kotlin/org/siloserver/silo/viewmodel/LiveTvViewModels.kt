@@ -20,6 +20,7 @@ import org.siloserver.silo.livetv.GuideView
 import org.siloserver.silo.livetv.GuideViewPreference
 import org.siloserver.silo.livetv.ListAsk
 import org.siloserver.silo.livetv.ListFilter
+import org.siloserver.silo.livetv.ListMove
 import org.siloserver.silo.livetv.ListPage
 import org.siloserver.silo.livetv.ListWindow
 import org.siloserver.silo.livetv.LiveTvStore
@@ -29,6 +30,7 @@ import org.siloserver.silo.livetv.TvLineup
 import org.siloserver.silo.livetv.TvUtcOffsets
 import org.siloserver.silo.livetv.find
 import org.siloserver.silo.livetv.guideHoursFor
+import org.siloserver.silo.livetv.guideNowViewStart
 import org.siloserver.silo.livetv.guideWindowStart
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.livetv.TvChannel
@@ -160,6 +162,9 @@ class LiveTvGuideViewModel(
     private var onNowAnchor = 0
     private var gridAnchor = 0
 
+    /** How much time the grid shows at once. */
+    private var gridSpanMs = 0L
+
     init {
         _state.update { it.copy(chosenTimeZone = store.chosenTimeZone.value) }
         store.ensureLineup()
@@ -212,8 +217,26 @@ class LiveTvGuideViewModel(
         activate()
     }
 
-    /** Shows the On Now cards or the Full Guide, and remembers the choice on this device. */
-    fun setView(view: GuideView) = showView(view, persist = true)
+    /**
+     * The viewer picked On Now or the Full Guide: it is remembered on this device. The Full Guide starts
+     * over, also when it is on screen already: true when it glides there ([ListMove.glide]).
+     */
+    fun setView(view: GuideView): Boolean {
+        val glides = view == GuideView.FullGuide && resetGuide()
+        showView(view, persist = true)
+        return glides
+    }
+
+    /** Puts the grid at its first channel, at Now. The filter and the search stay. */
+    private fun resetGuide(): Boolean {
+        beforeSearch = null
+        gridAnchor = 0
+        val start = guideNowViewStart(serverNow())
+        val glides = grid.goToTop(stale = moveHours(start, start + gridSpanMs))
+        // A glide goes to the first row and to Now together.
+        if (!glides) showNow()
+        return glides
+    }
 
     fun showView(view: GuideView, persist: Boolean = false) {
         if (persist) viewPreference.write(view)
@@ -231,10 +254,17 @@ class LiveTvGuideViewModel(
     /** Which rows of the grid are on screen, the one the viewer is on, and the time shown. */
     fun lookAtGrid(first: Int, last: Int, fromMs: Long, toMs: Long, anchor: Int = first) {
         gridAnchor = anchor
+        gridSpanMs = toMs - fromMs
+        // The guide is about to start over: its hours stay those around Now, though a fling still runs through others.
+        grid.look(first, last, anchor, stale = !grid.startsOver && moveHours(fromMs, toMs))
+    }
+
+    /** Whether the time from [fromMs] to [toMs] needs other hours than the ones the grid is read for. */
+    private fun moveHours(fromMs: Long, toMs: Long): Boolean {
         val hours = guideHoursFor(fromMs, toMs, hoursStartMs, serverNow())
         val moved = hours != hoursStartMs
         hoursStartMs = hours
-        grid.look(first, last, anchor, stale = moved)
+        return moved
     }
 
     private val listFilter: ListFilter
