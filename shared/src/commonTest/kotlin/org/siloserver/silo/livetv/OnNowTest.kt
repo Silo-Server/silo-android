@@ -2,6 +2,7 @@ package org.siloserver.silo.livetv
 
 import org.siloserver.silo.model.livetv.ProgramMark
 import org.siloserver.silo.model.livetv.TvOnNowPage
+import org.siloserver.silo.model.livetv.TvOnNowSlot
 import org.siloserver.silo.model.livetv.TvProgram
 import org.siloserver.silo.network.SiloJson
 import kotlin.test.Test
@@ -84,9 +85,27 @@ class OnNowTest {
     }
 
     @Test
+    fun aProgramThatIsOverMakesWayForTheNextOneOrForTheGapBeforeIt() {
+        val item = onNowItem("1", "film", endMs = T0 + 20 * MINUTE).let {
+            val slots = listOf(program("news", T0 + 25 * MINUTE, T0 + 30 * MINUTE), program("show", T0 + 30 * MINUTE, T0 + 60 * MINUTE))
+            it.copy(next = TvOnNowSlot(slots[0]), upcoming = slots.map { slot -> TvOnNowSlot(slot) })
+        }
+        val entry = onNowPage(listOf(item)).onNow(T0).items.single()
+        fun shows(minute: Int) = entry.at(T0 + minute * MINUTE).let { it.now?.program?.id to it.next?.program?.id }
+
+        assertEquals("film" to "news", shows(19))
+        assertEquals(null to "news", shows(20))
+        assertEquals("news" to "show", shows(25))
+        assertEquals("show" to null, shows(59))
+        assertEquals(null to null, shows(60))
+        // A clock a little behind the read must not take away what it says is on.
+        assertEquals("film" to "news", shows(-60))
+    }
+
+    @Test
     fun aChannelWithNothingOnIsDueWhenItsNextProgramStarts() {
         val idle = onNowItem("idle", null).copy(
-            next = org.siloserver.silo.model.livetv.TvOnNowSlot(program("soon", T0 + 3 * MINUTE, T0 + 30 * MINUTE)),
+            next = TvOnNowSlot(program("soon", T0 + 3 * MINUTE, T0 + 30 * MINUTE)),
         )
         // The idle card changes first: its program starts before the film ends.
         assertEquals(T0 + 3 * MINUTE, onNowPage(listOf(idle, onNowItem("film", "f", endMs = T0 + 60 * MINUTE))).onNow(T0).items.earliestChangeMs())

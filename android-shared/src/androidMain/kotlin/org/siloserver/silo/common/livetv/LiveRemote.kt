@@ -76,13 +76,7 @@ sealed class LiveHeldPress(
             if (!isActive()) return false
             pressed = key
             timer = scope.launch {
-                delay(holdMs)
-                // Late means the main thread was busy, and a release may be waiting behind this. Let it in first.
-                while (true) {
-                    val from = System.nanoTime()
-                    delay(RELEASE_ROOM_MS)
-                    if ((System.nanoTime() - from) / 1_000_000 < 2 * RELEASE_ROOM_MS) break
-                }
+                awaitHold(holdMs)
                 if (!isActive()) return@launch
                 held = true
                 onHold(key)
@@ -105,9 +99,20 @@ sealed class LiveHeldPress(
         held = false
     }
 
-    private companion object {
+    companion object {
         /** One or two frames, for a release that is already on its way. */
-        const val RELEASE_ROOM_MS = 32L
+        private const val RELEASE_ROOM_MS = 32L
+
+        /** Returns once a key that went down just now counts as held for [holdMs]. */
+        suspend fun awaitHold(holdMs: Long) {
+            delay(holdMs)
+            // Late means the main thread was busy, and a release may be waiting behind this. Let it in first.
+            while (true) {
+                val from = System.nanoTime()
+                delay(RELEASE_ROOM_MS)
+                if ((System.nanoTime() - from) / 1_000_000 < 2 * RELEASE_ROOM_MS) break
+            }
+        }
     }
 }
 

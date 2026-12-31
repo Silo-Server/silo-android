@@ -48,12 +48,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.livetv.LiveSpan
 import org.siloserver.silo.common.livetv.LiveTrack
 import org.siloserver.silo.common.livetv.LiveTvControls
@@ -77,7 +79,6 @@ import org.siloserver.silo.tv.ui.screens.player.HudPickerWidth
 import org.siloserver.silo.tv.ui.screens.player.HudQualityRow
 import org.siloserver.silo.tv.ui.screens.player.HudSectionSpacer
 import org.siloserver.silo.tv.ui.screens.player.HudSleepTimerRow
-import org.siloserver.silo.tv.ui.screens.player.HudStatsPane
 import org.siloserver.silo.tv.ui.screens.player.HudStatsPanel
 import org.siloserver.silo.tv.ui.screens.player.HudSubtitlePage
 import org.siloserver.silo.tv.ui.screens.player.HudSubtitlesMenu
@@ -94,12 +95,16 @@ import org.siloserver.silo.tv.ui.screens.player.buildTvSubtitleHudOptions
 import org.siloserver.silo.tv.ui.screens.player.buildTvSubtitleHudPresentation
 import org.siloserver.silo.tv.ui.screens.player.chapterIndexAt
 import org.siloserver.silo.tv.ui.screens.player.formatScrubberTime
+import org.siloserver.silo.tv.ui.screens.player.hoursMinutesLabel
 import org.siloserver.silo.tv.ui.screens.player.hudMenuInsets
 import org.siloserver.silo.tv.ui.screens.player.labelRes
 import org.siloserver.silo.tv.ui.screens.player.outerShadow
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
+import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.VersionChapter
+import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.screens.player.tvChapterTitle
 import org.siloserver.silo.tv.ui.screens.player.tvLabelResources
-import org.siloserver.silo.tv.ui.screens.player.tvNowPlayingLabel
 import org.siloserver.silo.tv.ui.theme.LeftToRight
 import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
 
@@ -184,7 +189,7 @@ internal fun TvChannelMenu(
         LocalHudPickerReturnFocus provides { openedFrom = it },
     ) {
         when (menu) {
-            TvPlayerMenu.Info -> HudInfoPanel(onSelect = onClose) { ChannelDetails(controls, picture, description) }
+            TvPlayerMenu.Info -> ChannelDetails(controls, picture, description, onClose)
             TvPlayerMenu.Audio, TvPlayerMenu.Subtitles -> HudMenuPanel(hidden = state.isCovered) {
                 val library = picture.library
                 if (menu == TvPlayerMenu.Subtitles && library != null) {
@@ -346,8 +351,10 @@ private fun LibrarySubtitles(
     )
 }
 
-/** A picture card with two lines for its name, and the room around it. */
-internal val ChapterStripHeight = 154.dp
+private val ChapterStripPicture = DpSize(128.dp, 72.dp)
+
+/** A picture card with one line for its name, and the room around it. */
+internal val ChapterStripHeight = 116.dp
 
 /**
  * The chapters of a scheduled channel's program, side by side in the menu's place. Without pictures: they would
@@ -412,7 +419,10 @@ private fun ChapterStrip(chapters: List<VersionChapter>, span: () -> LiveSpan?, 
                             isCurrent = index == current,
                             onClick = { onSelect(chapter) },
                             focus = if (index != start) Modifier else Modifier.focusRequester(entry).onFocusChanged { entryFocused = it.isFocused },
-                            tag = if (!aired) stringResource(R.string.tv_player_notAired) else if (index == current) tvNowPlayingLabel() else null,
+                            size = ChapterStripPicture,
+                            titleLines = 1,
+                            plays = index == current,
+                            note = if (aired) null else stringResource(R.string.tv_player_notAired),
                         ) {
                             Box(
                                 Modifier.matchParentSize().background(Brush.linearGradient(listOf(Color(0xFF454545), Color(0xFF1A1A1A)))),
@@ -452,29 +462,31 @@ private fun Tracks(tracks: List<LiveTrack>, entry: FocusRequester, entryModifier
     }
 }
 
+/** All about the program. A scheduled channel plays a title of the library, and says what the library does of it. */
 @Composable
-private fun ChannelDetails(controls: LiveTvControls, picture: TvChannelPicture, description: String?) {
+private fun ChannelDetails(controls: LiveTvControls, picture: TvChannelPicture, description: String?, onClose: () -> Unit) {
     val program = controls.program
     val format = controls.format
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(controls.title, style = TvPlayerType.Title)
-        program?.let { format.episodeLine(it.program) }?.let { Text(it, style = TvPlayerType.Row) }
-        Text(
-            listOfNotNull(
-                LiveTvFormat.channelName(controls.station),
-                program?.let { format.timeRange(it.startMs, it.endMs) },
-                format.zoneName().takeIf { format.showsZoneLine },
-            ).joinToString(" · "),
-            style = TvPlayerType.RowDetail,
+    val channel = LiveTvFormat.channelName(controls.station)
+    val time = program?.let { format.zonedTimeRange(it.startMs, it.endMs) }
+    if (program == null || controls.station.mode == "live") {
+        HudInfoPanel(
+            title = controls.title,
+            facts = listOf(listOf(program?.let { format.episodeLine(it.program) }), listOf(channel), listOf(time)),
+            overview = description, stats = picture.stats, onSelect = onClose,
         )
-        if (!description.isNullOrBlank()) Text(description, style = TvPlayerType.Body, modifier = Modifier.padding(top = 8.dp))
-        controls.next?.let {
-            Text(
-                stringResource(R.string.tv_player_next, format.upNext(it)),
-                style = TvPlayerType.Row, modifier = Modifier.padding(top = 8.dp),
-            )
-        }
-        HudSectionSpacer()
-        HudStatsPane(picture.stats())
+        return
     }
+    val summary = program.summary
+    val season = program.seasonNumber
+    val episode = program.episodeNumber
+    val code = if (season == null || episode == null) null else EpisodeLabel.code(season, episode, EpisodeCodeStyle.Spaced).text()
+    val title = program.episodeTitle ?: summary?.title?.ifBlank { null } ?: program.heading
+    val year = (summary?.year ?: program.program.year)?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }
+    val runtime = summary?.runtime?.takeIf { it > 0 }?.let { hoursMinutesLabel(it) }
+    HudInfoPanel(
+        title = title,
+        facts = listOf(listOf(program.heading.takeIf { it != title }, code), listOf(year, runtime), listOf(channel, time)),
+        overview = description, stats = picture.stats, onSelect = onClose,
+    )
 }

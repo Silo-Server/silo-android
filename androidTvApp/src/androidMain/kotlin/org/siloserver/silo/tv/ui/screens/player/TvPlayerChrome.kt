@@ -101,6 +101,9 @@ internal class TvPlayerTypeStyles(startAlign: TextAlign) {
     val TimeRow = base.copy(fontSize = 15.7.sp, lineHeight = 18.6.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
     val ControlLabel = base.copy(fontSize = 14.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
     val ShelfTitle = base.copy(fontSize = 17.4.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+    val CardName = base.copy(fontSize = 15.1.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+    val CardTitle = base.copy(fontSize = 14.sp, lineHeight = 16.7.sp, fontWeight = FontWeight.SemiBold)
+    val CardDetail = base.copy(fontSize = 12.2.sp, lineHeight = 14.6.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
 
     val Title = base.copy(fontSize = 27.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.018).em)
     val Time = base.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")

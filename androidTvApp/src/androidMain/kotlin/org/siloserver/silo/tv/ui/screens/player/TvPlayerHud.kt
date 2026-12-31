@@ -1,6 +1,5 @@
 package org.siloserver.silo.tv.ui.screens.player
 
-import org.siloserver.silo.common.player.videoCodecShortName
 import org.siloserver.silo.common.player.sections
 import org.siloserver.silo.common.player.audioFormatShortName
 import org.siloserver.silo.common.player.playMethodLabel
@@ -16,7 +15,6 @@ import org.siloserver.silo.common.i18n.text
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,9 +43,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -59,9 +54,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -70,7 +63,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -92,13 +84,13 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shadow
@@ -114,22 +106,21 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -140,7 +131,6 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
 import org.siloserver.silo.common.ui.withSubtitleBrightness
-import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.domain.player.IntroSkipMode
@@ -148,10 +138,8 @@ import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.PlaybackSpeedOptions
 import org.siloserver.silo.model.settings.QualityChoices
-import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
-import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
@@ -166,8 +154,6 @@ import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
-import org.siloserver.silo.tv.ui.theme.LeftToRight
-import org.siloserver.silo.tv.ui.theme.endTextAlign
 
 // Geometry on a 960×540dp screen, following tvOS TVPlayerInfoHUD: the
 // Audio, Subtitles and Playback menus stand over their button, just above the
@@ -194,20 +180,17 @@ internal fun Modifier.hudMenuInsets(width: Dp): Modifier {
 private val HudMenuPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
 internal val HudPickerWidth = 360.dp
 private val HudStatsWidth = 520.dp
-private val HudInfoWidth = 640.dp
-private val HudInfoTop = 30.dp
+private val HudStatsPadding = PaddingValues(14.dp)
+private val HudInfoWidth = 800.dp
+private val HudInfoPadding = PaddingValues(horizontal = 30.dp, vertical = 24.dp)
+/** With its padding. More than that scrolls. */
+private val HudInfoMaxHeight = 398.dp
 private val HudPanelCorner = 16.dp
-private val HudPanelPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 18.dp)
 private val HudRowHeight = 34.dp
 private val HudRowCorner = 6.dp
 private val HudRowPadding = 10.dp
 private val HudCheckColumn = 20.dp
-private val HudPaneColumnGap = 26.dp
 private val HudSectionGap = 12.dp
-
-/** The left column of a two-column pane takes 330 of 736dp, as in the mockup. */
-private const val HudLeftColumnWeight = 33f
-private const val HudRightColumnWeight = 38f
 
 /**
  * Lets a [HudFocusedSettingRow] register its own focus requester as the row that
@@ -241,7 +224,6 @@ internal fun TvPlayerHud(
     seriesTitle: String?,
     year: Int?,
     overview: String?,
-    positionSec: Double,
     durationSec: Double,
     seasonNumber: Int?,
     episodeNumber: Int?,
@@ -306,7 +288,6 @@ internal fun TvPlayerHud(
     onDolbyVisionEnabledChanged: (Boolean) -> Unit,
     /** True while a DV toggle's in-place session restart is still pending. */
     dolbyVisionSwitchInFlight: Boolean = false,
-    chapters: List<VersionChapter>,
     onDismiss: () -> Unit,
     /**
      * False in a Watch Party: the room plays one exact file at 1x, so the
@@ -447,38 +428,6 @@ internal fun TvPlayerHud(
         ) {
             val activeVersion = fileVersions.firstOrNull { it.fileId == selectedFileId }
                 ?: fileVersions.firstOrNull()
-            val infoPane: @Composable () -> Unit = {
-                val formatting = org.siloserver.silo.tv.ui.screens.detail.TvPlaybackFormatting
-                HudInfoPane(
-                    title = title,
-                    seriesTitle = seriesTitle,
-                    year = year,
-                    overview = overview,
-                    positionSec = positionSec,
-                    durationSec = durationSec,
-                    seasonNumber = seasonNumber,
-                    episodeNumber = episodeNumber,
-                    episodeLabels = episodeLabels,
-                    airDate = airDate,
-                    stats = stats,
-                    playbackPlan = playbackPlan,
-                    // The track the Audio menu checks, by the name it has there.
-                    audioLabel = formatting.audioSummaryForOrdinal(
-                        version = activeVersion,
-                        ordinal = formatting.effectiveAudioOrdinal(
-                            tracks = activeVersion?.audioTracks.orEmpty(),
-                            planOrdinal = desiredAudioOrdinal ?: playbackPlan?.selectedTracks?.audioIndex,
-                            version = activeVersion,
-                        ),
-                        text = org.siloserver.silo.tv.ui.screens.detail.rememberTvPlaybackText(),
-                    ),
-                    subtitleLabel = subtitlePresentation.rows
-                        .firstOrNull { row -> row.checked }
-                        ?.let { row -> tvSubtitleRowParts(row.label).title }
-                        ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
-                    chapters = chapters,
-                )
-            }
             val statsSections: @Composable () -> List<PlaybackStatsSection> = {
                 val subtitles = subtitlePresentation.rows
                     .firstOrNull { row -> row.checked }
@@ -496,17 +445,26 @@ internal fun TvPlayerHud(
                         speed = playbackSpeed,
                     ),
                     LocalResources.current,
+                    tv = true,
                 )
             }
             val entryTracker = Modifier.onFocusChanged { menuEntryFocused = it.isFocused }
 
             when (menu) {
-                TvPlayerMenu.Info -> HudInfoPanel(onSelect = onDismiss) {
-                    Column {
-                        infoPane()
-                        HudSectionSpacer()
-                        HudStatsPane(statsSections())
-                    }
+                TvPlayerMenu.Info -> {
+                    val code = if (seasonNumber == null || episodeNumber == null) null
+                    else EpisodeLabel.text(seasonNumber, episodeNumber, episodeLabels, airDate, EpisodeCodeStyle.Spaced).text()
+                    val runtime = (durationSec / 60).toInt().takeIf { it > 0 }?.let { hoursMinutesLabel(it) }
+                    HudInfoPanel(
+                        title = title,
+                        facts = listOf(
+                            listOf(seriesTitle, code),
+                            listOf(year?.let { LocaleFormat.integer(it, currentNumberLocale()) }, runtime),
+                        ),
+                        overview = overview,
+                        stats = statsSections,
+                        onSelect = onDismiss,
+                    )
                 }
                 TvPlayerMenu.Audio -> HudMenuPanel(hidden = pickerOpen) {
                     HudAudioMenu(
@@ -766,6 +724,7 @@ internal fun HudMenuPanel(
 private fun HudReadOnlyPanel(
     focusRequester: FocusRequester,
     onFocusedChange: (Boolean) -> Unit,
+    padding: PaddingValues,
     modifier: Modifier = Modifier,
     scroll: androidx.compose.foundation.ScrollState? = null,
     /** OK leads back too, where nothing in the panel can be chosen. */
@@ -802,7 +761,7 @@ private fun HudReadOnlyPanel(
                 }
             }
             .then(if (scroll != null) Modifier.hudFadingEdges(scroll).verticalScroll(scroll) else Modifier)
-            .padding(HudPanelPadding),
+            .padding(padding),
     ) {
         content()
     }
@@ -834,27 +793,55 @@ private fun rememberHudPanelFocus(name: String): HudPanelFocus {
     return focus
 }
 
-/** Everything about what plays, in the controls' place. */
+/** Everything about what plays, in the controls' place: Apple TV's `TVPlayerDetailsSheet`. */
 @Composable
-internal fun HudInfoPanel(onSelect: () -> Unit, content: @Composable () -> Unit) {
+internal fun HudInfoPanel(
+    title: String,
+    /** What stands under the title, a line each. What isn't known is left out. */
+    facts: List<List<String?>>,
+    overview: String?,
+    stats: @Composable () -> List<PlaybackStatsSection>,
+    onSelect: () -> Unit,
+) {
     val focus = rememberHudPanelFocus("info")
     Box(
         modifier = Modifier
             .fillMaxSize()
             // It stands alone over the picture, under an even shade.
-            .background(Color.Black.copy(alpha = 0.55f))
-            .padding(vertical = HudInfoTop),
-        contentAlignment = Alignment.TopCenter,
+            .background(Color.Black.copy(alpha = 0.55f)),
+        contentAlignment = Alignment.Center,
     ) {
         HudReadOnlyPanel(
             focusRequester = focus.requester,
             onFocusedChange = focus::onFocusedChange,
-            modifier = Modifier.width(HudInfoWidth),
+            padding = HudInfoPadding,
+            modifier = Modifier.width(HudInfoWidth).heightIn(max = HudInfoMaxHeight),
             onSelect = onSelect,
             // A long synopsis runs past the screen; Up and Down page it.
             scroll = rememberScrollState(),
-            content = content,
-        )
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = title,
+                        style = TvPlayerType.HeaderTitle.copy(color = Color.White, fontSize = 26.7.sp, lineHeight = 32.sp),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    facts.map { line -> line.filterNot { it.isNullOrBlank() }.joinToString(" · ") }.filter { it.isNotEmpty() }.forEach {
+                        Text(text = it, style = TvPlayerType.CardName.copy(color = Color.White.copy(alpha = 0.72f), fontWeight = FontWeight.Normal))
+                    }
+                    if (!overview.isNullOrBlank()) {
+                        Text(
+                            text = overview,
+                            style = TvPlayerType.Body.copy(color = Color.White, fontSize = 16.3.sp, lineHeight = 24.sp),
+                            modifier = Modifier.padding(top = 9.dp),
+                        )
+                    }
+                }
+                Box(modifier = Modifier.width(320.dp)) { HudStatsGrid(stats()) }
+            }
+        }
     }
 }
 
@@ -871,6 +858,7 @@ internal fun HudStatsPanel(sections: List<PlaybackStatsSection>) {
         HudReadOnlyPanel(
             focusRequester = focus.requester,
             onFocusedChange = focus::onFocusedChange,
+            padding = HudStatsPadding,
             modifier = Modifier.width(HudStatsWidth),
             scroll = rememberScrollState(),
         ) {
@@ -1841,104 +1829,7 @@ internal fun HudSubtitlesMenu(
 }
 
 
-/** Info's two columns: 330 of 736dp on the left, a 26dp gutter, the rest on the right. The panel scrolls them together. */
-@Composable
-internal fun HudColumns(
-    left: @Composable ColumnScope.() -> Unit,
-    right: @Composable ColumnScope.() -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(HudPaneColumnGap),
-    ) {
-        Column(modifier = Modifier.weight(HudLeftColumnWeight), content = left)
-        Column(modifier = Modifier.weight(HudRightColumnWeight), content = right)
-    }
-}
-
-/**
- * Info pane, laid out as on Apple TV: what is playing on the left, what is
- * reaching the screen on the right. The exact figures are in Stats.
- */
-@Composable
-private fun HudInfoPane(
-    title: String,
-    seriesTitle: String?,
-    year: Int?,
-    overview: String?,
-    positionSec: Double,
-    durationSec: Double,
-    seasonNumber: Int?,
-    episodeNumber: Int?,
-    /** The series' `episode_labels`; "air_date" (sports) shows [airDate] in place of the numbers. */
-    episodeLabels: String? = null,
-    airDate: String? = null,
-    stats: PlayerStatsSnapshot,
-    playbackPlan: PlaybackExecutionPlan?,
-    audioLabel: String?,
-    subtitleLabel: String,
-    chapters: List<VersionChapter>,
-) {
-    val episodeTag = if (seasonNumber != null && episodeNumber != null) {
-        EpisodeLabel.text(seasonNumber, episodeNumber, episodeLabels, airDate, EpisodeCodeStyle.Spaced).text()
-    } else {
-        null
-    }
-    val runtimeMinutes = (durationSec / 60).toInt()
-    val facts = listOfNotNull(
-        year?.let { LocaleFormat.integer(it, currentNumberLocale()) },
-        if (runtimeMinutes > 0) hoursMinutesLabel(runtimeMinutes) else null,
-    ).joinToString(" · ")
-    val streamRows = tvPlayingFacts(stats, playbackPlan, audioLabel, subtitleLabel) +
-        listOfNotNull(currentChapterTitle(chapters, positionSec)?.let { stringResource(CommonR.string.player_hud_chapter) to it })
-    val badges = buildList {
-        playbackPlan.validatedHdrBadge()?.let { add(it) }
-        stats.resolution?.let { add(it) }
-    }
-
-    HudColumns(
-        left = {
-            HudEyebrow(stringResource(CommonR.string.player_hud_title))
-            Column(
-                modifier = Modifier.padding(horizontal = HudRowPadding),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                seriesTitle?.takeIf { it.isNotBlank() }?.let {
-                    Text(text = it.uppercase(), style = TvPlayerType.Eyebrow)
-                }
-                Text(
-                    text = title.ifBlank { stringResource(CommonR.string.player_hud_nowPlaying) },
-                    style = TvPlayerType.DialogTitle,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                episodeTag?.let { Text(text = it, style = TvPlayerType.Row) }
-                if (facts.isNotEmpty()) {
-                    Text(text = facts, style = TvPlayerType.Figures)
-                }
-                if (badges.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        badges.forEach { badge -> HudChip(badge) }
-                    }
-                }
-                overview?.takeIf { it.isNotBlank() }?.let {
-                    Text(text = it, style = TvPlayerType.Body, modifier = Modifier.padding(top = 4.dp))
-                }
-            }
-        },
-        right = {
-            HudEyebrow(stringResource(CommonR.string.player_hud_nowPlayingHeading))
-            streamRows.forEach { (label, value) ->
-                HudReadOnlyRow(label = label, value = value)
-            }
-        },
-    )
-}
-
-/** What reaches the screen, in a row each. The exact figures are in Stats. */
+/** What reaches the screen in a few words, a row each. The exact figures are in Stats. */
 @Composable
 internal fun tvPlayingFacts(
     stats: PlayerStatsSnapshot,
@@ -1946,29 +1837,33 @@ internal fun tvPlayingFacts(
     audioLabel: String?,
     subtitleLabel: String,
 ): List<Pair<String, String>> {
-    val sourceLabel = stringResource(CommonR.string.player_hud_source)
-    val alternateVersion = stringResource(CommonR.string.player_hud_alternateVersion)
     val videoLabel = stringResource(CommonR.string.player_hud_video)
     val audioRowLabel = stringResource(CommonR.string.player_hud_audio)
     val subtitlesLabel = stringResource(CommonR.string.player_hud_subtitles)
     val playbackLabel = stringResource(CommonR.string.player_hud_playback)
     val playMethod = playMethodLabel(playbackPlan, isOffline = false, LocalResources.current)
     return buildList {
-        playbackPlan?.takeIf {
-            it.requestedMediaFileId != null &&
-                it.effectiveMediaFileId != null &&
-                it.requestedMediaFileId != it.effectiveMediaFileId
-        }?.let { add(sourceLabel to alternateVersion) }
-        // Names people know, not shouted mimes: "H.264" rather than
-        // "AVC1.640029", "DTS-HD" rather than "AUDIO/VND.DTS.HD". Stats keeps
-        // the raw strings for anyone who needs them.
-        listOfNotNull(stats.resolution, playbackPlan.validatedHdrBadge(), videoCodecShortName(stats.videoCodec))
+        listOfNotNull(tvResolutionClass(stats.videoWidth, stats.videoHeight), playbackPlan.validatedHdrBadge())
             .takeIf { it.isNotEmpty() }?.let { add(videoLabel to it.joinToString(" · ")) }
         (audioLabel ?: audioFormatShortName(stats.audioCodec))?.let { add(audioRowLabel to it) }
         // The adapter's COMMITTED identity, exactly as the Subtitles menu reads it.
         add(subtitlesLabel to subtitleLabel)
         playMethod?.let { add(playbackLabel to it) }
     }
+}
+
+/**
+ * "4K", "1080p" and so on. Either side reaching a class's size is enough: a
+ * scope crop of a 1080p master (1920×800) and a 4:3 picture (1440×1080) are
+ * both 1080p.
+ */
+internal fun tvResolutionClass(width: Int?, height: Int?): String? = when {
+    width == null || height == null -> null
+    width >= 3_800 || height >= 2_100 -> "4K"
+    width >= 2_500 || height >= 1_400 -> "1440p"
+    width >= 1_900 || height >= 1_060 -> "1080p"
+    width >= 1_260 || height >= 700 -> "720p"
+    else -> "${height}p"
 }
 
 private fun PlaybackExecutionPlan?.validatedHdrBadge(): String? {
@@ -1980,13 +1875,6 @@ private fun PlaybackExecutionPlan?.validatedHdrBadge(): String? {
         claims.hlg -> "HLG"
         else -> null
     }
-}
-
-@Composable
-private fun currentChapterTitle(chapters: List<VersionChapter>, positionSec: Double): String? {
-    if (chapters.isEmpty()) return null
-    val current = chapters.lastOrNull { it.startSeconds <= positionSec } ?: return null
-    return chapterTitle(current)
 }
 
 /** A section label inside a pane, inset to line up with row text. */
@@ -2008,12 +1896,6 @@ private fun HudEyebrow(text: String, modifier: Modifier = Modifier, trailing: St
             Text(text = trailing, style = TvPlayerType.Figures, maxLines = 1)
         }
     }
-}
-
-/** Space between two sections in one column. */
-@Composable
-internal fun HudSectionSpacer() {
-    Spacer(modifier = Modifier.height(HudSectionGap))
 }
 
 /** A small uppercase tag: SDH, FORCED, a resolution, an HDR format. */
@@ -2046,19 +1928,60 @@ internal fun HudStatsPane(sections: List<PlaybackStatsSection>, modifier: Modifi
         return
     }
     Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(HudPaneColumnGap),
+        modifier = modifier.fillMaxWidth().drawBehind {
+            drawRect(Color.White.copy(alpha = 0.12f), Offset(center.x, 0f), Size(0.5.dp.toPx(), size.height))
+        },
+        horizontalArrangement = Arrangement.spacedBy(34.dp),
     ) {
-        listOf(sections.take(1), sections.drop(1)).forEach { column ->
-            Column(modifier = Modifier.weight(1f)) {
-                column.forEachIndexed { index, section ->
-                    if (index > 0) HudSectionSpacer()
-                    HudEyebrow(section.title)
-                    section.rows.forEach { row ->
-                        // The server's warnings are whole sentences.
-                        HudReadOnlyRow(label = row.label, value = row.value, maxValueLines = 5)
-                    }
+        HudStatsGrid(sections.take(1), Modifier.weight(1f))
+        HudStatsGrid(sections.drop(1), Modifier.weight(1f))
+    }
+}
+
+/**
+ * Labels that end where the values begin, as in Apple TV's stats. The first
+ * column is as wide as its longest label, and a value that takes a second line
+ * keeps its label beside the first.
+ */
+@Composable
+private fun HudStatsGrid(sections: List<PlaybackStatsSection>, modifier: Modifier = Modifier) {
+    val text = TvPlayerType.CardDetail.copy(fontSize = 11.6.sp, lineHeight = 14.sp)
+    val heading = text.copy(
+        color = Color.White.copy(alpha = 0.52f), fontSize = 7.6.sp, lineHeight = 9.sp, fontWeight = FontWeight.SemiBold,
+    )
+    val label = text.copy(color = Color.White.copy(alpha = 0.74f))
+    val value = text.copy(color = Color.White, fontWeight = FontWeight.Normal)
+    Layout(
+        content = {
+            sections.forEach { section ->
+                Text(text = section.title.displayUppercase(), style = heading, maxLines = 1)
+                Text(text = "", style = heading)
+                section.rows.forEach { row ->
+                    Text(text = row.label, style = label, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(text = row.value, style = value, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+            }
+        },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val gap = 12.dp.roundToPx()
+        val lines = measurables.chunked(2)
+        val labels = lines.map { (label) -> label.measure(Constraints(maxWidth = constraints.maxWidth / 2)) }
+        val start = (labels.maxOfOrNull { it.width } ?: 0) + gap
+        val values = lines.map { (_, value) -> value.measure(Constraints(maxWidth = (constraints.maxWidth - start).coerceAtLeast(0))) }
+        var height = 0
+        val tops = labels.zip(values) { label, value ->
+            val baseline = maxOf(label[FirstBaseline], value[FirstBaseline])
+            val top = height
+            val labelTop = top + baseline - label[FirstBaseline]
+            val valueTop = top + baseline - value[FirstBaseline]
+            height = maxOf(labelTop + label.height, valueTop + value.height) + 5.dp.roundToPx()
+            labelTop to valueTop
+        }
+        layout(constraints.maxWidth, (height - 5.dp.roundToPx()).coerceAtLeast(0)) {
+            tops.forEachIndexed { index, (labelTop, valueTop) ->
+                labels[index].placeRelative(start - gap - labels[index].width, labelTop)
+                values[index].placeRelative(start, valueTop)
             }
         }
     }
@@ -2101,9 +2024,10 @@ private fun sleepTimerLabel(minutes: Int): String = when {
 internal fun formatSleepRemaining(totalSeconds: Int): String =
     totalSeconds.coerceAtLeast(0).let { LocaleFormat.clock(0, it / 60, it % 60) }
 
+/** "1h 4m", "48m", and "1h" for a full hour, or "1h 0m" with [showZeroMinutes]. */
 @Composable
-internal fun hoursMinutesLabel(minutes: Int): String = when {
-    minutes >= 60 && minutes % 60 != 0 -> stringResource(
+internal fun hoursMinutesLabel(minutes: Int, showZeroMinutes: Boolean = false): String = when {
+    minutes >= 60 && (showZeroMinutes || minutes % 60 != 0) -> stringResource(
         CommonR.string.catalog_runtimeHoursMinutes,
         LocaleFormat.integer(minutes / 60),
         LocaleFormat.integer(minutes % 60),
@@ -2123,35 +2047,6 @@ internal fun fillModeLabel(mode: VideoFillMode): Int = when (mode) {
 @Composable
 private fun onOffLabel(value: Boolean): String =
     stringResource(if (value) CommonR.string.options_on else CommonR.string.options_off)
-
-/**
- * A label/value row on the setting-row grid — same padding and type as
- * [HudFocusedSettingRow], no focus, no chevron. For facts that sit beside
- * settings and should line up with them.
- */
-@Composable
-private fun HudReadOnlyRow(label: String, value: String, maxValueLines: Int = 1) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = HudRowHeight)
-            .padding(horizontal = HudRowPadding, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // Fixed gap, weighted value: a lone weighted spacer collapses to 0dp
-        // once the two texts fill the row ("SubtitlesArabic — SRT · Exter…").
-        Text(text = label, style = TvPlayerType.Row, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = value,
-            style = TvPlayerType.Value,
-            maxLines = maxValueLines,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = LocalLayoutDirection.current.endTextAlign,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
 
 /** "White · Box": the two appearance facts a viewer recognizes at a glance. */
 @Composable
@@ -2794,13 +2689,6 @@ private fun HudEmptyStatePane(message: String, modifier: Modifier = Modifier) {
     }
 }
 
-@Composable
-private fun chapterTitle(chapter: VersionChapter): String =
-    chapter.title.ifBlank {
-        stringResource(CommonR.string.options_chapterNumbered, LocaleFormat.integer(chapter.index + 1))
-    }
-
-
 // ---------------------------------------------------------------------------
 // Reusable tvOS row→picker-dialog primitives
 // ---------------------------------------------------------------------------
@@ -3164,15 +3052,6 @@ internal fun HudPickerOptionRow(
             )
         }
     }
-}
-
-private fun formatTime(seconds: Double): String {
-    if (seconds <= 0 || seconds.isNaN()) return LocaleFormat.clock(0, 0, 0)
-    val total = seconds.toInt()
-    val h = total / 3600
-    val m = (total % 3600) / 60
-    val s = total % 60
-    return LocaleFormat.clock(h, m, s)
 }
 
 /** The label each intro-skip mode is offered under; the copy is contract-fixed. */

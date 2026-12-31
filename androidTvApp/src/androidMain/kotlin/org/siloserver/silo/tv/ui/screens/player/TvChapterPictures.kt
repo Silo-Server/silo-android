@@ -15,9 +15,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.siloserver.silo.model.catalog.VersionChapter
 
-/** The chapters a row opened now would show: the one before the current, and those after it. */
+/** The chapters a row opened now would show, with the current one in the middle. */
 internal fun chaptersOnScreen(current: Int, count: Int): IntRange {
-    val first = (current - 1).coerceIn(0, (count - 1).coerceAtLeast(0))
+    val first = (current - CHAPTERS_READY / 2).coerceIn(0, (count - CHAPTERS_READY).coerceAtLeast(0))
     return first until minOf(count, first + CHAPTERS_READY)
 }
 
@@ -32,7 +32,7 @@ internal fun TvReadyChapterPictures(chapters: List<VersionChapter>, clock: State
     val density = LocalDensity.current
     LaunchedEffect(chapters, started) {
         if (!started || chapters.none { it.thumbnailUrl != null }) return@LaunchedEffect
-        val (width, height) = with(density) { ChapterPictureWidth.roundToPx() to ChapterPictureHeight.roundToPx() }
+        val (width, height) = with(density) { ChapterPictureSize.width.roundToPx() to ChapterPictureSize.height.roundToPx() }
         clock.map { chapterIndexAt(chapters, it.position) }.distinctUntilChanged().collectLatest { current ->
             delay(CHAPTERS_READY_AFTER_MS)
             chaptersOnScreen(current, chapters.size).mapNotNull { chapters[it].thumbnailUrl }.forEach { ready(context, it, width, height) }

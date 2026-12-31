@@ -137,4 +137,18 @@ class TrickplayPreviewsTest {
         assertEquals("https://silo.example/s/0.jpg?sig=b#0,0", previews.thumbnail.value)
         assertEquals(1, decodes, "only the new file's sheet was cut")
     }
+
+    @Test
+    fun aStillIsCutOnceForAFileAndNeverServedForAnother() = runTest {
+        val manifests = FakeManifests(ApiResult.Success(manifest(signature = "a")))
+        val previews = previews(manifests, FakeSheets())
+        previews.bind(target)
+        runCurrent()
+        repeat(3) { assertEquals("https://silo.example/s/0.jpg?sig=a#0,0", previews.thumbnailAt(0.0)) }
+        assertEquals(1, decodes)
+
+        manifests.answer = ApiResult.Success(manifest(signature = "b").copy(fileId = 43))
+        previews.bind(TrickplayTarget(contentId = "movie:heat-1995", fileId = 43))
+        assertEquals("https://silo.example/s/0.jpg?sig=b#0,0", previews.thumbnailAt(0.0))
+    }
 }

@@ -1923,7 +1923,9 @@ fun TvPlayerScreen(
                         )
                         KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.RowBelow(target.down + 1))
                         KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            val aside = if ((event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) != latestRtl) 1 else -1
+                            // Chapters run from left to right in every language.
+                            val overChapters = target.down == 0 && canSeekInRoom && playerState.chapters.isNotEmpty()
+                            val aside = if ((event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) != (latestRtl && !overChapters)) 1 else -1
                             requestIdleOverlayFocus(target.copy(aside = target.aside + aside))
                         }
                         // Nobody has seen yet which card it would take.
@@ -3283,7 +3285,6 @@ fun TvPlayerScreen(
                             seriesTitle = state.seriesTitle,
                             year = state.year,
                             overview = state.overview,
-                            positionSec = clock.position,
                             durationSec = clock.duration,
                             seasonNumber = state.seasonNumber,
                             episodeNumber = state.episodeNumber,
@@ -3404,7 +3405,6 @@ fun TvPlayerScreen(
                             dolbyVisionEnabled = dolbyVisionEnabled,
                             onDolbyVisionEnabledChanged = viewModel::onSetDolbyVisionEnabled,
                             dolbyVisionSwitchInFlight = dolbyVisionSwitchInFlight,
-                            chapters = state.chapters,
                             onDismiss = { viewModel.closeHUD() },
                         )
                         }
