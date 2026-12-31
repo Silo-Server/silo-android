@@ -163,6 +163,8 @@ class AuthRepositoryContractTest {
         val client = client { request ->
             if (request.url.encodedPath.endsWith("/auth/login")) {
                 respond(loginBody, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else if (request.url.encodedPath.endsWith("/second-factor/capability")) {
+                respond("", HttpStatusCode.NotFound)
             } else {
                 probeRequests++
                 answerGate.await()
