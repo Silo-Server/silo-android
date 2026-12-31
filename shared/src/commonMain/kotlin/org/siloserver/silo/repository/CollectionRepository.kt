@@ -33,18 +33,22 @@ class CollectionRepository(
     suspend fun reorderItems(id: String, orderedIds: List<String>, editor: CollectionEditor<CollectionOrder>) =
         collectionApi.reorderItems(id, orderedIds, editor)
 
+    /** Whether the active profile made [row]. Only its creator can change a collection. */
+    suspend fun isOwn(row: Collection): Boolean =
+        collectionApi.captureProfile()?.let { row.isOwnedBy(it.profileId) } == true
+
     /** Keep the original profile through list, create and membership writes, including retries. */
     suspend fun picker(contentId: String): Picker? {
         if (contentId.isBlank()) return null
         return collectionApi.captureProfile()?.let { Picker(it, contentId) }
     }
 
-    inner class Picker internal constructor(private val owner: AuthScopeSnapshot, private val contentId: String) {
+    /** A [Picker] without a title, for making an empty collection for the profile active now. */
+    suspend fun newCollection(): Picker? = collectionApi.captureProfile()?.let { Picker(it, contentId = null) }
+
+    inner class Picker internal constructor(private val owner: AuthScopeSnapshot, private val contentId: String?) {
         private fun editable(row: Collection): Boolean {
-            val creator = row.creatorProfileId?.takeIf { it.isNotBlank() } ?: row.profileId
-            // Before shared collections, the list only contained the viewer's own rows.
-            return row.id.isNotBlank() && row.collectionType == "manual" &&
-                (creator == owner.profileId || (creator.isNullOrBlank() && !row.isShared))
+            return row.id.isNotBlank() && row.collectionType == "manual" && row.isOwnedBy(owner.profileId)
         }
 
         private var writable = false
@@ -65,6 +69,7 @@ class CollectionRepository(
         }
 
         private suspend fun loadRows(containsItem: Boolean): ApiResult<List<Collection>> {
+            if (contentId == null) return collectionApi.listCollections(owner).map { it.collections.filter(::editable) }
             if (containsItem) {
                 val marked = collectionApi.listCollections(owner, containsItem = contentId)
                 when (marked) {
@@ -88,7 +93,7 @@ class CollectionRepository(
 
         suspend fun setMembership(row: Collection, add: Boolean): ApiResult<Unit> {
             if (!writable) return unavailable()
-            if (!editable(row)) return invalidResponse()
+            if (contentId == null || !editable(row)) return invalidResponse()
             return if (add) collectionApi.addItem(row.id, contentId, owner)
             else collectionApi.removeItem(row.id, contentId, owner)
         }
@@ -158,4 +163,10 @@ class CollectionRepository(
         collectionApi.reorderCollections(
             ReorderCollectionsRequest(orderedIds = orderedIds, groupId = groupId), editor
         )
+}
+
+private fun Collection.isOwnedBy(viewerProfileId: String?): Boolean {
+    val creator = creatorProfileId?.takeIf { it.isNotBlank() } ?: profileId
+    // Before shared collections, the list only contained the viewer's own rows.
+    return creator == viewerProfileId || (creator.isNullOrBlank() && !isShared)
 }

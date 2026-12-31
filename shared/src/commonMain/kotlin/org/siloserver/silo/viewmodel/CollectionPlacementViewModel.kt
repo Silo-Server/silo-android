@@ -226,7 +226,15 @@ class CollectionPlacementViewModel(
         // Until the server confirms either way, the household may see it.
         state.update { it.copy(shared = true, isUpdatingShared = true, error = null) }
         save {
-            val result = collections.updateCollection(args.collection.id, UpdateCollectionRequest(isShared = !shared), edit)
+            val change = UpdateCollectionRequest(isShared = !shared)
+            var result = collections.updateCollection(args.collection.id, change, edit)
+            // The collection changed since the menu was read, for example by a rename
+            // on this page. That doesn't conflict with sharing, so send it once more.
+            if (result is ApiResult.Error && result.code == 412) {
+                collections.getCollection(args.collection.id).getOrNull()?.let {
+                    result = collections.updateCollection(args.collection.id, change, it)
+                }
+            }
             // The next change needs the new version, and a lost answer needs checking.
             val fresh = collections.getCollection(args.collection.id).getOrNull()
             editor = fresh

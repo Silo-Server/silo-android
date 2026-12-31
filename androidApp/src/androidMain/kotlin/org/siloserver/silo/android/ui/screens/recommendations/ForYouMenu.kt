@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Layers
@@ -166,7 +167,7 @@ internal fun ForYouHeader(menu: ForYouMenuState) {
 }
 
 @Composable
-internal fun ForYouSectionMenu(menu: ForYouMenuState) {
+internal fun ForYouSectionMenu(menu: ForYouMenuState, onCollectionsClick: () -> Unit) {
     SectionToolbarMenu(stringResource(menu.page.title), menu.page.icon) { close ->
         ForYouPage.entries.forEach { page ->
             SiloMenuItem(
@@ -179,6 +180,16 @@ internal fun ForYouSectionMenu(menu: ForYouMenuState) {
                 },
             )
         }
+        // Opens its own page: the media types below don't apply to collections.
+        SiloMenuItem(
+            label = stringResource(CommonR.string.collections_title),
+            icon = Icons.Filled.CollectionsBookmark,
+            alignWithChoices = true,
+            onClick = {
+                close()
+                onCollectionsClick()
+            },
+        )
         SiloMenuDivider()
         SectionMenuHeading(stringResource(CommonR.string.personal_mediaType))
         ForYouMedia.entries.forEach { type ->
