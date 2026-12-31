@@ -217,6 +217,8 @@ data class TvOnNowItem(
     val channel: TvChannel,
     val now: TvOnNowSlot? = null,
     val next: TvOnNowSlot? = null,
+    /** What follows, [next] first. Only when the read asked for it. */
+    val upcoming: List<TvOnNowSlot> = emptyList(),
 )
 
 @Serializable
@@ -245,6 +247,8 @@ data class TvOnNowQuery(
     val search: String = "",
     val group: String? = null,
     val channelId: String? = null,
+    /** How many programs after the one on air to list, five at most. */
+    val upcoming: Int? = null,
 )
 
 @Serializable

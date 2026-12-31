@@ -46,6 +46,8 @@ data class OnNowEntry(
     /** When what the entry says stops being true: its program ends, or the next one starts. */
     val changesAtMs: Long? = now?.endMs ?: next?.startMs,
     override val readStamp: Long = 0L,
+    /** What follows, [next] first, where the read asked for more than that. */
+    val upcoming: List<OnNowProgram> = listOfNotNull(next),
 ) : ListedChannel<OnNowEntry> {
     override fun withChannel(channel: TvChannel) = if (channel === this.channel) this else copy(channel = channel)
 }
@@ -86,6 +88,7 @@ private fun TvOnNowItem.entry(stamp: Long): OnNowEntry {
         noListing = !listed,
         changesAtMs = onAir?.endMs ?: following?.startMs,
         readStamp = stamp,
+        upcoming = upcoming.mapNotNull { it.parsed() }.ifEmpty { listOfNotNull(following) },
     )
 }
 

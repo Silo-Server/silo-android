@@ -612,10 +612,11 @@ class LiveTvStore(
         return if (asked == homeRowsGeneration.value) LiveTvHomeAnswer(result, failed) else none
     }
 
-    /** What one channel shows, also one the profile unlisted. */
-    suspend fun onNow(channelId: String, backdropWidth: Int? = null): ApiResult<OnNow> {
+    /** What one channel shows, also one the profile unlisted, and the [upcoming] programs after that. */
+    suspend fun onNow(channelId: String, backdropWidth: Int? = null, upcoming: Int? = null): ApiResult<OnNow> {
         val stamp = readStamp()
-        return guarded { api.onNow(TvOnNowQuery(limit = 1, channelId = channelId, backdropWidth = backdropWidth)) }.map { page ->
+        val query = TvOnNowQuery(limit = 1, channelId = channelId, backdropWidth = backdropWidth, upcoming = upcoming)
+        return guarded { api.onNow(query) }.map { page ->
             page.onNow(now(), stamp).also {
                 _clockOffsetMs.value = it.clockOffsetMs
                 noteLineupRevision(it.lineupRevision)

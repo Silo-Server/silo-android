@@ -150,6 +150,7 @@ class LiveTvV2Api(
                 query.collectionId?.let { parameter("collection_id", it) }
                 if (query.favoritesOnly) parameter("favorites_only", "true")
             }
+            query.upcoming?.let { parameter("upcoming", it) }
             query.backdropWidth?.let { parameter("backdrop_width", it) }
         }
     }
