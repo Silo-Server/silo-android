@@ -1437,7 +1437,7 @@ class TvPlayerViewModel(
 
     /** Same-route retries spent on transient network errors; reset once playback progresses. */
     private var transientNetworkRetries = 0
-    private val quickSkipAccumulator = QuickSkipAccumulator()
+    private val quickSkipAccumulator = QuickSkipAccumulator(TV_SKIP_BURST_MS)
     private val seekPresentationGuard = PendingSeekPresentationGuard()
     private var quickSkipCommitJob: Job? = null
     private var quickSkipOriginMs: Long = 0L
@@ -10214,6 +10214,9 @@ internal fun resolveTvPlaybackExitSnapshot(
         },
     )
 }
+
+/** Skip presses this close together land once. The first still jumps at once. Apple TV uses the same. */
+internal const val TV_SKIP_BURST_MS = 350L
 
 data class PlaybackClock(
     val position: Double,

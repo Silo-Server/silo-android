@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.tv.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -350,6 +353,7 @@ private fun ShelfCards(
 }
 
 private const val SHELF_FOCUS_ATTEMPTS = 30
+private val PictureInset = 4.dp
 
 /** A 16:9 picture with a title and a line under it. Focus rings the picture; the text stays on the shade. */
 @Composable
@@ -387,7 +391,7 @@ internal fun TvPlayerPictureCard(
                         else -> Modifier
                     },
                 )
-                .padding(4.dp)
+                .padding(PictureInset)
                 .clip(shape)
                 .background(Color(0xFF212121)),
         ) {
@@ -429,8 +433,72 @@ private fun PictureLabel(text: String, modifier: Modifier) {
     )
 }
 
+/**
+ * An episode or a title that plays instead of this one. The picture stands on
+ * a solid strip with a play symbol, so that nobody takes it for a chapter.
+ */
+@Composable
+internal fun TvPlayerEpisodeCard(
+    /** "E3". Null for a film. */
+    mark: String?,
+    title: String,
+    runtime: String?,
+    onClick: () -> Unit,
+    focus: Modifier,
+    picture: @Composable BoxScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val isFocused by interaction.collectIsFocusedAsState()
+    val ink = if (isFocused) TvPlayerChrome.Ink else TvPlayerChrome.Paper
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        modifier = focus
+            .size(PictureWidth, EpisodeCardHeight)
+            .clip(shape)
+            .background(if (isFocused) TvPlayerChrome.Paper else EpisodeStrip)
+            .border(if (isFocused) 3.dp else 0.5.dp, if (isFocused) TvPlayerChrome.Paper else TvPlayerChrome.GlassStroke, shape)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = listOfNotNull(mark, title, runtime).joinToString(", ") },
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(EpisodePictureHeight).clearAndSetSemantics {}.background(Color(0xFF212121)),
+            content = picture,
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(start = 8.dp, end = 10.dp, top = 6.dp).clearAndSetSemantics {},
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+            Text(
+                text = mark.orEmpty(),
+                style = TvPlayerType.Figures.copy(color = ink, fontWeight = FontWeight.Bold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (runtime != null) Text(text = runtime, style = TvPlayerType.Figures.copy(color = ink.copy(alpha = 0.74f)), maxLines = 1)
+        }
+        TvRollingText(
+            text = title,
+            style = TvPlayerType.ButtonLabel.copy(color = ink),
+            lines = 2,
+            rolling = isFocused,
+            modifier = Modifier.padding(horizontal = 10.dp).clearAndSetSemantics {},
+        )
+    }
+}
+
+private val EpisodeStrip = Color(0xFF2B2D33)
+private val EpisodePictureHeight = 76.dp
+private val EpisodeCardHeight = 144.dp
+
 private val PictureWidth = 168.dp
 private val PictureHeight = 96.dp
+
+/** What a chapter's picture takes inside its card. */
+internal val ChapterPictureWidth = PictureWidth - PictureInset * 2
+internal val ChapterPictureHeight = PictureHeight - PictureInset * 2
 
 /** A time and a title, for a title whose server has no chapter pictures. */
 @Composable

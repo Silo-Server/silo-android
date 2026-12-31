@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
@@ -98,6 +99,9 @@ internal fun TvPlayerTransportCluster(
     /** Where a menu's button starts, for the menu to stand above it. */
     onMenuPlaced: (TvPlayerMenu, Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** "Return to E1" after a pick from a row, while it is offered. */
+    titleReturnLabel: String? = null,
+    onReturnToTitle: () -> Unit = {},
     /** Non-null on channels: the channel list. */
     onChannels: (() -> Unit)? = null,
     /** In place of "Subtitles", where the button turns the only ones on and off. */
@@ -131,6 +135,21 @@ internal fun TvPlayerTransportCluster(
                 onMoveDown = onMoveDown,
                 onFocusedTarget = onFocusedTarget,
             )
+        }
+        if (titleReturnLabel != null) {
+            key(TvTransportTarget.ReturnToTitle) {
+                TvPlayerButton(
+                    label = titleReturnLabel,
+                    icon = Icons.AutoMirrored.Rounded.Undo,
+                    target = TvTransportTarget.ReturnToTitle,
+                    focus = focus,
+                    enabled = enabled,
+                    onClick = onReturnToTitle,
+                    onMoveUp = onMoveUp,
+                    onMoveDown = onMoveDown,
+                    onFocusedTarget = onFocusedTarget,
+                )
+            }
         }
         menus.forEach { menu ->
             // Keyed, so a button that appears ahead of the focused one

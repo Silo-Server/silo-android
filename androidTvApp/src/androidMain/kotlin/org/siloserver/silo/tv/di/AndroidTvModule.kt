@@ -211,6 +211,7 @@ val androidTvModule = module {
         )
     }
     single { AudioTrackManager() }
+    single { org.siloserver.silo.tv.ui.screens.player.TvTitleReturns() }
     single {
         VideoPlaybackBackendFactory(
             playerFactory = get(),

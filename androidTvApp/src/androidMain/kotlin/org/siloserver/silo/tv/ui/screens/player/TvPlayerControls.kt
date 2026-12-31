@@ -117,6 +117,7 @@ internal class TvShelfContent(
     val onSelectChapter: (Int) -> Unit,
     /** The next episodes in order, or else what is on deck. */
     val upcoming: List<NextEpisodeState>,
+    val playingSeason: Int?,
     val onPlayUpcoming: (NextEpisodeState) -> Unit,
     val onDeck: List<TvOnDeckItem>,
     val onPlayOnDeck: (TvOnDeckItem) -> Unit,
@@ -176,6 +177,8 @@ internal fun TvPlayerIdleOverlay(
     /** The request with this nonce is done: focus is where it was sent. */
     onFocusLanded: (nonce: Int) -> Unit,
     onNextEpisode: (() -> Unit)?,
+    titleReturnLabel: String?,
+    onReturnToTitle: () -> Unit,
     /** "Return to 18:50" after a long jump, while it is offered. */
     returnLabel: String?,
     /** How much of its time is over, from 0 to 1. */
@@ -375,6 +378,8 @@ internal fun TvPlayerIdleOverlay(
                     TvPlayerTransportCluster(
                         isPlaying = !isPaused,
                         onPlayPause = onPlayPause,
+                        titleReturnLabel = titleReturnLabel,
+                        onReturnToTitle = onReturnToTitle,
                         menus = menus,
                         openMenu = openMenu,
                         onOpenMenu = onOpenMenu,
@@ -617,7 +622,8 @@ private fun TvPlayerTimeline(
 /** [flow]'s value while [active], and only when what [shown] takes from it changes. */
 @Composable
 private fun <T, K> followed(flow: StateFlow<T>, active: Boolean, shown: (T) -> K): State<T> {
-    val state = remember(flow) { mutableStateOf(flow.value) }
+    // Read again as it turns active, so the first frame is not an old one.
+    val state = remember(flow, active) { mutableStateOf(flow.value) }
     val latestShown by rememberUpdatedState(shown)
     LaunchedEffect(flow, active) {
         if (active) flow.collect { if (latestShown(it) != latestShown(state.value)) state.value = it }
@@ -713,7 +719,7 @@ private fun TvPlayerShelfRows(
     var hasPictures by remember { mutableStateOf(offersPictures) }
     val inUse = state.focused != null
     LaunchedEffect(offersPictures, inUse) { if (!inUse) hasPictures = offersPictures }
-    val upNextTitle = stringResource(if (shelf.upcoming.isEmpty()) CommonR.string.upNext_onDeck else CommonR.string.upNext_heading)
+    val upNextTitle = stringResource(if (shelf.upcoming.isEmpty()) CommonR.string.upNext_onDeck else CommonR.string.tv_player_nextEpisodes)
     TvPlayerShelf(
         rows = shelf.rows,
         state = state,
@@ -751,7 +757,7 @@ private fun TvPlayerShelfRows(
                 }
             }
             TvShelfRow.UpNext -> if (shelf.upcoming.isNotEmpty()) {
-                shelf.upcoming.getOrNull(index)?.let { UpcomingCard(it, { shelf.onPlayUpcoming(it) }, focus) }
+                shelf.upcoming.getOrNull(index)?.let { UpcomingCard(it, shelf.playingSeason, { shelf.onPlayUpcoming(it) }, focus) }
             } else {
                 shelf.onDeck.getOrNull(index)?.let { OnDeckCard(it, { shelf.onPlayOnDeck(it) }, focus) }
             }
@@ -797,14 +803,15 @@ private fun BoxScope.ChapterPicture(chapter: VersionChapter, number: Int, still:
 }
 
 @Composable
-private fun UpcomingCard(episode: NextEpisodeState, onClick: () -> Unit, focus: Modifier) {
+private fun UpcomingCard(episode: NextEpisodeState, playingSeason: Int?, onClick: () -> Unit, focus: Modifier) {
     val spoilers = org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs.current
     val hidden = episode.isEpisode && spoilers.hidesImage(episode.isUnwatched, episode.stillIsEpisodeStill)
-    TvPlayerPictureCard(
+    TvPlayerEpisodeCard(
+        mark = if (!episode.isEpisode) null else {
+            tvEpisodeMark(episode.seasonNumber, episode.episodeNumber, playingSeason, episode.episodeLabels, episode.airDate)
+        },
         title = episode.title.orEmpty().ifBlank { episode.seriesTitle.orEmpty() },
-        caption = tvUpcomingEpisodeCode(episode),
-        badge = episode.runtimeMinutes.takeIf { it > 0 }?.let { hoursMinutesLabel(it) },
-        isCurrent = false,
+        runtime = episode.runtimeMinutes.takeIf { it > 0 }?.let { hoursMinutesLabel(it) },
         onClick = onClick,
         focus = focus,
     ) {
@@ -821,11 +828,11 @@ private fun UpcomingCard(episode: NextEpisodeState, onClick: () -> Unit, focus: 
 private fun OnDeckCard(item: TvOnDeckItem, onClick: () -> Unit, focus: Modifier) {
     val spoilers = org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs.current
     val hidden = spoilers.hidesImage(item.unwatchedEpisode, item.artIsEpisodeStill)
-    TvPlayerPictureCard(
+    TvPlayerEpisodeCard(
+        // Of another series, so "E3" alone would say too little.
+        mark = tvEpisodeMark(item.seasonNumber, item.episodeNumber, null, item.episodeLabels, item.airDate),
         title = item.title,
-        caption = tvOnDeckSubtitle(item),
-        badge = null,
-        isCurrent = false,
+        runtime = null,
         onClick = onClick,
         focus = focus,
     ) {
@@ -835,14 +842,6 @@ private fun OnDeckCard(item: TvOnDeckItem, onClick: () -> Unit, focus: Modifier)
             modifier = Modifier.matchParentSize(),
         )
     }
-}
-
-/** "S1 E5", or the air date for a series that is labelled by it. */
-@Composable
-private fun tvUpcomingEpisodeCode(episode: NextEpisodeState): String? = if (!episode.isEpisode) null else {
-    EpisodeLabel.text(
-        episode.seasonNumber, episode.episodeNumber, episode.episodeLabels, episode.airDate, EpisodeCodeStyle.Spaced,
-    ).text()
 }
 
 /** "Paused" in the corner while the picture stands still without its controls. */

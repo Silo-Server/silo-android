@@ -2213,6 +2213,19 @@ fun TvAppNavigation(
                         lastPlaybackNavigation = lastPlaybackNavigation,
                     )
                 },
+                onReturnToTitle = { left ->
+                    navController.navigateToTvPlayback(
+                        destination = tvPlayDestinationFor(
+                            itemType = left.itemType,
+                            contentId = left.contentId,
+                            fileId = left.fileId,
+                            resumePositionSeconds = left.position,
+                            libraryId = left.libraryId,
+                        ),
+                        contentId = left.contentId,
+                        lastPlaybackNavigation = lastPlaybackNavigation,
+                    )
+                },
                 // Host Stop: back to the room's lobby in place of the player.
                 // The membership is kept, so the lobby follows the next Start.
                 onReturnToWatchPartyLobby = { id ->
