@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,7 +32,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -391,9 +389,9 @@ internal fun TvPlayerIdleOverlay(
                     )
                 }
                 Spacer(Modifier.height(TvPlayerMetrics.ButtonSpacing))
-                // The buttons stand from left to right under the timeline, in every language.
-                LeftToRight { Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = TvPlayerChrome.SideInset)) {
-                    TvPlayerTransportCluster(
+                Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = TvPlayerChrome.SideInset)) {
+                    // Pause comes first from the left in every language.
+                    LeftToRight { TvPlayerTransportCluster(
                         isPlaying = !isPaused,
                         onPlayPause = onPlayPause,
                         titleReturnLabel = titleReturnLabel,
@@ -416,11 +414,11 @@ internal fun TvPlayerIdleOverlay(
                             // Told at once: a button names itself a frame later, when a row may have been entered since.
                             .onFocusChanged { if (it.hasFocus) shelfState.onLeft() else focusedButton = null }
                             .graphicsLayer { alpha = if (isScrubbing) 0f else 1f },
-                    )
+                    ) }
                     if (isScrubbing) {
                         Text(text = stringResource(CommonR.string.player_scrubber_hint), style = TvPlayerType.ControlLabel, maxLines = 1)
                     }
-                } }
+                }
                 Spacer(Modifier.height(TvPlayerMetrics.ShelfSpacing))
                 TvPlayerShelfRows(
                     shelf = shelf,
@@ -450,9 +448,9 @@ internal fun TvPlayerIdleOverlay(
                     onMoveDown = { shelf.rows.firstOrNull()?.let { shelfState.enter(it, entryOf(it)) } },
                     onFocusedTarget = { focusedButton = it },
                     modifier = Modifier
-                        .align(AbsoluteAlignment.BottomRight)
+                        .align(Alignment.BottomEnd)
                         .onFocusChanged { if (it.hasFocus) shelfState.onLeft() }
-                        .absolutePadding(right = TvPlayerChrome.SideInset, bottom = TvPlayerMetrics.ShelfOpen + TvPlayerMetrics.ShelfSpacing),
+                        .padding(end = TvPlayerChrome.SideInset, bottom = TvPlayerMetrics.ShelfOpen + TvPlayerMetrics.ShelfSpacing),
                 )
                 // Offered for a few seconds only: focus must not leave with it.
                 DisposableEffect(Unit) {

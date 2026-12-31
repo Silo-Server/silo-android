@@ -37,18 +37,24 @@ internal sealed interface TvTransportTarget {
     data object Corner : TvTransportTarget
 }
 
-/** The buttons of the row from left to right, as `TvPlayerTransportCluster` draws them. */
+/**
+ * The buttons of the row from left to right, as `TvPlayerTransportCluster`
+ * draws them. The corner button stands at the other end of the screen, which
+ * in a right-to-left language is the left one.
+ */
 internal fun tvTransportButtons(
     menus: List<TvPlayerMenu>,
     returnsToTitle: Boolean,
     hasNext: Boolean,
     hasCorner: Boolean,
+    rtl: Boolean = false,
 ): List<TvTransportTarget> = buildList {
+    if (hasCorner && rtl) add(TvTransportTarget.Corner)
     add(TvTransportTarget.PlayPause)
     if (returnsToTitle) add(TvTransportTarget.ReturnToTitle)
     menus.forEach { add(TvTransportTarget.Menu(it)) }
     if (hasNext) add(TvTransportTarget.NextEpisode)
-    if (hasCorner) add(TvTransportTarget.Corner)
+    if (hasCorner && !rtl) add(TvTransportTarget.Corner)
 }
 
 /** The button [by] places from [from]. A button that has left meanwhile counts as Pause. */

@@ -1941,6 +1941,7 @@ fun TvPlayerScreen(
                                         returnsToTitle = titleReturns.whilePlaying(playerState.contentId) != null,
                                         hasNext = viewModel.offersNextButton(),
                                         hasCorner = latestCornerOffered,
+                                        rtl = latestRtl,
                                     ),
                                     target.target,
                                     // The buttons stand from left to right in every language.
