@@ -195,7 +195,6 @@ class SiloAuthPluginFreshPinnedRefreshTest {
         assertEquals(listOf("/api/v2/auth/refresh"), calls.map { it.path }, "the approval never went out")
     }
 
-    /** One saved, non-active server ("cabin") whose token is or isn't expiring. */
     /** A 401 about a code says nothing about the session: no refresh, no second try, no sign-out. */
     @Test
     fun aRefusedSecondStepLeavesTheSessionAlone() = runTest {
@@ -221,6 +220,7 @@ class SiloAuthPluginFreshPinnedRefreshTest {
         assertEquals("refresh-1", tokens.refresh)
     }
 
+    /** One saved, non-active server ("cabin") whose token is or isn't expiring. */
     private class ScopeTokens(private val expiring: Boolean) : TokenManager {
         var access: String? = "stale"
         var refresh = "refresh-1"

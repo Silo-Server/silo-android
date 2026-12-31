@@ -230,14 +230,17 @@ class TvLoginViewModelRaceTest {
         return track(TvLoginViewModel(AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), tokens), tokens, DeviceLoginRepository(deviceApi)))
     }
 
-    private fun kotlinx.coroutines.test.TestScope.sendCode(viewModel: TvLoginViewModel, method: SecondFactorMethod = SecondFactorMethod.Totp) {
+    private fun kotlinx.coroutines.test.TestScope.openCodeStep(viewModel: TvLoginViewModel) {
         advanceUntilIdle()
         viewModel.onUsernameChanged("jim")
         viewModel.onPasswordChanged("password")
         viewModel.onLoginClick()
         advanceUntilIdle()
         assertEquals("", viewModel.uiState.value.password)
-        viewModel.onSecondFactorMethod(method)
+    }
+
+    private fun kotlinx.coroutines.test.TestScope.sendCode(viewModel: TvLoginViewModel) {
+        openCodeStep(viewModel)
         viewModel.onSecondFactorCodeChanged("123456")
         viewModel.onSecondFactorSubmit()
         advanceUntilIdle()
@@ -277,11 +280,7 @@ class TvLoginViewModelRaceTest {
     fun aRecoveryCodeSignsInAndSaysItIsUsedUpFirst() = runTest(dispatcher) {
         val tokens = RecordingTokenStore()
         val viewModel = codeStep(CompletableDeferred(HttpStatusCode.OK to credentialLoginJson("access", "refresh")), tokens, ControlledDeviceLoginApi())
-        advanceUntilIdle()
-        viewModel.onUsernameChanged("jim")
-        viewModel.onPasswordChanged("password")
-        viewModel.onLoginClick()
-        advanceUntilIdle()
+        openCodeStep(viewModel)
         viewModel.onSecondFactorMethod(SecondFactorMethod.RecoveryCode)
         viewModel.onSecondFactorCodeChanged("abcd-efgh")
         viewModel.onSecondFactorSubmit()
