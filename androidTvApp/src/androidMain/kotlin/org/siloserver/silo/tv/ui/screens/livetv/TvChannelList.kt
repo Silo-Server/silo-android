@@ -609,7 +609,7 @@ internal fun BoxScope.TvChannelList(
             lineup = lineup,
             offersHideTips = showsTip,
             onWiden = { menuOpen = true },
-            onChoose = ::open,
+            onChoose = { open(it) },
             modifier = Modifier.align(Alignment.CenterStart),
         )
     }

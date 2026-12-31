@@ -427,7 +427,7 @@ internal fun TvPlayerIdleOverlay(
                     clock = timeline.clock,
                     active = visible,
                     enabled = visible && !menuOpen && !isScrubbing,
-                    entry = ::entryOf,
+                    entry = { entryOf(it) },
                     onLeave = ::focusLastButton,
                     modifier = Modifier.graphicsLayer { alpha = if (menuOpen || isScrubbing) 0f else 1f },
                 )

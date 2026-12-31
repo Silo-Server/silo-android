@@ -638,7 +638,7 @@ internal fun BoxScope.TvChannelControls(
                 actions.seekTo(picked)
                 moves++
             },
-            onCancel = ::cancelPick,
+            onCancel = { cancelPick() },
             onLeave = { land(buttonLeft()) },
             onHide = actions.hide,
             onFocused = { has ->
@@ -685,7 +685,7 @@ internal fun BoxScope.TvChannelControls(
                             dimsPlayPause = live && !controls.status.hasPicture,
                             menus = menus,
                             openMenu = menu,
-                            onOpenMenu = ::openMenu,
+                            onOpenMenu = { openMenu(it) },
                             onNextEpisode = null,
                             enabled = visible && menu == null && !panelReady && !picking,
                             focus = buttonFocus,
@@ -721,7 +721,7 @@ internal fun BoxScope.TvChannelControls(
                         }
                     },
                     cardWidth = { ChannelCardSize.width },
-                    entry = ::entryOf,
+                    entry = { entryOf(it) },
                     onLeave = { land(buttonLeft()) },
                     modifier = Modifier
                         .graphicsLayer { alpha = if (menu != null || picking) 0f else 1f },
@@ -850,7 +850,7 @@ internal fun BoxScope.TvChannelControls(
                 actions.seekTo(it)
                 moves++
             },
-            onClose = ::closeMenu,
+            onClose = { closeMenu() },
         )
     }
     panel?.takeIf { visible }?.let { target ->

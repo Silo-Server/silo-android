@@ -869,7 +869,7 @@ fun LiveViewerLayout(
                         LiveText(dockTitle, bold = true)
                     }
                 }
-                if (!trouble) PauseAction(status, onToggle = ::toggle)
+                if (!trouble) PauseAction(status, onToggle = { toggle() })
                 LiveAction(stringResource(R.string.player_transport_close), icon = Icons.Rounded.Close, onClick = onClosePlayer)
             }
             // Back belongs to the listing, which may have a search to close before the player returns.
@@ -928,7 +928,7 @@ fun LiveViewerLayout(
                                 if (program != null) StationProgress(station, program, now)
                             }
                             if (awayFromLive) {
-                                LiveAction(stringResource(R.string.tv_player_goLive), onClick = ::goLive)
+                                LiveAction(stringResource(R.string.tv_player_goLive), onClick = { goLive() })
                             } else if (atLive) LiveText(stringResource(R.string.tv_player_live), color = Color(0xFFFF6775), bold = true)
                         }
                     }
@@ -972,7 +972,7 @@ fun LiveViewerLayout(
                                 tracks = true
                             }
                         }
-                        if (!trouble) PauseAction(status, onToggle = ::toggle)
+                        if (!trouble) PauseAction(status, onToggle = { toggle() })
                         if (!tv) LiveAction(stringResource(if (inline) R.string.downloads_entry_expand else R.string.cast_remote_minimize),
                             icon = if (inline) Icons.Rounded.Fullscreen else Icons.Rounded.FullscreenExit) {
                             if (inline) viewer.expanded = true else if (viewer.expanded) viewer.expanded = false else viewer.minimize(guide)
@@ -988,9 +988,11 @@ fun LiveViewerLayout(
                     station, status, program, next, title ?: channelName, now, store::serverNow, format,
                     visible = visible && !viewer.drawer, banner = banner && !visible && !viewer.drawer, listOpen = viewer.drawer,
                     skips = skips, limit = limit, link = link,
+                    // Lambdas: two references to a local function are equal whatever they captured, so
+                    // Compose would keep the last channel's, of the other kind of player.
                     actions = LiveTvActions(
-                        playPause = ::toggle, skip = ::skip, span = ::span, seekTo = ::seekTo, goLive = ::goLive,
-                        watch = ::pick,
+                        playPause = { toggle() }, skip = { skip(it) }, span = { span() }, seekTo = { seekTo(it) },
+                        goLive = { goLive() }, watch = { pick(it) },
                         openList = { choice, at ->
                             if (choice != null) viewer.listChoice = choice
                             viewer.listStart = at
@@ -1008,7 +1010,7 @@ fun LiveViewerLayout(
             content = panel,
         )
         if (tracks) LiveTrackMenu(viewer, captions.takeIf { live }) { tracks = false }
-        if (tvListWidth > 0.dp) tvList(LiveTvList(station, now, format, ::pick, ::closeDrawer))
+        if (tvListWidth > 0.dp) tvList(LiveTvList(station, now, format, { pick(it) }, { closeDrawer() }))
         if (sheetWidth > 0.dp) {
             Box(Modifier.fillMaxSize().pointerInput(Unit) {
                 detectTapGestures { closeDrawer() }
