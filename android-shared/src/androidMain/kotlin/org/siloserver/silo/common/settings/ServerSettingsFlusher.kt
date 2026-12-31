@@ -368,7 +368,7 @@ class DefaultServerSettingsFlusher(
         val owner = settingsOwnerKey(profileId, op.serverUrl, op.authority)
         val composite = PendingKey(owner, profileId, key, profileLevel = op.scope is SettingWriteScope.Profile)
         scheduleDebounced(composite, op.authority) { existing ->
-            val next = op.keepingDeviceClearOf(existing).keepingGroupOf(existing)
+            val next = op.keepingDeviceClearOf(existing).keepingGroupOf(existing ?: inFlight[composite])
             // Identical pending intent may coalesce only under the same owner.
             if (existing is PendingOp.Set && !existing.deviceWroteAfter && next.answer == null &&
                 existing.value == next.value && existing.scope == next.scope &&
@@ -381,9 +381,11 @@ class DefaultServerSettingsFlusher(
         }
         // The viewer just acted on what they saved together, so none of it waits for them any more.
         val group = (pending[composite] as? PendingOp.Set)?.group ?: return@synchronized
-        for (entry in pending) {
-            val (slot, other) = entry
-            if (slot.owner == owner && other is PendingOp.Set && other.held && other.group?.id == group.id) entry.setValue(other.copy(held = false))
+        for (ops in listOf(inFlight, pending)) {
+            for (entry in ops) {
+                val (slot, other) = entry
+                if (slot.owner == owner && other is PendingOp.Set && other.held && other.group?.id == group.id) entry.setValue(other.copy(held = false))
+            }
         }
         changedLocked(owner)
     }
@@ -707,8 +709,7 @@ class DefaultServerSettingsFlusher(
                 // a setting it was saved together with, and after what the
                 // device wrote before that change.
                 val sending = LinkedHashMap<PendingKey, PendingOp>()
-                for ((composite, taken) in snapshot) {
-                    val queued = (taken as? PendingOp.Set)?.keepingGroupOf(retryable[composite]) ?: taken
+                for ((composite, queued) in snapshot) {
                     val group = (queued as? PendingOp.Set)?.group
                     for ((slot, failed) in retryable) {
                         if (failed !is PendingOp.Set || group == null || failed.group?.id != group.id || slot in snapshot) continue
@@ -719,8 +720,13 @@ class DefaultServerSettingsFlusher(
                     }
                     sending[composite] = queued
                 }
-                // For the journal, which a profile switch goes back to.
-                synchronized(lock) { inFlight.putAll(sending) }
+                // A profile switch goes back to the journal.
+                if (sending.size > snapshot.size) {
+                    synchronized(lock) {
+                        inFlight.putAll(sending)
+                        sending.keys.mapTo(HashSet()) { it.owner }.forEach { changedLocked(it) }
+                    }
+                }
                 val sentTogether = HashMap<PendingKey, Sent>()
                 sending.forEach { (composite, queued) ->
                     sequence += 1
@@ -770,8 +776,8 @@ class DefaultServerSettingsFlusher(
                         // A newer op enqueued during the flush wins over the
                         // failed one — it is newer content with its own id —
                         // but still owes the failed one's device clear.
-                        if (newer is PendingOp.Set) {
-                            pending[composite] = (if (newerDeviceIntent) newer else newer.keepingDeviceClearOf(op)).keepingGroupOf(op)
+                        if (!newerDeviceIntent && newer is PendingOp.Set) {
+                            pending[composite] = newer.keepingDeviceClearOf(op)
                         } else if (newer is PendingOp.Delete) {
                             pending[composite] = newer.keepingReplacedSetOf(op)
                         }

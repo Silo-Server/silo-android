@@ -867,6 +867,49 @@ class ServerSettingsFlusherTest {
     }
 
     @Test
+    fun `a change and a profile switch while settings are sent together keep them together`() = runTest {
+        for (answer in listOf(offline, ApiResult.Error(0, "identity_changed", ""))) for (heldBefore in listOf(false, true)) {
+            val owner = signedIn()
+            var active = owner
+            lateinit var flusher: DefaultServerSettingsFlusher
+            val api = RecordingSettingsApi().apply { batchesWrites() }
+            flusher = flusher(api, MemoryJournal(), { active })
+            if (heldBefore) {
+                repeat(20) { api.batchAnswers += offline }
+                flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
+                advanceUntilIdle()
+                api.batchAnswers.clear()
+            }
+            api.batchAnswers += answer
+            api.onBatch = {
+                if (active == owner) {
+                    flusher.enqueue(
+                        "p1", SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, "fr", owner.serverUrl, owner, SettingWriteScope.Profile(clearDevice = false),
+                    )
+                    active = signedIn("p2", generation = 2)
+                }
+            }
+            if (heldBefore) {
+                flusher.releaseHeld(settingsOwnerKey("p1", serverUrl, owner), alwaysOnInEnglish.keys, owner)
+                flusher.flushNow()
+            } else {
+                flusher.saveTogether(alwaysOnInEnglish, clearDevice = false, owner)
+            }
+
+            active = signedIn(generation = 3)
+            flusher.flushNow()
+
+            assertEquals(
+                listOf(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to JsonPrimitive("fr"), mode to JsonPrimitive("always")),
+                api.batches.last().map { it.key to it.value },
+            )
+            assertTrue(api.calls.isEmpty())
+            assertTrue(flusher.unsaved.value.isEmpty())
+        }
+        coroutineContext.cancelChildren()
+    }
+
+    @Test
     fun `a change to one of the settings held together sends both again, also after a profile switch`() = runTest {
         val api = RecordingSettingsApi().apply {
             batchesWrites()
