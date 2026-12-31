@@ -1023,6 +1023,9 @@ private fun TvDetailContent(
         ?.let { listOf(TvHeroFactToken.OwnRating(it, isSeries = isSeriesDetail, isSaving = state.isSavingRating)) }
         .orEmpty()
     val heroArtwork = resolveTvDetailHeroArtwork(detail, state.nextUpEpisode, spoilerPrefs)
+    // Without a backdrop of its own, a series borrows the focused episode's
+    // still. A gap has none, and the last episode's would sit under its title.
+    val shownHeroArtwork = if (gapHero != null) resolveTvDetailHeroArtwork(detail, null, spoilerPrefs) else heroArtwork
     val detailPageTint = rememberAmbientBackdropTintState()
     LaunchedEffect(heroArtwork.url) {
         detailPageTint.set(item = null, url = heroArtwork.url)
@@ -1268,8 +1271,8 @@ private fun TvDetailContent(
                                 else -> null
                             },
                             logoUrl = detail.logoUrl,
-                            backdropUrl = heroArtwork.url,
-                            backdropThumbhash = heroArtwork.thumbhash,
+                            backdropUrl = shownHeroArtwork.url,
+                            backdropThumbhash = shownHeroArtwork.thumbhash,
                             sourceTokens = gapHero?.sourceTokens ?: heroSourceTokens,
                             ratingChip = TvDetailMetadata.ratingChip(detail),
                             advisoryAgeChip = detail.advisoryAgeBadgeLabel()
