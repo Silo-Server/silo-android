@@ -810,7 +810,14 @@ private fun TvDetailContent(
         val change = seriesErrorHeightPx - shownSeriesErrorHeightPx.intValue
         shownSeriesErrorHeightPx.intValue = seriesErrorHeightPx
         if (change != 0 && listState.firstVisibleItemIndex == 0) {
-            listState.animateScrollBy(change.toFloat(), DetailAnchorScrollSpec)
+            // With large text this can interrupt the scroll down to the rail,
+            // so finish that one too instead of adding to where it stopped.
+            val distance = if (seriesPrimaryViewportActive.value && seriesTextGrowthPx > 0) {
+                seriesErrorHeightPx + seriesTextGrowthPx - listState.firstVisibleItemScrollOffset
+            } else {
+                change
+            }
+            listState.animateScrollBy(distance.toFloat(), DetailAnchorScrollSpec)
         }
     }
 
@@ -2148,6 +2155,10 @@ private val TV_PLAYBACK_AUDIO_ITEM_WIDTH = 182.dp
 private val TV_PLAYBACK_SUBTITLE_ITEM_WIDTH = 169.dp
 private const val TV_PLAYBACK_SUMMARY_MAX_WIDTH_GROWTH = 1.6f
 
+/** The Series Play pill's 170dp: its padding and icon, which keep their size, and its label, which grows. */
+private val SERIES_PLAY_FIXED_WIDTH = 81.dp
+private val SERIES_PLAY_LABEL_WIDTH = 89.dp
+
 /** The first three cast names, for the series "Starring …" credit. */
 internal fun seriesStarringNames(detail: ItemDetail): String? {
     val names = detail.cast
@@ -2505,7 +2516,7 @@ private fun HeroActionRow(
                             detail.type != "series" -> Modifier
                             EpisodeLabel.labelsByAirDate(detail.episodeLabels) -> Modifier.widthIn(min = 170.dp)
                             nextUp?.let(EpisodeRange::isMultiEpisode) == true -> Modifier.widthIn(min = 170.dp)
-                            else -> Modifier.width(170.dp * tvTextGrowth())
+                            else -> Modifier.width(SERIES_PLAY_FIXED_WIDTH + SERIES_PLAY_LABEL_WIDTH * tvTextGrowth())
                         }.rememberHeroAction(focus, focus.play),
                         focusRequester = focus.play,
                     )
@@ -3844,8 +3855,9 @@ private suspend fun LazyListState.animateScrollToItemPaced(index: Int) {
  * pushes the rail down.
  */
 private suspend fun LazyListState.animateSeriesPrimaryViewport(heroHeightPx: Int, restOffsetPx: Int) {
+    // Not laid out yet, as when Back returns to a rail further down.
     if (heroHeightPx <= 0) {
-        animateScrollToItemPaced(0)
+        animateScrollToItem(0, restOffsetPx)
         return
     }
     val distance = when (firstVisibleItemIndex) {
