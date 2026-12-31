@@ -215,6 +215,7 @@ fun OnboardingTourScreen(
                     step = state.steps[page],
                     selected = state.pendingChoices[state.steps[page].id] ?: "",
                     needsSubtitleLanguage = state::needsSubtitleLanguage,
+                    lacksSubtitleLanguage = state.lacksSubtitleLanguage(state.steps[page]),
                     onChosen = viewModel::onSettingChosen,
                     onAlwaysOnWithLanguage = viewModel::onAlwaysOnWithLanguage,
                     modifier = Modifier.graphicsLayer {
@@ -263,6 +264,7 @@ private fun TourStepPage(
     step: OnboardingStep,
     selected: String,
     needsSubtitleLanguage: (OnboardingStep, String) -> Boolean,
+    lacksSubtitleLanguage: Boolean,
     onChosen: (OnboardingStep, String) -> Unit,
     onAlwaysOnWithLanguage: (OnboardingStep, String) -> Unit,
     modifier: Modifier = Modifier,
@@ -323,6 +325,7 @@ private fun TourStepPage(
                 step = step,
                 selected = selected,
                 needsSubtitleLanguage = needsSubtitleLanguage,
+                lacksSubtitleLanguage = lacksSubtitleLanguage,
                 onChosen = onChosen,
                 onAlwaysOnWithLanguage = onAlwaysOnWithLanguage,
             )
@@ -340,6 +343,7 @@ private fun SettingChoiceCard(
     step: OnboardingStep,
     selected: String,
     needsSubtitleLanguage: (OnboardingStep, String) -> Boolean,
+    lacksSubtitleLanguage: Boolean,
     onChosen: (OnboardingStep, String) -> Unit,
     onAlwaysOnWithLanguage: (OnboardingStep, String) -> Unit,
 ) {
@@ -393,6 +397,14 @@ private fun SettingChoiceCard(
                     color = Color(0xFFF3EFE9),
                 )
             }
+        }
+        if (lacksSubtitleLanguage) {
+            Text(
+                text = stringResource(CommonR.string.settings_subtitles_chooseLanguageNote),
+                fontSize = 13.sp,
+                color = Color(0xFFF3EFE9).copy(alpha = 0.7f),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            )
         }
         SubtitleLanguageMenu(
             expanded = choosingLanguage,

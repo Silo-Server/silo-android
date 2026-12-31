@@ -47,6 +47,10 @@ data class OnboardingTourUiState(
     /** Always on shows nothing without a preferred language, so [value] has to come with one. */
     fun needsSubtitleLanguage(step: OnboardingStep, value: String): Boolean =
         step.setting?.key == SUBTITLE_MODE && value == ALWAYS_ON && profileSubtitleLanguage == ""
+
+    /** Whether [step] stands on Always on without a language, such as when the server preselects it. */
+    fun lacksSubtitleLanguage(step: OnboardingStep): Boolean =
+        pendingSubtitleLanguage == null && needsSubtitleLanguage(step, pendingChoices[step.id].orEmpty())
 }
 
 private const val SUBTITLE_MODE = "subtitle_mode"
