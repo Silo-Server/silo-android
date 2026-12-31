@@ -641,7 +641,10 @@ fun TvSearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .theatreGlassCanvas(),
+            .theatreGlassCanvas()
+            // Scroll out below the top bar, not under it: the bar has no
+            // background, so its tabs were drawn over the search field.
+            .padding(top = TvTopMenuLayout.barBottom),
     ) {
         TvCatalogGrid(
             items = state.items,
@@ -1077,7 +1080,7 @@ private fun SearchStage(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                top = TvTopMenuLayout.contentTopInset - 12.dp,
+                top = TvTopMenuLayout.contentTopInset - TvTopMenuLayout.barBottom - 12.dp,
                 bottom = Spacing.sm,
             ),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
