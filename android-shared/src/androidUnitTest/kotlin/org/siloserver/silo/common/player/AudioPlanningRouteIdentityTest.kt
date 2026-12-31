@@ -26,6 +26,13 @@ class AudioPlanningRouteIdentityTest {
                 ),
             ),
         )
-        assertFalse(original.hasSamePlanningRouteAs(original.copy(sinkType = "built_in")))
+        // Outputs that only play decoded audio share a plan; one that takes passthrough doesn't.
+        assertTrue(original.hasSamePlanningRouteAs(original.copy(sinkType = "built_in")))
+        val receiver = original.copy(
+            sinkType = "hdmi",
+            audioPassthrough = original.audioPassthrough?.copy(passthroughCodecs = listOf("ac3")),
+        )
+        assertFalse(original.hasSamePlanningRouteAs(receiver))
+        assertFalse(receiver.hasSamePlanningRouteAs(receiver.copy(sinkType = "hdmi_arc")))
     }
 }

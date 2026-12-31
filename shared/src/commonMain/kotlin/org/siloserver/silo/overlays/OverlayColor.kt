@@ -51,11 +51,11 @@ data class OverlayColor(
 
     /**
      * Black or white, whichever reads better on this colour as a fill (web
-     * `readableTextOn`): black above a luminance of 0.4. Used for the plate
-     * preset's rating source chips and for text on a solid style fill.
+     * `readableTextOn`). Used for the plate preset's rating source chips, the
+     * vibrant preset's accent fills and text on a solid style fill.
      */
     val readableText: OverlayColor
-        get() = if (luminance > 0.4) Black else White
+        get() = if (contrast(Black) >= contrast(White)) Black else White
 
     companion object {
         val White = OverlayColor(1.0, 1.0, 1.0)

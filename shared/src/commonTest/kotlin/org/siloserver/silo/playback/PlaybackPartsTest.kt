@@ -39,4 +39,14 @@ class PlaybackPartsTest {
         val single = FileVersion(fileId = 9, resolution = "1080p")
         assertSame(single, firstPlaybackPart(listOf(single), single))
     }
+
+    @Test fun aTrackPickOnALaterPartStillStartsOverAtTheFirst() {
+        val versions = listOf(part(1, 1), part(2, 2))
+        fun startOver(pinned: Boolean = false, tracksPicked: Boolean = false) =
+            detailStartOverFileId(versions, versions[1], pinned, tracksPicked, lastFileId = 2)
+        assertEquals(1, startOver(tracksPicked = true))
+        // No pick: the player starts the last-played item at its first part itself.
+        assertNull(startOver())
+        assertEquals(2, startOver(pinned = true, tracksPicked = true))
+    }
 }

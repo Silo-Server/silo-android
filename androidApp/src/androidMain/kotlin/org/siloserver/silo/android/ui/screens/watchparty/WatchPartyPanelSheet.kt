@@ -133,7 +133,7 @@ internal fun WatchPartyPanelSheet(
             eligibility = eligibility,
             connected = connection.writable,
             showReconnect = showReconnect,
-            firstConnect = reconnectSince == null || reconnectSince == 0L,
+            firstConnect = !connection.everConnected,
             actions = actions,
             onBack = null,
             playbackEnded = playbackEnded,

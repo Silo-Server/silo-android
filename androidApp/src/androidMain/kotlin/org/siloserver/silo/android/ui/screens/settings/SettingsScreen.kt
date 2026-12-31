@@ -312,7 +312,7 @@ private fun PhoneSettingsOverview(
                     SettingsAccountCard(
                         profile = state.activeProfile,
                         user = state.user,
-                        serverHost = serverHostForSettings(state.serverUrl),
+                        serverLabel = state.serverLabel,
                         onClick = onSwitchProfile,
                     )
                 }
@@ -463,7 +463,7 @@ private fun TabletTwoPaneSettings(
                     SettingsAccountCard(
                         profile = state.activeProfile,
                         user = state.user,
-                        serverHost = serverHostForSettings(state.serverUrl),
+                        serverLabel = state.serverLabel,
                         onClick = onSwitchProfile,
                     )
 

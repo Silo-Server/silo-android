@@ -90,6 +90,17 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Home realtime starter init failed", it)
         }
+        // Live TV capability and events. Guarded: without it the tab appears
+        // on the next visit instead of when TV channels are turned on.
+        runCatching {
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+                koinApp.koin.get<org.siloserver.silo.common.livetv.LiveTvForegroundStarter>(),
+            )
+            org.siloserver.silo.common.livetv.watchDeviceClockForLiveTv(this, koinApp.koin.get())
+            org.siloserver.silo.common.livetv.watchNetworkForLiveTv(this, koinApp.koin.get())
+        }.onFailure {
+            android.util.Log.w("SiloTvApplication", "Live TV starter init failed", it)
+        }
         // The androidx.startup WorkManagerInitializer is opted out in the
         // manifest; force-initialise explicitly with TvWorkerFactory now
         // that Koin is up. runCatching guards the "already initialised"

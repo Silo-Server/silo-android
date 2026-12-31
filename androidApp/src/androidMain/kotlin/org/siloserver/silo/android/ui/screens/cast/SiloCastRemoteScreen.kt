@@ -682,7 +682,7 @@ private fun RemoteNowPlaying(
                     if (active == null) {
                         Spacer(Modifier.height(60.dp))
                     } else {
-                        RemoteSecondaryControls(active, !state.noPlaybackSpeed, split, controller)
+                        RemoteSecondaryControls(active, state.supportsPlaybackSpeed, split, controller)
                     }
                 }
                 if (!error.isNullOrBlank()) RemoteErrorBanner(error, isNote)
@@ -1420,7 +1420,7 @@ private fun RemoteSecondaryControls(
                 }
             }
 
-            // A TV that lists `no_playback_speed` (Roku) has no speed to change.
+            // The receiver or the current title can require normal speed.
             if (showSpeed) {
                 RemoteChipMenu(
                     icon = Icons.Outlined.Speed,
