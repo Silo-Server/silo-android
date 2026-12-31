@@ -188,6 +188,7 @@ internal fun TvPlayerIdleOverlay(
     skipForwardSeconds: Int,
     /** False in a Watch Party, where one member's picking must not pause the others. */
     pausesToPick: Boolean,
+    playIntent: () -> Long,
 ) {
     val timelineFocus = remember { FocusRequester() }
     val buttonFocus = remember { TvTransportFocus() }
@@ -346,6 +347,7 @@ internal fun TvPlayerIdleOverlay(
                         focusEnabled = visible && !menuOpen,
                         isPaused = isPaused,
                         pausesToPick = pausesToPick,
+                        playIntent = playIntent,
                         onPlayPause = onPlayPause,
                         onSkipBack = onSkipBack,
                         onSkipForward = onSkipForward,
@@ -559,6 +561,7 @@ private fun TvPlayerTimeline(
     scrubPreviewSec: Double = 0.0,
     scrubThumbnail: ImageBitmap? = null,
     pausesToPick: Boolean = false,
+    playIntent: () -> Long = { 0L },
     onPlayPause: () -> Unit = {},
     onSkipBack: () -> Unit = {},
     onSkipForward: () -> Unit = {},
@@ -604,6 +607,7 @@ private fun TvPlayerTimeline(
         onPlayPause = onPlayPause,
         isPaused = isPaused,
         pausesToPick = pausesToPick,
+        playIntent = playIntent,
         chapterTitle = source.chapters.getOrNull(chapterIndexAt(source.chapters, shown))?.let { tvChapterTitle(it) },
         onMoveDownToTransport = onMoveDown,
         onExitWhenIdle = onExitWhenIdle,

@@ -217,7 +217,7 @@ internal fun BoxScope.TvChannelControls(
     }
 
     // After a skip over the picture the timeline shows by itself.
-    var peek by remember { mutableStateOf(false) }
+    var peek by remember(controls.station.id) { mutableStateOf(false) }
     LaunchedEffect(controls.skips) {
         if (controls.skips == 0) return@LaunchedEffect
         tell(controls.limit)
@@ -358,7 +358,9 @@ internal fun BoxScope.TvChannelControls(
                     openMenu(target.menu)
                     true
                 }
-                else -> false
+                TvTransportTarget.PlayPause -> false
+                // On the timeline or a card, OK counts once it has focus. It must not pause the channel instead.
+                else -> landing != null
             }
         }
         link.onListOpens = { returnPlace = lastPlace }

@@ -1393,6 +1393,9 @@ class TvPlayerViewModel(
     private var playIntentRevision: Long
         get() = playIntents.value
         set(value) { playIntents.value = value }
+
+    /** Changes with every play and pause that was asked for, whoever asked. */
+    val currentPlayIntent: Long get() = playIntentRevision
     private val loadOwners = TvPlayerLoadOwnerRegistry()
 
     /**

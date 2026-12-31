@@ -57,6 +57,8 @@ import org.siloserver.silo.tv.ui.screens.player.chapterIndexAt
 import org.siloserver.silo.tv.ui.screens.player.formatScrubberTime
 import org.siloserver.silo.tv.ui.screens.player.hudMenuInsets
 import org.siloserver.silo.tv.ui.screens.player.labelRes
+import org.siloserver.silo.model.catalog.VersionChapter
+import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.screens.player.tvChapterTitle
 
 /** What the open menu shows in its own place: a choice of values, or the stats. */
@@ -65,11 +67,15 @@ internal class TvChannelMenuState {
     var picker by mutableStateOf<HudPickerPresentation?>(null)
     var stats by mutableStateOf(false)
 
+    /** The program's chapters that [picker] offers. Another program has others, or none. */
+    var chapters: List<VersionChapter>? = null
+
     val isCovered: Boolean get() = picker != null || stats
 
     fun reset() {
         picker = null
         stats = false
+        chapters = null
     }
 
     /** One level back. False when the menu itself is next. */
@@ -109,8 +115,14 @@ internal fun TvChannelMenu(
         } else {
             // The rows take focus again once they are back on screen.
             repeat(2) { withFrameNanos { } }
-            from.requestFocus()
+            // Unless the program changed, and with it the rows.
+            if (!from.claimFocusOrReport(target = "channel_menu", action = "back_from_choice")) {
+                entry.claimFocusOrReport(target = "channel_menu", action = "row_is_gone")
+            }
         }
+    }
+    LaunchedEffect(picture.chapters) {
+        if (state.chapters != null && state.chapters != picture.chapters) state.reset()
     }
     CompositionLocalProvider(
         LocalHudMenuAnchor provides with(LocalDensity.current) { anchorPx.toDp() },
@@ -139,6 +151,7 @@ internal fun TvChannelMenu(
                                 entryFocusRequester = entry, modifier = entryModifier,
                                 onActivate = {
                                     val live = span()?.live ?: 0.0
+                                    state.chapters = chapters
                                     state.picker = HudPickerPresentation(
                                         title = title,
                                         options = chapters.mapIndexed { index, chapter ->

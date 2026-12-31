@@ -599,7 +599,8 @@ fun TvPlayerScreen(
         }
     }
     // Where the viewer was before a long jump, offered for a few seconds.
-    var returnPoint by remember(state.contentId) { mutableStateOf<Double?>(null) }
+    var returnPoint by remember { mutableStateOf<Double?>(null) }
+    LaunchedEffect(state.contentId) { returnPoint = null }
     var returnRun by remember { mutableIntStateOf(0) }
     val returnFill = rememberNoticeCountdownFill(
         secondsRemaining = if (returnPoint == null) null else (RETURN_OFFER_MS / 1_000).toInt(),
@@ -1026,6 +1027,19 @@ fun TvPlayerScreen(
         )
     }
 
+    // Up Next takes focus from the controls, which are still there when it closes onto them.
+    var nextUpWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(state.showNextUp) {
+        if (state.showNextUp) {
+            nextUpWasOpen = true
+            return@LaunchedEffect
+        }
+        if (!nextUpWasOpen) return@LaunchedEffect
+        nextUpWasOpen = false
+        val current = viewModel.uiState.value
+        if (current.showControls && !current.hudOpen) requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
+    }
+
     fun handleIntroPromptSelect(): Boolean {
         val playerState = viewModel.uiState.value
         if (!latestIntroSkipState.isVisible) return false
@@ -1407,11 +1421,13 @@ fun TvPlayerScreen(
 
     fun commitCleanPlaybackSeek(snapshot: RoomSnapshot?) {
         val targetSec = cleanSeekPreviewSec
+        val fromSec = viewModel.uiState.value.position
         stopCleanPlaybackSeek()
         if (watchParty != null) {
             watchParty.seek(targetSec)
         } else {
             if (!devices.transport(viewModel.uiState.value.sessionId, "seek", targetSec)) viewModel.seekImmediate(targetSec)
+            offerReturn(fromSec, targetSec)
         }
         timelinePeek++
     }
@@ -1897,13 +1913,12 @@ fun TvPlayerScreen(
                         awaited is TvTransportTarget.Menu -> openPlayerMenu(awaited.menu)
                         awaited == TvTransportTarget.NextEpisode -> viewModel.onUserRequestedNextUp()
                         awaited == TvTransportTarget.Corner -> goToReturnPoint()
-                        // A card is picked once it has focus and can be seen.
-                        idleOverlayFocusRequest.target is TvIdleOverlayFocusTarget.Row ||
-                            idleOverlayFocusRequest.target == TvIdleOverlayFocusTarget.FirstRow -> Unit
-                        else -> {
+                        awaited == TvTransportTarget.PlayPause -> {
                             viewModel.togglePlayback(devices, watchParty)
                             viewModel.setControlsVisible(true)
                         }
+                        // On the timeline or a card, OK counts once it has focus and can be seen.
+                        else -> Unit
                     }
                     else -> return@handler false
                 }
@@ -1986,7 +2001,10 @@ fun TvPlayerScreen(
                         event.keyCode != KeyEvent.KEYCODE_BACK &&
                         !playerState.showControls
                     ) {
-                        openingPressDownTime = event.downTime
+                        // Menu opens Playback on its release, so that one is not spent.
+                        if (event.keyCode != KeyEvent.KEYCODE_MENU && event.keyCode != KeyEvent.KEYCODE_SETTINGS) {
+                            openingPressDownTime = event.downTime
+                        }
                         if (returnPoint != null && event.keyCode in SelectKeys) {
                             goToReturnPoint()
                         } else {
@@ -3238,7 +3256,9 @@ fun TvPlayerScreen(
                         cornerTaken = watchParty != null || devices.state.collectAsState().value.isGrouped(state.sessionId),
                         skipBackSeconds = seekIntervals.backSeconds,
                         skipForwardSeconds = seekIntervals.forwardSeconds,
-                        pausesToPick = watchParty == null,
+                        // The others in a party or group go on while one of them picks.
+                        pausesToPick = watchParty == null && !devices.state.collectAsState().value.isGrouped(state.sessionId),
+                        playIntent = { viewModel.currentPlayIntent },
                     )
                 }
 
