@@ -11,17 +11,16 @@ internal enum class TvPlaybackDetail { Stats }
 
 /**
  * The menu buttons on the button row, in order. Subtitles needs a track, or a
- * way to find or make one. Audio needs something to change: another track, or
- * a delay the output can apply. Playback is always there.
+ * way to find or make one. Audio needs another track. Playback is always there,
+ * with the audio delay of a title that has only one.
  */
 internal fun tvPlayerMenuControls(
     audioTrackCount: Int,
-    audioDelayAvailable: Boolean,
     hasSubtitleTracks: Boolean,
     canFindSubtitles: Boolean,
 ): List<TvPlayerMenu> = buildList {
     if (hasSubtitleTracks || canFindSubtitles) add(TvPlayerMenu.Subtitles)
-    if (audioTrackCount > 1 || audioDelayAvailable) add(TvPlayerMenu.Audio)
+    if (audioTrackCount > 1) add(TvPlayerMenu.Audio)
     add(TvPlayerMenu.Playback)
 }
 
@@ -37,6 +36,24 @@ internal sealed interface TvTransportTarget {
     /** Return to, or Go to live on a channel, at the end of the row while it is offered. */
     data object Corner : TvTransportTarget
 }
+
+/** The buttons of the row from left to right, as `TvPlayerTransportCluster` draws them. */
+internal fun tvTransportButtons(
+    menus: List<TvPlayerMenu>,
+    returnsToTitle: Boolean,
+    hasNext: Boolean,
+    hasCorner: Boolean,
+): List<TvTransportTarget> = buildList {
+    add(TvTransportTarget.PlayPause)
+    if (returnsToTitle) add(TvTransportTarget.ReturnToTitle)
+    menus.forEach { add(TvTransportTarget.Menu(it)) }
+    if (hasNext) add(TvTransportTarget.NextEpisode)
+    if (hasCorner) add(TvTransportTarget.Corner)
+}
+
+/** The button [by] places from [from]. A button that has left meanwhile counts as Pause. */
+internal fun tvTransportNeighbour(buttons: List<TvTransportTarget>, from: TvTransportTarget, by: Int): TvTransportTarget =
+    buttons[(buttons.indexOf(from).coerceAtLeast(0) + by).coerceIn(buttons.indices)]
 
 /**
  * Where focus goes when the HUD closes onto the controls: the closed menu's

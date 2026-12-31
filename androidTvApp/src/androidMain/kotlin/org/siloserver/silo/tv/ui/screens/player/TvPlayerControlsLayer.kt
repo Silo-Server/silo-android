@@ -31,8 +31,8 @@ internal class TvControlsActions(
     val skip: (direction: Int) -> Unit,
     val commitScrub: () -> Unit,
     val selectChapter: (Int) -> Unit,
-    /** Leaves this player for another title. */
-    val playInstead: (contentId: String, itemType: String) -> Unit,
+    /** Leaves this player for another title, in its library where that is known. */
+    val playInstead: (contentId: String, itemType: String, libraryId: Int?) -> Unit,
     val returnToPoint: () -> Unit,
     val returnToTitle: (TvTitleReturn) -> Unit,
 )
@@ -80,20 +80,31 @@ internal fun BoxScope.TvPlayerControlsLayer(
     TvReadyChapterPictures(state.chapters, timeline.clock, started && canSeek)
 
     val offer by titleReturns.offer.collectAsState()
-    val offered = offer?.takeIf { solo && it.playing == state.contentId }
+    val offered = offer?.takeIf { solo && titleReturns.standsFor(it, state.contentId) }
     TvTitleReturnTimer(titleReturns, offered, started, visible)
+    // The pick did not start, and the title it left is back.
+    LaunchedEffect(state.nextUpStartFailure) {
+        if (state.nextUpStartFailure != null) titleReturns.offer.value?.let(titleReturns::clear)
+    }
+
+    // The host can take the right to seek away while a place is being picked.
+    LaunchedEffect(canSeek) { if (!canSeek) viewModel.cancelScrub() }
 
     if (!visible && !built) return
     // In a room, transport authority gates what the local
     // member may drive: a guest who can't seek gets a disabled
     // scrubber + skip; play/pause only under guest_play_pause.
-    val latestState by rememberUpdatedState(state)
+    // Stats change with every bandwidth sample. The Info row stays built while the controls are hidden, and must not follow them there.
+    val shownState = remember { mutableStateOf(state) }
+    SideEffect { if (visible) shownState.value = state }
     val latestSubtitleLabel by rememberUpdatedState(subtitleLabel)
     val latestActions by rememberUpdatedState(actions)
     val latestLibraryId by rememberUpdatedState(libraryId)
     fun picked(contentId: String) {
         // The state here leaves the clock out.
         val left = viewModel.uiState.value
+        // Going back would end the shuffle.
+        if (left.shuffle != null) return
         titleReturns.picked(
             TvTitleReturn(
                 contentId = left.contentId, itemType = left.contentType, fileId = left.selectedFileId ?: left.mediaFileId,
@@ -107,12 +118,18 @@ internal fun BoxScope.TvPlayerControlsLayer(
     // One object while its rows are the same, so the rows are left alone.
     val shelfContent = remember(
         viewModel, solo, canSeek, state.chapters, state.upcomingEpisodes, state.onDeckItems, state.overview, state.seasonNumber,
+        state.nextEpisode, state.shuffle != null,
     ) {
         TvShelfContent(
             chapters = if (canSeek) state.chapters else emptyList(),
             chapterStill = viewModel::chapterThumbnail,
             onSelectChapter = { latestActions.selectChapter(it) },
-            upcoming = if (solo) state.upcomingEpisodes else emptyList(),
+            upcoming = when {
+                !solo -> emptyList()
+                // A shuffle knows only its next pick.
+                state.shuffle != null || state.upcomingEpisodes.isEmpty() -> listOfNotNull(state.nextEpisode)
+                else -> state.upcomingEpisodes
+            },
             playingSeason = state.seasonNumber,
             onPlayUpcoming = { episode ->
                 viewModel.setControlsVisible(false)
@@ -120,20 +137,20 @@ internal fun BoxScope.TvPlayerControlsLayer(
                 if (episode.contentId == viewModel.uiState.value.nextEpisode?.contentId) {
                     viewModel.playNextEpisodeNow()
                 } else {
-                    latestActions.playInstead(episode.contentId, "episode")
+                    latestActions.playInstead(episode.contentId, "episode", latestLibraryId)
                 }
             },
             onDeck = if (solo) state.onDeckItems else emptyList(),
             onPlayOnDeck = { item ->
                 picked(item.contentId)
-                latestActions.playInstead(item.contentId, item.type)
+                latestActions.playInstead(item.contentId, item.type, null)
             },
             overview = state.overview,
             facts = {
                 tvPlayingFacts(
-                    stats = latestState.stats,
-                    playbackPlan = latestState.playbackPlan,
-                    audioLabel = tvPlayingAudioLabel(latestState),
+                    stats = shownState.value.stats,
+                    playbackPlan = shownState.value.playbackPlan,
+                    audioLabel = tvPlayingAudioLabel(shownState.value),
                     subtitleLabel = latestSubtitleLabel ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
                 )
             },
@@ -176,20 +193,19 @@ internal fun BoxScope.TvPlayerControlsLayer(
             if (canSeek) {
                 viewModel.beginScrub(watchParty?.playback?.relativeSeekOrigin(viewModel.uiState.value.position))
             }
+            canSeek
         },
         onUpdateScrub = { sec -> viewModel.updateScrubPreview(sec) },
         onCommitScrub = { latestActions.commitScrub() },
         onCancelScrub = { viewModel.cancelScrub() },
         focusRequest = focusRequest,
         onFocusLanded = { latestActions.focusLanded(it) },
-        // Only an episode has a next one to name; the view model
-        // owns that predicate so the button and the automatic
-        // trigger cannot disagree.
-        onNextEpisode = if (viewModel.canShowNextUpNow() && state.nextEpisode?.isEpisode == true) {
+        onNextEpisode = if (viewModel.offersNextButton()) {
             { viewModel.onUserRequestedNextUp() }
         } else {
             null
         },
+        picksAnother = state.nextEpisode?.isEpisode == false,
         titleReturnLabel = offered?.left?.let { stringResource(CommonR.string.player_returnToTitle, tvTitleReturnName(it, state)) },
         onReturnToTitle = { offered?.left?.let { latestActions.returnToTitle(it) } },
         returnLabel = returnPoint?.let { stringResource(CommonR.string.player_returnTo, formatScrubberTime(it)) },

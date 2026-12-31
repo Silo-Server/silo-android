@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -173,7 +175,8 @@ internal fun TvPlayerIdleOverlay(
     onPlayPause: () -> Unit,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
-    onBeginScrub: () -> Unit,
+    /** Whether a place can be picked: a guest of a Watch Party may not. */
+    onBeginScrub: () -> Boolean,
     onUpdateScrub: (Double) -> Unit,
     onCommitScrub: () -> Unit,
     onCancelScrub: () -> Unit,
@@ -181,6 +184,8 @@ internal fun TvPlayerIdleOverlay(
     /** The request with this nonce is done: focus is where it was sent. */
     onFocusLanded: (nonce: Int) -> Unit,
     onNextEpisode: (() -> Unit)?,
+    /** The next button leads to another pick of a shuffle of films. */
+    picksAnother: Boolean,
     titleReturnLabel: String?,
     onReturnToTitle: () -> Unit,
     /** "Return to 18:50" after a long jump, while it is offered. */
@@ -386,7 +391,8 @@ internal fun TvPlayerIdleOverlay(
                     )
                 }
                 Spacer(Modifier.height(TvPlayerMetrics.ButtonSpacing))
-                Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = TvPlayerChrome.SideInset)) {
+                // The buttons stand from left to right under the timeline, in every language.
+                LeftToRight { Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = TvPlayerChrome.SideInset)) {
                     TvPlayerTransportCluster(
                         isPlaying = !isPaused,
                         onPlayPause = onPlayPause,
@@ -396,6 +402,7 @@ internal fun TvPlayerIdleOverlay(
                         openMenu = openMenu,
                         onOpenMenu = onOpenMenu,
                         onNextEpisode = onNextEpisode,
+                        picksAnother = picksAnother,
                         enabled = visible && !menuOpen && !isScrubbing,
                         focus = buttonFocus,
                         onMoveUp = { timelineFocus.claimFocusOrReport(target = "player_scrubber", action = "buttons_move_up") },
@@ -413,7 +420,7 @@ internal fun TvPlayerIdleOverlay(
                     if (isScrubbing) {
                         Text(text = stringResource(CommonR.string.player_scrubber_hint), style = TvPlayerType.ControlLabel, maxLines = 1)
                     }
-                }
+                } }
                 Spacer(Modifier.height(TvPlayerMetrics.ShelfSpacing))
                 TvPlayerShelfRows(
                     shelf = shelf,
@@ -443,9 +450,9 @@ internal fun TvPlayerIdleOverlay(
                     onMoveDown = { shelf.rows.firstOrNull()?.let { shelfState.enter(it, entryOf(it)) } },
                     onFocusedTarget = { focusedButton = it },
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
+                        .align(AbsoluteAlignment.BottomRight)
                         .onFocusChanged { if (it.hasFocus) shelfState.onLeft() }
-                        .padding(end = TvPlayerChrome.SideInset, bottom = TvPlayerMetrics.ShelfOpen + TvPlayerMetrics.ShelfSpacing),
+                        .absolutePadding(right = TvPlayerChrome.SideInset, bottom = TvPlayerMetrics.ShelfOpen + TvPlayerMetrics.ShelfSpacing),
                 )
                 // Offered for a few seconds only: focus must not leave with it.
                 DisposableEffect(Unit) {
@@ -591,7 +598,7 @@ private fun TvPlayerTimeline(
     onSkipForward: () -> Unit = {},
     skipBackSeconds: Int = 10,
     skipForwardSeconds: Int = 30,
-    onBeginScrub: () -> Unit = {},
+    onBeginScrub: () -> Boolean = { false },
     onUpdateScrub: (Double) -> Unit = {},
     onCommitScrub: () -> Unit = {},
     onCancelScrub: () -> Unit = {},
@@ -618,7 +625,8 @@ private fun TvPlayerTimeline(
         previewThumbnail = scrubThumbnail,
         chapters = ticks,
         markers = source.markers,
-        cancelOnBlur = false,
+        // A menu or Up Next took the timeline away; nobody confirmed the place.
+        cancelOnBlur = true,
         skipBackSeconds = skipBackSeconds,
         skipForwardSeconds = skipForwardSeconds,
         onSkipBack = onSkipBack,

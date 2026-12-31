@@ -36,6 +36,30 @@ class TvTitleReturnTest {
     }
 
     @Test
+    fun aPickThatNeverPlayedIsNotOfferedLater() {
+        var now = 0L
+        val returns = TvTitleReturns(now = { now })
+        returns.picked(title("e1"), next = "e2")
+        now = 10 * 60_000L
+        assertNull(returns.whilePlaying("e2"), "Opening that episode later is no mistake")
+
+        returns.picked(title("e1"), next = "e2")
+        now += 20_000L
+        assertEquals("e1", returns.whilePlaying("e2")?.contentId)
+        now += 10 * 60_000L
+        assertEquals("e1", returns.whilePlaying("e2")?.contentId, "Once it plays, its own timer takes it back")
+    }
+
+    @Test
+    fun anotherViewerIsNotOfferedTheWayBack() {
+        var profile = "a"
+        val returns = TvTitleReturns(owner = { profile })
+        returns.picked(title("e1"), next = "e2")
+        profile = "b"
+        assertNull(returns.whilePlaying("e2"))
+    }
+
+    @Test
     fun theChaptersReadyAreTheOnesTheRowOpensWith() {
         assertEquals(0..6, chaptersOnScreen(0, 30))
         assertEquals(9..15, chaptersOnScreen(10, 30))

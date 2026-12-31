@@ -88,7 +88,7 @@ internal fun TvPlayerTransportCluster(
     /** The menu open above the row, or null. */
     openMenu: TvPlayerMenu?,
     onOpenMenu: (TvPlayerMenu) -> Unit,
-    /** Non-null only when there is a next episode to show. */
+    /** Non-null only when there is a next title to show. */
     onNextEpisode: (() -> Unit)?,
     enabled: Boolean,
     focus: TvTransportFocus,
@@ -106,6 +106,8 @@ internal fun TvPlayerTransportCluster(
     onChannels: (() -> Unit)? = null,
     /** In place of "Subtitles", where the button turns the only ones on and off. */
     subtitlesLabel: String? = null,
+    /** A shuffle of films has no next episode to name, only another pick. */
+    picksAnother: Boolean = false,
 ) {
     Row(
         modifier = modifier.height(TvPlayerMetrics.ButtonHeight),
@@ -172,7 +174,7 @@ internal fun TvPlayerTransportCluster(
         }
         if (onNextEpisode != null) {
             TvPlayerButton(
-                label = stringResource(CommonR.string.settings_playback_nextEpisode),
+                label = stringResource(if (picksAnother) CommonR.string.upNext_pickAnother else CommonR.string.settings_playback_nextEpisode),
                 icon = Icons.Rounded.SkipNext,
                 target = TvTransportTarget.NextEpisode,
                 focus = focus,
@@ -275,7 +277,8 @@ internal fun TvPlayerButton(
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 role = Role.Button
-                if (enabled) onAccessibilityClick {
+                // Lit, it answers OK over the bare picture without focus.
+                if (enabled || isLit) onAccessibilityClick {
                     onClick()
                     true
                 } else disabled()

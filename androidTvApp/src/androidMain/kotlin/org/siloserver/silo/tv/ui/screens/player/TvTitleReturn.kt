@@ -32,21 +32,34 @@ data class TvTitleReturn(
 
 /**
  * The way back from a title picked by mistake. It outlives the player: a pick
- * can open a new one in its place.
+ * can open a new one in its place. It must not outlive the viewer, nor a pick
+ * that never played: opening that title another day is no mistake.
  */
-class TvTitleReturns {
-    /** [left] is offered while [playing] plays. */
-    data class Offer(val left: TvTitleReturn, val playing: String)
+class TvTitleReturns(
+    /** The server and profile watching. */
+    private val owner: () -> String? = { null },
+    private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
+    /** [left] is offered while [playing] plays, if that starts by [startsBy]. */
+    data class Offer(val left: TvTitleReturn, val playing: String, val owner: String?, val startsBy: Long)
 
     private val _offer = MutableStateFlow<Offer?>(null)
     val offer: StateFlow<Offer?> = _offer.asStateFlow()
+    private var started: Offer? = null
 
-    fun whilePlaying(contentId: String): TvTitleReturn? = _offer.value?.takeIf { it.playing == contentId }?.left
+    fun whilePlaying(contentId: String): TvTitleReturn? = _offer.value?.takeIf { standsFor(it, contentId) }?.left
+
+    /** Whether [offer] belongs to [contentId], which is playing now. */
+    fun standsFor(offer: Offer, contentId: String): Boolean {
+        if (offer.playing != contentId || offer.owner != owner()) return false
+        if (started != offer && now() <= offer.startsBy) started = offer
+        return started == offer
+    }
 
     /** The viewer picks [next] over [current]. A second wrong pick still leads back to the first title. */
     fun picked(current: TvTitleReturn, next: String) {
         val left = whilePlaying(current.contentId) ?: current
-        _offer.value = Offer(left, next).takeIf { left.contentId != next }
+        _offer.value = Offer(left, next, owner(), now() + TITLE_START_MS).takeIf { left.contentId != next }
     }
 
     fun clear(offer: Offer) {
@@ -99,5 +112,8 @@ internal fun tvEpisodeMark(season: Int?, episode: Int?, playingSeason: Int?, lab
 }
 
 private const val TITLE_RETURN_MS = 30_000L
+
+/** Longer than a slow server takes to start a title. */
+private const val TITLE_START_MS = 60_000L
 private const val TITLE_RETURN_STEP_MS = 500L
 private const val TITLE_RETURN_LENGTH = 18

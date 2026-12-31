@@ -167,7 +167,8 @@ fun TvPlayerScrubber(
     // the same step the idle skip would take.
     skipBackSeconds: Int = 10,
     skipForwardSeconds: Int = 30,
-    onBeginScrub: () -> Unit,
+    /** Whether a place can be picked now. */
+    onBeginScrub: () -> Boolean,
     onUpdateScrub: (Double) -> Unit,
     onCommitScrub: () -> Unit,
     onCancelScrub: () -> Unit,
@@ -224,6 +225,8 @@ fun TvPlayerScrubber(
 
     val currentlyPaused by rememberUpdatedState(isPaused)
     val latestOnPlayPause by rememberUpdatedState(onPlayPause)
+    // A channel's timeline moves under a run: the place is read against the one shown now.
+    val latestOnUpdateScrub by rememberUpdatedState(onUpdateScrub)
 
     fun setRate(rate: Int) {
         autoSeekRate = rate
@@ -236,7 +239,7 @@ fun TvPlayerScrubber(
     }
 
     fun beginAutoSeek(direction: Int) {
-        if (!isScrubbing) onBeginScrub()
+        if (!isScrubbing && !onBeginScrub()) return
         isTimelineScrubbing = true
         val sign = if (direction < 0) -1 else 1
         setRate(TvSeekRateLadder.BASE_RATE * sign)
@@ -263,7 +266,7 @@ fun TvPlayerScrubber(
                     currentReachSec ?: durationSec,
                 ).coerceAtLeast(currentEarliestSec)
                 lastTickAt = now
-                onUpdateScrub(previewSec)
+                latestOnUpdateScrub(previewSec)
                 delay(TvSeekRateLadder.TICK_MILLIS)
             }
         }
@@ -435,14 +438,13 @@ fun TvPlayerScrubber(
                                 if (isTimelineScrubbing || isScrubbing) {
                                     isTimelineScrubbing = false
                                     onCommitScrub()
-                                } else {
+                                } else if (onBeginScrub()) {
                                     if (pausesToPick && !isPaused) {
                                         pausedToPick = true
                                         onPlayPause()
                                         intentOfPause = playIntent()
                                     }
                                     isTimelineScrubbing = true
-                                    onBeginScrub()
                                 }
                                 true
                             } else if (isDown) true else false

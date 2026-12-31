@@ -6917,19 +6917,15 @@ class TvPlayerViewModel(
         commitApproachingEnd(next, videoEnded)
     }
 
-    /**
-     * Whether an Up Next control has anything to show right now.
-     *
-     * Shared with the automatic path deliberately: a manual button that can
-     * appear when the automatic trigger would find nothing is a button that
-     * does nothing when pressed.
-     */
-    fun canShowNextUpNow(): Boolean {
+    /** Whether the button row has a next title to lead to. */
+    fun offersNextButton(): Boolean {
         // The room owns what plays next; Play Now could never advance.
         if (roomId != null) return false
         val state = _uiState.value
-        // A shuffle replaces the series order: no sequential next episode.
-        return state.nextEpisode != null && !state.showNextUp && state.shuffle == null
+        val next = state.nextEpisode ?: return false
+        // Only an episode has a next one to name. In a shuffle of films the
+        // button leads to where the viewer can pick another or stop.
+        return !state.showNextUp && (next.isEpisode || state.shuffle != null)
     }
 
     /**
@@ -8308,21 +8304,30 @@ class TvPlayerViewModel(
     }
 
     /** Start scrubbing from [originSec], or the playback position when null. */
+    private var scrubMoved = false
+
     fun beginScrub(originSec: Double? = null) {
+        scrubMoved = false
         _uiState.update {
             it.copy(isScrubbing = true, scrubPreviewSec = originSec ?: it.position, showControls = true)
         }
     }
 
     fun updateScrubPreview(sec: Double) {
+        scrubMoved = true
         _uiState.update {
             it.copy(scrubPreviewSec = clampTvScrubPreview(sec, it.duration))
         }
     }
 
-    fun commitScrub(): Double {
+    /**
+     * The place picked, or null when the viewer never moved from where the
+     * picking began. A party or group has gone on meanwhile, and a seek back to
+     * there would rewind everybody.
+     */
+    fun commitScrub(): Double? {
         resetPassOutStreak()
-        val target = _uiState.value.scrubPreviewSec
+        val target = _uiState.value.scrubPreviewSec.takeIf { scrubMoved }
         _uiState.update { it.copy(isScrubbing = false) }
         return target
     }

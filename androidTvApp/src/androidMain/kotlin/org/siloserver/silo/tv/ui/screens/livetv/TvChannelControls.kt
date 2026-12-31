@@ -914,6 +914,7 @@ private fun TvChannelTimeline(
         onBeginScrub = {
             onPicked(shownSpan.position)
             onPick()
+            true
         },
         onUpdateScrub = { onPicked(shownSpan.clamped(stretch.start + it)) },
         onCommitScrub = onCommit,

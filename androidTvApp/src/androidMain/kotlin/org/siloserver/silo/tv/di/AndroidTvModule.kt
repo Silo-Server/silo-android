@@ -211,7 +211,12 @@ val androidTvModule = module {
         )
     }
     single { AudioTrackManager() }
-    single { org.siloserver.silo.tv.ui.screens.player.TvTitleReturns() }
+    single {
+        val registry = get<org.siloserver.silo.network.ServerRegistry>()
+        org.siloserver.silo.tv.ui.screens.player.TvTitleReturns(
+            owner = { registry.activeEntry.value?.let { entry -> "${entry.id}|${entry.profileId}" } },
+        )
+    }
     single {
         VideoPlaybackBackendFactory(
             playerFactory = get(),

@@ -279,6 +279,8 @@ internal fun TvPlayerHud(
     audioDelayMs: Int,
     audioDelayEnabled: Boolean,
     onAudioDelayChanged: (Int) -> Unit,
+    /** Without an Audio menu the delay is in Playback. */
+    hasAudioMenu: Boolean,
     subtitleDelayMs: Int,
     subtitleDelayEnabled: Boolean,
     onSubtitleDelayChanged: (Int) -> Unit,
@@ -588,6 +590,11 @@ internal fun TvPlayerHud(
                             onIntroSkipModeChanged = onIntroSkipModeChanged,
                             autoPlayNext = autoPlayNext,
                             onAutoPlayNextChanged = onAutoPlayNextChanged,
+                            audioDelayRow = {
+                                if (audioDelayEnabled && !hasAudioMenu) {
+                                    HudAudioDelayRow(audioDelayMs, true, onAudioDelayChanged, menuEnabled && playbackDetail == null, presentPicker)
+                                }
+                            },
                             entryFocusRequester = menuEntryFocus,
                             entryModifier = entryTracker,
                             enabled = menuEnabled && playbackDetail == null,
@@ -936,30 +943,41 @@ private fun HudAudioMenu(
         }
     }
 
-    val audioDelayTitle = stringResource(CommonR.string.player_settings_audioDelay)
     HudMenuSection(header = stringResource(CommonR.string.player_tracks_timing)) {
-        HudFocusedSettingRow(
-            label = stringResource(CommonR.string.player_hud_audioDelayPcmOnly),
-            // Passthrough and offload skip the app's PCM processing, so there
-            // is nothing to delay.
-            value = if (audioDelayEnabled) delayLabel(audioDelayMs) else stringResource(CommonR.string.player_hud_unavailable),
-            enabled = enabled && audioDelayEnabled,
+        HudAudioDelayRow(
+            audioDelayMs, audioDelayEnabled, onAudioDelayChanged, enabled, onPresentPicker,
             entryFocusRequester = entryFocusRequester.takeIf { !hasChoice },
             modifier = if (!hasChoice) entryModifier else Modifier,
-            onActivate = {
-                onPresentPicker(
-                    delayPicker(
-                        title = audioDelayTitle,
-                        current = audioDelayMs,
-                        from = -1_000,
-                        to = 1_000,
-                        step = 50,
-                        onSet = onAudioDelayChanged,
-                    ),
-                )
-            },
         )
     }
+}
+
+/** In Audio, or in Playback for a title with one track, which has no Audio menu. */
+@Composable
+private fun HudAudioDelayRow(
+    audioDelayMs: Int,
+    audioDelayEnabled: Boolean,
+    onAudioDelayChanged: (Int) -> Unit,
+    enabled: Boolean,
+    onPresentPicker: (HudPickerPresentation) -> Unit,
+    entryFocusRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    val title = stringResource(CommonR.string.player_settings_audioDelay)
+    HudFocusedSettingRow(
+        label = stringResource(CommonR.string.player_hud_audioDelayPcmOnly),
+        // Passthrough and offload skip the app's PCM processing, so there
+        // is nothing to delay.
+        value = if (audioDelayEnabled) delayLabel(audioDelayMs) else stringResource(CommonR.string.player_hud_unavailable),
+        enabled = enabled && audioDelayEnabled,
+        entryFocusRequester = entryFocusRequester,
+        modifier = modifier,
+        onActivate = {
+            onPresentPicker(
+                delayPicker(title = title, current = audioDelayMs, from = -1_000, to = 1_000, step = 50, onSet = onAudioDelayChanged),
+            )
+        },
+    )
 }
 
 /**
@@ -994,6 +1012,8 @@ private fun HudPlaybackMenu(
     onIntroSkipModeChanged: (IntroSkipMode) -> Unit,
     autoPlayNext: Boolean,
     onAutoPlayNextChanged: (Boolean) -> Unit,
+    /** The audio delay of a title without an Audio menu. */
+    audioDelayRow: @Composable () -> Unit,
     entryFocusRequester: FocusRequester,
     entryModifier: Modifier,
     enabled: Boolean,
@@ -1155,6 +1175,8 @@ private fun HudPlaybackMenu(
             showsChevron = false,
             onActivate = { onAutoPlayNextChanged(!autoPlayNext) },
         )
+
+        audioDelayRow()
 
         HudSleepTimerRow(sleepTimerState, onStartSleepTimer, onCancelSleepTimer, enabled, onPresentPicker)
 

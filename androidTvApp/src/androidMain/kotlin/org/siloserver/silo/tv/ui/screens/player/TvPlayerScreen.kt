@@ -345,7 +345,7 @@ fun TvPlayerScreen(
     // the hub explains why and offers Rejoin.
     onWatchPartyEnded: () -> Unit = onExit,
     // Up Next On Deck pick: replace this player with one for that item.
-    onPlayOnDeckItem: (contentId: String, itemType: String) -> Unit = { _, _ -> },
+    onPlayOnDeckItem: (contentId: String, itemType: String, libraryId: Int?) -> Unit = { _, _, _ -> },
     // Back to the title a pick left, where it was left.
     onReturnToTitle: (TvTitleReturn) -> Unit = {},
     preferredFileId: Int? = null,
@@ -903,6 +903,9 @@ fun TvPlayerScreen(
         onDispose { viewModel.onSegmentPillCoveredChanged(false) }
     }
     val latestSegmentSkipState by rememberUpdatedState(visibleSegmentSkipState)
+    // A skip pill takes the corner before Return to.
+    val cornerReturn = returnPoint.takeUnless { visibleIntroSkipState.isVisible || visibleSegmentSkipState.isVisible }
+    val latestCornerOffered by rememberUpdatedState(cornerReturn != null)
     val latestSegmentKind by rememberUpdatedState(manualSkipTarget?.kind)
     // The intro, recap and credits skip pills and Next Up outrank the
     // buffering pill: it hides (its timer frozen) while any of them shows.
@@ -913,7 +916,7 @@ fun TvPlayerScreen(
     // reported on its own below: an undo pill runs on unseen there. Leaving
     // the player otherwise pauses or closes it.
     val bufferingPillBlocked = visibleIntroSkipState.isVisible || visibleSegmentSkipState.isVisible ||
-        state.showNextUp || state.hudOpen
+        state.showNextUp || state.hudOpen || returnPoint != null
     LaunchedEffect(bufferingPillBlocked) {
         viewModel.onOtherPillDisplayed(bufferingPillBlocked)
     }
@@ -988,7 +991,6 @@ fun TvPlayerScreen(
             state.fileVersions.firstOrNull { it.fileId == (state.selectedFileId ?: state.mediaFileId) }
                 ?: state.fileVersions.firstOrNull()
             )?.audioTracks.orEmpty().size,
-        audioDelayAvailable = audioDelayAvailable,
         hasSubtitleTracks = subtitlePresentation.rows.any { row -> row.identity != SubtitleIdentity.Off },
         canFindSubtitles = canSearchSubtitles || canMakeSubtitles,
     )
@@ -1229,14 +1231,18 @@ fun TvPlayerScreen(
         if (!devices.transport(viewModel.uiState.value.sessionId, "seek", target)) viewModel.seekImmediate(target)
     }
 
-    // Lands the place picked on the timeline.
     fun goToTitle(left: TvTitleReturn) {
         viewModel.onOnDeckItemChosen()
         exitPlayer(true) { latestOnReturnToTitle(left) }
     }
+    // Lands the place picked on the timeline.
     fun commitTimelineScrub() {
         val fromSec = viewModel.uiState.value.position
         val targetSec = viewModel.commitScrub()
+        if (targetSec == null) {
+            viewModel.setControlsVisible(true)
+            return
+        }
         if (watchParty != null) {
             if (watchParty.canSeek()) watchParty.seek(targetSec)
         } else {
@@ -1261,7 +1267,6 @@ fun TvPlayerScreen(
             offerReturn(fromSec, targetSec)
             if (!devices.transport(viewModel.uiState.value.sessionId, "seek", targetSec)) viewModel.seekImmediate(targetSec)
         }
-        timelinePeek++
     }
 
     // The scrubber's tap skip, shared with the skip pills.
@@ -1436,7 +1441,9 @@ fun TvPlayerScreen(
             if (!devices.transport(viewModel.uiState.value.sessionId, "seek", targetSec)) viewModel.seekImmediate(targetSec)
             offerReturn(fromSec, targetSec)
         }
-        timelinePeek++
+        // As on tvOS: the controls say where the run ended, on Pause.
+        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
+        viewModel.setControlsVisible(true)
     }
 
     val latestVideoBackend by rememberUpdatedState(videoBackend)
@@ -1535,7 +1542,8 @@ fun TvPlayerScreen(
             TvPlayerBackStep.KeepWatching -> viewModel.dismissNextUp()
             TvPlayerBackStep.CloseHud -> viewModel.closeHUD()
             TvPlayerBackStep.ClosePartyPanel -> showPartyPanel = false
-            TvPlayerBackStep.LeaveRow -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(lastTransportTarget))
+            // Up from the rows goes to the button last used, Back always to Pause.
+            TvPlayerBackStep.LeaveRow -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
             TvPlayerBackStep.HideControls -> viewModel.setControlsVisible(false)
             TvPlayerBackStep.OpenPartyPanel -> showPartyPanel = true
             TvPlayerBackStep.Leave -> leavePlayerOnTv()
@@ -1906,43 +1914,66 @@ fun TvPlayerScreen(
             if (playerState.showControls && focusOnItsWay && !playerState.isScrubbing &&
                 event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
             ) {
-                val awaited = (idleOverlayFocusRequest.target as? TvIdleOverlayFocusTarget.Button)?.target
-                val row = idleOverlayFocusRequest.target as? TvIdleOverlayFocusTarget.RowBelow
-                val aside = if ((event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) != latestRtl) 1 else -1
-                if (row != null) when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP -> requestIdleOverlayFocus(
-                        if (row.down == 0) TvIdleOverlayFocusTarget.Button(lastTransportTarget) else TvIdleOverlayFocusTarget.RowBelow(row.down - 1),
-                    )
-                    KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.RowBelow(row.down + 1))
-                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> requestIdleOverlayFocus(row.copy(aside = row.aside + aside))
-                    // Nobody has seen yet which card it would take.
-                    in SelectKeys -> Unit
-                    else -> return@handler false
-                } else when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
-                    KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.RowBelow())
-                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        val buttons = listOfNotNull(
-                            TvTransportTarget.PlayPause,
-                            TvTransportTarget.ReturnToTitle.takeIf { titleReturns.whilePlaying(playerState.contentId) != null },
-                        ) + latestPlayerMenus.map { TvTransportTarget.Menu(it) }
-                        val at = buttons.indexOf(awaited).coerceAtLeast(0)
-                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(buttons[(at + aside).coerceIn(buttons.indices)]))
-                    }
-                    in SelectKeys -> when {
-                        awaited is TvTransportTarget.Menu -> openPlayerMenu(awaited.menu)
-                        awaited == TvTransportTarget.ReturnToTitle ->
-                            titleReturns.whilePlaying(playerState.contentId)?.let(::goToTitle)
-                        awaited == TvTransportTarget.NextEpisode -> viewModel.onUserRequestedNextUp()
-                        awaited == TvTransportTarget.Corner -> goToReturnPoint()
-                        awaited == TvTransportTarget.PlayPause -> {
-                            viewModel.togglePlayback(devices, watchParty)
-                            viewModel.setControlsVisible(true)
+                when (val target = idleOverlayFocusRequest.target) {
+                    is TvIdleOverlayFocusTarget.RowBelow -> when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> requestIdleOverlayFocus(
+                            if (target.down == 0) TvIdleOverlayFocusTarget.Button(lastTransportTarget)
+                            else TvIdleOverlayFocusTarget.RowBelow(target.down - 1),
+                        )
+                        KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.RowBelow(target.down + 1))
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            val aside = if ((event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) != latestRtl) 1 else -1
+                            requestIdleOverlayFocus(target.copy(aside = target.aside + aside))
                         }
-                        // On the timeline or a card, OK counts once it has focus and can be seen.
-                        else -> Unit
+                        // Nobody has seen yet which card it would take.
+                        in SelectKeys -> Unit
+                        else -> return@handler false
                     }
-                    else -> return@handler false
+                    is TvIdleOverlayFocusTarget.Button -> when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
+                        KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.RowBelow())
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> requestIdleOverlayFocus(
+                            TvIdleOverlayFocusTarget.Button(
+                                tvTransportNeighbour(
+                                    tvTransportButtons(
+                                        menus = latestPlayerMenus,
+                                        returnsToTitle = titleReturns.whilePlaying(playerState.contentId) != null,
+                                        hasNext = viewModel.offersNextButton(),
+                                        hasCorner = latestCornerOffered,
+                                    ),
+                                    target.target,
+                                    // The buttons stand from left to right in every language.
+                                    if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1,
+                                ),
+                            ),
+                        )
+                        in SelectKeys -> when (val button = target.target) {
+                            is TvTransportTarget.Menu -> openPlayerMenu(button.menu)
+                            TvTransportTarget.ReturnToTitle -> titleReturns.whilePlaying(playerState.contentId)?.let(::goToTitle)
+                            TvTransportTarget.NextEpisode -> viewModel.onUserRequestedNextUp()
+                            TvTransportTarget.Corner -> goToReturnPoint()
+                            TvTransportTarget.PlayPause -> {
+                                viewModel.togglePlayback(devices, watchParty)
+                                viewModel.setControlsVisible(true)
+                            }
+                            TvTransportTarget.Channels -> Unit
+                        }
+                        else -> return@handler false
+                    }
+                    TvIdleOverlayFocusTarget.Scrubber -> when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(lastTransportTarget))
+                        KeyEvent.KEYCODE_DPAD_LEFT -> overlaySkip(-1)
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> overlaySkip(1)
+                        // Nothing is above it, and OK counts once the timeline has focus and can be seen.
+                        KeyEvent.KEYCODE_DPAD_UP, in SelectKeys -> Unit
+                        else -> return@handler false
+                    }
+                    // Focus comes back to the card a panel was opened from.
+                    is TvIdleOverlayFocusTarget.Row -> when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                        in SelectKeys -> Unit
+                        else -> return@handler false
+                    }
                 }
                 openingPressDownTime = event.downTime
                 return@handler true
@@ -1967,7 +1998,7 @@ fun TvPlayerScreen(
                     if (playerState.isScrubbing) {
                         viewModel.cancelScrub()
                     } else if (shelfState.focused != null) {
-                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Button(lastTransportTarget))
+                        requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
                     } else {
                         viewModel.setControlsVisible(false)
                     }
@@ -1976,14 +2007,15 @@ fun TvPlayerScreen(
             }
 
             when (action) {
-                TvPlayerRemoteKeyAction.PlayPause -> if (playerState.isScrubbing) {
-                    // Play from the place being picked.
-                    commitTimelineScrub()
-                    true
-                } else {
+                TvPlayerRemoteKeyAction.PlayPause -> {
+                    // Playing on drops the place being picked: the timeline
+                    // plays from where it was held. A run over a playing
+                    // picture goes on, with the picture held.
+                    if (playerState.isScrubbing && playerState.isPaused) viewModel.cancelScrub()
                     viewModel.togglePlayback(devices, watchParty)
+                    // Focus stays where the viewer has it.
+                    if (!playerState.showControls) requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
                     viewModel.setControlsVisible(true)
-                    requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Pause)
                     true
                 }
                 TvPlayerRemoteKeyAction.FocusTransport -> when {
@@ -2887,6 +2919,8 @@ fun TvPlayerScreen(
     val controlsCoverCues = channel == null && state.showControls && !state.hudOpen && !state.showNextUp
     val cueReach = when {
         controlsCoverCues && rowsOpen -> TvPlayerMetrics.DockHeight + TvPlayerMetrics.ShelfRise
+        // The preview and its time stand over the timeline.
+        controlsCoverCues && state.isScrubbing && trickplayThumbnail != null -> TvPlayerMetrics.DockHeight + 130.dp
         controlsCoverCues -> TvPlayerMetrics.DockHeight
         timelinePeek != 0 && !state.hudOpen && !state.showNextUp -> TvPlayerMetrics.PeekHeight
         else -> 0.dp
@@ -2914,7 +2948,7 @@ fun TvPlayerScreen(
                 )
             }
         }
-        // Each picture of text says for itself how far it has to move.
+        // Text is lifted by padding, which would squash a picture of text.
         val cueListener = object : Player.Listener {
             override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) =
                 liftSubtitlesClearOfControls(subtitleManager, subtitleView, latestCueReachPx, cueGroup.cues)
@@ -3180,7 +3214,7 @@ fun TvPlayerScreen(
                     subtitleLabel = subtitlePresentation.rows.firstOrNull { it.checked }?.let { tvSubtitleRowParts(it.label).title },
                     scrubThumbnail = trickplayThumbnail,
                     focusRequest = idleOverlayFocusRequest,
-                    returnPoint = returnPoint.takeUnless { visibleIntroSkipState.isVisible || visibleSegmentSkipState.isVisible },
+                    returnPoint = cornerReturn,
                     returnProgress = { returnFill.floatValue },
                     titleReturns = titleReturns,
                     libraryId = libraryId,
@@ -3195,9 +3229,9 @@ fun TvPlayerScreen(
                         skip = ::overlaySkip,
                         commitScrub = ::commitTimelineScrub,
                         selectChapter = ::selectChapter,
-                        playInstead = { contentId, type ->
+                        playInstead = { contentId, type, library ->
                             viewModel.onOnDeckItemChosen()
-                            exitPlayer(true) { latestOnPlayOnDeckItem(contentId, type) }
+                            exitPlayer(true) { latestOnPlayOnDeckItem(contentId, type, library) }
                         },
                         returnToPoint = ::goToReturnPoint,
                         returnToTitle = ::goToTitle,
@@ -3312,6 +3346,7 @@ fun TvPlayerScreen(
                             audioDelayMs = audioDelayMs,
                             audioDelayEnabled = audioDelayAvailable,
                             onAudioDelayChanged = viewModel::onAudioDelayChanged,
+                            hasAudioMenu = TvPlayerMenu.Audio in playerMenus,
                             subtitleDelayMs = subtitleDelayMs,
                             subtitleDelayEnabled =
                                 subtitlePresentation.committedIdentity !is SubtitleIdentity.ServerBurnIn,
@@ -3530,7 +3565,7 @@ fun TvPlayerScreen(
                 // Leave like Back (the session finishes and saves its
                 // position), then open the pick in a fresh player.
                 viewModel.onOnDeckItemChosen()
-                exitPlayer(true) { latestOnPlayOnDeckItem(item.contentId, item.type) }
+                exitPlayer(true) { latestOnPlayOnDeckItem(item.contentId, item.type, null) }
             },
             qualityOfferLabel = lowerQuality?.label?.takeIf { qualityOfferVisible },
         )
@@ -5390,8 +5425,7 @@ internal fun tvOnDeckSubtitle(item: TvOnDeckItem): String? {
 /**
  * Lifts the subtitles so they sit at least [reachPx] above the bottom of the
  * screen, clear of the controls; 0 clears the lift. ASS shrinks to fit above
- * them (see [SubtitleManager.liftTextCues]). Pictures of text move up whole,
- * as far as they must: padding would squash them.
+ * them (see [SubtitleManager.liftTextCues]).
  */
 private fun liftSubtitlesClearOfControls(
     subtitleManager: SubtitleManager,
@@ -5400,35 +5434,16 @@ private fun liftSubtitlesClearOfControls(
     cues: List<androidx.media3.common.text.Cue>,
 ) {
     val coveredPx = if (reachPx > 0) {
-        // The layout's place, without the shift below.
         val location = IntArray(2)
         subtitleView.getLocationInWindow(location)
-        val bottom = location[1] - subtitleView.translationY.roundToInt() + subtitleView.height
+        val bottom = location[1] + subtitleView.height
         // The open rows reach past the middle of the screen.
         (reachPx - (subtitleView.rootView.height - bottom)).coerceIn(0, subtitleView.height * 3 / 4)
     } else {
         0
     }
-    val pictures = cues.filter { it.bitmap != null }
-    subtitleManager.liftTextCues(subtitleView, if (pictures.isEmpty()) coveredPx else 0)
-    subtitleView.translationY = -pictureLift(pictures, subtitleView.height, coveredPx)
-}
-
-/** How far pictures of text in the lower half go up to clear the lowest [coveredPx]. All of them move alike. */
-private fun pictureLift(pictures: List<androidx.media3.common.text.Cue>, heightPx: Int, coveredPx: Int): Float {
-    if (coveredPx == 0) return 0f
-    val spans = pictures.mapNotNull { cue ->
-        val size = cue.bitmapHeight.takeIf { it != androidx.media3.common.text.Cue.DIMEN_UNSET } ?: return@mapNotNull null
-        val line = cue.line.takeIf { it != androidx.media3.common.text.Cue.DIMEN_UNSET } ?: return@mapNotNull null
-        val top = when (cue.lineAnchor) {
-            androidx.media3.common.text.Cue.ANCHOR_TYPE_END -> line - size
-            androidx.media3.common.text.Cue.ANCHOR_TYPE_MIDDLE -> line - size / 2
-            else -> line
-        }
-        top to top + size
-    }
-    val lowest = spans.filter { (top, bottom) -> top + bottom > 1f }.maxOfOrNull { it.second } ?: return 0f
-    return (lowest * heightPx - (heightPx - coveredPx)).coerceAtLeast(0f)
+    subtitleManager.liftTextCues(subtitleView, if (cues.none { it.bitmap != null }) coveredPx else 0)
+    subtitleManager.liftBitmapCues(coveredPx)
 }
 
 /** The playing audio track's language: the title's own track, which a transcode's stream may not name. */
