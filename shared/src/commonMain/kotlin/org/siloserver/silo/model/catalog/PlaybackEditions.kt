@@ -74,3 +74,12 @@ private fun playbackEdition(
 }
 
 fun List<PlaybackEdition>.hasEditionChoices(): Boolean = size > 1
+
+/** Whether to show the edition at all: there is a choice, or the only one has a name. */
+fun List<PlaybackEdition>.showsEdition(): Boolean =
+    hasEditionChoices() || singleOrNull()?.let { it.raw != null || it.id.isNotEmpty() } == true
+
+/** The edition [version] belongs to, named as in the Edition menu; null when it has no name. */
+fun ItemDetail.editionName(version: FileVersion?): String? =
+    playbackEditions(versions, playbackVariants).firstOrNull { version?.fileId in it.fileIds }
+        ?.let { editionLabel(it.raw, it.id) }

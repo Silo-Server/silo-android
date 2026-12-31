@@ -50,6 +50,8 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.SeasonPicker
+import org.siloserver.silo.model.catalog.playbackEditions
+import org.siloserver.silo.model.catalog.showsEdition
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
@@ -242,11 +244,18 @@ fun SeriesDetailContent(
         pluralStringResource(CommonR.plurals.detail_episodeCount, count, count, LocaleFormat.integer(count))
     }
 
+    // Kept while the next episode loads, so its loading card is as tall as this one.
+    var showsEdition by remember(detail.contentId) { mutableStateOf(false) }
+    if (loadedSelectedEpisodeDetail != null) {
+        showsEdition = remember(loadedSelectedEpisodeDetail) {
+            playbackEditions(loadedSelectedEpisodeDetail.versions, loadedSelectedEpisodeDetail.playbackVariants).showsEdition()
+        }
+    }
     val playbackSelector: @Composable () -> Unit = {
         if (selectedEpisodeContentId != null) {
             when {
                 isLoadingSelectedEpisodeDetail || loadedSelectedEpisodeDetail == null ->
-                    PlaybackSelectorSkeleton()
+                    PlaybackSelectorSkeleton(withEdition = showsEdition)
                 else -> {
                     val selectedVersion = loadedSelectedEpisodeDetail.versions.getOrNull(selectedVersionIndex)
                     val audioTracks = selectedVersion?.audioTracks.orEmpty()
