@@ -16,6 +16,7 @@ import org.siloserver.silo.model.profile.farmAvatarPath
 import org.siloserver.silo.model.profile.isSignedFarmAvatar
 import org.siloserver.silo.network.ServerRegistry
 import org.koin.core.context.GlobalContext
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.util.firstInitial
 
 /**
@@ -313,8 +314,9 @@ fun String.profileInitials(): String {
     if (trimmed.isEmpty()) return "?"
 
     val parts = trimmed.split("\\s+".toRegex())
+    val locale = LocaleFormat.interfaceLocale()
     return when {
-        parts.size >= 2 -> parts.take(2).mapNotNull { it.firstInitial() }.joinToString("")
-        else -> trimmed.firstInitial() ?: "?"
+        parts.size >= 2 -> parts.take(2).mapNotNull { it.firstInitial(locale) }.joinToString("")
+        else -> trimmed.firstInitial(locale) ?: "?"
     }
 }
