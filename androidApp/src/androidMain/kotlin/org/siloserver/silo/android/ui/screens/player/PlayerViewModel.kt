@@ -6821,9 +6821,10 @@ class PlayerViewModel(
      */
     private fun versionSwitchTrackChoices(state: PlayerUiState): org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? {
         val picks = sessionTrackChoices?.takeIf { it.seriesKey == trackChoiceKey(state) }
+        val picked = chosenSubtitles[state.contentId]?.identity?.playsAs(state.committedSubtitleIdentity) == true
         val playingSubtitle = if (state.pendingSubtitleIdentity == null) {
             org.siloserver.silo.model.playback.SeriesSubtitleChoice.of(state.committedSubtitleIdentity, state.subtitleTracks)
-                ?.takeUnless { it.trackSignature?.forced == true && chosenSubtitles[state.contentId] == null }
+                ?.takeUnless { it.trackSignature?.forced == true && !picked }
         } else {
             null
         }

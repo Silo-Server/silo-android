@@ -713,17 +713,18 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     @Test
     fun aForcedTrackIsCarriedOnlyWhenTheViewerPickedIt() = runTest(dispatcher) {
         val forced = PlayerSubtitleInfo(index = 0, language = "ko", codec = "srt", forced = true, url = "")
-        for (picked in listOf(false, true)) {
+        val english = PlayerSubtitleInfo(index = 1, language = "en", codec = "srt", url = "")
+        // The track picked on the title page; one that never loads leaves the forced track playing.
+        for (pick in listOf(null, forced, english)) {
             val starter = DeferredNonCooperativeStarter()
             val fixture = playerViewModel(starter, backgroundScope)
             fixture.manager.sequenced = true
             val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
             try {
                 val viewModel = fixture.viewModel
-                // Picked on the title page.
-                viewModel.loadContent(contentId = "movie", preferredFileId = 1, initialSubtitleTrackIndex = 0.takeIf { picked })
+                viewModel.loadContent(contentId = "movie", preferredFileId = 1, initialSubtitleTrackIndex = pick?.index)
                 starter.awaitRequestCount(1)
-                starter.complete(0, ready(starter.request(0), "session-1").copy(playbackPlan = executionPlan(), subtitleUrls = listOf(forced)))
+                starter.complete(0, ready(starter.request(0), "session-1").copy(playbackPlan = executionPlan(), subtitleUrls = listOf(forced, english)))
                 viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
                 val mount = viewModel.uiState.value.mediaMountGeneration
                 viewModel.onMediaMountApplied(mount)
@@ -740,7 +741,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 viewModel.retry()
                 starter.awaitRequestCount(2)
 
-                assertEquals(picked, starter.request(1).carriedTrackChoices?.subtitle != null, "picked=$picked")
+                assertEquals(pick == forced, starter.request(1).carriedTrackChoices?.subtitle != null, "pick=$pick")
             } finally {
                 store.clear()
             }
