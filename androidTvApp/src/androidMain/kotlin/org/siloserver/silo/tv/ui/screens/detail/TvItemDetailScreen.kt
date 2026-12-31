@@ -151,7 +151,7 @@ import org.siloserver.silo.model.catalog.RatingScore
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.takesRating
 import org.siloserver.silo.model.catalog.VersionChapter
-import org.siloserver.silo.model.catalog.editionLabel
+import org.siloserver.silo.model.catalog.editionName
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
@@ -1015,7 +1015,7 @@ private fun TvDetailContent(
             } ?: episode.runtime,
             // The episode's own scores, and none until its detail loads (tvOS heroRatings).
             ratings = activeSeriesPlaybackDetail?.titleRatings().orEmpty(),
-            edition = activeSeriesSelectedVersion?.editionLabel,
+            edition = activeSeriesPlaybackDetail?.editionName(activeSeriesSelectedVersion),
         )
     } ?: TvDetailMetadata.factsLine(
         resources = resources,

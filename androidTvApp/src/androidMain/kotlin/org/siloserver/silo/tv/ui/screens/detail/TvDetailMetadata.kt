@@ -11,7 +11,7 @@ import org.siloserver.silo.model.catalog.DisplayRating
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.ItemDetail
-import org.siloserver.silo.model.catalog.editionLabel
+import org.siloserver.silo.model.catalog.editionName
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
 import org.siloserver.silo.model.catalog.titleRatings
@@ -138,7 +138,7 @@ internal object TvDetailMetadata {
                 }
         }
         // The shown file's edition. The Edition button names it only in its menu, and needs two.
-        selectedVersion?.editionLabel?.let { tokens += TvHeroFactToken.TextToken(it, truncates = true) }
+        detail.editionName(selectedVersion)?.let { tokens += TvHeroFactToken.TextToken(it, truncates = true) }
         detail.titleRatings().forEach { tokens += TvHeroFactToken.ExternalRating(it) }
         if (includePlaybackFormats) {
             tokens += qualityTokens(selectedVersion)
