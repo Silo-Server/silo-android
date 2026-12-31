@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
@@ -302,6 +303,62 @@ class TvLoginViewModelRaceTest {
         assertEquals(null, viewModel.uiState.value.secondFactor)
         assertEquals("jim", viewModel.uiState.value.username)
         assertEquals(TvLoginError.Server(uiText(CommonR.string.signIn_twoStep_startAgain)), viewModel.uiState.value.error)
+    }
+
+    /**
+     * The server didn't say in time whether it asks for codes and refused the
+     * password, so the TV reads that again: Back during that read ends the password.
+     */
+    @Test
+    fun goingBackToThePhoneCodeTakesThePasswordBack() = runTest(dispatcher) {
+        val tokens = RecordingTokenStore()
+        val deviceApi = ControlledDeviceLoginApi()
+        val secondRead = CompletableDeferred<Unit>()
+        var reads = 0
+        var logins = 0
+        val client = HttpClient(MockEngine) {
+            engine {
+                dispatcher = this@TvLoginViewModelRaceTest.dispatcher
+                addHandler { request ->
+                    val (status, body) = when (request.url.encodedPath.removePrefix("/api/v2/auth/")) {
+                        "second-factor/capability" -> if (reads++ == 0) {
+                            HttpStatusCode.InternalServerError to ""
+                        } else {
+                            secondRead.await()
+                            HttpStatusCode.OK to """{"sign_in":true}"""
+                        }
+                        "login" -> HttpStatusCode.Forbidden to if (logins++ == 0) {
+                            """{"type":"https://siloserver.org/docs/api/v2/problems/local_login_disabled","title":"Refused","status":403,"instance":"urn:test"}"""
+                        } else {
+                            """{"type":"https://siloserver.org/docs/api/v2/problems/second_factor_required","title":"Refused","status":403,"instance":"urn:test","second_factor":{"challenge":"c1","methods":["totp"]}}"""
+                        }
+                        else -> HttpStatusCode.NotFound to ""
+                    }
+                    respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+            install(ContentNegotiation) { json(SiloJson) }
+        }
+        val viewModel = track(TvLoginViewModel(AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), tokens), tokens, DeviceLoginRepository(deviceApi)))
+        advanceUntilIdle()
+        viewModel.onUsernameChanged("jim")
+        viewModel.onPasswordChanged("password")
+        viewModel.onLoginClick()
+        runCurrent()
+        assertEquals(2 to 1, reads to logins, "the password waits for the second read")
+
+        viewModel.restartDeviceLogin()
+        secondRead.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(1, logins, "the password isn't sent again")
+        assertEquals(null, viewModel.uiState.value.secondFactor)
+        assertEquals(null, viewModel.uiState.value.error)
+        assertFalse(viewModel.uiState.value.signingIn)
+        deviceApi.completePoll(DeviceLoginPollResponse(status = "approved", accessToken = "qr-access", refreshToken = "qr-refresh", expiresIn = 3600))
+        advanceUntilIdle()
+        assertEquals(listOf("qr-access"), tokens.savedAccessTokens)
+        assertTrue(viewModel.uiState.value.loginSuccess)
     }
 
     private fun loginClient(

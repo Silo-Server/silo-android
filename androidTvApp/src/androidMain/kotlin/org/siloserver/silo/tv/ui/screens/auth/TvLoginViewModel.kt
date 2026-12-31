@@ -586,8 +586,13 @@ class TvLoginViewModel(
      */
     fun restartDeviceLogin() {
         if (authCompleted) return
-        // Also "Use your phone instead" from the password form: the options
-        // may have changed while the person was typing.
+        // Also "Use your phone instead" from the password form, which takes back
+        // a password still being checked: it neither signs in nor asks for a code.
+        if (_uiState.value.isLoading) {
+            credentialLoginJob?.cancel()
+            _uiState.update { it.copy(isLoading = false) }
+        }
+        // The options may have changed while the person was typing.
         refreshSignInOptions()
         abandonDeviceCode()
         machine?.restart()
