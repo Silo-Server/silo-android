@@ -112,7 +112,7 @@ fun AutoSubtitleResolution.selectedCandidate(): AutoSubtitleCandidate? =
  * Cascade (unchanged from the detail page):
  * mode `off` → off, or the forced track in the audio's language when forced
  * subs are enabled (web parity); an explicitly empty preferred language → off; no preferred
- * language → nothing, and off under mode `always`; audio already in the preferred
+ * language → as mode `off`, and off under mode `always`; audio already in the preferred
  * language under mode `auto` → off, or the language's forced track when forced
  * subs are enabled; otherwise the best track in the preferred language, falling
  * back to the forced track in the audio's language when forced subs are enabled.
@@ -146,14 +146,15 @@ fun resolveAutoSubtitle(
     val playable = candidates.filterNot(AutoSubtitleCandidate::unplayable)
 
     val mode = context.mode?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: "auto"
+    // Forced lines translate what the audio leaves foreign, so they only help
+    // a viewer who hears that language; one in another language doesn't.
+    val forcedForAudio = if (context.showForced) bestForcedAutoSubtitleCandidate(playable, context.audioLanguage) else null
+    val onlyForcedForAudio = forcedForAudio?.let(AutoSubtitleResolution::Select) ?: AutoSubtitleResolution.Disable
     if (mode == "off") {
         // Off still shows foreign-language dialogue when forced subtitles are
         // on — what the settings copy promises and the web player does: the
         // forced track in the language of the audio that plays, else nothing.
-        if (!context.showForced) return AutoSubtitleResolution.Disable
-        return bestForcedAutoSubtitleCandidate(playable, context.audioLanguage)
-            ?.let(AutoSubtitleResolution::Select)
-            ?: AutoSubtitleResolution.Disable
+        return onlyForcedForAudio
     }
 
     val signature = context.trackSignature
@@ -164,9 +165,9 @@ fun resolveAutoSubtitle(
 
     val targetLanguage = autoSubtitleLanguageKey(preferred)
     if (targetLanguage == null) {
-        // "Always" has no language to choose by, so it means off, also for a
-        // track the server's plan or the file's default flag already turned on.
-        return if (mode == "always") AutoSubtitleResolution.Disable else AutoSubtitleResolution.NoChange
+        // There is no language to choose by, so no full track starts, and one
+        // the server's plan or the file's default flag turned on goes off.
+        return if (mode == "always") AutoSubtitleResolution.Disable else onlyForcedForAudio
     }
 
     val audioLanguage = autoSubtitleLanguageKey(context.audioLanguage)
@@ -182,14 +183,7 @@ fun resolveAutoSubtitle(
         return AutoSubtitleResolution.Disable
     }
 
-    val target = bestAutoSubtitleCandidate(playable, preferred, signature)
-        ?: if (context.showForced) {
-            // Forced lines translate what the audio leaves foreign, so they only
-            // help a viewer who hears that language; one in another language doesn't.
-            bestForcedAutoSubtitleCandidate(playable, context.audioLanguage)
-        } else {
-            null
-        }
+    val target = bestAutoSubtitleCandidate(playable, preferred, signature) ?: forcedForAudio
     return target?.let(AutoSubtitleResolution::Select) ?: AutoSubtitleResolution.NoChange
 }
 

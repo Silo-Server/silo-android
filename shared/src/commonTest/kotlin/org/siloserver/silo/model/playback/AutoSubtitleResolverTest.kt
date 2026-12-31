@@ -431,6 +431,29 @@ class AutoSubtitleResolverTest {
         assertEquals(1, resolve(forced.subtitleTrackSignature()).selectedCandidate()?.selectionIndex)
     }
 
+    @Test
+    fun autoWithoutAPreferredLanguageStartsOnlyTheForcedTrackForTheAudio() {
+        val tracks = listOf(
+            track(lang = "por", title = "Default").copy(isDefault = true),
+            track(lang = "eng", title = "English"),
+            track(lang = "eng", title = "English forced").copy(forced = true),
+            track(lang = "kor", title = "Korean forced").copy(forced = true),
+        )
+        fun resolve(audio: String?, showForced: Boolean = true, signature: SubtitleTrackSignature? = null) = resolveAutoSubtitle(
+            catalogAutoSubtitleCandidates(tracks),
+            AutoSubtitleContext(preferredLanguage = null, mode = "auto", showForced = showForced, audioLanguage = audio, trackSignature = signature),
+        )
+
+        assertEquals("Korean forced", resolve(audio = "ko").selectedCandidate()?.title)
+        // Disable, not NoChange: a track that is already on has to go off.
+        assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ko", showForced = false))
+        assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "ja"))
+        assertEquals(AutoSubtitleResolution.Disable, resolve(audio = "und"))
+        assertEquals(AutoSubtitleResolution.Disable, resolve(audio = null))
+        // A track picked for the series still wins.
+        assertEquals("English", resolve(audio = "ko", signature = tracks[1].subtitleTrackSignature()).selectedCandidate()?.title)
+    }
+
     /** Catalog ordinal of the resolved track — no externals, so ordinal == combined. */
     private fun autoOrdinal(
         tracks: List<SubtitleTrack>,
