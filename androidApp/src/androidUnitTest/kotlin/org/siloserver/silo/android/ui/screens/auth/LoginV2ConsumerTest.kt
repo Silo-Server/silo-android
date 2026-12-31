@@ -40,6 +40,7 @@ class LoginV2ConsumerTest {
                 val tokens = TokenManagerImpl().apply { setServerUrl("https://first.example.test") }
                 val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>(); var calls = 0
                 val client = HttpClient(MockEngine { request ->
+                    if (request.url.encodedPath.endsWith("/second-factor/capability")) return@MockEngine respond("", HttpStatusCode.NotFound)
                     calls++; assertEquals("https://first.example.test/api/v2/auth/login", request.url.toString())
                     entered.complete(Unit); release.await()
                     respond("""{"access_token":"access","refresh_token":"refresh","expires_in":3600,"user":{"id":"1","username":"user","email":"u@example.test","role":"user"}}""",

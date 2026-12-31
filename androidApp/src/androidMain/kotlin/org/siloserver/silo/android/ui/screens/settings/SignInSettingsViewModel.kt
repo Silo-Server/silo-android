@@ -257,7 +257,7 @@ class SignInSettingsViewModel(
                     if (keepsPromptOpen(linked)) {
                         _uiState.update { it.copy(busy = false, passwordError = message) }
                     } else {
-                        _uiState.update { closePrompt(it).copy(busy = false, error = message) }
+                        _uiState.update { closePrompt(it).refused(linked.error, message) }
                     }
                 }
                 is ApiResult.NetworkError -> _uiState.update {
@@ -315,7 +315,7 @@ class SignInSettingsViewModel(
                     if (keepsPromptOpen(issued)) {
                         _uiState.update { it.copy(busy = false, passwordError = message) }
                     } else {
-                        _uiState.update { it.copy(busy = false, passwordPrompt = null, error = message) }
+                        _uiState.update { it.copy(passwordPrompt = null).refused(issued.error, message) }
                     }
                     return@launch
                 }
@@ -385,13 +385,17 @@ class SignInSettingsViewModel(
                     load()
                     _uiState.update { it.copy(busy = false, message = settingsText(CommonR.string.settings_signIn_disconnected, providerLabel(identity))) }
                 }
-                is ApiResult.Error -> _uiState.update { it.copy(busy = false, error = disconnectMessage(result, identity)) }
+                is ApiResult.Error -> _uiState.update { it.refused(result.error, disconnectMessage(result, identity)) }
                 is ApiResult.NetworkError -> _uiState.update {
                     it.copy(busy = false, error = SettingsText.Ui(NativeSignInMessages.text(NativeSignInMessages.networkReason(result))))
                 }
             }
         }
     }
+
+    /** [text] for a change that didn't happen: a note when the person closed the code step, else an error. */
+    private fun SignInSettingsUiState.refused(reason: String, text: SettingsText): SignInSettingsUiState =
+        if (reason == NativeSignInMessages.CODE_NOT_ENTERED) copy(busy = false, message = text) else copy(busy = false, error = text)
 
     private suspend fun onNativeResult(result: NativeSignInResult) {
         if (result.purpose != NativeSignInPurpose.Link) return
@@ -414,7 +418,7 @@ class SignInSettingsViewModel(
             }
             is NativeSignInResult.Failed -> {
                 nativeSignIn.consume(result)
-                _uiState.update { it.copy(busy = false, error = SettingsText.Ui(NativeSignInMessages.text(result.reason, result.providerName))) }
+                _uiState.update { it.refused(result.reason, SettingsText.Ui(NativeSignInMessages.text(result.reason, result.providerName))) }
             }
             is NativeSignInResult.SignedIn -> Unit
         }

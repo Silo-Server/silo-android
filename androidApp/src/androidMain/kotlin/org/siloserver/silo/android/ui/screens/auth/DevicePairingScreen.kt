@@ -232,6 +232,7 @@ fun DevicePairingScreen(
                     Spacer(modifier = Modifier.height(18.dp))
                     AuthErrorBanner(
                         message = error.message(),
+                        isNote = error == DevicePairingError.NotConfirmed,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     )
                     if (error == DevicePairingError.SignInFirst) {
@@ -626,6 +627,8 @@ private fun DevicePairingError.message(): String = when (this) {
     DevicePairingError.Canceled -> stringResource(CommonR.string.signInTv_error_canceled)
     DevicePairingError.Network -> stringResource(CommonR.string.signInTv_error_network)
     DevicePairingError.ProviderUnavailable -> stringResource(CommonR.string.signInTv_error_providerUnavailable)
+    DevicePairingError.NotConfirmed -> stringResource(CommonR.string.signIn_twoStep_fresh_canceled)
+    DevicePairingError.NoSecondFactorMethod -> stringResource(CommonR.string.signIn_twoStep_noMethod)
     is DevicePairingError.Server -> message ?: stringResource(CommonR.string.signInTv_error_generic)
 }
 

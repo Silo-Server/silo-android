@@ -217,6 +217,22 @@ fun LoginScreen(
         }
     }
 
+    val step = state.secondFactor
+    if (step != null || state.recoveryCodeUsed) {
+        if (step != null) {
+            SecondFactorScreen(
+                step = step,
+                onCodeChanged = viewModel::onSecondFactorCodeChanged,
+                onUseMethod = viewModel::onSecondFactorMethod,
+                onSubmit = viewModel::onSecondFactorSubmit,
+                onLeave = viewModel::onSecondFactorLeave,
+            )
+        } else {
+            RecoveryCodeUsedScreen(onContinue = viewModel::onRecoveryCodeUsedSeen)
+        }
+        return
+    }
+
     if (state.choosingAccountProvider) {
         AccountProviderChooser(
             providers = state.providers,

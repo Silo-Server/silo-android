@@ -14,6 +14,9 @@ import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.model.auth.NetworkSignInFailure
 import org.siloserver.silo.model.auth.PasswordLoginFailure
+import org.siloserver.silo.model.auth.SECOND_FACTOR_REQUIRED
+import org.siloserver.silo.model.auth.SecondFactorMethod
+import org.siloserver.silo.model.auth.SecondFactorStep
 import org.siloserver.silo.model.auth.SignInOptions
 import org.siloserver.silo.model.auth.SignInProvider
 import org.siloserver.silo.model.server.ServerEntry
@@ -23,6 +26,7 @@ import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.repository.AuthRepository
 import org.siloserver.silo.repository.ExternalSignInRepository
 import org.siloserver.silo.repository.ServerIdentityRepository
+import org.siloserver.silo.util.wallClockMillis
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -74,6 +78,10 @@ data class LoginUiState(
      * for: ask before replacing it (spec §4.4).
      */
     val replacePrompt: ReplaceExpiredPrompt? = null,
+    /** The password was right and the server wants a code: the screen asks for it instead of the form. */
+    val secondFactor: SecondFactorStep? = null,
+    /** Signed in with a recovery code: the screen says it is used up before going on. */
+    val recoveryCodeUsed: Boolean = false,
 ) {
     val showPasswordForm: Boolean get() = options?.showPasswordForm == true
 
@@ -269,13 +277,13 @@ class LoginViewModel(
                 }
 
                 is ApiResult.Error -> {
-                    val options = _uiState.value.options
-                    val message = passwordLoginMessage(
-                        result,
-                        providerName = options?.oauthProviders?.firstOrNull()?.displayName,
-                        directoryName = options?.directoryProvider?.displayName,
-                    )
-                    _uiState.update { it.copy(isLoading = false, error = message) }
+                    val step = SecondFactorStep.of(result.secondFactor).takeIf { result.error == SECOND_FACTOR_REQUIRED }
+                    if (step?.challenge != null) {
+                        // The challenge stands in for the password from here on.
+                        _uiState.update { it.copy(isLoading = false, password = "", secondFactor = step) }
+                    } else {
+                        _uiState.update { it.copy(isLoading = false, error = refusedText(result)) }
+                    }
                 }
 
                 is ApiResult.NetworkError -> {
@@ -288,6 +296,58 @@ class LoginViewModel(
                 }
             }
         }
+    }
+
+    private fun refusedText(refused: ApiResult.Error): UiText {
+        val options = _uiState.value.options
+        return passwordLoginMessage(
+            refused,
+            providerName = options?.oauthProviders?.firstOrNull()?.displayName,
+            directoryName = options?.directoryProvider?.displayName,
+        )
+    }
+
+    fun onSecondFactorCodeChanged(code: String) = _uiState.update { it.copy(secondFactor = it.secondFactor?.typed(code)) }
+
+    fun onSecondFactorMethod(method: SecondFactorMethod) =
+        _uiState.update { it.copy(secondFactor = it.secondFactor?.using(method)) }
+
+    /** Back from the code step, also while a code is being checked: that answer no longer signs in. */
+    fun onSecondFactorLeave() = _uiState.update { it.copy(secondFactor = null, error = null) }
+
+    fun onSecondFactorSubmit() {
+        val step = _uiState.value.secondFactor?.takeIf { !it.submitting }?.submitted() ?: return
+        _uiState.update { it.copy(secondFactor = step) }
+        if (!step.submitting) return
+        // The step is still the one on screen: every login gets its own challenge.
+        val isShown = { _uiState.value.secondFactor?.challenge == step.challenge }
+        viewModelScope.launch {
+            val result = authRepository.completeSecondFactor(step.answer, screenServerId) {
+                isShown() && serverRegistry.activeServerId.value == screenServerId &&
+                    serverRegistry.activeAccountId.value == openAccountId
+            }
+            if (result is ApiResult.Success) {
+                onSignedIn()
+                if (step.method == SecondFactorMethod.RecoveryCode) {
+                    _uiState.update { it.copy(secondFactor = null, recoveryCodeUsed = true) }
+                } else {
+                    finishSignIn { it.copy(secondFactor = null) }
+                }
+                return@launch
+            }
+            if (!isShown()) return@launch
+            val next = step.after(result, wallClockMillis())
+            _uiState.update {
+                it.copy(secondFactor = next, error = if (next == null && result is ApiResult.Error) refusedText(result) else null)
+            }
+        }
+    }
+
+    /** The person read that their recovery code is used up. */
+    fun onRecoveryCodeUsedSeen() {
+        if (!_uiState.value.recoveryCodeUsed) return
+        _uiState.update { it.copy(recoveryCodeUsed = false) }
+        viewModelScope.launch { finishSignIn { it } }
     }
 
     /** A sign-in on this screen (password or network identity) saved its session. */
@@ -531,6 +591,9 @@ internal fun passwordLoginMessage(
         PasswordLoginFailure.IdentityLinkedElsewhere -> NativeSignInMessages.text("identity_linked_elsewhere", directoryName)
         PasswordLoginFailure.RateLimited -> NativeSignInMessages.text(NativeSignInMessages.RATE_LIMITED)
         PasswordLoginFailure.AccountRequired -> NativeSignInMessages.text(NativeSignInMessages.ACCOUNT_REQUIRED)
+        PasswordLoginFailure.NoSecondFactorMethod -> uiText(CommonR.string.signIn_twoStep_noMethod)
+        PasswordLoginFailure.SecondFactorUnavailable -> uiText(CommonR.string.error_second_factor_unavailable)
+        PasswordLoginFailure.SecondFactorEnded -> uiText(CommonR.string.signIn_twoStep_startAgain)
         PasswordLoginFailure.Other -> error.errorText(CommonR.string.tvSignIn_error_loginFailed)
     }
 

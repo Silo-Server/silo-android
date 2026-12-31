@@ -81,7 +81,9 @@ import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.api.DeviceLoginApi
 import org.siloserver.silo.network.apiv2.RemoteDevice
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.RecentSecondFactor
 import org.siloserver.silo.repository.ServerIdentityRepository
+import org.siloserver.silo.model.auth.SECOND_FACTOR_CANCELED
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemoteMove
@@ -205,6 +207,8 @@ class SiloCastController(
     /** Display name of [profileId] when it is the active profile; null otherwise. */
     private val profileNameProvider: (profileId: String) -> String? = { null },
     private val serverIdentities: ServerIdentityRepository? = null,
+    /** Asks for a code when signing the TV in needs one. */
+    private val secondFactor: RecentSecondFactor? = null,
     /** Rokus added by pairing link or address, with their pairing keys. */
     private val rokuStore: SiloCastRokuStore? = null,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -1551,9 +1555,9 @@ class SiloCastController(
                         throw SiloCastFailure(CommonR.string.cast_remote_error_codeUnverified)
                     }
 
-                    deviceLoginApi
-                        .approveRemotePlaybackForScope(scope.withProfile(profileId), readyOrChallenge.userCode)
-                        .successOrThrow()
+                    val approver = scope.withProfile(profileId)
+                    val approve = suspend { deviceLoginApi.approveRemotePlaybackForScope(approver, readyOrChallenge.userCode) }
+                    (secondFactor?.run(approver, action = approve) ?: approve()).successOrThrow()
                     // A wakeup only. The receiver still verifies approval with the server.
                     if (SiloCastFeature.HandoffApproved in tvFeatures) {
                         send(SiloCastMessage.HandoffApproved(SiloCastHandoffApproved(handoff.requestId)))
@@ -2136,7 +2140,9 @@ class SiloCastController(
 
     private fun <T> ApiResult<T>.successOrThrow(): T = when (this) {
         is ApiResult.Success -> data
-        is ApiResult.Error -> throw if (message.isBlank()) {
+        is ApiResult.Error -> throw if (error == SECOND_FACTOR_CANCELED) {
+            SiloCastFailure(CommonR.string.signIn_twoStep_fresh_canceled)
+        } else if (message.isBlank()) {
             SiloCastFailure(SiloCastText.Res(CommonR.string.cast_remote_error_serverHttp, code))
         } else {
             // Shown in the app language; the TV gets the server's own text.

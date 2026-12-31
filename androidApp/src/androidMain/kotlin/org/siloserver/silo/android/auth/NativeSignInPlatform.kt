@@ -18,6 +18,7 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.ExternalSignInApi
 import org.siloserver.silo.repository.AuthRepository
+import org.siloserver.silo.repository.RecentSecondFactor
 
 /**
  * Signs in through [AuthRepository] and links through [ExternalSignInApi], at
@@ -30,6 +31,8 @@ class RepositoryNativeSignInCompleter(
     private val authRepository: AuthRepository,
     private val api: ExternalSignInApi,
     private val tokenManager: TokenManager,
+    /** Asks for a code when connecting needs one. */
+    private val secondFactor: RecentSecondFactor? = null,
 ) : NativeSignInCompleter {
     /**
      * Redeems only while the saved server's login is the one the flow began
@@ -62,7 +65,8 @@ class RepositoryNativeSignInCompleter(
         if (scope == null || !scope.startedFlow(pending) || NativeSignInProtocol.origin(scope.serverUrl) != pending.startOrigin) {
             return changed()
         }
-        return api.completeLink(scope, code, pending.codeVerifier)
+        val complete = suspend { api.completeLink(scope, code, pending.codeVerifier) }
+        return secondFactor?.run(scope, action = complete) ?: complete()
     }
 
     private suspend fun AuthScopeSnapshot.startedFlow(pending: PendingNativeSignIn): Boolean =
