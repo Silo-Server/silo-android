@@ -213,7 +213,7 @@ class ProfileSettingsController(
         saveSubtitle(SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES, JsonPrimitive(enabled))
 
     /**
-     * Always on, with the preferred [language] it needs to show anything. Saved
+     * Always on, with the preferred [language] it picks subtitles by. Saved
      * together: if the server refuses, neither changes.
      */
     suspend fun setAlwaysOnWithLanguage(language: String): WriteResult {
