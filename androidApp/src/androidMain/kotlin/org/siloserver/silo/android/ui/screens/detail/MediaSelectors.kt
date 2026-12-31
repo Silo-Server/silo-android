@@ -246,23 +246,23 @@ fun PlaybackSelectorDivider() {
 }
 
 /**
- * Loading state with the exact same three 44dp rows, or pills, as [PlaybackSelectorCard].
+ * Loading state with the same 44dp rows, or pills, as [PlaybackSelectorCard]:
+ * three, or four [withEdition].
  * Keeping the complete card mounted while a newly centred episode hydrates
  * prevents the season controls and episode rail from moving vertically.
  */
 @Composable
-fun PlaybackSelectorSkeleton(modifier: Modifier = Modifier) {
-    val labelWidths = listOf(52.dp, 42.dp, 64.dp)
-    val valueWidths = listOf(128.dp, 154.dp, 48.dp)
+fun PlaybackSelectorSkeleton(modifier: Modifier = Modifier, withEdition: Boolean = false) {
+    val rows = listOfNotNull((52.dp to 96.dp).takeIf { withEdition }, 52.dp to 128.dp, 42.dp to 154.dp, 64.dp to 48.dp)
 
     val loading = stringResource(CommonR.string.detail_playbackOptionsLoading)
     val pills = LocalPlaybackSelectorPills.current
     PlaybackSelectorCard(modifier = modifier.semantics { contentDescription = loading }) {
         if (pills) {
-            repeat(3) { SelectorSkeletonShape(width = 120.dp, height = SelectorPillHeight, shape = PillShape) }
+            repeat(rows.size) { SelectorSkeletonShape(width = 120.dp, height = SelectorPillHeight, shape = PillShape) }
             return@PlaybackSelectorCard
         }
-        repeat(3) { index ->
+        rows.forEachIndexed { index, (labelWidth, valueWidth) ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -272,11 +272,11 @@ fun PlaybackSelectorSkeleton(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SelectorSkeletonShape(width = 13.dp, height = 13.dp)
-                SelectorSkeletonShape(width = labelWidths[index], height = 12.dp)
+                SelectorSkeletonShape(width = labelWidth, height = 12.dp)
                 Spacer(modifier = Modifier.weight(1f))
-                SelectorSkeletonShape(width = valueWidths[index], height = 12.dp)
+                SelectorSkeletonShape(width = valueWidth, height = 12.dp)
             }
-            if (index < 2) PlaybackSelectorDivider()
+            if (index < rows.lastIndex) PlaybackSelectorDivider()
         }
     }
 }

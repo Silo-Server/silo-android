@@ -2,7 +2,6 @@ package org.siloserver.silo.model.catalog
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PlaybackEditionsTest {
@@ -17,19 +16,6 @@ class PlaybackEditionsTest {
         assertEquals(listOf("Theatrical", "International"), editions.map { it.label })
         assertEquals(listOf(10), editions[0].versions.map { it.fileId })
         assertEquals(listOf(20, 30), editions[1].versions.map { it.fileId })
-    }
-
-    @Test
-    fun theOnlyEditionIsShownWhenItHasAName() {
-        val directors = FileVersion(fileId = 10, editionRaw = "Director's Cut", editionKey = "directors_cut")
-        val named = playbackEditions(listOf(directors, directors.copy(fileId = 20)))
-        assertTrue(named.showsEdition())
-        assertFalse(named.hasEditionChoices())
-        assertEquals("Director's Cut", named.single().label)
-
-        assertFalse(playbackEditions(listOf(FileVersion(10), FileVersion(20))).showsEdition())
-        assertFalse(playbackEditions(emptyList()).showsEdition())
-        assertTrue(playbackEditions(listOf(FileVersion(10), directors.copy(fileId = 20))).showsEdition())
     }
 
     @Test

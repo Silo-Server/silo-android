@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.widthIn
 import org.siloserver.silo.common.episodegaps.EpisodeGapRail
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
@@ -152,11 +151,10 @@ import org.siloserver.silo.model.catalog.RatingScore
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.takesRating
 import org.siloserver.silo.model.catalog.VersionChapter
+import org.siloserver.silo.model.catalog.editionLabel
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.common.ui.seasonLabel
-import org.siloserver.silo.model.catalog.playbackEditions
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
-import org.siloserver.silo.model.catalog.showsEdition
 import org.siloserver.silo.model.catalog.titleRatings
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.ebook.MediaRelatedItem
@@ -1017,6 +1015,7 @@ private fun TvDetailContent(
             } ?: episode.runtime,
             // The episode's own scores, and none until its detail loads (tvOS heroRatings).
             ratings = activeSeriesPlaybackDetail?.titleRatings().orEmpty(),
+            edition = activeSeriesSelectedVersion?.editionLabel,
         )
     } ?: TvDetailMetadata.factsLine(
         resources = resources,
@@ -1971,12 +1970,6 @@ private fun TvDetailPlaybackSelectionSummary(
             preferredQuality = state.preferredQuality,
         )
     }
-    // Named here even when it is the only one, which has no menu.
-    val editions = remember(playbackDetail) {
-        playbackEditions(versions, playbackDetail?.playbackVariants.orEmpty())
-    }
-    val editionValue = editions.takeIf { it.showsEdition() }
-        ?.let { all -> (all.firstOrNull { selectedVersion?.fileId in it.fileIds } ?: all.first()).label }
     val text = rememberTvPlaybackText()
     val resources = localizedResources()
     // The readout writes every resolved Auto the same way ("Auto · English").
@@ -2028,9 +2021,9 @@ private fun TvDetailPlaybackSelectionSummary(
 
     // Retain presentation only while the next episode resolves. Playback and
     // selector actions continue to use the live, identity-checked state.
-    val resolvedValues = TvPlaybackReadout(editionValue, versionValue, audioValue, subtitleValue)
+    val resolvedValues = Triple(versionValue, audioValue, subtitleValue)
     var previousValues by remember(detail.contentId) {
-        mutableStateOf<TvPlaybackReadout?>(null)
+        mutableStateOf<Triple<String?, String?, String?>?>(null)
     }
     val transitioning = usesNextUp && (
         state.isLoadingNextUpPlaybackDetail || state.episodesLoading || state.seasonsLoading
@@ -2041,45 +2034,27 @@ private fun TvDetailPlaybackSelectionSummary(
     }
 
     Row(
-        // With an edition the line is wider than the hero's text column, and runs past it.
-        modifier = Modifier
-            .height(TV_PLAYBACK_SUMMARY_HEIGHT)
-            .wrapContentWidth(Alignment.Start, unbounded = true),
+        modifier = Modifier.height(TV_PLAYBACK_SUMMARY_HEIGHT),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        displayedValues.edition?.let { edition ->
-            TvPlaybackSummaryItem(
-                label = stringResource(CommonR.string.detail_edition).uppercase(LocaleFormat.interfaceLocale()),
-                value = edition,
-                itemWidth = TV_PLAYBACK_EDITION_ITEM_WIDTH,
-            )
-        }
         TvPlaybackSummaryItem(
             label = stringResource(CommonR.string.detail_readout_version),
-            value = displayedValues.version,
+            value = displayedValues.first,
             itemWidth = TV_PLAYBACK_VERSION_ITEM_WIDTH,
         )
         TvPlaybackSummaryItem(
             label = stringResource(CommonR.string.detail_readout_audio),
-            value = displayedValues.audio,
+            value = displayedValues.second,
             itemWidth = TV_PLAYBACK_AUDIO_ITEM_WIDTH,
         )
         TvPlaybackSummaryItem(
             label = stringResource(CommonR.string.detail_readout_subtitles),
-            value = displayedValues.subtitles,
+            value = displayedValues.third,
             itemWidth = TV_PLAYBACK_SUBTITLE_ITEM_WIDTH,
         )
     }
 }
-
-private data class TvPlaybackReadout(
-    /** Null where the title has no edition to name. */
-    val edition: String?,
-    val version: String?,
-    val audio: String?,
-    val subtitles: String?,
-)
 
 @Composable
 private fun TvPlaybackSummaryItem(
@@ -2146,7 +2121,6 @@ private fun TvPlaybackSummarySkeleton(modifier: Modifier = Modifier) {
 }
 
 private val TV_PLAYBACK_SUMMARY_HEIGHT = 22.dp
-private val TV_PLAYBACK_EDITION_ITEM_WIDTH = 182.dp
 private val TV_PLAYBACK_VERSION_ITEM_WIDTH = 156.5.dp
 private val TV_PLAYBACK_AUDIO_ITEM_WIDTH = 182.dp
 private val TV_PLAYBACK_SUBTITLE_ITEM_WIDTH = 169.dp
