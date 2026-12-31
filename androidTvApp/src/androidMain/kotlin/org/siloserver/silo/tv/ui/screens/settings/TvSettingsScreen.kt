@@ -67,7 +67,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusDirection
@@ -3148,7 +3147,6 @@ internal fun SettingsValueRow(
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
             .heightIn(min = RowHeight)
-            .alpha(if (enabled) 1f else 0.45f)
             // A disabled TV Surface still takes focus.
             .focusProperties { canFocus = enabled }
             .onFocusChanged {
