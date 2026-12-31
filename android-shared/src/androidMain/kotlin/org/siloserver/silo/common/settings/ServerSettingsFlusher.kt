@@ -739,7 +739,7 @@ class DefaultServerSettingsFlusher(
                             .filter { (_, other) -> other.group?.id == group.id }
                             .sortedBy { (_, other) -> other.group?.position }
                             .toMap()
-                        // Otherwise the rest of it is already saved.
+                        // Otherwise the rest of it is already saved or refused.
                         if (ops.size > 1) sentTogether += flushTogether(ops)
                     }
                     val sent = sentTogether[composite] ?: flushOne(composite, op)
