@@ -18,4 +18,14 @@ class OverlayReadableTextTest {
             assertEquals(OverlayColor.White, OverlayPresets.basePaint(PresetId.Vibrant, color(hex)).text, hex)
         }
     }
+
+    @Test
+    fun textOnASeeThroughFillStaysWhite() {
+        fun vibrantOn(fill: String) =
+            applyOverlayStyle(OverlayPresets.preset(PresetId.Vibrant), OverlayStyle(background = fill))
+        for (accent in listOf(color("#f5c518"), null)) {
+            assertEquals(OverlayColor.White, vibrantOn("#00000000").paint(accent).text)
+            assertEquals(OverlayColor.Black, vibrantOn("#ffffff").paint(accent).text)
+        }
+    }
 }

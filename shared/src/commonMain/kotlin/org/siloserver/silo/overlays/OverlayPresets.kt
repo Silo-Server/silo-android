@@ -142,7 +142,10 @@ data class OverlayPreset(
             style.background?.let { fill ->
                 background = if (accentFill && accent != null) accent.mix(STYLE_ACCENT_TINT, fill) else fill
             }
-            val styleText = style.textColor ?: solidFill?.readableText
+            // The preset picked its text for the accent fill. A see-through fill
+            // puts the badge on the artwork instead, where white reads.
+            val seeThroughFill = accentStrategy == AccentStrategy.Background && style.background != null && solidFill == null
+            val styleText = style.textColor ?: solidFill?.readableText ?: OverlayColor.White.takeIf { seeThroughFill }
             if (styleText != null && !accentText) text = styleText
             if (style.borderColor != null && !(accent != null && accentStrategy == AccentStrategy.Border)) {
                 border = style.borderColor
