@@ -35,6 +35,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.livetv.ChannelFilter
 import org.siloserver.silo.common.livetv.LiveControlsEntry
@@ -243,8 +246,21 @@ internal fun BoxScope.TvChannelControls(
     val canSeek by remember { derivedStateOf { clock.value.first != null } }
     val isBehind by remember { derivedStateOf { clock.value.first?.isBehind == true } }
 
+    // The opening that a second quick press went on from, before it had put focus anywhere.
+    var passedEntry by remember { mutableIntStateOf(-1) }
     fun land(place: Place) {
         landing = Landing(place, (landing?.nonce ?: 0) + 1)
+        passedEntry = link.entryNonce
+    }
+    var enteredEntry by remember { mutableIntStateOf(-1) }
+
+    /** Where focus is on its way to, and null once it is there. Quick presses go on from it. */
+    fun awaited(): Place? = when {
+        !visible -> null
+        link.entryNonce != enteredEntry && link.entryNonce != passedEntry && link.entry == LiveControlsEntry.Pause ->
+            Place.Button(TvTransportTarget.PlayPause)
+        landing != null && landing?.nonce != landed -> landing?.place
+        else -> null
     }
 
     val neighbours = shelfRows.neighbours
@@ -312,7 +328,14 @@ internal fun BoxScope.TvChannelControls(
     fun move(up: Boolean) {
         // Also the row that focus is still on its way to.
         val row = shelfState.focused ?: shelfState.current.takeIf { shelfState.isEntering }
+        val awaited = awaited()
         when {
+            awaited is Place.Button -> if (!up) land(Place.Row(shown.first(), entryOf(shown.first()))) else if (canSeek) land(Place.Timeline)
+            awaited is Place.Timeline -> if (!up) land(buttonLeft())
+            awaited is Place.Row -> {
+                val to = shown.indexOf(awaited.row) + if (up) -1 else 1
+                if (to < 0) land(buttonLeft()) else shown.getOrNull(to)?.let { land(Place.Row(it, entryOf(it))) }
+            }
             timelineHasFocus -> if (!up) land(buttonLeft())
             row != null -> {
                 val to = shown.indexOf(row) + if (up) -1 else 1
@@ -346,14 +369,22 @@ internal fun BoxScope.TvChannelControls(
     SideEffect {
         link.onVertical = ::move
         link.onBack = ::back
-        link.hasFocus = { landed == (landing?.nonce ?: 0) }
+        link.hasFocus = { awaited() == null }
         link.onEarlySideways = { right ->
             val buttons = listOf(TvTransportTarget.PlayPause, TvTransportTarget.Channels) + menus.map { TvTransportTarget.Menu(it) }
-            val at = buttons.indexOf((landing?.place as? Place.Button)?.target).coerceAtLeast(0)
-            land(Place.Button(buttons[(at + if (right != rtl) 1 else -1).coerceIn(buttons.indices)]))
+            val by = if (right != rtl) 1 else -1
+            val place = awaited()
+            if (place is Place.Row) {
+                val last = (shelfState.counts[place.row] ?: Int.MAX_VALUE) - 1
+                land(place.copy(index = (place.index + by).coerceIn(0, last.coerceAtLeast(0))))
+            } else {
+                val at = buttons.indexOf((place as? Place.Button)?.target).coerceAtLeast(0)
+                land(Place.Button(buttons[(at + by).coerceIn(buttons.indices)]))
+            }
         }
         link.onEarlySelect = {
-            when (val target = (landing?.place as? Place.Button)?.target) {
+            val place = awaited()
+            when (val target = (place as? Place.Button)?.target) {
                 TvTransportTarget.Channels -> {
                     lastPlace = Place.Button(target)
                     actions.openList(null)
@@ -365,7 +396,7 @@ internal fun BoxScope.TvChannelControls(
                 }
                 TvTransportTarget.PlayPause -> false
                 // On the timeline or a card, OK counts once it has focus. It must not pause the channel instead.
-                else -> landing != null
+                else -> place != null
             }
         }
         link.onListOpens = { returnPlace = lastPlace }
@@ -407,6 +438,8 @@ internal fun BoxScope.TvChannelControls(
         picking = false
         note = null
         shelfState.reset()
+        passedEntry = -1
+        enteredEntry = -1
         // The list leads back to where it was opened from.
         if (!controls.listOpen) {
             lastButton = TvTransportTarget.PlayPause
@@ -416,6 +449,9 @@ internal fun BoxScope.TvChannelControls(
     LaunchedEffect(visible, controls.station.id) { if (visible) rows.refresh(controls.station) }
     LaunchedEffect(visible, link.entryNonce) {
         if (!visible) return@LaunchedEffect
+        enteredEntry = link.entryNonce
+        // A second press went on already.
+        if (passedEntry == link.entryNonce) return@LaunchedEffect
         when (link.entry) {
             LiveControlsEntry.Pause -> land(Place.Button(TvTransportTarget.PlayPause))
             LiveControlsEntry.Timeline -> land(if (canSeek) Place.Timeline else Place.Button(TvTransportTarget.PlayPause))
@@ -442,8 +478,11 @@ internal fun BoxScope.TvChannelControls(
         if (place is Place.Row) {
             // Focus can be nowhere yet, as after a panel.
             withFrameNanos { }
+            if (place.row in shown) shelfState.returnTo(place.row, place.index) else enterRow(TvShelfRow.Info)
+            // Until a card has focus a press would go to whatever Compose finds first.
+            withTimeoutOrNull(ROW_FOCUS_MS) { snapshotFlow { shelfState.focused }.first { it != null } }
             landed = nonce
-            return@LaunchedEffect if (place.row in shown) shelfState.returnTo(place.row, place.index) else enterRow(TvShelfRow.Info)
+            return@LaunchedEffect
         }
         val button = (place as? Place.Button)?.target
         requestFocusUntilObserved(
@@ -725,6 +764,7 @@ internal fun LiveTvStore.isFavorite(entry: OnNowEntry, marks: Map<String, Favori
     if (entry.channel.id in marks) withFavorites(entry.channel, entry.readStamp).favorite else entry.channel.favorite
 
 private const val NOTE_MS = 3_000L
+private const val ROW_FOCUS_MS = 1_000L
 
 /** What reaches the screen, and what comes next. */
 @Composable
