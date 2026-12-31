@@ -76,6 +76,7 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.isTimeout
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.api.DeviceLoginApi
@@ -1816,10 +1817,10 @@ class SiloCastController(
                         reason = cancel.reason,
                         nowPlaying = cancel.nowPlaying,
                         text = cancel.message?.let { message ->
-                            if (cancel.reason == SiloCastHandoffCancelReason.HandoffFailed) {
-                                tvErrorText(message, _state.value.connectedTarget?.isRoku == true, it.serverUrl)
-                            } else {
-                                SiloCastText.Verbatim(message)
+                            when (cancel.reason) {
+                                SiloCastHandoffCancelReason.HandoffFailed, SiloCastHandoffCancelReason.ServerUnreachable ->
+                                    tvErrorText(message, _state.value.connectedTarget?.isRoku == true, it.serverUrl)
+                                else -> SiloCastText.Verbatim(message)
                             }
                         } ?: SiloCastText.Res(CommonR.string.cast_remote_error_setupCancelled),
                     )
@@ -2151,7 +2152,11 @@ class SiloCastController(
             // Shown in the app language; the TV gets the server's own text.
             SiloCastFailure(SiloCastText.Verbatim(message), english = detail)
         }
-        is ApiResult.NetworkError -> throw exception
+        // The exception's own message can name the server's address.
+        is ApiResult.NetworkError -> throw SiloCastFailure(
+            SiloCastText.Res(if (isTimeout) CommonR.string.catalog_error_timeout else CommonR.string.catalog_error_network),
+            cause = exception,
+        )
     }
 
     private companion object {

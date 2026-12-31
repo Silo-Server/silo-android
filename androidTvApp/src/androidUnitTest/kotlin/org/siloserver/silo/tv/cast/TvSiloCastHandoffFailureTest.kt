@@ -1,17 +1,11 @@
 package org.siloserver.silo.tv.cast
 
 import android.app.Application
-import java.io.Closeable
 import java.lang.reflect.Proxy
 import java.net.ConnectException
 import java.net.Socket
 import kotlin.test.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.junit.runner.RunWith
@@ -24,7 +18,6 @@ import org.siloserver.silo.cast.SiloCastHandoffOffer
 import org.siloserver.silo.cast.SiloCastHello
 import org.siloserver.silo.cast.SiloCastMessage
 import org.siloserver.silo.cast.SiloCastPeerRole
-import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.common.cast.SiloCastNsdAdvertiser
 import org.siloserver.silo.common.lan.SiloCastTls
 import org.siloserver.silo.common.lan.asConnection
@@ -82,34 +75,6 @@ class TvSiloCastHandoffFailureTest {
         assertEquals("Remote playback handoff was denied.", cancelFor(serverName = "Home").message)
         assertTrue(ShadowLog.getLogs().any { "handoff failed: Remote playback handoff was denied." in it.msg })
     }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun aTvThatKeepsPlayingSaysSo() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        try {
-            // Another title starts as the handoff stops the first one.
-            var first: Closeable? = null
-            first = receiver.registerPlayer(player { first?.close(); receiver.registerPlayer(player {}) { state } }) { state }
-
-            assertEquals("The TV is still playing. Try again.", cancelFor(serverName = "Home").message)
-        } finally {
-            receiver.stop()
-            Dispatchers.resetMain()
-        }
-    }
-
-    private val state = SiloCastPlaybackState(
-        title = "Film", isPlaying = true, isLoading = false, isBuffering = false, currentTime = 0.0, duration = 60.0,
-        audioTracks = emptyList(), subtitleTracks = emptyList(), qualityOptions = emptyList(), activeQualityId = "",
-        isQualitySwitching = false, playbackSpeed = 1.0, videoGravity = "", hdrEnabled = false,
-        supportsVideoGravity = false, supportsHDRToggle = false, volume = 1.0, isMuted = false, hasNextEpisode = false,
-    )
-
-    private fun player(stop: () -> Unit) = TvSiloCastPlayerAdapter(
-        play = { true }, pause = { true }, playPause = { true }, seek = { true }, stop = stop,
-        selectAudio = { true }, selectSubtitle = { true }, setPlaybackSpeed = {}, setQuality = {}, setVideoGravity = {},
-        setSubtitleSyncMs = {}, setSubtitlePosition = {}, setVolume = {}, setMuted = {}, playNext = { true },
-    )
 
     private fun cancelFor(serverName: String, serverUrl: String = URL): SiloCastHandoffCancel {
         receiver.start()

@@ -21,6 +21,7 @@ import org.siloserver.silo.model.server.hostFromUrl
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.CleartextOriginNotApprovedException
 import org.siloserver.silo.network.TemporaryAuthScope
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.DeviceLoginApi
@@ -406,8 +407,14 @@ class RemotePlaybackIdentityManager(
             message.ifBlank { "Server returned HTTP $code." },
             logged = "Server returned HTTP $code.",
         )
-        // Also covers an answer this TV can't read, which is no connection problem.
-        is ApiResult.NetworkError -> if (exception is IOException) failUnreachable(offer, exception) else throw exception
+        is ApiResult.NetworkError -> when (exception) {
+            is IOException -> failUnreachable(offer, exception)
+            is CleartextOriginNotApprovedException -> failHandoff(
+                "The phone's server uses an unencrypted connection. Connect to it once on the TV, then try again.",
+            )
+            // Such as an answer this TV can't read, which is no connection problem.
+            else -> throw exception
+        }
     }
 
     /** Names the phone's server, unless its name is only the address [ServerEntry.displayName] falls back to. */
@@ -417,7 +424,7 @@ class RemotePlaybackIdentityManager(
         throw RemotePlaybackHandoffException(
             "This TV can't reach ${name ?: "the phone's server"}.",
             cause,
-            logged = "No address of the phone's server answered.",
+            logged = if (cause == null) "No address of the phone's server answered." else "A request to the phone's server failed.",
         )
     }
 

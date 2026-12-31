@@ -80,14 +80,15 @@ internal fun Throwable.castText(@StringRes fallback: Int): SiloCastText =
 
 /**
  * What to show for an error a TV reports. An older Android TV sends a network
- * error's own message, server address included, or names an unnamed server by
- * the host in [serverUrl]; both show as the catalog's network error. Any other
- * text is shown as sent, and so is a Roku's, which only sends its own sentences.
+ * error's own message, server address included, and it or an Apple TV names an
+ * unnamed server by the host in [serverUrl]; both show as the catalog's
+ * network error. Any other text is shown as sent, and so is a Roku's, which
+ * only sends its own sentences.
  */
 internal fun tvErrorText(message: String, isRoku: Boolean, serverUrl: String? = null): SiloCastText {
     // A host with no dot ("tv", "silo") can be an ordinary word, so it only counts in the TV's own sentence.
     val namesHost = serverUrl?.let(::hostFromUrl)?.let { host ->
-        if ('.' in host) message.contains(host, ignoreCase = true) else message == "This TV can't reach $host."
+        if ('.' in host) message.contains(host, ignoreCase = true) else message.endsWith(" TV can't reach $host.")
     } == true
     val hasAddress = namesHost || NETWORK_ADDRESS.containsMatchIn(message)
     return if (hasAddress && !isRoku) {
