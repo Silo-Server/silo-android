@@ -1484,8 +1484,6 @@ fun LibrariesScreen(
     onSettingsClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
     shuffleLauncher: org.siloserver.silo.common.ui.ShuffleLauncher? = null,
-    /** Opens Live TV; null while this profile has none, which hides its menu entry. */
-    onLiveTvClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -1755,7 +1753,6 @@ fun LibrariesScreen(
             mediaScope = state.mediaScope,
             onMediaScopeSelected = viewModel::selectMediaScope,
             onPickLibrary = viewModel::selectLibrary,
-            onLiveTvClick = onLiveTvClick,
             onTabSelected = { tab ->
                 if (tab == state.selectedTab) scrollPageToTop(tab) else viewModel.selectTab(tab)
             },
@@ -2210,7 +2207,6 @@ private fun LibrariesFloatingChrome(
     libraries: List<UserLibrary>,
     tabs: List<LibrariesSubtab>,
     onPickLibrary: (Int) -> Unit,
-    onLiveTvClick: (() -> Unit)?,
     headerCount: Int?,
     activeProfile: Profile?,
     remoteControl: TopBarRemoteControl,
@@ -2259,7 +2255,7 @@ private fun LibrariesFloatingChrome(
                 )
                 TabTopBarActions(
                     glass = hazeState,
-                    pageAction = if (selectedLibrary != null || onLiveTvClick != null) {
+                    pageAction = if (selectedLibrary != null) {
                         {
                             LibrarySectionMenu(
                                 library = selectedLibrary,
@@ -2268,7 +2264,6 @@ private fun LibrariesFloatingChrome(
                                 selectedTab = selectedTab,
                                 onTabSelected = onTabSelected,
                                 onPickLibrary = onPickLibrary,
-                                onLiveTvClick = onLiveTvClick,
                             )
                         }
                     } else {

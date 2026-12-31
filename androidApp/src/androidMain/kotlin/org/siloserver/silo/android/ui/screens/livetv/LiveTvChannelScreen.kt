@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.livetv
 import androidx.activity.compose.BackHandler
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartySoloGuardDialog
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartySoloGuard
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -14,8 +15,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -24,10 +27,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.navigation.SoloPlayer
 import org.siloserver.silo.android.ui.navigation.SoloPlayerWindow
 import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
@@ -51,6 +57,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.livetv.ChannelPhase
 import org.siloserver.silo.livetv.ChannelPlay
 import org.siloserver.silo.livetv.GuideView
+import org.siloserver.silo.model.livetv.TvHomeRow
 import org.siloserver.silo.viewmodel.GuideFilter
 import org.siloserver.silo.viewmodel.LiveTvChannelViewModel
 import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
@@ -218,6 +225,19 @@ internal fun channelPlaybackRequest(
     }
 }
 
+private const val HOME_SOURCE_KEY = "tvHomeSource"
+private const val HOME_FILTER_KEY = "tvHomeFilter"
+private const val HOME_CHANNEL_KEY = "tvHomeChannel"
+
+/** Tells the Live tab, on top of the back stack now, which Home row and channel it was opened for. */
+internal fun NavHostController.openLiveTabFor(row: TvHomeRow, channelId: String?) {
+    currentBackStackEntry?.savedStateHandle?.apply {
+        set(HOME_SOURCE_KEY, row.source)
+        set(HOME_FILTER_KEY, row.collectionId ?: row.group)
+        set(HOME_CHANNEL_KEY, channelId)
+    }
+}
+
 @Composable
 fun LiveTvDestination(
     activePlayback: kotlinx.coroutines.flow.MutableStateFlow<LiveViewer?>,
@@ -226,6 +246,9 @@ fun LiveTvDestination(
     onOpenInLibrary: (String) -> Unit,
     deepLink: Boolean = false,
     initialChannel: String? = null,
+    /** Set in the Live tab: the guide has no Back, shows [profileMenu] and scrolls beneath the tab bar's glass. */
+    tabGlass: HazeState? = null,
+    profileMenu: (@Composable () -> Unit)? = null,
 ) {
     val guide: LiveTvGuideViewModel = koinViewModel()
     val scheduled: LiveTvChannelViewModel = koinViewModel()
@@ -266,23 +289,29 @@ fun LiveTvDestination(
         // Both a row heading and a channel card carry the Home filter. Consume it before tuning
         // so minimizing the player restores the same row without resetting later guide choices.
         val handle = navController.currentBackStackEntry?.savedStateHandle
-        val source = handle?.remove<String>("tvHomeSource")
+        val source = handle?.remove<String>(HOME_SOURCE_KEY)
         if (handle != null && source != null) {
-            val value = handle.remove<String>("tvHomeFilter")
+            val value = handle.remove<String>(HOME_FILTER_KEY)
             guide.showView(GuideView.OnNow)
+            // The tab keeps its last search, which would hide channels of the row.
+            guide.clearSearch()
             when (source) {
                 "favorites" -> guide.setFilter(GuideFilter.Favorites)
                 "collection" -> value?.let { guide.setFilter(GuideFilter.Collection(it)) }
                 "group" -> value?.let { guide.setFilter(GuideFilter.Group(it)) }
             }
         }
+        // A card of a Home row opens its channel here in the tab.
+        handle?.remove<String>(HOME_CHANNEL_KEY)?.let { viewer.open(it, store, guide, requestPlay) }
         if (deepLink) viewer.openInitialChannel(initialChannel, store, guide, requestPlay)
     }
     LaunchedEffect(viewer.link) {
         viewer.link?.let { viewer.followLink(it, store, guide, requestPlay) }
         viewer.link = null
     }
+    val bottomBar = LocalBottomChromeInset.current
     LiveViewerLayout(
+        bottomBar = bottomBar,
         requestPlay = requestPlay,
         tv = false,
         viewer = viewer,
@@ -295,7 +324,19 @@ fun LiveTvDestination(
         onExit = onExit,
         backHandler = { enabled, action -> BackHandler(enabled, action) },
         listing = { watch ->
-            LiveTvGuideScreen(guide, onExit, watch, onOpenInLibrary, viewer)
+            // Above the small player nothing of the list lies under the tab bar.
+            CompositionLocalProvider(LocalBottomChromeInset provides if (viewer.docked) 0.dp else bottomBar) {
+                Box(if (tabGlass != null) Modifier.hazeSource(tabGlass) else Modifier) {
+                    LiveTvGuideScreen(
+                        viewModel = guide,
+                        onBackClick = onExit.takeIf { tabGlass == null },
+                        onWatchChannel = watch,
+                        onOpenInLibrary = onOpenInLibrary,
+                        viewer = viewer,
+                        profileMenu = profileMenu,
+                    )
+                }
+            }
         },
         scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format) },
         pictureInPicture = remember(smallWindow, smallWindowEnabled) { LivePictureInPicture(smallWindow, smallWindowEnabled) },

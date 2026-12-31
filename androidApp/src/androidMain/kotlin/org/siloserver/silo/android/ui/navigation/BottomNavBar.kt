@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -188,6 +189,7 @@ enum class Tab(
     Libraries(Route.Libraries.route, CommonR.string.shell_tab_libraries, LibraryStackIcon, 28.dp),
     ForYou(Route.Recommendations.route, CommonR.string.topBar_forYou, Icons.Rounded.AutoAwesome, 28.dp),
     Calendar(Route.Calendar.route, CommonR.string.topBar_calendar, Icons.Rounded.CalendarMonth, 28.dp),
+    LiveTv(Route.LiveTv.route, CommonR.string.tv_title, Icons.Rounded.LiveTv, 28.dp),
     Downloads(Route.Downloads.route, CommonR.string.tab_downloads, Icons.Rounded.DownloadForOffline, 28.dp),
 }
 
@@ -246,6 +248,8 @@ private val BarTopMargin = 8.dp
 // Keep foldable/tablet chrome at the same physical footprint as the phone
 // capsule instead of stretching one tab item across the expanded window.
 internal val BarExpandedMaxWidth = 380.dp
+// A sixth tab keeps the others at their usual width.
+private val BarSixTabsMaxWidth = 456.dp
 private val ExpandedWindowBreakpoint = 600.dp
 private val MinimizedSize = 48.dp
 private val MinimizedMargin = 28.dp
@@ -341,7 +345,7 @@ fun SiloBottomNavBar(
         val presence = { presenceAnimation.value.coerceIn(0f, 1f) }
         val shownAccessory = accessory ?: lastAccessory[0]?.takeIf { presenceAnimation.value > 0.001f }
 
-        val barWidth = (maxWidth - BarMargin * 2).coerceAtMost(BarExpandedMaxWidth)
+        val barWidth = (maxWidth - BarMargin * 2).coerceAtMost(if (tabs.size > 5) BarSixTabsMaxWidth else BarExpandedMaxWidth)
         val inlineWidth = maxWidth - MinimizedMargin * 2 - MinimizedSize - InlineAccessoryGap
 
         Layout(

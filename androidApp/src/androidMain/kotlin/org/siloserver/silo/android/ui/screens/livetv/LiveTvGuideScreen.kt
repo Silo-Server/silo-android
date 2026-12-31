@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
@@ -100,6 +101,10 @@ import kotlinx.coroutines.launch
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.SiloTopBar
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
+import org.siloserver.silo.android.ui.navigation.LocalBottomNavScrolledToTop
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
+import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.FollowList
@@ -156,14 +161,24 @@ private val BaseRowHeight = 66.dp
 @Composable
 fun LiveTvGuideScreen(
     viewModel: LiveTvGuideViewModel,
-    onBackClick: () -> Unit,
+    /** Null in the Live tab, which has nothing to go back to. */
+    onBackClick: (() -> Unit)?,
     onWatchChannel: (channelId: String) -> Unit,
     onOpenInLibrary: (contentId: String) -> Unit,
     viewer: LiveViewer,
+    /** The profile button at the end of the header, in the Live tab. */
+    profileMenu: (@Composable () -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsState()
     val format = rememberLiveTvFormat(state.chosenTimeZone, state.utcOffsets)
     val place = rememberGuideScroll(state)
+    val shownList: ScrollableState = if (state.view == GuideView.OnNow) place.onNow else place.rows
+    ReportBottomNavPageTop(shownList)
+    val showTabBar = LocalBottomNavScrolledToTop.current
+    LaunchedEffect(state.view) { if (!shownList.canScrollBackward) showTabBar() }
+    OnTabReselected {
+        if (state.view == GuideView.OnNow) place.onNow.animateScrollToItem(0) else viewModel.resetGuide()
+    }
     val filters = channelFilters(state.lineup)
     var searching by rememberSaveable { mutableStateOf(state.search.isNotEmpty()) }
     var query by rememberSaveable { mutableStateOf(state.search) }
@@ -179,6 +194,16 @@ fun LiveTvGuideScreen(
         timeBeforeSearch = place.time.value
         place.time.value = null
         searching = true
+    }
+    // Can be asked for while the player hides the guide, with the search saved.
+    var searchClears by rememberSaveable { mutableIntStateOf(state.searchClears) }
+    LaunchedEffect(state.searchClears) {
+        if (state.searchClears > searchClears) {
+            query = ""
+            searching = false
+            timeBeforeSearch = null
+        }
+        searchClears = state.searchClears
     }
     fun cancelSearch() {
         query = ""
@@ -218,8 +243,11 @@ fun LiveTvGuideScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
         val scale = LocalDensity.current.fontScale
         val titleReserve = 64.dp * scale
-        val filtersBelowTitle = maxWidth < 112.dp + titleReserve + 112.dp * scale
-        val filterWidth = if (filtersBelowTitle) maxWidth - 80.dp else minOf(196.dp, maxWidth - 112.dp - titleReserve)
+        val onBack = if (viewer.returnToPlayer) viewer::restore else onBackClick
+        // The header's margins, search, and Back or the profile button.
+        val buttons = if (onBack != null && profileMenu != null) 160.dp else 112.dp
+        val filtersBelowTitle = maxWidth < buttons + titleReserve + 112.dp * scale
+        val filterWidth = if (filtersBelowTitle) maxWidth - 80.dp else minOf(196.dp, maxWidth - buttons - titleReserve)
         val showFilters = !state.notAvailable && (!searching || state.filter != GuideFilter.All)
         @Composable fun Filters() {
             LiveFilterMenu(
@@ -238,9 +266,10 @@ fun LiveTvGuideScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             SiloTopBar(
                 title = stringResource(CommonR.string.tv_title),
-                onBackClick = if (viewer.returnToPlayer) viewer::restore else onBackClick,
+                onBackClick = onBack,
                 actions = {
                     if (showFilters && !filtersBelowTitle) Filters()
+                    if (profileMenu != null) Box(Modifier.padding(end = 12.dp)) { profileMenu() }
                 },
             )
             if (showFilters && filtersBelowTitle) {
@@ -281,7 +310,7 @@ fun LiveTvGuideScreen(
                 }
             }
         }
-        if (!collectionsOpen) SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        if (!collectionsOpen) SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = LocalBottomChromeInset.current))
     }
 
     state.selection?.let { selection ->
@@ -604,7 +633,7 @@ private fun GuideGrid(
                 },
         ) {
             Ruler(edgeMs, viewMs, pxPerMs, nowMs, format, rulerHeight)
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp + LocalBottomChromeInset.current)) {
                 items(guide.total) { index ->
                     val row = guide[index]
                     val dimmed = row?.channel?.cannotPlay == true

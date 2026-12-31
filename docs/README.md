@@ -6,9 +6,12 @@ Start with the root [README](../README.md) for architecture/build instructions a
 ## Current Product Truth
 
 - Android TV must not expose ebooks or Reading surfaces; ebooks are phone-only.
-- Android mobile navigation is Home, Libraries, For You, Calendar, and Downloads
-  (when the active profile has downloads). Video, Audio, and Reading are library
-  modes under Libraries.
+- Android mobile navigation is Home, Libraries, For You, Calendar, Live (when the
+  server offers Live TV to the active profile), and Downloads (when the active
+  profile has downloads). On phones, the bar holds five tabs, so Live takes
+  Calendar's place and Calendar moves to the profile menu; tablets and open
+  foldables show all six. Video, Audio, and Reading are library modes under
+  Libraries.
 - Android TV navigation is Home, media-type tabs from server libraries, For You,
   and Calendar, plus search and profile actions.
 - Requests is live on phone and TV, server-gated by `requests_enabled`.
