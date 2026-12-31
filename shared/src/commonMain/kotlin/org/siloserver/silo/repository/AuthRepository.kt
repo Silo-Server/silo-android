@@ -47,7 +47,10 @@ import org.siloserver.silo.model.auth.SESSION_NOT_SAVED
 private const val SWITCH_PROBE_TIMEOUT_MS = 3_000L
 
 /** How long a sign-in waits to hear whether the server knows two-step sign-in before going on without it. */
-private const val SECOND_FACTOR_CAPABILITY_TIMEOUT_MS = 2_000L
+private const val SECOND_FACTOR_CAPABILITY_TIMEOUT_MS = 1_000L
+
+/** The same after a refusal that only this answer explains. */
+private const val SECOND_FACTOR_REREAD_TIMEOUT_MS = 10_000L
 
 class AuthRepository(
     private val authApi: AuthApi,
@@ -63,9 +66,13 @@ class AuthRepository(
      */
     private val backgroundScope: CoroutineScope? = null,
 ) : TemporaryPasswordAccount {
-    /** The last server address that said whether it knows two-step sign-in, and its answer. */
+    /** The latest read of whether [serverUrl] knows two-step sign-in; [answer] is null when it didn't say. */
+    private class SecondFactorSupport(val serverUrl: String) {
+        val answer = CompletableDeferred<Boolean?>()
+    }
+
     @Volatile
-    private var secondFactorSupport: Pair<String, Boolean>? = null
+    private var secondFactorSupport: SecondFactorSupport? = null
 
     /**
      * Persists a successful auth response's tokens into the active server's
@@ -260,31 +267,49 @@ class AuthRepository(
      * when it opens, so a password doesn't have to wait for the answer.
      */
     suspend fun prepareSecondFactor(serverUrl: String) {
-        secondFactorSupport = null
         readSecondFactorSupport(serverUrl)
     }
 
     /** Null when the server didn't say, which the next password asks again. */
     private suspend fun readSecondFactorSupport(serverUrl: String): Boolean? {
-        val result = authApi.secondFactorCapability(serverUrl)
-        val supported = when {
-            result is ApiResult.Success -> result.data.signIn
-            result is ApiResult.Error && result.code == 404 -> false
-            else -> return null
+        val read = SecondFactorSupport(serverUrl.trimEnd('/')).also { secondFactorSupport = it }
+        return try {
+            val result = authApi.secondFactorCapability(serverUrl)
+            when {
+                result is ApiResult.Success -> result.data.signIn
+                result is ApiResult.Error && result.code == 404 -> false
+                else -> null
+            }.also(read.answer::complete)
+        } finally {
+            // Cancelled: whoever joined this read isn't left waiting.
+            read.answer.complete(null)
         }
-        secondFactorSupport = serverUrl.trimEnd('/') to supported
-        return supported
     }
 
     /**
      * `login`, saying that this app can ask for a code when the server knows
      * two-step sign-in. A server that doesn't, or doesn't say in time, gets
      * the request it always got: it would refuse the member.
+     *
+     * Such a server may be refusing the missing member with
+     * `local_login_disabled`, so that is no answer about passwords until the
+     * server says whether it knows two-step sign-in.
      */
     private suspend fun passwordLogin(username: String, password: String, serverUrl: String): ApiResult<LoginResponse> {
-        val known = secondFactorSupport?.takeIf { it.first == serverUrl.trimEnd('/') }?.second
-        val asksForCode = known ?: withTimeoutOrNull(SECOND_FACTOR_CAPABILITY_TIMEOUT_MS) { readSecondFactorSupport(serverUrl) }
-        return authApi.login(LoginRequest(username, password, secondFactor = true.takeIf { asksForCode == true }), serverUrl)
+        suspend fun login(asksForCode: Boolean) =
+            authApi.login(LoginRequest(username, password, secondFactor = true.takeIf { asksForCode }), serverUrl)
+
+        val supported = withTimeoutOrNull(SECOND_FACTOR_CAPABILITY_TIMEOUT_MS) {
+            val running = secondFactorSupport?.takeIf { it.serverUrl == serverUrl.trimEnd('/') }
+            running?.answer?.await() ?: readSecondFactorSupport(serverUrl)
+        }
+        val result = login(asksForCode = supported == true)
+        if (supported != null || result !is ApiResult.Error || result.error != "local_login_disabled") return result
+        return when (withTimeoutOrNull(SECOND_FACTOR_REREAD_TIMEOUT_MS) { readSecondFactorSupport(serverUrl) }) {
+            true -> login(asksForCode = true)
+            false -> result
+            null -> ApiResult.NetworkError(IllegalStateException("The server didn't say whether it knows two-step sign-in."))
+        }
     }
 
     /**

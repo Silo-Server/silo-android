@@ -1,5 +1,9 @@
 package org.siloserver.silo.repository
 
+import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
@@ -204,5 +208,70 @@ class SecondFactorSignInTest {
         }
         assertEquals(WRONG_SECOND_FACTOR_CODE, codeFor("body.code"))
         assertEquals("validation_failed", codeFor("body.method"))
+    }
+
+    /** The read the screen started goes on while the password waits for it; there is no second one. */
+    @Test
+    fun aPasswordJoinsTheReadThatIsUnderWay() = runTest {
+        val f = Fixture(this) {
+            if (it.url.encodedPath.endsWith("/capability")) { delay(500); respond("""{"sign_in":true}""", HttpStatusCode.OK, jsonHeader) }
+            else respond(tokenPair, HttpStatusCode.OK, jsonHeader)
+        }
+        f.tokens.setServerUrl("https://silo.test")
+        val opened = launch { f.repository.prepareSecondFactor("https://silo.test") }
+        runCurrent()
+        f.repository.login("u", "p")
+        opened.join()
+        assertEquals(listOf("/auth/second-factor/capability", "/auth/login"), f.sent.map { it.first })
+        assertTrue("second_factor" in f.sent.last().second)
+    }
+
+    @Test
+    fun aPasswordWaitsAboutASecondForASlowServer() = runTest {
+        var loginAt = 0L
+        loginTo(onLogin = { loginAt = testScheduler.currentTime }) { awaitCancellation() }
+        assertTrue(loginAt in 1..1_000, "$loginAt ms")
+    }
+
+    private suspend fun TestScope.loginTo(onLogin: () -> Unit, capability: suspend MockRequestHandleScope.() -> HttpResponseData) {
+        val f = Fixture(this) {
+            if (it.url.encodedPath.endsWith("/capability")) capability() else { onLogin(); respond(tokenPair, HttpStatusCode.OK, jsonHeader) }
+        }
+        f.tokens.setServerUrl("https://silo.test")
+        f.repository.login("u", "p")
+    }
+
+    /**
+     * A server that knows two-step sign-in may answer a login without the
+     * member with `local_login_disabled`. Unless the app knows better, that
+     * says nothing about passwords.
+     */
+    @Test
+    fun aRefusalWithoutAnAnswerAboutTwoStepSignInIsAskedAgain() = runTest {
+        suspend fun signIn(vararg capabilities: suspend MockRequestHandleScope.() -> HttpResponseData): Pair<ApiResult<*>, List<String>> {
+            val answers = ArrayDeque(capabilities.toList())
+            val f = Fixture(this) {
+                when {
+                    it.url.encodedPath.endsWith("/capability") -> answers.removeFirst()()
+                    "second_factor" in it.body.toByteArray().decodeToString() ->
+                        problem(403, SECOND_FACTOR_REQUIRED, ""","second_factor":{"challenge":"c1","methods":["totp"]}""")
+                    else -> problem(403, "local_login_disabled")
+                }
+            }
+            f.tokens.setServerUrl("https://silo.test")
+            return f.repository.login("u", "p") to f.sent.map { it.first.substringAfterLast('/') }
+        }
+        val failed: suspend MockRequestHandleScope.() -> HttpResponseData = { respond("", HttpStatusCode.InternalServerError) }
+        val never: suspend MockRequestHandleScope.() -> HttpResponseData = { awaitCancellation() }
+        val yes: suspend MockRequestHandleScope.() -> HttpResponseData = { respond("""{"sign_in":true}""", HttpStatusCode.OK, jsonHeader) }
+        val no: suspend MockRequestHandleScope.() -> HttpResponseData = { respond("""{"sign_in":false}""", HttpStatusCode.OK, jsonHeader) }
+
+        val (asked, calls) = signIn(failed, yes)
+        assertEquals("c1", assertIs<ApiResult.Error>(asked).secondFactor?.challenge)
+        assertEquals(listOf("capability", "login", "capability", "login"), calls)
+        assertIs<ApiResult.NetworkError>(signIn(failed, failed).first)
+        assertIs<ApiResult.NetworkError>(signIn(never, never).first)
+        assertEquals("local_login_disabled", assertIs<ApiResult.Error>(signIn(failed, no).first).error)
+        assertEquals("local_login_disabled", assertIs<ApiResult.Error>(signIn(no).first).error)
     }
 }
