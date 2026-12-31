@@ -93,13 +93,12 @@ fun ApiResult<*>.errorText(fallback: UiText): UiText = errorTextOrNull() ?: fall
 fun ApiResult<*>.errorTextOrNull(): UiText? = when (this) {
     is ApiResult.Success -> null
     is ApiResult.Error -> text ?: message.takeIf { it.isNotBlank() }?.let(UiText::Raw)
-    is ApiResult.NetworkError -> UiText.Key(if (isTimeout) SharedString.RequestTimeout else SharedString.NetworkError)
+    is ApiResult.NetworkError -> errorText()
 }
 
 /** [errorText] with a shared catalog string as the fallback. */
 fun ApiResult<*>.errorText(fallback: SharedString): UiText = errorText(UiText.Key(fallback))
 
-/** "Network error: <cause>", for loads that show the system's reason. */
-fun ApiResult.NetworkError.detailedErrorText(): UiText =
-    exception.message?.let { UiText.Key(SharedString.NetworkErrorDetail, listOf(it)) }
-        ?: UiText.Key(SharedString.NetworkErrorUnknown)
+/** [errorText] for a request the server didn't answer. The exception's own message can name the server's address: keep it off screens. */
+fun ApiResult.NetworkError.errorText(): UiText =
+    UiText.Key(if (isTimeout) SharedString.RequestTimeout else SharedString.NetworkError)

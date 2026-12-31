@@ -1,5 +1,8 @@
 package org.siloserver.silo.viewmodel
 
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import kotlinx.io.IOException
+import org.siloserver.silo.common.i18n.english
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogResponse
 import org.siloserver.silo.network.ApiResult
@@ -64,6 +67,21 @@ class PersonalListViewModelGenerationTest {
         }
 
         fun start() = loadInitial()
+    }
+
+    /** The exceptions' messages name the server's address, port and request URL. */
+    @Test
+    fun aRequestWithoutAnAnswerIsReportedWithoutTheServersAddress() = runTest {
+        for ((exception, shown) in listOf(
+            IOException("Failed to connect to /203.0.113.7:8080") to "Network error. Check your connection.",
+            HttpRequestTimeoutException("http://203.0.113.7:8080/api/v2/watchlist", 60_000) to
+                "The server took too long to respond. Try again.",
+        )) {
+            val vm = TestList()
+            vm.start()
+            vm.pending.removeFirst().complete(ApiResult.NetworkError(exception))
+            assertEquals(shown, vm.uiState.value.error?.english())
+        }
     }
 
     @Test

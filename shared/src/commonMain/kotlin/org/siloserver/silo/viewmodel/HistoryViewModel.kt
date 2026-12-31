@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionBarrier
@@ -112,7 +112,7 @@ class HistoryViewModel(
                 }
                 is ApiResult.NetworkError -> state.update {
                     it.copy(isLoading = false, isLoadingMore = false, isRefreshing = false,
-                        error = answer.exception.message?.let(UiText::Raw) ?: UiText.Key(SharedString.HistoryLoadFailed))
+                        error = answer.errorText())
                 }
             }
         }

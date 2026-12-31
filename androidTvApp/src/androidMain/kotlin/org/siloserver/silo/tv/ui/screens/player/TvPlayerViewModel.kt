@@ -218,6 +218,8 @@ import org.siloserver.silo.model.subtitles.SubtitleResult
 import org.siloserver.silo.model.subtitles.SubtitleSearchRequest
 import org.siloserver.silo.model.subtitles.SubtitleTranslateRequest
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.NETWORK_ERROR_MESSAGE
+import org.siloserver.silo.network.REQUEST_TIMEOUT_MESSAGE
 import org.siloserver.silo.network.errorMessage
 import org.siloserver.silo.playback.episodesAfter
 import org.siloserver.silo.playback.canonicalSubtitleLanguage
@@ -777,7 +779,7 @@ internal fun aiFailureNotice(message: String): String = TvPlayerErrors.AI_SUBTIT
  * model and [TvVideoPlaybackStarter]). State keeps the English, which the
  * logs, the adb debug hook and source tests read; [res] and [prefixed] map it
  * to the catalog when the screen shows it (see `tvPlayerMessageText`). Text
- * from the server or the shared module has no entry and shows as it is.
+ * from the server has no entry and shows as it is.
  */
 /** A catalog string for one exact [message] held in [TvPlayerViewModel.UiState.error]. */
 data class TvPlayerErrorRes(val message: String, @StringRes val res: Int)
@@ -810,9 +812,7 @@ internal object TvPlayerErrors {
     const val SUPERSEDED = "Playback start was superseded."
     const val VIEWER_CHANGED_DURING_ADOPTION = "The metadata viewer changed during playback adoption."
     const val LOAD_FAILED_PREFIX = "Failed to load content: "
-    const val NETWORK_PREFIX = "Network error: "
     const val START_FAILED_PREFIX = "Failed to start playback: "
-    const val UNEXPECTED_PREFIX = "Unexpected error: "
 
     // Notices (the remote-message toast).
     const val AI_SUBTITLES_FAILED_PREFIX = "AI subtitles failed. "
@@ -864,8 +864,13 @@ internal object TvPlayerErrors {
         PROCESSING_IN_BACKGROUND -> CommonR.string.player_subtitleTools_processingInBackground
         // The shared terminal fallback, for paths that keep only the English (a replacement-load toast).
         SERVER_TERMINAL_FALLBACK_MESSAGE -> CommonR.string.player_error_playbackUnavailable
+        NETWORK_ERROR_MESSAGE -> CommonR.string.catalog_error_network
+        REQUEST_TIMEOUT_MESSAGE -> CommonR.string.catalog_error_timeout
         else -> null
     }
+
+    /** What a start says when the server didn't answer; the exception's message names its address and stays in the logs. */
+    fun network(error: ApiResult.NetworkError): String = error.errorMessage(PLAYBACK_FAILED)
 
     /** A message built as a fixed prefix and a detail: the catalog id for it and the detail. */
     fun prefixed(english: String): Pair<Int, String>? {
@@ -875,9 +880,7 @@ internal object TvPlayerErrors {
 
     private val PREFIXES = mapOf(
         LOAD_FAILED_PREFIX to CommonR.string.player_error_loadFailed,
-        NETWORK_PREFIX to CommonR.string.player_error_network,
         START_FAILED_PREFIX to CommonR.string.player_error_startFailed,
-        UNEXPECTED_PREFIX to CommonR.string.player_error_unexpected,
         AI_SUBTITLES_FAILED_PREFIX to CommonR.string.player_notice_aiSubtitlesFailed,
     )
 }

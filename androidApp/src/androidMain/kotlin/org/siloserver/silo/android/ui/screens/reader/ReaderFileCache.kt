@@ -6,10 +6,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.siloserver.silo.common.diagnostics.SiloLog
+import org.siloserver.silo.common.diagnostics.SiloLogAttribute
 import org.siloserver.silo.common.io.checkedLimitedByteCount
 import org.siloserver.silo.common.io.copyToLimited
+import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isTimeout
 import java.io.File
 import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -143,7 +149,8 @@ internal suspend fun resolveReaderFile(
     val file = cacheReaderFile(cacheDir, fileName, validate) { out ->
         val req = Request.Builder().url(requestUrl)
             .tag(org.siloserver.silo.network.AuthScopeSnapshot::class.java, scope).build()
-        okHttp.newBuilder().followRedirects(false).followSslRedirects(false).build().newCall(req).execute().use { resp ->
+        val call = okHttp.newBuilder().followRedirects(false).followSslRedirects(false).build().newCall(req)
+        readerNetworkCall { call.execute() }.use { resp ->
             // This loader requests a complete representation, never a byte range.
             if (resp.code != 200) error("HTTP ${resp.code} fetching reader file")
             // Kindle->EPUB conversion serves the raw original with this header on
@@ -153,11 +160,43 @@ internal suspend fun resolveReaderFile(
             }
             val body = resp.body ?: error("Empty body fetching reader file")
             validateReaderDeclaredLength(body.contentLength())
-            body.byteStream().use { input -> input.copyReaderInputTo(out) }
+            NetworkInputStream(body.byteStream()).use { input -> input.copyReaderInputTo(out) }
         }
     }
     checkScope()
     file
+}
+
+/**
+ * The server couldn't be reached, or the connection broke, while fetching a
+ * book. Kept apart from the reader's other [IOException]s because the message
+ * of its cause can name the server's address, which no reader may show.
+ */
+internal class ReaderNetworkException(cause: IOException) : IOException(cause) {
+    val error = ApiResult.NetworkError(cause)
+}
+
+private inline fun <T> readerNetworkCall(block: () -> T): T =
+    try {
+        block()
+    } catch (e: IOException) {
+        val failure = ReaderNetworkException(e)
+        // Books don't go through the API client, which logs its own failures. Only the type: the message can name the server.
+        val errorCode = if (failure.error.isTimeout) "timeout" else e::class.simpleName ?: "unknown"
+        SiloLog.w(
+            category = DiagnosticsLogCategory.NETWORK,
+            tag = "Reader",
+            message = "book download failed",
+            attributes = mapOf("error_code" to SiloLogAttribute.Text(errorCode)),
+        )
+        throw failure
+    }
+
+/** Marks failed reads as network failures, so a failed write to the cache isn't taken for one. */
+private class NetworkInputStream(input: InputStream) : FilterInputStream(input) {
+    override fun read(): Int = readerNetworkCall { super.read() }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int = readerNetworkCall { super.read(b, off, len) }
 }
 
 internal fun readerRemoteCacheFileName(url: String,

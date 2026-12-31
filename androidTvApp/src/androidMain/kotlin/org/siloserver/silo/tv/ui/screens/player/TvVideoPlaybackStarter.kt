@@ -166,7 +166,7 @@ class TvVideoPlaybackStarter(
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
-                    TvPlayerErrors.NETWORK_PREFIX + r.exception.message,
+                    TvPlayerErrors.network(r),
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
                 )
@@ -399,7 +399,7 @@ class TvVideoPlaybackStarter(
                     if (r.exception is org.siloserver.silo.common.player.DirectPlanNotOpenedException) {
                         SERVER_TERMINAL_FALLBACK_MESSAGE
                     } else {
-                        TvPlayerErrors.NETWORK_PREFIX + r.exception.message
+                        TvPlayerErrors.network(r)
                     },
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
@@ -600,7 +600,7 @@ class TvVideoPlaybackStarter(
         } catch (e: Exception) {
             discardUnpublishedSession(unpublishedSessionId, lifecycleAdopted)
             Log.e(TAG, "Error loading content", e)
-            failure(request.contentId, TvPlayerErrors.UNEXPECTED_PREFIX + e.message, e, PlaybackDiagnosticsCode.UNEXPECTED)
+            failure(request.contentId, TvPlayerErrors.PLAYBACK_FAILED, e, PlaybackDiagnosticsCode.UNEXPECTED)
         }
     }
 
@@ -633,8 +633,8 @@ class TvVideoPlaybackStarter(
         directUnavailable: Boolean = false,
         retryable: Boolean = true,
     ): VideoPlaybackStartResult.Error {
-        // Log the throwable here instead of stashing it on the (unread) result —
-        // the message already carries the human-facing detail.
+        // Log the throwable here: the message leaves its detail out, since the
+        // screen shows the message.
         if (cause != null) Log.w(TAG, "Playback start failed: $message", cause)
         return VideoPlaybackStartResult.Error(
             contentId = contentId,

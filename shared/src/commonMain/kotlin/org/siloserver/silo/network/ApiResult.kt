@@ -85,7 +85,8 @@ val ApiResult.NetworkError.isTimeout: Boolean
         }
 
 /**
- * English error text for a failed [ApiResult], for logs; screens use
+ * English error text for a failed [ApiResult], for logs and for state that
+ * keeps English and maps it to the catalog when shown; other screens use
  * [errorText][org.siloserver.silo.common.i18n.errorText]. The server-provided
  * message when present, [fallback] when it is blank, and the standard
  * network-error copy for [ApiResult.NetworkError]. Total over the sealed

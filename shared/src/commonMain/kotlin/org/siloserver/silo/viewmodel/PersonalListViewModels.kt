@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
-import org.siloserver.silo.common.i18n.detailedErrorText
 import org.siloserver.silo.common.i18n.errorText
 
 /**
@@ -329,7 +328,7 @@ abstract class PersonalListViewModel(
                         it.copy(
                             isLoading = false,
                             isLoadingMore = false,
-                            error = r.detailedErrorText(),
+                            error = r.errorText(),
                         )
                     }
                 }
