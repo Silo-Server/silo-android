@@ -567,6 +567,27 @@ class SiloCastFollowedTvTest {
         phone.keepsTheErrorOf(bedroom, SiloCastText.Verbatim("This title can't be played."))
     }
 
+    @Test fun anErrorThatStaysGoesByItselfWhenTheTvFallsSilent() {
+        bedroom.failsWith = "Remote playback handoff failed."
+        val phone = Phone(dispatcher = StandardTestDispatcher(clock))
+        // The phone's time stands still meanwhile.
+        fun soon(what: String, condition: () -> Boolean) = phone.eventually(what) {
+            clock.runCurrent()
+            condition()
+        }
+        phone.controller.connect(bedroom.target)
+        soon("the TV says what it plays") { phone.controller.state.value.playbackState != null }
+        phone.plays("next")
+        soon("the viewer hears why") { phone.controller.state.value.error != null }
+        // A Roku and an Apple TV say once that their title ended, and no more after that.
+        bedroom.film = "ended"
+        bedroom.reportAgain()
+        soon("the phone hears of it") { phone.controller.state.value.playbackState?.contentId == "ended" }
+        assertNotNull(phone.controller.state.value.error, "it stays for now")
+        pass(6.0)
+        assertNull(phone.controller.state.value.error)
+    }
+
     @Test fun anErrorThatStaysGoesWithTheConnection() {
         bedroom.failsWith = "Remote playback handoff failed."
         val phone = Phone()

@@ -348,6 +348,9 @@ class SiloCastController(
     private var errorStaysUntilMs = 0L
 
     @Volatile
+    private var heldErrorJob: Job? = null
+
+    @Volatile
     private var remoteScreenVisible = false
 
     @Volatile
@@ -577,7 +580,7 @@ class SiloCastController(
                 } else {
                     // The TV turned this handoff down (another device's play
                     // superseded it, a watch party is on); the session stays.
-                    _state.update { it.playFailed(error.text).copy(isConnecting = false, connectingDeviceId = null) }
+                    _state.update { it.playFailedOn(target, error.text) }
                     _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
                 }
             } catch (error: SiloCastUnpickedTv) {
@@ -597,10 +600,7 @@ class SiloCastController(
                 _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
             } catch (error: Throwable) {
                 if (isCurrentLaunch(self)) {
-                    _state.update {
-                        it.playFailed(error.castText(CommonR.string.cast_remote_error_unableToCast))
-                            .copy(isConnecting = false, connectingDeviceId = null)
-                    }
+                    _state.update { it.playFailedOn(target, error.castText(CommonR.string.cast_remote_error_unableToCast)) }
                     _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
                 }
             } finally {
@@ -633,6 +633,22 @@ class SiloCastController(
     private fun SiloCastControllerState.playFailed(error: SiloCastText?): SiloCastControllerState {
         errorStaysUntilMs = nowMs() + ERROR_SHOWN_MS
         return copy(launch = null, error = error)
+    }
+
+    /** The viewer may be on another TV by now. The error is not held over that one. */
+    private fun SiloCastControllerState.playFailedOn(target: SiloCastTarget, error: SiloCastText): SiloCastControllerState {
+        val ended = if (connectedTarget?.deviceId == target.deviceId) playFailed(error) else copy(launch = null, error = error)
+        return ended.copy(isConnecting = false, connectingDeviceId = null)
+    }
+
+    /** A Roku or an Apple TV reports once when its title ends, then goes quiet, so no later report takes [held] away. */
+    private fun clearWhenItsTimeIsUp(held: SiloCastText) {
+        val until = errorStaysUntilMs
+        heldErrorJob?.cancel()
+        heldErrorJob = scope.launch {
+            delay(until - nowMs())
+            _state.update { if (it.error == held && errorStaysUntilMs == until) it.copy(error = null) else it }
+        }
     }
 
     /** For a Play that ended while the Remote is connected. */
@@ -1874,6 +1890,7 @@ class SiloCastController(
                 var started = false
                 var failed = false
                 var applied = false
+                var heldError: SiloCastText? = null
                 synchronized(volumeStateLock) {
                     if (controlTransport?.connection !== source || _state.value.connectedTarget == null) return
                     val incoming = message.state.copy(contextActions = message.state.contextActions?.offered())
@@ -1911,16 +1928,18 @@ class SiloCastController(
                         val finished = launch != null && pending == null
                         failed = finished && !next.error.isNullOrBlank()
                         started = finished && !failed
+                        heldError = it.error.takeIf { now < errorStaysUntilMs }
                         it.copy(
                             playbackState = next,
                             isPlaying = playing,
-                            error = it.error.takeIf { now < errorStaysUntilMs },
+                            error = heldError,
                             isAutoResuming = if (!isIdle) false else it.isAutoResuming,
                             launch = pending,
                         )
                     }
                 }
                 if (!applied) return
+                heldError?.let(::clearWhenItsTimeIsUp)
                 if (failed) _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
                 if (started) _launchFeedback.tryEmit(SiloCastLaunchFeedback.Started)
             }
@@ -2069,6 +2088,7 @@ class SiloCastController(
             lastPlayed = null
             pendingReceipts.clear()
             volumeReconciler.clear()
+            errorStaysUntilMs = 0L
             _state.update {
                 it.copy(
                     connectedTarget = null,
