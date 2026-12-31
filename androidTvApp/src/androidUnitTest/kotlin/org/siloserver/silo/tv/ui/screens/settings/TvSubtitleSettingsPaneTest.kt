@@ -121,6 +121,20 @@ class TvSubtitleSettingsPaneTest {
     }
 
     @Test
+    fun selectHeldOnADisabledRowDoesNotChangeTheBehavior() {
+        showPane()
+        behavior.press(Key.DirectionDown)
+        language.performKeyInput { keyDown(Key.DirectionCenter) }
+        state = state.copy(subtitleMode = SubtitleMode.Off)
+        behavior.assertIsFocused()
+        behavior.performKeyInput { keyUp(Key.DirectionCenter) }
+        assertEquals(emptyList<SubtitleMode>(), chosenModes)
+
+        behavior.press(Key.DirectionCenter)
+        assertEquals(listOf(SubtitleMode.Auto), chosenModes)
+    }
+
+    @Test
     fun focusIsNotLostWhenTwoSavesAreRefusedRightAfterEachOther() {
         showPane()
         behavior.press(Key.DirectionDown)

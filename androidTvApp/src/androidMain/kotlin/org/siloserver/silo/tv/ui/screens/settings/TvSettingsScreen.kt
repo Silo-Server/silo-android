@@ -57,6 +57,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -168,6 +169,7 @@ import org.siloserver.silo.tv.ui.components.TvDialog
 import org.siloserver.silo.tv.ui.components.TvDialogAction
 import org.siloserver.silo.tv.ui.components.TvDialogActionStyle
 import org.siloserver.silo.tv.ui.components.TvSignOutDialog
+import org.siloserver.silo.tv.ui.components.ignoreOpeningSelectPress
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
@@ -2098,6 +2100,7 @@ internal fun TvSubtitleSettingsPane(
     val latestEnabled by rememberUpdatedState(mapOf(SubtitlePicker.Language to languageEnabled, SubtitlePicker.FallbackLanguage to fallbackEnabled))
     val languageFocus = remember { FocusRequester() }
     var focusedLanguageRow by remember { mutableStateOf<SubtitlePicker?>(null) }
+    var focusRescues by remember { mutableIntStateOf(0) }
     fun trackFocus(row: SubtitlePicker) = Modifier.onFocusChanged {
         when {
             it.isFocused -> focusedLanguageRow = row
@@ -2112,6 +2115,7 @@ internal fun TvSubtitleSettingsPane(
         // Kept until focus has moved: the next change can cancel this one.
         focusedLanguageRow = inUse
         activePicker = null
+        focusRescues++
         withFrameNanos { }
         (if (languageEnabled) languageFocus else firstFocusRequester)
             .claimFocusOrReport(target = "settings_subtitles", action = "language_row_disabled")
@@ -2168,6 +2172,8 @@ internal fun TvSubtitleSettingsPane(
                         onSelect = onSubtitleModeChanged,
                         caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
                         focusRequester = firstFocusRequester,
+                        // Select may still be down when focus is sent here.
+                        modifier = Modifier.ignoreOpeningSelectPress(focusRescues),
                     )
                     SettingsValueRow(
                         label = stringResource(CommonR.string.settings_control_language),
