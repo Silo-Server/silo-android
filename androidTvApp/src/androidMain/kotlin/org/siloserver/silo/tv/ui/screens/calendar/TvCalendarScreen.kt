@@ -116,6 +116,7 @@ import org.siloserver.silo.tv.ui.focus.TvReturnSection
 import org.siloserver.silo.tv.ui.focus.TvReturnTarget
 import org.siloserver.silo.tv.ui.focus.TvReturnTargetSaver
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
+import org.siloserver.silo.tv.ui.focus.rememberTvRowPlace
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.focus.resolveTvReturnTarget
 import org.siloserver.silo.tv.ui.shell.TvTopMenuLayout
@@ -811,6 +812,8 @@ private fun WeekStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // Entering the strip lands on the selected day, not on the one below the filter.
+            .focusProperties { onEnter = { selectedDayFocusRequester.requestFocus() } }
             .focusGroup(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.md),
@@ -1372,10 +1375,24 @@ private fun DayShelf(
     val targetItemId by rememberUpdatedState(items.getOrNull(targetCardIndex)?.contentId)
     var shelfHasFocus by remember { mutableStateOf(false) }
     var focusedItemId by remember { mutableStateOf<String?>(null) }
+    // Moving between days returns to the card each row was left on, or its first.
+    val place = rememberTvRowPlace()
 
+    // Another filter or a reload can move or remove that card while the row keeps
+    // its scroll. Only a card on screen can take focus, so bring the one the row
+    // is entered at back into view.
+    LaunchedEffect(items) {
+        if (items.isEmpty()) return@LaunchedEffect
+        // Past the layout of these items, not of the ones before them.
+        withFrameNanos { }
+        val shown = snapshotFlow { rowState.layoutInfo.visibleItemsInfo }.first { it.isNotEmpty() }
+        val entry = items.indexOfFirst { place.isAt(it.contentId) }.coerceAtLeast(0)
+        if (!shelfHasFocus && shown.none { it.index == entry }) rowState.scrollToItem(entry)
+    }
     LaunchedEffect(focusRequest) {
         if (focusRequest > 0 && items.isNotEmpty()) {
             val requestedItemId = targetItemId
+            place.moveTo(requestedItemId)
             rowState.scrollToItem(targetCardIndex)
             // onFocusApplied() retires the pending request. Retiring it after a
             // claim that was dropped loses the request entirely — nothing
@@ -1423,6 +1440,7 @@ private fun DayShelf(
                 state = rowState,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(place.row(returning = { null }, first = targetCardFocusRequester))
                     .focusGroup(),
                 contentPadding = PaddingValues(
                     start = Spacing.safeArea,
@@ -1437,8 +1455,10 @@ private fun DayShelf(
                         item = item,
                         // The card the pending token names holds the requester,
                         // so one mechanism serves both a week-strip day
-                        // selection and a restored return.
+                        // selection and a restored return. Without a token that
+                        // is the first card, where a new row is entered.
                         focusRequester = targetCardFocusRequester.takeIf { index == targetCardIndex },
+                        placeModifier = place.card(item.contentId),
                         onFocusChanged = { focused ->
                             if (focused) {
                                 focusedItemId = item.contentId
@@ -1530,6 +1550,7 @@ private val posterShape = RoundedCornerShape(10.dp)
 private fun CalendarEventCard(
     item: CalendarItem,
     focusRequester: FocusRequester?,
+    placeModifier: Modifier,
     onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
@@ -1565,6 +1586,7 @@ private fun CalendarEventCard(
             colors = CardDefaults.colors(containerColor = Color.White.copy(alpha = 0.06f)),
             modifier = Modifier
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .then(placeModifier)
                 .size(posterWidth, posterHeight),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
