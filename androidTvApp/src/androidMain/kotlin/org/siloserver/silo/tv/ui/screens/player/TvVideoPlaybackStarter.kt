@@ -229,10 +229,8 @@ class TvVideoPlaybackStarter(
                 preferredQuality = preferredQuality,
                 fromBeginning = isExplicitStartOver(request.resumePositionOverride),
                 targetVariants = watchDetail.playbackVariants,
-                fallbackSubtitleLanguage = effectiveSubtitleFallback(
-                    watchDetail.effectiveSubtitleLanguage,
-                    watchDetail.effectiveSubtitleFallbackLanguage,
-                ),
+                preferredSubtitleLanguage = watchDetail.effectiveSubtitleLanguage,
+                fallbackSubtitleLanguage = watchDetail.effectiveSubtitleFallbackLanguage,
             )
             val version = watchDetail.versions.first { it.fileId == resolvedEpisodeSelection.fileId }
             // The server rejects -1, while the Ready result retains it for the
@@ -713,6 +711,7 @@ fun resolveTvPlaybackStartSelection(
     /** A start from the beginning opens a multi-part item at its first part. */
     fromBeginning: Boolean = false,
     targetVariants: List<org.siloserver.silo.model.catalog.PlaybackVariant> = emptyList(),
+    preferredSubtitleLanguage: String? = null,
     fallbackSubtitleLanguage: String? = null,
 ): ResolvedEpisodeSelection {
     require(targetVersions.isNotEmpty()) { "targetVersions must not be empty" }
@@ -734,6 +733,7 @@ fun resolveTvPlaybackStartSelection(
             catalogTracks = selectedVersion.subtitleTracks.orEmpty(),
             plannedTracks = emptyList(),
         ),
+        preferredLanguage = preferredSubtitleLanguage,
         fallbackLanguage = fallbackSubtitleLanguage,
     )
     // Audio travels the same way subtitles do — by what the track IS, not where

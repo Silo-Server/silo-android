@@ -146,12 +146,12 @@ class ProfileSettingsController(
         }
         val owner = captureAuthority?.invoke()
         val fallbackSupported = storesFallback(owner)
-        var result = if (availability == Availability.AVAILABLE) repository.getEffectiveValues(readableKeys(owner)) else null
+        var result = if (availability == Availability.AVAILABLE) repository.getEffectiveValues(readableKeys(owner), authority = owner) else null
         // Read after the server's answer, so a change that lands meanwhile is in one or the other.
         val unsaved = unsavedValues()
         // The answer can be older than a change that left the queue meanwhile.
         if (result is ApiResult.Success && !unsaved.keys.containsAll(unsavedBefore.keys)) {
-            result = repository.getEffectiveValues(readableKeys(owner))
+            result = repository.getEffectiveValues(readableKeys(owner), authority = owner)
         }
         return if (result is ApiResult.Success) {
             val snapshot = snapshotOf(result.data).with(unsaved)

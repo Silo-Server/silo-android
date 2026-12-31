@@ -3074,10 +3074,8 @@ class TvItemDetailViewModel(
         val carriedSubtitle = resolveEpisodeSubtitleIntent(
             intent = handoff?.subtitle ?: EpisodeSubtitleIntent.auto(),
             targetSubtitles = targetSubtitleChoices,
-            fallbackLanguage = effectiveSubtitleFallback(
-                detail.effectiveSubtitleLanguage,
-                detail.effectiveSubtitleFallbackLanguage,
-            ),
+            preferredLanguage = detail.effectiveSubtitleLanguage,
+            fallbackLanguage = detail.effectiveSubtitleFallbackLanguage,
         )
         val durable = userItemState.localTrackSelection(episodeContentId, selectedVersion.fileId)
             ?.withSeriesTrackChoices(

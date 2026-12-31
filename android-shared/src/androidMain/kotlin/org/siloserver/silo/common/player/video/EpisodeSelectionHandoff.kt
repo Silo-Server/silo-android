@@ -289,13 +289,15 @@ fun resolveEpisodeSourceIntent(
 }
 
 /**
- * [fallbackLanguage] is the viewer's fallback subtitle language. Where a full
- * track was chosen and only a forced one is left in its language, a full track
- * in the fallback language goes first: no index then, so Auto picks it.
+ * Where a full track was chosen and only a forced one is left in its language,
+ * a full track in [fallbackLanguage] goes first: no index then, so Auto picks
+ * it. That needs the choice to be the item's [preferredLanguage], which Auto
+ * goes by; one that couldn't be saved keeps the forced track.
  */
 fun resolveEpisodeSubtitleIntent(
     intent: EpisodeSubtitleIntent,
     targetSubtitles: List<PlayerSubtitleInfo>,
+    preferredLanguage: String? = null,
     fallbackLanguage: String? = null,
 ): ResolvedEpisodeSubtitle = when (intent.mode) {
     EpisodeSubtitleMode.AUTO -> ResolvedEpisodeSubtitle(
@@ -318,6 +320,7 @@ fun resolveEpisodeSubtitleIntent(
                     ?.track
                     ?.takeUnless { track ->
                         track.forced == true && intent.forced != true &&
+                            canonicalSubtitleLanguage(preferredLanguage) == intent.language &&
                             canonicalSubtitleLanguage(fallbackLanguage) != intent.language &&
                             !targetSubtitles.hasFullTrackIn(intent.language) &&
                             targetSubtitles.hasFullTrackIn(fallbackLanguage)
