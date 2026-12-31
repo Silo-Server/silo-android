@@ -2107,12 +2107,15 @@ internal fun TvSubtitleSettingsPane(
     }
     // A refused save can disable the row in use, or the one whose list is open.
     LaunchedEffect(languageEnabled, fallbackEnabled) {
-        if (latestEnabled[activePicker ?: focusedLanguageRow] != false) return@LaunchedEffect
+        val inUse = activePicker ?: focusedLanguageRow
+        if (latestEnabled[inUse] != false) return@LaunchedEffect
+        // Kept until focus has moved: the next change can cancel this one.
+        focusedLanguageRow = inUse
         activePicker = null
-        focusedLanguageRow = null
         withFrameNanos { }
         (if (languageEnabled) languageFocus else firstFocusRequester)
             .claimFocusOrReport(target = "settings_subtitles", action = "language_row_disabled")
+        if (focusedLanguageRow == inUse) focusedLanguageRow = null
     }
 
     val subtitleModeOptions = listOf(

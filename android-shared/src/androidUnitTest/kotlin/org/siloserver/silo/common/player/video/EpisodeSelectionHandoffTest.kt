@@ -126,15 +126,16 @@ class EpisodeSelectionHandoffTest {
         val intent = captureEpisodeSubtitleIntent(1, listOf(picked))
         val forced = subtitle(3, "nl", "srt", "Dutch (Forced)", "embedded", forced = true)
         val english = subtitle(4, "en", "srt", "English", "embedded", forced = false)
-        fun carried(targets: List<PlayerSubtitleInfo>, fallback: String?, preferred: String? = "nl") =
-            resolveEpisodeSubtitleIntent(intent, targets, preferred, fallback).trackIndex
+        fun carried(targets: List<PlayerSubtitleInfo>, fallback: String?, preferred: String? = "nl", mode: String = "always") =
+            resolveEpisodeSubtitleIntent(intent, targets, preferred, mode, fallback).trackIndex
 
         assertNull(carried(listOf(forced, english), "en"))
         assertEquals(3, carried(listOf(forced, english), null))
         assertEquals(3, carried(listOf(forced, english), "nl-BE"))
         assertEquals(3, carried(listOf(forced, english.copy(forced = true)), "en"))
         assertEquals(1, carried(listOf(forced, english, picked), "en"))
-        // The choice was never saved, so Auto would go by another language.
+        // The choice was never saved, so Auto could pick something else, or nothing.
+        assertEquals(3, carried(listOf(forced, english), "en", mode = "auto"))
         assertEquals(3, carried(listOf(forced, english), "en", preferred = "fr"))
         assertEquals(3, carried(listOf(forced, english), "en", preferred = null))
     }
