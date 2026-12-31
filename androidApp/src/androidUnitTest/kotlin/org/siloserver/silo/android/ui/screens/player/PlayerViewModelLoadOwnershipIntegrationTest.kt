@@ -783,7 +783,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
         try {
             val viewModel = fixture.viewModel
-            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1, initialAudioTrackIndex = 0, initialSubtitleTrackIndex = 0)
             starter.awaitRequestCount(1)
             // The server plays another file than the one asked for.
             starter.complete(0, ready(starter.request(0), "phone").copy(fileId = 2, mediaFileId = 2))
@@ -792,11 +792,16 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             viewModel.onMediaMountApplied(mount)
             viewModel.onFirstVideoFrameRendered(mount)
             viewModel.onPositionChanged(600_000L, 7_200_000L)
+            viewModel.mutableUiState().update {
+                it.copy(audioTracks = listOf(AudioTrack(index = 0), AudioTrack(index = 1)), selectedAudioIndex = 1)
+            }
 
             assertTrue(viewModel.handOffToCast(fileId = 2))
             assertTrue(viewModel.resumeAfterCast(positionSeconds = 1_800.0))
             starter.awaitRequestCount(2)
             assertEquals(2, starter.request(1).preferredFileId)
+            assertEquals(1, starter.request(1).audioTrackIndex, "that file's track, not file 1's")
+            assertNull(starter.request(1).subtitleTrackIndex, "file 1's number names another track here")
             starter.complete(1, VideoPlaybackStartResult.Error(contentId = "movie", message = "failed"))
             viewModel.awaitState { it.error != null }
 

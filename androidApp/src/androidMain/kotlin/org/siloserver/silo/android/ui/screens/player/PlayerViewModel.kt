@@ -7452,8 +7452,20 @@ class PlayerViewModel(
         val sessionId = ownedSessionId
         if (sessionId == null || exitPrepared.get() || !canHandOffToCast(state, fileId)) return false
         // Reads what is playing, so before anything below is reset.
-        // The file that plays now: a replan can have left the one first asked for.
-        loadAfterCast = args.retrying(state).copy(preferredFileId = fileId)
+        val again = args.retrying(state)
+        // A replan can have left the file first asked for. The track numbers
+        // asked for belong to that file: take the audio that plays now, and
+        // leave the subtitle to the choice [retrying] carries by identity.
+        loadAfterCast = if (fileId == args.preferredFileId) {
+            again
+        } else {
+            again.copy(
+                preferredFileId = fileId,
+                initialAudioTrackIndex = desiredAudio?.takeIf { it.explicit && it.fileId == fileId }?.catalogOrdinal
+                    ?: state.selectedAudioIndex.takeIf { it in state.audioTracks.indices },
+                initialSubtitleTrackIndex = null,
+            )
+        }
         submitFinalPosition()
         bufferingQualityController.onNewAttempt()
         loadOwners.invalidate()
