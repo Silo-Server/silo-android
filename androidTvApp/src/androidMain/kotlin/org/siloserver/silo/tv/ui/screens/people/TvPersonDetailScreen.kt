@@ -254,7 +254,13 @@ internal fun TvPersonDetailContent(
                 onOpenItemDetail(contentId)
             },
             onLoadMore = onLoadMore,
-            restoreItemIndex = restoration.requesterItemIndex,
+            // Only while returning: the grid sends entry focus to this card, and a
+            // first visit belongs on the chips.
+            restoreItemIndex = if (restoration.isReturning && !restoration.completed) {
+                restoration.requesterItemIndex
+            } else {
+                -1
+            },
             restoreItemFocusRequester = restoreItemFocusRequester,
             onRestoreRequesterAttached = restoration::onRequesterAttached,
             onItemFocusedAtIndex = { item, index, focused ->
@@ -279,9 +285,6 @@ internal fun TvPersonDetailContent(
             verticalSpacing = Spacing.sectionSpacing,
             artworkAspectRatioForItem = ::personWorkCardAspectRatio,
             keepHeaderInView = true,
-            // On entry a poster takes focus before the chips do. Hold the page
-            // at its top until they have it.
-            scrollToFocus = initialFocusRequested || restoration.isReturning || state.availableFilters.isEmpty(),
             header = {
                 Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
                     PersonHeader(person = person, bioFocusRequester = bioFocusRequester)
