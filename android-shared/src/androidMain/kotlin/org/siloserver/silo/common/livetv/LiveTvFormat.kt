@@ -20,6 +20,7 @@ import org.siloserver.silo.util.parseRfc3339ToEpochMillis
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
 
 /**
@@ -80,6 +81,29 @@ class LiveTvFormat(
 
     fun timeRange(startMs: Long, endMs: Long): String =
         resources.getString(R.string.tv_time_range, time(startMs), time(endMs))
+
+    /** [timeRange], and the zone where that is not the device's: "8:00 PM – 9:00 PM CET". */
+    fun zonedTimeRange(startMs: Long, endMs: Long): String {
+        // A program can appear to end before it starts when the clocks go back.
+        val changes = offsetSeconds(startMs) != offsetSeconds(endMs)
+        return resources.getString(
+            R.string.tv_time_range,
+            if (changes) zonedTime(startMs) else time(startMs),
+            if (changes || showsZoneLine) zonedTime(endMs) else time(endMs),
+        )
+    }
+
+    private fun offsetSeconds(ms: Long): Int = zoneAt(ms).rules.getOffset(Instant.ofEpochMilli(ms)).totalSeconds
+
+    private fun zonedTime(ms: Long): String {
+        // The server's offset has no name of its own.
+        val named = (if (chosenZoneId == null) zone else knownChosenZone)?.let { DateTimeFormatter.ofPattern("zzz", locale).withZone(it) }
+        val name = when {
+            offsetSeconds(ms) == 0 -> "UTC"
+            else -> (named ?: DateTimeFormatter.ofPattern("O", locale).withZone(zoneAt(ms))).format(Instant.ofEpochMilli(ms))
+        }
+        return time(ms) + " " + name
+    }
 
     /**
      * A guide cell's times as its program has them. A cell is cut to the

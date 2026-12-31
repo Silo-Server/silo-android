@@ -54,6 +54,18 @@ class LiveTvFormatTest {
     }
 
     @Test
+    fun aRangeNamesItsZoneOnlyWhereThatIsNotTheDevices() {
+        val eight = ms("2026-01-02T20:00:00Z")
+        fun range(f: LiveTvFormat, start: Long = eight) = f.zonedTimeRange(start, start + 3_600_000).plain()
+        assertEquals("8:00 PM – 9:00 PM", range(LiveTvFormat(resources, ZoneId.of("UTC"), Locale.US)))
+        assertEquals("9:00 PM – 10:00 PM CET", range(format("Europe/Berlin", "Europe/Berlin")))
+        val unknown = LiveTvFormat(resources, ZoneId.of("UTC"), Locale.US, "Mars/Olympus_Mons", offsets("2026-01-02T17:00:00Z" to -12600))
+        assertEquals("4:30 PM – 5:30 PM GMT-3:30", range(unknown))
+        // An hour that comes twice: without its zone the program would end when it starts.
+        assertEquals("2:30 AM CEST – 2:30 AM CET", range(format("Europe/Berlin", "Europe/Berlin"), ms("2026-10-25T00:30:00Z")))
+    }
+
+    @Test
     fun anOffsetChangeInsideTheWindowMovesTimesAndDaysFromItsInstantOn() {
         val change = "2026-03-29T01:00:00Z"
         val f = format("UTC", "Europe/Berlin", offsets("2026-03-28T22:00:00Z" to 3600, change to 7200))
