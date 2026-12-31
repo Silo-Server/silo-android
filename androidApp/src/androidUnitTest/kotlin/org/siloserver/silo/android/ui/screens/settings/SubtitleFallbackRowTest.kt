@@ -8,6 +8,8 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -41,5 +43,11 @@ class SubtitleFallbackRowTest {
 
         language = "nl"
         fallback.assertIsEnabled()
+
+        // A refused save can put the language back to None while the menu is open.
+        fallback.performClick()
+        composeRule.onNodeWithText("French").assertExists()
+        language = ""
+        composeRule.onNodeWithText("French").assertDoesNotExist()
     }
 }
