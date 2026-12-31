@@ -52,6 +52,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Search
@@ -1254,6 +1255,7 @@ internal fun HudSleepTimerRow(
     val remaining = (state as? SleepTimerState.Active)?.remainingSeconds ?: 0
     HudFocusedSettingRow(
         label = title,
+        icon = Icons.Rounded.Bedtime,
         value = if (remaining > 0) formatSleepRemaining(remaining) else sleepTimerLabel(0),
         enabled = enabled,
         onActivate = {
@@ -2561,8 +2563,7 @@ internal fun HudActionRow(
             .padding(horizontal = HudRowPadding, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = colors.content, modifier = Modifier.size(19.dp))
-        Spacer(modifier = Modifier.width(9.dp))
+        HudRowIcon(icon, colors.content)
         Text(
             text = label,
             style = TvPlayerType.Row,
@@ -2623,6 +2624,11 @@ private fun HudCheckSlot(checked: Boolean, tint: Color) {
             )
         }
     }
+}
+
+@Composable
+private fun HudRowIcon(icon: ImageVector, tint: Color) {
+    Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.padding(end = 9.dp).size(19.dp))
 }
 
 @Composable
@@ -2802,6 +2808,7 @@ internal fun HudFocusedSettingRow(
     label: String,
     value: String,
     enabled: Boolean = true,
+    icon: ImageVector? = null,
     colorHex: String? = null,
     focusRequester: FocusRequester? = null,
     /**
@@ -2848,6 +2855,7 @@ internal fun HudFocusedSettingRow(
             .padding(horizontal = HudRowPadding, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        icon?.let { HudRowIcon(it, colors.content) }
         // A single weighted spacer used to be the only thing between label and
         // value. Compose measures unweighted children first, so once the two
         // texts filled the row that spacer resolved to 0dp and they abutted
