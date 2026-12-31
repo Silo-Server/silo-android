@@ -28,9 +28,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -169,9 +171,11 @@ private fun ColumnScope.CodeForm(
     onLeave: () -> Unit,
 ) {
     val fieldFocus = remember { FocusRequester() }
+    val submitFocus = remember { FocusRequester() }
     var fieldFocused by remember { mutableStateOf(false) }
     // The field again after each refused code, which is where the person goes on.
     ClaimFocus(step.method to step.error, fieldFocus) { fieldFocused }
+    val keyboard = LocalSoftwareKeyboardController.current
     val isTotp = step.method == SecondFactorMethod.Totp
     TvMarqueeBody(step.method.hint(), Modifier.padding(top = 11.dp), size = 16.sp)
     Box(Modifier.padding(top = 18.dp).width(380.dp).tvImeAwareFieldContext()) {
@@ -183,10 +187,16 @@ private fun ColumnScope.CodeForm(
             // Ascii: a recovery code is no word to correct or capitalise.
             keyboardType = if (isTotp) KeyboardType.Number else KeyboardType.Ascii,
             imeAction = ImeAction.Go,
-            onImeAction = onSubmit,
+            onImeAction = {
+                // It would cover the answer.
+                keyboard?.hide()
+                onSubmit()
+            },
             isError = step.error != null,
             focusRequester = fieldFocus,
             onFocusChange = { fieldFocused = it },
+            // The nearest button by position is the one for the other method.
+            modifier = Modifier.focusProperties { down = submitFocus },
         )
     }
     step.error?.let {
@@ -204,6 +214,7 @@ private fun ColumnScope.CodeForm(
             text = stringResource(if (step.submitting) CommonR.string.signIn_twoStep_checking else CommonR.string.signIn_twoStep_submit),
             onClick = onSubmit,
             isLoading = step.submitting,
+            focusRequester = submitFocus,
         )
         step.otherMethod?.let { other ->
             TvMarqueeButton(text = other.useLabel(), onClick = { onUseMethod(other) }, kind = TvMarqueeButtonKind.Glass)
