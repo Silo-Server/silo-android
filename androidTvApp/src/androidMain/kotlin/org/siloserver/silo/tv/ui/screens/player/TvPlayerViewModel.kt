@@ -1402,8 +1402,8 @@ class TvPlayerViewModel(
         get() = playIntents.value
         set(value) { playIntents.value = value }
 
-    /** Changes with every play and pause that was asked for, whoever asked. */
-    val currentPlayIntent: Long get() = playIntentRevision
+    /** Names the pause that stands now, whoever asked for it, and is null while nothing is paused. */
+    val pausedWith: Long? get() = playIntentRevision.takeIf { _uiState.value.isPaused }
     private val loadOwners = TvPlayerLoadOwnerRegistry()
 
     /**

@@ -171,6 +171,11 @@ internal fun TvChannelMenu(
             }
         }
     }
+    // Another program has its own player: a choice left open would still act on the last one.
+    LaunchedEffect(picture.library) {
+        state.picker = null
+        state.subtitlePage = HudSubtitlePage.Root
+    }
     // Another program has other chapters, or none.
     LaunchedEffect(picture.chapters) { state.showsChapters = false }
     // Before a live channel plays there is nothing to tell.

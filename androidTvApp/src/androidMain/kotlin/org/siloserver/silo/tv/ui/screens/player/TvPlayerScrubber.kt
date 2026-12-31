@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -189,8 +188,11 @@ fun TvPlayerScrubber(
     isPaused: Boolean,
     /** False in a Watch Party, where the picture goes on for the others while one member picks. */
     pausesToPick: Boolean = true,
-    /** Tells a pause made for picking from one somebody asked for meanwhile, which stays. */
-    playIntent: () -> Long = { 0L },
+    /**
+     * What the picture is paused with right now, and null while it plays. Tells a pause made for
+     * picking from one somebody asked for meanwhile, which stays.
+     */
+    pausedWith: () -> Long? = { null },
     /** The chapter under the playhead, named beside the time. */
     chapterTitle: String? = null,
     onMoveDownToTransport: (pressedAt: Long) -> Unit,
@@ -220,8 +222,7 @@ fun TvPlayerScrubber(
     var isTimelineScrubbing by remember { mutableStateOf(false) }
     var autoSeekRate by remember { mutableStateOf(0) }
     // The picking paused the picture, so its end plays on.
-    var pausedToPick by remember { mutableStateOf(false) }
-    var intentOfPause by remember { mutableLongStateOf(0L) }
+    var pausedToPick by remember { mutableStateOf<Long?>(null) }
     val scope = rememberCoroutineScope()
     var autoSeekJob by remember { mutableStateOf<Job?>(null) }
     // Direction of a Left/Right press whose tap action is waiting for KeyUp.
@@ -230,7 +231,6 @@ fun TvPlayerScrubber(
     // first repeat clears this and starts the hold instead.
     var pendingTapDirection by remember { mutableStateOf(0) }
 
-    val currentlyPaused by rememberUpdatedState(isPaused)
     val latestOnPlayPause by rememberUpdatedState(onPlayPause)
     // A channel's timeline moves under a run: the place is read against the one shown now.
     val latestOnUpdateScrub by rememberUpdatedState(onUpdateScrub)
@@ -298,9 +298,10 @@ fun TvPlayerScrubber(
     }
 
     fun playOn() {
-        if (!pausedToPick) return
-        pausedToPick = false
-        if (currentlyPaused && playIntent() == intentOfPause) latestOnPlayPause()
+        val own = pausedToPick ?: return
+        pausedToPick = null
+        // Asked of the player: a second press can come before the pause of the first is drawn.
+        if (pausedWith() == own) latestOnPlayPause()
     }
 
     // An external cancel (remote-key bridge Back, setControlsVisible(false))
@@ -449,9 +450,8 @@ fun TvPlayerScrubber(
                                     onCommitScrub()
                                 } else if (onBeginScrub()) {
                                     if (pausesToPick && !isPaused) {
-                                        pausedToPick = true
                                         onPlayPause()
-                                        intentOfPause = playIntent()
+                                        pausedToPick = pausedWith()
                                     }
                                     isTimelineScrubbing = true
                                 }

@@ -532,6 +532,8 @@ fun LiveViewerLayout(
         LiveSidewaysPress(scope, { takesSidewaysPress }, { onSidewaysTap(it) }, { onSidewaysHold(it) })
     }
     DisposableEffect(sideways) { onDispose(sideways::drop) }
+    // A key still held from the last channel must not run along the next.
+    DisposableEffect(sideways, station?.id) { onDispose(sideways::spend) }
     val openingPress = remember { longArrayOf(-1L) }
     val earlyPress = remember { longArrayOf(-1L) }
     val takesEarlyPress by rememberUpdatedState(tv && active && visible && !asks && !viewer.drawer && !link.modal && !link.picking)

@@ -213,6 +213,6 @@ internal fun TvPlayerControlsLayer(
         skipForwardSeconds = skipForwardSeconds,
         // The others in a party or group go on while one of them picks.
         pausesToPick = solo && !grouped,
-        playIntent = { viewModel.currentPlayIntent },
+        pausedWith = { viewModel.pausedWith },
     )
 }

@@ -432,6 +432,9 @@ internal fun BoxScope.TvChannelControls(
                 val by = if (right != rtl) 1 else -1
                 val last = (shelfState.counts[place.row] ?: Int.MAX_VALUE) - 1
                 land(Place.Row(place.row, (place.index + by).coerceIn(0, last.coerceAtLeast(0))))
+            } else if (place is Place.Timeline) {
+                // What it does once the timeline has focus.
+                actions.skip(if (right) skipForwardSeconds.toDouble() else -skipBackSeconds.toDouble())
             } else {
                 val at = buttons.indexOf((place as? Place.Button)?.target).coerceAtLeast(0)
                 // The buttons run left to right in every language.
@@ -630,7 +633,7 @@ internal fun BoxScope.TvChannelControls(
             skipForwardSeconds = skipForwardSeconds,
             onSkip = actions.skip,
             onPlayPause = actions.playPause,
-            playIntent = { library?.currentPlayIntent ?: 0L },
+            pausedWith = { library?.pausedWith },
             onPick = { picking = true },
             onPicked = { picked = it; actions.interact() },
             onCommit = {
@@ -1000,7 +1003,7 @@ private fun TvChannelTimeline(
     skipForwardSeconds: Int,
     onSkip: (Double) -> Unit,
     onPlayPause: () -> Unit,
-    playIntent: () -> Long,
+    pausedWith: () -> Long?,
     onPick: () -> Unit,
     onPicked: (Double) -> Unit,
     onCommit: () -> Unit,
@@ -1063,7 +1066,7 @@ private fun TvChannelTimeline(
         isPaused = controls.status.paused,
         // A live channel goes on, and a pause would put the viewer behind it.
         pausesToPick = !live,
-        playIntent = playIntent,
+        pausedWith = pausedWith,
         onMoveDownToTransport = { onLeave() },
         onExitWhenIdle = onHide,
         focusEnabled = focusEnabled && span != null,

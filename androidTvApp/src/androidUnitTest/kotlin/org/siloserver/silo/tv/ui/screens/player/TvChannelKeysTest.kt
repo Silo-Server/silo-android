@@ -48,6 +48,23 @@ class TvChannelKeysTest {
     }
 
     @Test
+    fun aHeldArrowDoesNotGoOnInTheNextChannel() = runTest {
+        val heard = mutableListOf<String>()
+        val press = LiveSidewaysPress(this, { true }, { heard += "skip $it" }, { heard += "run $it" })
+        val key = KeyEvent.KEYCODE_DPAD_LEFT
+        press.handle(key, KeyEvent.ACTION_DOWN, 0)
+        press.spend()
+        advanceTimeBy(LiveSidewaysPress.HOLD_MS + 100)
+        assertTrue(press.handle(key, KeyEvent.ACTION_DOWN, 1), "The rest of the press goes nowhere else either")
+        assertTrue(press.handle(key, KeyEvent.ACTION_UP, 0))
+        assertEquals(emptyList(), heard)
+
+        press.handle(key, KeyEvent.ACTION_DOWN, 0)
+        press.handle(key, KeyEvent.ACTION_UP, 0)
+        assertEquals(listOf("skip $key"), heard)
+    }
+
+    @Test
     fun aShortPressIsATapAndALongOneIsOnlyAHold() = runTest {
         for (key in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN)) {
             val heard = mutableListOf<String>()

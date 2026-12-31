@@ -1272,10 +1272,11 @@ fun TvPlayerScreen(
 
     // The scrubber's tap skip, shared with the skip pills.
     fun overlaySkip(direction: Int) {
-        if (!canSeekInRoom) return
+        // The remote's handler keeps the function of its first frame: ask the room, not that frame.
+        if (watchParty?.canSeek() == false) return
         performRelativeSeek(
             if (direction < 0) -resolvedSkipBackMs() else resolvedSkipForwardMs(),
-            roomSnapshot,
+            watchParty?.playback?.room?.value,
             revealControls = true,
         )
     }
@@ -1924,7 +1925,7 @@ fun TvPlayerScreen(
                         KeyEvent.KEYCODE_DPAD_DOWN -> requestIdleOverlayFocus(TvIdleOverlayFocusTarget.RowBelow(target.down + 1))
                         KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             // Chapters run from left to right in every language.
-                            val overChapters = target.down == 0 && canSeekInRoom && playerState.chapters.isNotEmpty()
+                            val overChapters = target.down == 0 && watchParty?.canSeek() != false && playerState.chapters.isNotEmpty()
                             val aside = if ((event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) != (latestRtl && !overChapters)) 1 else -1
                             requestIdleOverlayFocus(target.copy(aside = target.aside + aside))
                         }

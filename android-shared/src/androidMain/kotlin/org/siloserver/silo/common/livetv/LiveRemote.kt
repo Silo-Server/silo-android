@@ -92,6 +92,13 @@ sealed class LiveHeldPress(
         return true
     }
 
+    /** The press does nothing more, and is still kept from everybody else until its release. */
+    fun spend() {
+        timer?.cancel()
+        timer = null
+        held = true
+    }
+
     fun drop() {
         timer?.cancel()
         timer = null
