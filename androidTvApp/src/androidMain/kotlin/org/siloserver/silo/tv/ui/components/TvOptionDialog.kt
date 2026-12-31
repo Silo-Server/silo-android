@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -73,6 +74,7 @@ fun TvOptionDialog(
     initialFocusKey: String? = null,
     /** A line under the title: what is loading, went wrong or is empty. */
     message: String? = null,
+    maxListHeight: Dp = 300.dp,
 ) {
     val firstRowFocus = remember { FocusRequester() }
     val focusedKey = initialFocusKey?.takeIf { key -> options.any { it.key == key && it.enabled } }
@@ -137,7 +139,7 @@ fun TvOptionDialog(
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 300.dp),
+                        .heightIn(max = maxListHeight),
                 ) {
                     items(
                         options,
