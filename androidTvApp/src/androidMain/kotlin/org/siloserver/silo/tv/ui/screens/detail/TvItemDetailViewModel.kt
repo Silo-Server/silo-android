@@ -2275,6 +2275,10 @@ class TvItemDetailViewModel(
             playedSeasons -= season
             return
         }
+        // The answer can lack a watched mark that is still being saved.
+        val unsaved = before.map { it.contentId }
+            .filter { season in seasonWatchMutationGenerations || it in episodeWatchMutationGenerations }
+            .toSet()
         val identityGeneration = identityTransitions.generation.value
         val descriptionRevision = episodeDescriptionRevisions[season] ?: 0L
         val result = catalogRepository.getEpisodes(series.contentId, season, libraryId = libraryId, fresh = true, surface = episodeArtwork)
@@ -2288,7 +2292,15 @@ class TvItemDetailViewModel(
         if (shown.isEmpty()) return
         val translated = descriptionRevision != (episodeDescriptionRevisions[season] ?: 0L)
         val shownById = shown.associateBy { it.contentId }
-        val rows = episodes.map { row -> shownById[row.contentId]?.takeIf { translated }?.let(row::withTranslatedDescription) ?: row }
+        val rows = episodes.map { row ->
+            val current = shownById[row.contentId]
+            when {
+                current == null -> row
+                row.contentId in unsaved -> current
+                translated -> row.withTranslatedDescription(current)
+                else -> row
+            }
+        }
         episodeWindow.put(season, rows)
         val state = _uiState.value
         // Selected meanwhile. A season still loading has a read of its own.
