@@ -201,7 +201,7 @@ private sealed class PendingOp {
         val scope: SettingWriteScope = SettingWriteScope.Device,
         val deviceWroteAfter: Boolean = false,
         override val held: Boolean = false,
-        /** The viewer asked to send it again, or changed a setting it was saved together with. Not in the journal, so after a profile switch it waits again. */
+        /** The viewer asked to send it again. Not in the journal, so after a profile switch it waits again. */
         val released: Boolean = false,
         /** Completed once the server has answered for good; see [DefaultServerSettingsFlusher.save]. */
         val answer: CompletableDeferred<ProfileSettingsQueue.Save>? = null,
@@ -378,11 +378,13 @@ class DefaultServerSettingsFlusher(
                 next
             }
         }
+        // The viewer just acted on what they saved together, so none of it waits for them any more.
         val group = (pending[composite] as? PendingOp.Set)?.group ?: return@synchronized
         for (entry in pending) {
             val (slot, other) = entry
-            if (slot.owner == owner && other is PendingOp.Set && other.held && other.group?.id == group.id) entry.setValue(other.copy(released = true))
+            if (slot.owner == owner && other is PendingOp.Set && other.held && other.group?.id == group.id) entry.setValue(other.copy(held = false))
         }
+        changedLocked(owner)
     }
 
     override fun enqueueDelete(
