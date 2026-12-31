@@ -190,6 +190,8 @@ import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
 import org.siloserver.silo.playback.detailPlaybackFileId
 import org.siloserver.silo.playback.detailStartOverFileId
+import org.siloserver.silo.common.player.video.startOverAudioIndex
+import org.siloserver.silo.common.player.video.startOverSubtitleIndex
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalConfiguration
@@ -2491,9 +2493,12 @@ private fun HeroActionRow(
                                     playLaunchPending = true
                                     onPlay(
                                         playContentId, startOverFileId, playVersionChosen,
-                                        selectorAudioIndex,
+                                        startOverAudioIndex(selectorVersions, selectedVersion, startOverFileId, selectorAudioIndex),
                                         selectorAudioPicked,
-                                        subtitleLaunchSelection,
+                                        subtitleLaunchSelection?.let { shown ->
+                                            startOverSubtitleIndex(selectorVersions, selectedVersion, startOverFileId, shown.selectionIndex)
+                                                ?.let { shown.copy(selectionIndex = it) }
+                                        },
                                         playType, 0.0,
                                     )
                                 }

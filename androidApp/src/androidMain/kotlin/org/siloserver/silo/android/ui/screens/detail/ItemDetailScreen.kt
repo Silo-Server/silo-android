@@ -92,6 +92,8 @@ import org.siloserver.silo.model.catalog.RatingScore
 import org.siloserver.silo.model.catalog.takesRating
 import org.siloserver.silo.playback.detailPlaybackFileId
 import org.siloserver.silo.playback.detailStartOverFileId
+import org.siloserver.silo.common.player.video.startOverAudioIndex
+import org.siloserver.silo.common.player.video.startOverSubtitleIndex
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.model.ebook.chooseEbookVersion
@@ -1163,8 +1165,14 @@ fun ItemDetailScreen(
                                             ep.contentId,
                                             selectedEpisodeStartOverFileId,
                                             state.hasExplicitVersionSelection && selectedEpisodeStartOverFileId != null,
-                                            state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
-                                            state.pickedSubtitleIndex,
+                                            startOverAudioIndex(
+                                                selectedEpisodeVersions, selectedEpisodeDisplayed, selectedEpisodeStartOverFileId,
+                                                state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
+                                            ),
+                                            startOverSubtitleIndex(
+                                                selectedEpisodeVersions, selectedEpisodeDisplayed, selectedEpisodeStartOverFileId,
+                                                state.pickedSubtitleIndex,
+                                            ),
                                             fromBeginning = true,
                                         )
                                     } ?: nextEpisode?.let { ep ->
@@ -1422,8 +1430,8 @@ fun ItemDetailScreen(
                                         detail.contentId,
                                         startOverFileId,
                                         state.hasExplicitVersionSelection && startOverFileId != null,
-                                        explicitAudioIndex,
-                                        state.pickedSubtitleIndex,
+                                        startOverAudioIndex(detail.versions, selectedVersion, startOverFileId, explicitAudioIndex),
+                                        startOverSubtitleIndex(detail.versions, selectedVersion, startOverFileId, state.pickedSubtitleIndex),
                                         fromBeginning = true,
                                     )
                                 }
