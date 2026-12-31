@@ -642,13 +642,18 @@ class LiveStreamPlayer(
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun StreamVideo(player: LiveStreamPlayer, modifier: Modifier = Modifier) {
+fun StreamVideo(
+    player: LiveStreamPlayer,
+    modifier: Modifier = Modifier,
+    /** How far up the picture the controls can push captions. */
+    maxLift: Float = CAPTION_LIFT,
+) {
     val reach = rememberUpdatedState(LocalLiveControlsReachPx.current)
     fun placeCaptions(view: PlayerView) {
         val captions = view.subtitleView ?: return
         // Live captions are drawn inside the content frame, which may already clear the controls.
         val frame = captions.parent as android.view.View
-        captions.keepAbove(reach.value - (view.height - frame.top - captions.bottom))
+        captions.keepAbove(reach.value - (view.height - frame.top - captions.bottom), maxLift)
     }
     val engine = player.engine ?: return
     // A view keeps its surface through every resize. Another player gets a view of its own.
@@ -676,14 +681,20 @@ fun StreamVideo(player: LiveStreamPlayer, modifier: Modifier = Modifier) {
 }
 
 /**
+/** Captions keep half of the picture, whatever covers the rest. */
+const val CAPTION_LIFT = 0.5f
+
+/** On a TV the controls reach past the middle while a row is open. */
+const val TV_CAPTION_LIFT = 0.75f
+
  * Keeps every caption above the lowest [coveredPx] of this view. Broadcast
  * captions name their line on the screen, counted from an edge, so only a
  * smaller screen moves them. The letters keep the size they have without it.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun SubtitleView.keepAbove(coveredPx: Int) {
+internal fun SubtitleView.keepAbove(coveredPx: Int, maxLift: Float = CAPTION_LIFT) {
     if (height <= 0) return
-    val covered = coveredPx.coerceIn(0, height * 3 / 4)
+    val covered = coveredPx.coerceIn(0, (height * maxLift).toInt())
     setPadding(0, 0, 0, covered)
     val viewers = context.getSystemService(CaptioningManager::class.java)?.takeIf { it.isEnabled }?.fontScale ?: 1f
     setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * viewers * height / (height - covered))

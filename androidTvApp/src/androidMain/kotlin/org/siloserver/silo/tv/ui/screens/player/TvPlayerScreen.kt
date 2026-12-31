@@ -196,6 +196,7 @@ import org.siloserver.silo.common.player.SiloPlaybackService
 import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.livetv.LocalLiveControlsReachPx
+import org.siloserver.silo.common.livetv.TV_CAPTION_LIFT
 import org.siloserver.silo.common.ui.components.rememberNoticeCountdownFill
 import org.siloserver.silo.common.player.SubtitleFontsNotice
 import org.siloserver.silo.common.player.SubtitleManager
@@ -3131,7 +3132,7 @@ fun TvPlayerScreen(
                                 // still flows through the MediaController.
                                 view.player = sessionPlayer
                                 applyPlayerViewVideoFillMode(view, if (state.showNextUp) VideoFillMode.Fit else state.videoFillMode)
-                                subtitleManager.syncSubtitleVideoBounds(view, channelControlsReachPx)
+                                subtitleManager.syncSubtitleVideoBounds(view, channelControlsReachPx, maxLift = TV_CAPTION_LIFT)
                             },
                             onRelease = { view ->
                                 view.player = null

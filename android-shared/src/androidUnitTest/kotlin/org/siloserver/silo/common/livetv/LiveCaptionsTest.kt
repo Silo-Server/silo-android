@@ -74,4 +74,13 @@ class LiveCaptionsTest {
         val raised = drawn()
         assertTrue(abs(raised.first - free.first) <= 1, "$free became $raised")
     }
+
+    @Test
+    fun captionsKeepHalfOfThePictureAndOnATvAQuarter() {
+        captions.layout(0, 0, WIDTH, HEIGHT)
+        captions.keepAbove(HEIGHT)
+        assertEquals(HEIGHT / 2, captions.paddingBottom)
+        captions.keepAbove(HEIGHT, TV_CAPTION_LIFT)
+        assertEquals(HEIGHT * 3 / 4, captions.paddingBottom)
+    }
 }

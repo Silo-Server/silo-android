@@ -745,7 +745,7 @@ fun LiveViewerLayout(
                 else -> ChannelCaptionPane.Standard
             }
             CompositionLocalProvider(LocalLiveControlsReachPx provides reach, LocalChannelCaptionPane provides pane) {
-                if (live) StreamVideo(stream, Modifier.fillMaxSize()) else scheduledVideo(format)
+                if (live) StreamVideo(stream, Modifier.fillMaxSize(), if (tv) TV_CAPTION_LIFT else CAPTION_LIFT) else scheduledVideo(format)
             }
             val waiting = status.loading && !trouble
             // Delay only interruptions to a running picture. A new station starts on a blank surface.
