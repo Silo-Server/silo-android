@@ -1287,8 +1287,9 @@ class TvPlayerViewModel(
     private var manualSubtitleSelectionApplied = false
 
     /**
-     * A launch handoff (explicit pick OR the detail row's Auto preview) has been
-     * applied, so the player must not re-decide.
+     * A launch handoff (explicit pick OR the detail row's Auto preview) or the
+     * subtitle this device remembers for the file has been applied, so the
+     * player must not re-decide.
      *
      * Separate from [manualSubtitleSelectionApplied], which answers a different
      * question — "did the VIEWER choose this" — and drives persistence and the
@@ -4033,6 +4034,7 @@ class TvPlayerViewModel(
                                         identity = resolution.identity,
                                         migrationRequired = resolution.migratedPreference != null,
                                     )
+                                    launchSubtitleSelectionApplied = true
                                 }
                             },
                             stopStaleSession = unpublishedReadySession::rollbackIfOwned,

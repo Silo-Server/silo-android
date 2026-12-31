@@ -929,9 +929,10 @@ class PlayerViewModel(
 
     /**
      * The subtitle the viewer asked for, by content id: picked here or on the
-     * title page, or added by a search or AI job they started. No entry while
-     * Auto decides. Keyed because the last write of one item can run after the
-     * next one has started loading.
+     * title page, added by a search or AI job they started, or an Off this
+     * device remembers from an earlier play. No entry while Auto decides.
+     * Keyed because the last write of one item can run after the next one has
+     * started loading.
      */
     private val chosenSubtitles = java.util.concurrent.ConcurrentHashMap<String, ChosenSubtitle>()
 
@@ -3157,6 +3158,8 @@ class PlayerViewModel(
             )
             if (explicitSubtitlePickResolved && openedWithSubtitlePick) {
                 chosenSubtitles[playbackState.contentId] = ChosenSubtitle(mountedState.mediaFileId, committedIdentity)
+            } else if (freshSubtitleRestore.persistedSelectionIdentity == SubtitleIdentity.Off) {
+                chosenSubtitles[playbackState.contentId] = ChosenSubtitle(mountedState.mediaFileId, SubtitleIdentity.Off)
             }
             if (
                 explicitSubtitlePickResolved ||
@@ -6821,7 +6824,7 @@ class PlayerViewModel(
     private fun versionSwitchTrackChoices(state: PlayerUiState): org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? {
         val picks = sessionTrackChoices?.takeIf { it.seriesKey == trackChoiceKey(state) }
         val autoChoseOff = state.committedSubtitleIdentity == SubtitleIdentity.Off &&
-            chosenSubtitles[state.contentId] == null
+            chosenSubtitles[state.contentId]?.identity != SubtitleIdentity.Off
         val playingSubtitle = if (state.pendingSubtitleIdentity == null && !autoChoseOff) {
             org.siloserver.silo.model.playback.SeriesSubtitleChoice.of(state.committedSubtitleIdentity, state.subtitleTracks)
         } else {
@@ -9384,7 +9387,6 @@ class PlayerViewModel(
             preferredLanguage = preferences.preferredLanguage,
             subtitleMode = preferences.mode,
             showForcedSubtitles = preferences.showForced,
-            trackSignature = preferences.trackSignature,
         )
         return when (selection) {
             is MobileSubtitleAutoSelection.Select ->
@@ -9418,7 +9420,6 @@ class PlayerViewModel(
             preferredLanguage = language ?: profile?.subtitleLanguage.orNullIfBlank(),
             mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
             showForced = forced ?: profile?.showForcedSubtitles ?: true,
-            trackSignature = watchDetail?.effectiveSubtitleTrackSignature,
         )
     }
 

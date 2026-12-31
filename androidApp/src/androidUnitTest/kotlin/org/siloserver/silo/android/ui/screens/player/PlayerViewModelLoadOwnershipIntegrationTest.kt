@@ -712,29 +712,42 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
 
     @Test
     fun retryCarriesOffOnlyWhenTheViewerPickedIt() = runTest(dispatcher) {
-        for (picked in listOf(false, true)) {
+        val off = org.siloserver.silo.model.playback.SubtitleIdentity.Off
+        val expectedToCarry = mapOf("auto" to false, "failed pick" to false, "picked" to true, "remembered" to true)
+        for ((case, carries) in expectedToCarry) {
             val starter = DeferredNonCooperativeStarter()
-            val fixture = playerViewModel(starter, backgroundScope)
+            val memory = object : UserItemStatePort by NoOpUserItemStatePort {
+                override suspend fun localTrackSelection(contentId: String, fileId: Int) = LocalTrackSelection(
+                    audioFingerprint = null,
+                    subtitleFingerprint = org.siloserver.silo.playback.encodeSubtitleIdentityPreference(off).takeIf { case == "remembered" },
+                )
+            }
+            val fixture = playerViewModel(starter, backgroundScope, userItemStatePort = memory)
             fixture.manager.sequenced = true
             val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
             try {
                 val viewModel = fixture.viewModel
                 viewModel.loadContent(contentId = "movie", preferredFileId = 1)
                 starter.awaitRequestCount(1)
-                starter.complete(0, ready(starter.request(0), "session-1").copy(playbackPlan = executionPlan()))
+                starter.complete(0, ready(starter.request(0), "session-1").copy(playbackPlan = executionPlan(), versions = listOf(FileVersion(fileId = 1))))
                 viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
                 val mount = viewModel.uiState.value.mediaMountGeneration
                 viewModel.onMediaMountApplied(mount)
                 viewModel.onFirstVideoFrameRendered(mount)
-                if (picked) viewModel.onSelectSubtitle(-1)
+                when (case) {
+                    "picked" -> viewModel.onSelectSubtitle(-1)
+                    // The pick is noted at once; a failed one leaves Auto's Off playing.
+                    "failed pick" -> viewModel.privateField<MutableMap<String, ChosenSubtitle>>("chosenSubtitles")["movie"] =
+                        ChosenSubtitle(1, org.siloserver.silo.model.playback.SubtitleIdentity.ServerSidecar(0))
+                }
                 viewModel.mutableUiState().update { it.copy(error = PlayerMessage.Raw("stopped"), playbackPlan = null) }
 
                 viewModel.retry()
                 starter.awaitRequestCount(2)
 
                 // Carried, Off becomes mode "off", which starts forced subtitles.
-                val expected = org.siloserver.silo.model.playback.SeriesSubtitleChoice.Off.takeIf { picked }
-                assertEquals(expected, starter.request(1).carriedTrackChoices?.subtitle)
+                val expected = org.siloserver.silo.model.playback.SeriesSubtitleChoice.Off.takeIf { carries }
+                assertEquals(expected, starter.request(1).carriedTrackChoices?.subtitle, case)
             } finally {
                 store.clear()
             }

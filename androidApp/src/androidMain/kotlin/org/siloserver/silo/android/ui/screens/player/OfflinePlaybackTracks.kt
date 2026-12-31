@@ -5,7 +5,6 @@ import org.siloserver.silo.common.player.isSubtitleArtifactTrackId
 import org.siloserver.silo.common.player.subtitleArtifactTrackId
 import org.siloserver.silo.model.download.OfflineSubtitleFile
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
-import org.siloserver.silo.model.playback.SubtitleTrackSignature
 import org.siloserver.silo.playback.canonicalSubtitleCodecFamily
 import org.siloserver.silo.playback.isBitmapSubtitleCodecFamily
 import org.siloserver.silo.playback.isClientMountableBitmapCodecFamily
@@ -22,8 +21,6 @@ internal data class OfflineSubtitlePreferences(
     val preferredLanguage: String?,
     val mode: String?,
     val showForced: Boolean,
-    /** The series choice saved on the server, when its detail could be read. */
-    val trackSignature: SubtitleTrackSignature?,
 )
 
 /**
