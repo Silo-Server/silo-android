@@ -513,8 +513,10 @@ class DownloadsViewModel(
                 }
             }
             // The profile picker opens over this page, so another profile can become
-            // active while it is up, during the first read or long after it.
-            launch { repository.ownerGeneration.drop(1).collect { load() } }
+            // active while it is up, during the first read or long after it. The launch
+            // can start only after a switch, so compare with the owner from before it.
+            val firstOwner = repository.ownerGeneration.value
+            launch { repository.ownerGeneration.dropWhile { it == firstOwner }.collect { load() } }
             load()
 
             repository.records.collect { publishSections() }
