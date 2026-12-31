@@ -1,5 +1,9 @@
 package org.siloserver.silo.android.cast
 
+import org.siloserver.silo.repository.RecentSecondFactor
+import org.siloserver.silo.model.auth.SecondFactorChallenge
+import org.siloserver.silo.cast.SiloCastHandoffCancelReason
+import org.siloserver.silo.cast.SiloCastHandoffCancel
 import android.content.Context
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -647,9 +651,48 @@ class SiloCastFollowedTvTest {
         assertTrue(secondsUntil("it dials") { bedroom.dialled == 4 } < 1.0, "now it held again")
     }
 
+    private fun askingForACode(): Phone = Phone(asksForCode = true).also { phone ->
+        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.eventually("it asks for a code") { phone.codeStep.prompt.value != null }
+    }
+
+    @Test fun aCodeStepClosesWithTheTvItIsFor() {
+        val phone = askingForACode()
+        bedroom.drop()
+        phone.eventually("the code step closes") { phone.codeStep.prompt.value == null }
+        phone.eventually("nothing is starting") { phone.controller.state.value.launch == null }
+        assertTrue(phone.approved.isEmpty())
+    }
+
+    @Test fun aTvThatRefusesClosesTheCodeStepAndIsHeard() {
+        val phone = askingForACode()
+        bedroom.refuseHandoff()
+        phone.eventually("the code step closes") { phone.codeStep.prompt.value == null }
+        phone.eventually("the TV's own words") { phone.controller.state.value.error == SiloCastText.Verbatim("Another phone took over.") }
+        assertTrue(phone.approved.isEmpty())
+    }
+
+    /** The TV reports several times a second, which used to take the note away before anyone read it. */
+    @Test fun aClosedCodeStepLeavesItsNoteWhileTheTvReports() {
+        val phone = askingForACode()
+        phone.codeStep.cancel()
+        val note = SiloCastText.Res(CommonR.string.signIn_twoStep_fresh_canceled)
+        phone.eventually("it says so") { phone.controller.state.value.error == note }
+        bedroom.reportAgain()
+        phone.eventually("the report arrives") { phone.controller.state.value.playbackState?.let { it.contentId == bedroom.film } == true }
+        Thread.sleep(300)
+        assertEquals(note, phone.controller.state.value.error)
+    }
+
     private fun film(id: String) = SiloCastPlaybackRequest(contentId = id, startFromBeginning = true)
 
-    private inner class Phone(paired: SiloCastRememberedRoku? = null, dispatcher: CoroutineDispatcher = Dispatchers.IO) {
+    private inner class Phone(
+        paired: SiloCastRememberedRoku? = null,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        /** Its server wants a code before it signs a TV in. */
+        private val asksForCode: Boolean = false,
+    ) {
+        val codeStep = RecentSecondFactor({ _, _ -> ApiResult.Success(Unit) }, { null })
         val approved = CopyOnWriteArrayList<String>()
         /** Codes this phone asked its server about, for whatever reason. */
         val looked = CopyOnWriteArrayList<String>()
@@ -673,6 +716,9 @@ class SiloCastFollowedTvTest {
                     )
                 }
                 override suspend fun approveRemotePlaybackForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginDecisionResponse> {
+                    if (asksForCode) {
+                        return ApiResult.Error(403, "recent_second_factor_required", "", secondFactor = SecondFactorChallenge(methods = listOf("totp")))
+                    }
                     val tv = tvs.first { it.code == code }
                     approved += tv.id
                     tv.approved = true
@@ -683,6 +729,7 @@ class SiloCastFollowedTvTest {
                     return ApiResult.Success(DeviceLoginDecisionResponse("denied"))
                 }
             },
+            secondFactor = codeStep,
             catalogRepository = CatalogRepository(CatalogApi(client)),
             lastTargetStore = store,
             deviceNameProvider = { "Phone" },
@@ -913,6 +960,13 @@ class SiloCastFollowedTvTest {
             activeQualityId = "auto", isQualitySwitching = false, playbackSpeed = 1.0, videoGravity = "fit", hdrEnabled = false,
             supportsVideoGravity = false, supportsHDRToggle = false, volume = 1.0, isMuted = false, hasNextEpisode = false,
             contextActions = actions,
+        )
+
+        fun refuseHandoff() = lines.last().write(
+            json.encodeToString(
+                SiloCastMessage.serializer(),
+                SiloCastMessage.HandoffCancel(SiloCastHandoffCancel(offers.last().requestId, SiloCastHandoffCancelReason.Superseded, "Another phone took over.")),
+            ).encodeToByteArray(),
         )
 
         fun reportAgain() = lines.last().write(
