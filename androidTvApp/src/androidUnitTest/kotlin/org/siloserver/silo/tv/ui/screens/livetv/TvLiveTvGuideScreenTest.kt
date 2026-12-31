@@ -2,6 +2,7 @@ package org.siloserver.silo.tv.ui.screens.livetv
 
 import android.app.Application
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import androidx.activity.OnBackPressedDispatcher
@@ -13,7 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -70,6 +70,7 @@ import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.siloserver.silo.common.livetv.LiveSpan
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.common.livetv.LiveViewerLayout
@@ -83,6 +84,7 @@ import org.siloserver.silo.livetv.GuideViewPreference
 import org.siloserver.silo.livetv.LiveTvSettings
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.livetv.TvFrame
+import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.livetv.TvCapabilities
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.livetv.TvChannelList
@@ -416,19 +418,96 @@ class TvLiveTvGuideScreenTest {
     }
 
     @Test
-    fun thePauseKeyLeavesHiddenControlsHiddenAndTheyOpenOnPlay() {
+    fun thePauseKeyOpensTheControlsWhichStayUntilBackAndThenSayPaused() {
         openPlayer()
         rule.onNodeWithContentDescription("Pause").assertDoesNotExist()
         pressPause()
         assertTrue(paused)
-        rule.onNodeWithText("Paused").assertExists()
+        rule.onNodeWithContentDescription("Play").assertIsFocused()
+        // Longer than they stay over a channel that plays.
+        rule.mainClock.advanceTimeBy(20_000)
+        settle()
+        rule.onNodeWithContentDescription("Play").assertIsFocused()
+
+        goBack()
         rule.onNodeWithContentDescription("Play").assertDoesNotExist()
+        rule.onNodeWithText("Paused").assertExists()
         // The press that opens the controls presses nothing in them.
         press(Key.DirectionCenter)
         assertTrue(paused)
         rule.onNodeWithContentDescription("Play").assertIsFocused()
         press(Key.DirectionCenter)
         assertTrue(!paused && !viewer.drawer, "paused $paused, channels ${viewer.drawer}")
+    }
+
+    @Test
+    fun aScheduledChannelOnItsWayHasNoControlsYet() {
+        tuning = true
+        openPlayer()
+        press(Key.DirectionCenter)
+        rule.onNodeWithContentDescription("Pause").assertDoesNotExist()
+        tuning = false
+        settle()
+        press(Key.DirectionCenter)
+        rule.onNodeWithContentDescription("Pause").assertIsFocused()
+    }
+
+    @Test
+    fun aHeldLeftOverThePictureRunsUntilOkAndOnlyThenGoesThere() {
+        span = LiveSpan(start = 0.0, live = 600.0, position = 300.0, lag = LiveSpan.SCHEDULED_LAG)
+        openPlayer()
+        remote(KeyEvent.KEYCODE_DPAD_LEFT, hold = true)
+        assertTrue(seeks.isEmpty(), "A hold skipped first: $seeks")
+        rule.onNodeWithText("-1×").assertExists()
+        rule.onNodeWithContentDescription("Pause").assertDoesNotExist()
+        // Pressed again, it changes speed. Up and Down do nothing.
+        remote(KeyEvent.KEYCODE_DPAD_LEFT)
+        rule.onNodeWithText("-2×").assertExists()
+        remote(KeyEvent.KEYCODE_DPAD_UP)
+        rule.onNodeWithText("-2×").assertExists()
+
+        goBack()
+        rule.onNodeWithText("-2×").assertDoesNotExist()
+        assertTrue(seeks.isEmpty() && viewer.channel != null, "Back only drops the run")
+
+        remote(KeyEvent.KEYCODE_DPAD_LEFT, hold = true)
+        remote(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(1, seeks.size)
+        rule.onNodeWithContentDescription("Pause").assertIsFocused()
+
+        goBack()
+        remote(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertEquals(290.0, seeks.last(), "A tap skips by the profile's step")
+    }
+
+    @Test
+    fun theChaptersOfAScheduledProgramOpenAtTheCurrentOneAndFollowTheClock() {
+        span = LiveSpan(start = 0.0, live = 250.0, position = 250.0, lag = LiveSpan.SCHEDULED_LAG)
+        picture.chapters = List(4) { VersionChapter(index = it, title = "Part ${it + 1}", startSeconds = it * 100.0) }
+        openPlayer()
+        press(Key.DirectionCenter)
+        press(Key.DirectionRight, times = 2)
+        assertOn("Playback")
+        press(Key.DirectionCenter)
+        assertOn("Chapters")
+        press(Key.DirectionCenter)
+        assertOn("Part 3")
+        press(Key.DirectionRight)
+        assertOn("Part 4", "Not aired yet")
+        span = span!!.copy(live = 310.0)
+        rule.mainClock.advanceTimeBy(1_500)
+        settle()
+        assertOn("Part 4")
+        assertTrue(focused().none { "Not aired yet" in it }, "${focused()}")
+
+        // Back leads one level up at a time.
+        goBack()
+        assertOn("Chapters")
+        press(Key.DirectionCenter)
+        press(Key.DirectionLeft)
+        press(Key.DirectionCenter)
+        assertEquals(listOf(100.0), seeks)
+        assertOn("Playback")
     }
 
     @Test
@@ -482,7 +561,20 @@ class TvLiveTvGuideScreenTest {
     }
 
     private var paused by mutableStateOf(false)
+    private var tuning by mutableStateOf(false)
     private var transport: (KeyEvent) -> Boolean = { false }
+    private var span: LiveSpan? = null
+    private val seeks = mutableListOf<Double>()
+    private val picture = TvChannelPicture()
+
+    /** A key as the activity hands it to the player, before what has focus. */
+    private fun remote(key: Int, hold: Boolean = false) {
+        val at = SystemClock.uptimeMillis()
+        rule.runOnIdle { transport(KeyEvent(at, at, KeyEvent.ACTION_DOWN, key, 0)) }
+        if (hold) settle()
+        rule.runOnIdle { transport(KeyEvent(at, at, KeyEvent.ACTION_UP, key, 0)) }
+        settle()
+    }
 
     private fun pressPause() {
         rule.runOnIdle { transport(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)) }
@@ -511,14 +603,16 @@ class TvLiveTvGuideScreenTest {
                 onClosePlayer = { viewer.leave(viewModel!!) }, onOpenGuide = { viewer.leave(viewModel!!, GuideView.FullGuide) },
                 listing = { watch -> TvLiveTvGuideScreen(viewModel!!, {}, watch, {}, TvLiveNavigation(), true, {}) },
                 scheduledVideo = {
-                    val status = StreamStatus(loading = false, paused = paused)
+                    val status = StreamStatus(loading = tuning, paused = paused)
                     SideEffect {
                         viewer.scheduledToggle = { paused = !paused }
+                        viewer.scheduledSpan = { span }
+                        viewer.scheduledSeek = { seeks += it }
                         viewer.scheduledStatus = status
                     }
                 },
                 bindTransport = { transport = it },
-                tvControls = { TvChannelControls(it, remember { TvChannelPicture() }, rows, store, sleepTimer, 10, 30) },
+                tvControls = { TvChannelControls(it, picture, rows, store, sleepTimer, 10, 30) },
             )
         }
         settle()

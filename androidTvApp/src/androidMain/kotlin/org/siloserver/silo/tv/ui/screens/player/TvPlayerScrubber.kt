@@ -126,8 +126,13 @@ data class ChapterInfo(
     val title: String? = null,
 )
 
-/** What a channel's timeline has besides: it covers a program, and only the part between these can be reached. */
+/**
+ * What a channel's timeline has besides: it covers a program, and only the part between [earliestSec] and [liveSec]
+ * can be reached. All its places are on the player's own time line, which stands still while the bar's start moves.
+ */
 class TvChannelBar(
+    /** Where the bar begins. */
+    val startSec: Double,
     val earliestSec: Double,
     /** A red mark. Null on a channel that can't be rewound. */
     val liveSec: Double?,
@@ -139,6 +144,8 @@ class TvChannelBar(
     val trailing: String?,
     /** [middle] says why a press went no further, or how far behind live a picked place is: as plain as the time. */
     val isMiddleNote: Boolean = false,
+    /** The speed of a run over the bare picture, which the timeline shows but does not drive. */
+    val runRate: Int = 0,
 )
 
 internal fun playerScrubberLabelPosition(
@@ -258,10 +265,11 @@ fun TvPlayerScrubber(
                 val rate = autoSeekRate
                 if (rate == 0) break
                 val now = SystemClock.elapsedRealtime()
-                previewSec = clampTvScrubPreview(
-                    previewSec + TvSeekRateLadder.elapsedSeconds(rate, now - lastTickAt),
-                    currentReachSec ?: durationSec,
-                ).coerceAtLeast(currentEarliestSec)
+                val next = previewSec + TvSeekRateLadder.elapsedSeconds(rate, now - lastTickAt)
+                val reach = currentReachSec
+                previewSec = if (reach == null) clampTvScrubPreview(next, durationSec) else {
+                    next.coerceIn(currentEarliestSec.coerceAtMost(reach), reach)
+                }
                 lastTickAt = now
                 onUpdateScrub(previewSec)
                 delay(TvSeekRateLadder.TICK_MILLIS)
@@ -302,21 +310,18 @@ fun TvPlayerScrubber(
         }
     }
 
-    val totalProgress = if (durationSec > 0) {
-        ((if (isScrubbing) scrubPreviewSec else positionSec) / durationSec)
-            .toFloat().coerceIn(0f, 1f)
-    } else 0f
+    val startSec = channel?.startSec ?: 0.0
+    fun fraction(sec: Double): Float = if (durationSec > 0) ((sec - startSec) / durationSec).toFloat().coerceIn(0f, 1f) else 0f
     val labelPositionSec = playerScrubberLabelPosition(positionSec, scrubPreviewSec, isScrubbing)
-    val bufferedFrac = if (durationSec > 0) {
-        ((channel?.liveSec ?: (positionSec + bufferedAheadSec)) / durationSec).toFloat().coerceIn(0f, 1f)
-    } else 0f
-    val earliestFrac = if (channel?.liveSec != null && durationSec > 0) {
-        (channel.earliestSec / durationSec).toFloat().coerceIn(0f, 1f)
-    } else 0f
+    val totalProgress = fraction(labelPositionSec)
+    val bufferedFrac = fraction(channel?.liveSec ?: (positionSec + bufferedAheadSec))
+    val earliestFrac = if (channel?.liveSec != null) fraction(channel.earliestSec) else 0f
+    // A run over the picture looks as it does on the timeline with focus.
+    val isRunning = channel != null && channel.runRate != 0
 
     val trackHeight by animateDpAsState(
         targetValue = when {
-            channel?.isLive == true -> if (isTimelineScrubbing || isFocused) 7.dp else 4.dp
+            channel?.isLive == true -> if (isTimelineScrubbing || isFocused || isRunning) 7.dp else 4.dp
             isTimelineScrubbing -> 8.dp
             isFocused -> 6.dp
             else -> 3.5.dp
@@ -326,7 +331,7 @@ fun TvPlayerScrubber(
     )
     val puckSize by animateDpAsState(
         targetValue = when {
-            channel?.isLive == true && (isTimelineScrubbing || isFocused) -> 18.dp
+            channel?.isLive == true && (isTimelineScrubbing || isFocused || isRunning) -> 18.dp
             isTimelineScrubbing -> 21.dp
             isFocused -> 18.dp
             // White on gray alone is hard to read from the couch.
@@ -411,8 +416,7 @@ fun TvPlayerScrubber(
                             // First repeat (count==1) marks "long-press": engage
                             // timeline auto-seek and forget the pending tap so
                             // the hold does not also skip on the way in.
-                            // A hold that began over the picture arrives here later on.
-                            if (nativeRepeat == 1 || (nativeRepeat > 1 && channel != null && autoSeekRate == 0)) {
+                            if (nativeRepeat == 1) {
                                 pendingTapDirection = 0
                                 if (autoSeekRate == 0) beginAutoSeek(direction)
                                 return@onPreviewKeyEvent true
@@ -498,12 +502,14 @@ fun TvPlayerScrubber(
             }
             val ticks = if (durationSec > 0 && !overPicture) {
                 val reach = channel?.liveSec
-                chapters.map { TvTimelineTick((it.timeSec / durationSec).toFloat(), hasAired = reach == null || it.timeSec <= reach) }
+                chapters.map {
+                    TvTimelineTick(((it.timeSec - startSec) / durationSec).toFloat(), hasAired = reach == null || it.timeSec <= reach)
+                }
             } else {
                 emptyList()
             }
             val tickWidth = if (isTimelineScrubbing) 2.dp else 1.5.dp
-            val reachFrac = channel?.liveSec?.takeIf { !isLive && durationSec > 0 }?.let { (it / durationSec).toFloat().coerceIn(0f, 1f) }
+            val reachFrac = channel?.liveSec?.takeIf { !isLive && durationSec > 0 }?.let(::fraction)
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -540,7 +546,7 @@ fun TvPlayerScrubber(
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .offset { IntOffset((barWidthPx * (live / durationSec).coerceIn(0.0, 1.0) - 1.5.dp.toPx()).roundToInt(), 0) }
+                        .offset { IntOffset((barWidthPx * fraction(live) - 1.5.dp.toPx()).roundToInt(), 0) }
                         // By itself over the picture, a scheduled channel's mark is short.
                         .size(width = 3.dp, height = if (overPicture && !isLive) 10.dp else 28.dp)
                         .background(LiveRed, CircleShape),
@@ -550,7 +556,7 @@ fun TvPlayerScrubber(
             // The playhead always shows, small until the bar has focus. A
             // ring sets it apart from the played part while it can be moved.
             val halo = when {
-                isLive && (isTimelineScrubbing || isFocused) -> 3.5.dp to 0.28f
+                isLive && (isTimelineScrubbing || isFocused || isRunning) -> 3.5.dp to 0.28f
                 !isLive && isTimelineScrubbing -> 4.dp to 0.55f
                 else -> null
             }
@@ -633,12 +639,13 @@ fun TvPlayerScrubber(
                 .heightIn(min = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (autoSeekRate != 0 && channel?.isLive == true) {
+            val liveRate = if (channel?.isLive != true) 0 else if (autoSeekRate != 0) autoSeekRate else channel.runRate
+            if (liveRate != 0) {
                 Icon(
-                    imageVector = if (autoSeekRate < 0) Icons.Filled.FastRewind else Icons.Filled.FastForward,
+                    imageVector = if (liveRate < 0) Icons.Filled.FastRewind else Icons.Filled.FastForward,
                     contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp),
                 )
-                Text(text = "${abs(autoSeekRate)}x", style = timeStyle, modifier = Modifier.padding(start = 6.dp, end = 11.dp)) // i18n-ignore
+                Text(text = "${abs(liveRate)}x", style = timeStyle, modifier = Modifier.padding(start = 6.dp, end = 11.dp)) // i18n-ignore
             }
             Text(text = channel?.leading ?: formatScrubberTime(labelPositionSec), style = timeStyle)
             val beside = if (channel != null) channel.middle else chapterTitle

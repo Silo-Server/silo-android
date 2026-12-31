@@ -9,9 +9,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class LiveRemoteAction { Controls, SkipBack, SkipForward, Next, Previous, LastChannel, Info, Subtitles, Audio }
+enum class LiveRemoteAction { Controls, Next, Previous, LastChannel, Info, Subtitles, Audio }
 
-enum class LiveTransportAction { Guide, Toggle, Stop, Consume }
+enum class LiveTransportAction { Guide, Toggle, Stop, SkipBack, SkipForward, Consume }
 
 /** Consume the whole press so Media3 never handles the release or repeats a command. */
 fun liveTransportAction(key: Int, action: Int, repeats: Int, paused: Boolean): LiveTransportAction? {
@@ -21,14 +21,17 @@ fun liveTransportAction(key: Int, action: Int, repeats: Int, paused: Boolean): L
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> LiveTransportAction.Toggle
         KeyEvent.KEYCODE_MEDIA_PLAY -> if (paused) LiveTransportAction.Toggle else LiveTransportAction.Consume
         KeyEvent.KEYCODE_MEDIA_PAUSE -> if (paused) LiveTransportAction.Consume else LiveTransportAction.Toggle
+        // By the profile's own steps, as in the library player.
+        KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD -> LiveTransportAction.SkipBack
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> LiveTransportAction.SkipForward
         else -> return null
     }
     return if (action == KeyEvent.ACTION_DOWN && repeats == 0) command else LiveTransportAction.Consume
 }
 
 /**
- * What a key does over the player besides moving focus. Up and Down are [LiveVerticalPress]'s, and only the
- * physical channel keys change the station. Left and Right skip over the bare picture; in the controls they move focus.
+ * What a key does over the player besides moving focus. Up and Down are [LiveVerticalPress]'s, Left and Right over
+ * the bare picture [LiveSidewaysPress]'s, and only the physical channel keys change the station.
  */
 fun liveRemoteAction(key: Int, repeats: Int, visible: Boolean): LiveRemoteAction? {
     if (repeats != 0) return null
@@ -39,8 +42,6 @@ fun liveRemoteAction(key: Int, repeats: Int, visible: Boolean): LiveRemoteAction
         KeyEvent.KEYCODE_INFO -> LiveRemoteAction.Info
         KeyEvent.KEYCODE_CAPTIONS -> LiveRemoteAction.Subtitles
         KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> LiveRemoteAction.Audio
-        KeyEvent.KEYCODE_DPAD_LEFT -> LiveRemoteAction.SkipBack.takeUnless { visible }
-        KeyEvent.KEYCODE_DPAD_RIGHT -> LiveRemoteAction.SkipForward.takeUnless { visible }
         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
             LiveRemoteAction.Controls.takeUnless { visible }
         else -> null
@@ -48,16 +49,17 @@ fun liveRemoteAction(key: Int, repeats: Int, visible: Boolean): LiveRemoteAction
 }
 
 /**
- * Up and Down over a channel, where a tap and a hold mean different things. A tap acts on release, so focus
- * never moves under a press that turns out to be a hold. The hold is timed here: remotes repeat a held key at
- * their own pace, and some not at all. Everything until the release belongs to the press, so the list that a
- * hold opens does not scroll with it.
+ * A press where a tap and a hold mean different things. A tap acts on release, so nothing moves under a press
+ * that turns out to be a hold. The hold is timed here: remotes repeat a held key at their own pace, and some
+ * not at all. Everything until the release belongs to the press.
  */
-class LiveVerticalPress(
+sealed class LiveHeldPress(
     private val scope: CoroutineScope,
+    private val keys: Set<Int>,
+    private val holdMs: Long,
     private val isActive: () -> Boolean,
     private val onTap: (key: Int) -> Unit,
-    private val onHold: () -> Unit,
+    private val onHold: (key: Int) -> Unit,
 ) {
     private var pressed: Int? = null
     private var held = false
@@ -68,13 +70,13 @@ class LiveVerticalPress(
      * down by the system's own clock: a busy main thread can see the release before the timer here has run.
      */
     fun handle(key: Int, action: Int, repeats: Int, canceled: Boolean = false, heldMs: Long = 0): Boolean {
-        if (key != KeyEvent.KEYCODE_DPAD_UP && key != KeyEvent.KEYCODE_DPAD_DOWN) return false
+        if (key !in keys) return false
         if (action == KeyEvent.ACTION_DOWN && repeats == 0) {
             drop()
             if (!isActive()) return false
             pressed = key
             timer = scope.launch {
-                delay(HOLD_MS)
+                delay(holdMs)
                 // Late means the main thread was busy, and a release may be waiting behind this. Let it in first.
                 while (true) {
                     val from = System.nanoTime()
@@ -83,7 +85,7 @@ class LiveVerticalPress(
                 }
                 if (!isActive()) return@launch
                 held = true
-                onHold()
+                onHold(key)
             }
             return true
         }
@@ -91,7 +93,7 @@ class LiveVerticalPress(
         if (action == KeyEvent.ACTION_UP) {
             val counts = !held && !canceled && isActive()
             drop()
-            if (counts) if (heldMs >= HOLD_MS) onHold() else onTap(key)
+            if (counts) if (heldMs >= holdMs) onHold(key) else onTap(key)
         }
         return true
     }
@@ -103,12 +105,27 @@ class LiveVerticalPress(
         held = false
     }
 
+    private companion object {
+        /** One or two frames, for a release that is already on its way. */
+        const val RELEASE_ROOM_MS = 32L
+    }
+}
+
+/** Up and Down over a channel. A hold opens the channel list, which does not scroll with it. */
+class LiveVerticalPress(scope: CoroutineScope, isActive: () -> Boolean, onTap: (key: Int) -> Unit, onHold: () -> Unit) :
+    LiveHeldPress(scope, setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN), HOLD_MS, isActive, onTap, { onHold() }) {
     companion object {
         /** Longer than the hold on Left and Right: a slow press must stay a press. Apple TV uses the same. */
         const val HOLD_MS = 500L
+    }
+}
 
-        /** One or two frames, for a release that is already on its way. */
-        private const val RELEASE_ROOM_MS = 32L
+/** Left and Right over the bare picture: a tap skips, and a hold runs along the channel. */
+class LiveSidewaysPress(scope: CoroutineScope, isActive: () -> Boolean, onTap: (key: Int) -> Unit, onHold: (key: Int) -> Unit) :
+    LiveHeldPress(scope, setOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT), HOLD_MS, isActive, onTap, onHold) {
+    companion object {
+        /** The library player on TV uses the same. */
+        const val HOLD_MS = 300L
     }
 }
 

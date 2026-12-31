@@ -10,7 +10,7 @@ import org.siloserver.silo.livetv.OnNowProgram
 import org.siloserver.silo.model.livetv.TvChannel
 
 /** Where the TV's controls take focus when they open. */
-enum class LiveControlsEntry { Pause, Timeline, Info, Subtitles, Audio, WhereLeft }
+enum class LiveControlsEntry { Pause, Channels, Info, Subtitles, Audio, WhereLeft }
 
 /**
  * What the player's screen and the TV app's own controls over it tell each
@@ -48,6 +48,15 @@ class LiveControlsLink {
     /** Back, one level at a time. False when only the controls themselves are left. */
     var onBack: (() -> Boolean)? = null
 
+    /** A held Left or Right runs along the channel, over the bare picture. Only OK or Back ends it. */
+    var isRunning: (() -> Boolean)? = null
+
+    /** Left or Right was held over the picture, or tapped while that runs, which changes its speed. */
+    var onRun: ((forward: Boolean, held: Boolean) -> Unit)? = null
+
+    /** The run is over: go where it is, or stay. */
+    var onRunEnds: ((goThere: Boolean) -> Unit)? = null
+
     /** The channel list is about to open, and leads back here. */
     var onListOpens: (() -> Unit)? = null
 
@@ -80,9 +89,9 @@ class LiveTvControls(
     val banner: Boolean,
     /** The channel list stands beside the picture. */
     val listOpen: Boolean,
-    /** Counts the skips over the bare picture, which show the timeline for a moment. */
+    /** Counts the skips. Over the bare picture they show the timeline for a moment. */
     val skips: Int,
-    /** What stopped the last skip short. */
+    /** Why the last skip went nowhere. */
     val limit: LiveSkipLimit?,
     val link: LiveControlsLink,
     val actions: LiveTvActions,
@@ -110,7 +119,8 @@ object LiveTvListMetrics {
 
 class LiveTvActions(
     val playPause: () -> Unit,
-    val skip: (seconds: Double) -> LiveSkipLimit?,
+    /** Quick skips go together. Each is counted, with what stopped it, in [LiveTvControls.skips]. */
+    val skip: (seconds: Double) -> Unit,
     val span: () -> LiveSpan?,
     val seekTo: (Double) -> Unit,
     val goLive: () -> Unit,

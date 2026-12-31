@@ -2779,8 +2779,6 @@ internal data class HudPickerOption(
     val detail: String? = null,
     /** A short value at the row's end, such as "1×" beside "Normal" or a bitrate. */
     val trailing: String? = null,
-    /** More than one for names that must be readable in full. */
-    val labelLines: Int = 1,
     /** False lists the option dimmed, out of focus and Select. */
     val enabled: Boolean = true,
 )
@@ -3107,7 +3105,7 @@ internal fun HudPickerOptionRow(
                 text = option.label,
                 style = TvPlayerType.Row,
                 color = colors.content,
-                maxLines = option.labelLines,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             option.detail?.let { detail ->

@@ -60,6 +60,9 @@ data class StreamStatus(
     /** A live channel only: its picture is being brought back, or why it is not playing. */
     val live: LiveSessionState = LiveSessionState.Idle,
 ) {
+    /** The channel plays or is paused: not on its way, not coming back and not stopped. */
+    val hasPicture: Boolean get() = !tuning && !failed && !recovering
+
     /** The picture stopped and comes back by itself. */
     val recovering: Boolean get() = live is LiveSessionState.Recovering
 }
@@ -80,8 +83,8 @@ internal fun liveItem(url: String): MediaItem = MediaItem.Builder().setUri(url).
 private const val EASING_SPEED = .95f
 private const val EASING_CHECK_MS = 500L
 
-/** Why a skip went no further. */
-enum class LiveSkipLimit { Live, Oldest, Unavailable }
+/** Why a skip went nowhere. */
+enum class LiveSkipLimit { Live, Unavailable }
 
 /**
  * The part of a channel the viewer can move through, on its player's own time line, in seconds.
@@ -95,26 +98,26 @@ data class LiveSpan(
     val position: Double,
     /** How close to [start] the viewer can go: the oldest moment leaves while they look at it. */
     val room: Double = 0.0,
+    /** Further behind than this is worth a "Go to live". */
+    val lag: Double = AT_LIVE,
 ) {
     val earliest: Double get() = (start + room).coerceAtMost(live)
     val behind: Double get() = (live - position).coerceAtLeast(0.0)
-    val isBehind: Boolean get() = behind > AT_LIVE
+    val isBehind: Boolean get() = behind > lag
 
     fun clamped(seconds: Double): Double = seconds.coerceIn(earliest, live)
 
-    /** What stops a move by [seconds], in full or in part. */
-    fun limit(seconds: Double): LiveSkipLimit? = when {
-        seconds > 0 && position + seconds >= live - AT_LIVE -> LiveSkipLimit.Live
-        seconds < 0 && position + seconds <= earliest -> LiveSkipLimit.Oldest
-        else -> null
-    }
-
-    /** Whether there is anywhere left to go that way. */
-    fun canSkip(seconds: Double): Boolean = if (seconds > 0) isBehind else position - earliest >= 1
+    /** Why there is nowhere left to go that way. Part of the way is still a move. */
+    fun limit(seconds: Double): LiveSkipLimit? =
+        if (seconds > 0) LiveSkipLimit.Live.takeIf { behind <= AT_LIVE }
+        else LiveSkipLimit.Unavailable.takeIf { position - earliest < 1 }
 
     companion object {
         /** Closer to live than this is live. */
         const val AT_LIVE = 5.0
+
+        /** A scheduled channel's stream starts some seconds late by itself, and one skip back is still live. */
+        const val SCHEDULED_LAG = 20.0
     }
 }
 
@@ -519,28 +522,23 @@ class LiveStreamPlayer(
         return Timeline.Window().also { player.currentTimeline.getWindow(player.currentMediaItemIndex, it) }.takeIf { it.isSeekable }
     }
 
-    /**
-     * Moves by [seconds] within what the channel keeps. Returns what stopped the move short, or null.
-     * The live end counts as reached a little before it: the picture there is always some seconds old.
-     */
+    /** Moves by [seconds] within what the channel keeps. Returns why it couldn't, or null. */
     fun skip(seconds: Double): LiveSkipLimit? {
         if (engine == null) return null
         val span = span() ?: return LiveSkipLimit.Unavailable
-        val limit = span.limit(seconds)
-        when {
-            !span.canSkip(seconds) -> Unit
-            limit == LiveSkipLimit.Live -> goLive()
-            // A short step back from live is no way to live, however near it stays.
-            else -> moveTo(span.position + seconds, span)
-        }
-        return limit
+        span.limit(seconds)?.let { return it }
+        // A short step back from live is no way to live, however near it stays.
+        if (seconds > 0) seekTo(span.position + seconds) else moveTo(span.position + seconds, span)
+        return null
     }
 
-    /** Goes to a place on [span]'s time line. The end of it is live. */
+    /**
+     * Goes to a place on [span]'s time line. The end of it is live, which counts as reached a little before
+     * it: the picture there is always some seconds old. A paused channel stays paused.
+     */
     fun seekTo(seconds: Double) {
         val span = span() ?: return
-        if (seconds >= span.live - LiveSpan.AT_LIVE) return goLive()
-        moveTo(seconds, span)
+        if (seconds >= span.live - LiveSpan.AT_LIVE) moveToLive() else moveTo(seconds, span)
     }
 
     private fun moveTo(seconds: Double, span: LiveSpan) {
@@ -598,9 +596,12 @@ class LiveStreamPlayer(
     }
 
     fun goLive() {
-        val player = engine ?: return
-        player.seekToDefaultPosition()
-        player.play()
+        moveToLive()
+        engine?.play()
+    }
+
+    private fun moveToLive() {
+        engine?.seekToDefaultPosition()
         behind = false
         publish()
     }
@@ -680,13 +681,13 @@ fun StreamVideo(
     }
 }
 
-/**
 /** Captions keep half of the picture, whatever covers the rest. */
 const val CAPTION_LIFT = 0.5f
 
 /** On a TV the controls reach past the middle while a row is open. */
 const val TV_CAPTION_LIFT = 0.75f
 
+/**
  * Keeps every caption above the lowest [coveredPx] of this view. Broadcast
  * captions name their line on the screen, counted from an edge, so only a
  * smaller screen moves them. The letters keep the size they have without it.

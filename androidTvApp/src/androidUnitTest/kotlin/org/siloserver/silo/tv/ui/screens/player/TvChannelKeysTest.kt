@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.common.livetv.LiveDoublePress
 import org.siloserver.silo.common.livetv.LiveRemoteAction
+import org.siloserver.silo.common.livetv.LiveSidewaysPress
 import org.siloserver.silo.common.livetv.LiveSkipBurst
 import org.siloserver.silo.common.livetv.LiveTransportAction
 import org.siloserver.silo.common.livetv.LiveVerticalPress
@@ -20,16 +21,30 @@ import org.siloserver.silo.common.livetv.liveTransportAction
 @OptIn(ExperimentalCoroutinesApi::class)
 class TvChannelKeysTest {
     @Test
-    fun directionKeysNeverChangeTheChannelAndLeaveVisibleControlsInCharge() {
-        val overThePicture = mapOf(
-            KeyEvent.KEYCODE_DPAD_LEFT to LiveRemoteAction.SkipBack,
-            KeyEvent.KEYCODE_DPAD_RIGHT to LiveRemoteAction.SkipForward,
-            KeyEvent.KEYCODE_DPAD_CENTER to LiveRemoteAction.Controls,
-        )
-        for ((key, action) in overThePicture) {
-            assertEquals(action, liveRemoteAction(key, 0, false))
-            assertNull(liveRemoteAction(key, 0, true))
+    fun okOpensTheControlsAndIsTheirsOnceTheyShow() {
+        assertEquals(LiveRemoteAction.Controls, liveRemoteAction(KeyEvent.KEYCODE_DPAD_CENTER, 0, false))
+        assertNull(liveRemoteAction(KeyEvent.KEYCODE_DPAD_CENTER, 0, true))
+    }
+
+    @Test
+    fun aHeldLeftOrRightRunsWithoutSkippingFirst() = runTest {
+        val heard = mutableListOf<String>()
+        val press = LiveSidewaysPress(this, { true }, { heard += "skip $it" }, { heard += "run $it" })
+        for (key in listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            heard.clear()
+            press.handle(key, KeyEvent.ACTION_DOWN, 0)
+            advanceTimeBy(LiveSidewaysPress.HOLD_MS + 100)
+            assertTrue(press.handle(key, KeyEvent.ACTION_DOWN, 1))
+            assertTrue(press.handle(key, KeyEvent.ACTION_UP, 0))
+            assertEquals(listOf("run $key"), heard)
+
+            heard.clear()
+            press.handle(key, KeyEvent.ACTION_DOWN, 0)
+            assertEquals(emptyList(), heard, "It can still become a hold")
+            press.handle(key, KeyEvent.ACTION_UP, 0)
+            assertEquals(listOf("skip $key"), heard)
         }
+        assertFalse(press.handle(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.ACTION_DOWN, 0))
     }
 
     @Test
@@ -117,6 +132,8 @@ class TvChannelKeysTest {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE to LiveTransportAction.Toggle,
                 KeyEvent.KEYCODE_MEDIA_PLAY to if (paused) LiveTransportAction.Toggle else LiveTransportAction.Consume,
                 KeyEvent.KEYCODE_MEDIA_PAUSE to if (paused) LiveTransportAction.Consume else LiveTransportAction.Toggle,
+                KeyEvent.KEYCODE_MEDIA_REWIND to LiveTransportAction.SkipBack,
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD to LiveTransportAction.SkipForward,
             )
             for ((key, command) in commands) {
                 assertEquals(command, liveTransportAction(key, KeyEvent.ACTION_DOWN, 0, paused))

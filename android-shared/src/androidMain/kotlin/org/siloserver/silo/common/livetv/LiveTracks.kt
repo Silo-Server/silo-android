@@ -10,10 +10,7 @@ import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -28,16 +25,12 @@ data class LiveTrack(val name: String, val selected: Boolean, val select: () -> 
 @Composable
 internal fun LiveTrackMenu(
     viewer: LiveViewer,
-    tv: Boolean,
     captions: List<LiveTrack>?,
-    transport: (android.view.KeyEvent) -> Boolean,
     close: () -> Unit,
 ) {
     val subtitles = captions ?: viewer.subtitles
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val first = remember { FocusRequester() }
-        // A dialog owns a separate window and bypasses the activity remote bridge.
-        Box(Modifier.fillMaxSize().onPreviewKeyEvent { transport(it.nativeKeyEvent) }.background(Color(0x99000000)).safeDrawingPadding(),
+        Box(Modifier.fillMaxSize().background(Color(0x99000000)).safeDrawingPadding(),
             contentAlignment = androidx.compose.ui.Alignment.Center) {
             LazyColumn(
                 Modifier.widthIn(max = 420.dp).padding(16.dp)
@@ -52,16 +45,16 @@ internal fun LiveTrackMenu(
                             val forward = pluralStringResource(R.plurals.player_skip_forward, 10, 10)
                             val interval = stringResource(R.string.audiobook_skip_secondsShort, 10)
                             LiveAction(
-                                interval, Modifier.weight(1f).focusRequester(first).semantics { contentDescription = back },
-                                Icons.Rounded.FastRewind, tv, showLabel = true,
+                                interval, Modifier.weight(1f).semantics { contentDescription = back },
+                                Icons.Rounded.FastRewind, showLabel = true,
                             ) { viewer.seek?.invoke(-10.0) }
                             LiveAction(
                                 interval, Modifier.weight(1f).semantics { contentDescription = forward },
-                                Icons.Rounded.FastForward, tv, showLabel = true,
+                                Icons.Rounded.FastForward, showLabel = true,
                             ) { viewer.seek?.invoke(10.0) }
                         }
                         LiveAction(stringResource(R.string.common_done),
-                            if (captions != null) Modifier.focusRequester(first) else Modifier.widthIn(max = 116.dp), tv = tv, onClick = close)
+                            if (captions != null) Modifier else Modifier.widthIn(max = 116.dp), onClick = close)
                     }
                 }
                 fun androidx.compose.foundation.lazy.LazyListScope.options(choices: List<LiveTrack>) {
@@ -69,7 +62,7 @@ internal fun LiveTrackMenu(
                         LiveAction(
                             track.name, Modifier.fillMaxWidth(),
                             icon = if (track.selected) Icons.Rounded.Check else null,
-                            tv = tv, selected = track.selected, showLabel = true,
+                            selected = track.selected, showLabel = true,
                         ) { track.select(); close() }
                     }
                 }
@@ -83,6 +76,5 @@ internal fun LiveTrackMenu(
                 }
             }
         }
-        if (tv) LaunchedEffect(Unit) { withFrameNanos { }; first.requestFocus() }
     }
 }
