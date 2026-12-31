@@ -53,18 +53,15 @@ data class OnNowEntry(
     val following: List<OnNowProgram> get() = upcoming ?: listOfNotNull(next)
 
     /**
-     * This channel at [nowMs], from what was read before. The server can leave a gap
-     * between two programs, so none starts early or outlasts its end.
+     * This channel at [nowMs], from what was read before. What the read said holds until it
+     * was due to change, also for a clock a little behind. The server can leave a gap between
+     * two programs, so none starts early or outlasts its end.
      */
     fun at(nowMs: Long): OnNowEntry {
-        val onAir = (listOfNotNull(now) + following).firstOrNull { nowMs in it.startMs until it.endMs }
+        if (changesAtMs == null || nowMs < changesAtMs) return this
+        val onAir = following.firstOrNull { nowMs in it.startMs until it.endMs }
         val later = following.firstOrNull { it.startMs > nowMs }
-        val unlisted = noListing && onAir == null && nowMs < (changesAtMs ?: Long.MAX_VALUE)
-        if (onAir == now && later == next && unlisted == noListing) return this
-        return copy(
-            now = onAir, next = later, noListing = unlisted,
-            changesAtMs = if (unlisted) changesAtMs else onAir?.endMs ?: later?.startMs,
-        )
+        return copy(now = onAir, next = later, noListing = false, changesAtMs = onAir?.endMs ?: later?.startMs)
     }
 
     override fun withChannel(channel: TvChannel) = if (channel === this.channel) this else copy(channel = channel)
