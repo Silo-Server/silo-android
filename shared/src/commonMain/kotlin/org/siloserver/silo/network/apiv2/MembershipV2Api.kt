@@ -31,7 +31,7 @@ private data class PersonalListMembershipV2(
 
 @Serializable
 private data class PersonalListCapabilityV2(
-    @SerialName("membership_supported") val membershipSupported: Boolean = false,
+    @SerialName("membership_supported") val membershipSupported: Boolean,
 )
 
 /** `GET /api/v2/not-interested/{item_id}`: one Not interested mark. */
@@ -132,15 +132,27 @@ class MembershipV2Api(
      * front of a server can take a few of those for probing and ban the
      * viewer's address, so it is only for servers without the membership read.
      */
-    private suspend fun isMember(list: String, itemId: String, scope: AuthScopeSnapshot): ApiResult<Boolean> =
-        if (servesMembershipReads(scope)) {
-            read<PersonalListMembershipV2>(list, itemId, scope, suffix = "/membership") { it.itemId }.map { it?.isMember == true }
-        } else {
-            read<MembershipEntryV2>(list, itemId, scope) { it.itemId }.map { it != null }
+    private suspend fun isMember(list: String, itemId: String, scope: AuthScopeSnapshot): ApiResult<Boolean> {
+        val support = servesMembershipReads(scope)
+        if (support !is ApiResult.Success) return support
+        if (!support.data) {
+            return read<MembershipEntryV2>(list, itemId, scope) { it.itemId }.map { it != null }
         }
+        return ownedV2Call<PersonalListMembershipV2, Boolean>(
+            gate, tokenManager, scope, OwnerPolicy.IDENTITY, HttpStatusCode.OK, {
+                client.get("/api/v2/$list/${itemId.encodeURLPathPart()}/membership") {
+                    authScope(scope)
+                    requireSiloAuth()
+                }
+            },
+        ) { membership ->
+            require(membership.itemId == itemId) { "The membership response names a different item." }
+            membership.isMember
+        }
+    }
 
-    private suspend fun servesMembershipReads(scope: AuthScopeSnapshot): Boolean = discovery.withLock {
-        membershipReads[scope.serverId]?.let { return@withLock it }
+    private suspend fun servesMembershipReads(scope: AuthScopeSnapshot): ApiResult<Boolean> = discovery.withLock {
+        membershipReads[scope.serverId]?.let { return@withLock ApiResult.Success(it) }
         val answer = ownedV2Call<PersonalListCapabilityV2, Boolean>(
             gate, tokenManager, scope, OwnerPolicy.IDENTITY, HttpStatusCode.OK, {
                 client.get("/api/v2/capabilities/personal-lists") {
@@ -152,10 +164,10 @@ class MembershipV2Api(
         val serves = when {
             answer is ApiResult.Success -> answer.data
             answer is ApiResult.Error && answer.code == 404 -> false
-            else -> return@withLock false
+            else -> return@withLock answer
         }
         membershipReads[scope.serverId] = serves
-        serves
+        ApiResult.Success(serves)
     }
 
     /** One entry of [list]; null when the item is not on it. */
@@ -163,14 +175,13 @@ class MembershipV2Api(
         list: String,
         itemId: String,
         capturedScope: AuthScopeSnapshot?,
-        suffix: String = "",
         crossinline entryItemId: (T) -> String,
     ): ApiResult<T?> {
         val scope = capturedScope ?: tokenManager?.snapshotCurrentScope()
         if (list == NOT_INTERESTED && scope?.profileId.isNullOrBlank()) return identityChanged()
         val policy = if (list == NOT_INTERESTED) OwnerPolicy.PROFILE else OwnerPolicy.IDENTITY
         val result = ownedV2Call<T, T?>(gate, tokenManager, scope, policy, null, { owner ->
-            client.get("/api/v2/$list/${itemId.encodeURLPathPart()}$suffix") { owner?.let { authScope(it) } }
+            client.get("/api/v2/$list/${itemId.encodeURLPathPart()}") { owner?.let { authScope(it) } }
         }) { entry ->
             require(entryItemId(entry) == itemId) { "The membership response names a different item." }
             entry

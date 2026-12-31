@@ -47,7 +47,7 @@ class MembershipV2Test {
                 else -> null
             }
         }
-        assertEquals(true to false, result)
+        assertEquals(ApiResult.Success(true) to ApiResult.Success(false), result)
         assertEquals(
             listOf(
                 "/api/v2/capabilities/personal-lists", "/api/v2/favorites/item/membership", "/api/v2/watchlist/item/membership",
@@ -61,15 +61,41 @@ class MembershipV2Test {
         val result = readBoth(paths) { path ->
             """{"item_id":"item","added_at":"2026-12-01T00:00:00.000Z"}""".takeIf { path == "/api/v2/favorites/item" }
         }
-        assertEquals(true to false, result)
+        assertEquals(ApiResult.Success(true) to ApiResult.Success(false), result)
         assertEquals(
             listOf("/api/v2/capabilities/personal-lists", "/api/v2/favorites/item", "/api/v2/watchlist/item"),
             paths,
         )
     }
 
-    /** Whether the item is a favorite and on the watchlist. The server answers 404 where [answer] is null. */
-    private suspend fun readBoth(paths: MutableList<String>, answer: (String) -> String?): Pair<Boolean, Boolean> {
+    @Test fun explicitLackOfSupportUsesEntryReads() = runTest {
+        val paths = mutableListOf<String>()
+        val results = readBoth(paths) { path ->
+            """{"membership_supported":false}""".takeIf { path == "/api/v2/capabilities/personal-lists" }
+        }
+        assertEquals(ApiResult.Success(false) to ApiResult.Success(false), results)
+        assertEquals(listOf("/api/v2/capabilities/personal-lists", "/api/v2/favorites/item", "/api/v2/watchlist/item"), paths)
+    }
+
+    @Test fun missingMembershipIsNotANegativeAnswer() = runTest {
+        val results = readBoth(mutableListOf()) { path ->
+            """{"membership_supported":true}""".takeIf { path == "/api/v2/capabilities/personal-lists" }
+        }
+        assertEquals(listOf(404, 404), results.toList().map { (it as? ApiResult.Error)?.code })
+    }
+
+    @Test fun failedDiscoveryDoesNotProbeLegacyEntries() = runTest {
+        val paths = mutableListOf<String>()
+        val results = readBoth(paths, HttpStatusCode.ServiceUnavailable) { null }
+        assertEquals(listOf(503, 503), results.toList().map { (it as? ApiResult.Error)?.code })
+        assertTrue(paths.all { it == "/api/v2/capabilities/personal-lists" }, paths.toString())
+    }
+
+    private suspend fun readBoth(
+        paths: MutableList<String>,
+        failure: HttpStatusCode = HttpStatusCode.NotFound,
+        answer: (String) -> String?,
+    ): Pair<ApiResult<Boolean>, ApiResult<Boolean>> {
         val owner = AuthScopeSnapshot("server", "p1", "https://example.invalid", null)
         val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
         val client = HttpClient(MockEngine { request ->
@@ -77,15 +103,13 @@ class MembershipV2Test {
             val body = answer(request.url.encodedPath)
             respond(
                 body ?: "{}",
-                if (body == null) HttpStatusCode.NotFound else HttpStatusCode.OK,
+                if (body == null) failure else HttpStatusCode.OK,
                 headersOf(HttpHeaders.ContentType, "application/json"),
             )
         }) { install(ContentNegotiation) { json(SiloJson) } }
         try {
             val api = MembershipV2Api(client, ApiV2Gate.Unrestricted, tokens)
-            val favorite = assertIs<ApiResult.Success<Boolean>>(api.isFavorite("item", owner))
-            val watchlist = assertIs<ApiResult.Success<Boolean>>(api.isOnWatchlist("item", owner))
-            return favorite.data to watchlist.data
+            return api.isFavorite("item", owner) to api.isOnWatchlist("item", owner)
         } finally { client.close() }
     }
 
