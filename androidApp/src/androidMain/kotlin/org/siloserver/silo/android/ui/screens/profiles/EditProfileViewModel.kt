@@ -257,8 +257,9 @@ class EditProfileViewModel(
         _uiState.update { it.copy(language = language) }
     }
 
-    fun onSubtitleLanguageSelected(language: String?) {
-        _uiState.update { it.copy(subtitleLanguage = language) }
+    /** Always on, with the preferred subtitle [language] it needs. */
+    fun onAlwaysOnWithLanguageSelected(language: String) {
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = "always") }
     }
 
     fun onSubtitleModeSelected(mode: String) {
@@ -266,7 +267,11 @@ class EditProfileViewModel(
             // "Off" must go over the wire as the explicit "off" value, not null:
             // explicitNulls=false drops a null subtitle_mode so the server would
             // keep the previous mode instead of switching subtitles off.
-            it.copy(subtitleMode = if (mode == "Off") "off" else mode.lowercase().replace(" ", "_"))
+            it.copy(
+                subtitleMode = if (mode == "Off") "off" else mode.lowercase().replace(" ", "_"),
+                // One chosen here was only for Always, so it goes with it.
+                subtitleLanguage = if (mode == "Always") it.subtitleLanguage else loadedForm.subtitleLanguage,
+            )
         }
     }
 

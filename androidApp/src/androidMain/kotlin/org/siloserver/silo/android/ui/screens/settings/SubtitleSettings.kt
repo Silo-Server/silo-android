@@ -34,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.toColorInt
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
+import org.siloserver.silo.android.ui.components.SiloDropdownMenu
+import org.siloserver.silo.android.ui.components.SiloMenuHeader
+import org.siloserver.silo.android.ui.components.SiloMenuItem
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
@@ -174,16 +177,19 @@ fun PinnedSubtitlePreview(
 /**
  * Subtitles → Tracks: Subtitle language, inline Subtitle mode (`Off | Auto | Always`),
  * and Forced subtitles. Edits write at `profile` scope and clear any stale
- * `profile_device` override automatically (`gpt-4`).
+ * `profile_device` override automatically (`gpt-4`). Choosing Always while the
+ * profile has no language asks for one first.
  */
 @Composable
 fun SubtitleTracksSection(
     subtitleLanguage: String,
+    subtitleLanguageKnown: Boolean,
     subtitleLanguageSuggestions: List<String>,
     subtitleMode: SubtitleMode,
     showForcedSubtitles: Boolean,
     onLanguageChanged: (String) -> Unit,
     onModeChanged: (SubtitleMode) -> Unit,
+    onAlwaysOnWithLanguage: (String) -> Unit,
     onForcedSubtitlesChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -200,27 +206,78 @@ fun SubtitleTracksSection(
     ) {
         val languageValue = LanguageOptions.label(subtitleLanguage, SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE)
         val languageLabels = subtitleLanguageOptions.map { it.second }
+        val hasNoLanguage = subtitleLanguageKnown && subtitleLanguage.isEmpty()
         SettingsIndexedDropdownRow(
             label = stringResource(CommonR.string.settings_control_language),
             value = languageValue.text(),
             options = languageLabels.map { it.text() },
             selectedIndex = languageLabels.indexOf(languageValue),
             onIndexSelected = { onLanguageChanged(subtitleLanguageOptions[it].first) },
+            description = if (hasNoLanguage && subtitleMode != SubtitleMode.OFF) {
+                stringResource(CommonR.string.settings_subtitles_chooseLanguageNote)
+            } else {
+                null
+            },
             showDivider = false,
         )
 
-        SettingsSegmentedRow(
-            label = stringResource(CommonR.string.settings_control_behavior),
-            options = SubtitleMode.entries.map { stringResource(it.label) },
-            selectedIndex = subtitleMode.ordinal,
-            onIndexSelected = { onModeChanged(SubtitleMode.entries[it]) },
-        )
+        var choosingLanguage by remember { mutableStateOf(false) }
+        Box {
+            SettingsSegmentedRow(
+                label = stringResource(CommonR.string.settings_control_behavior),
+                options = SubtitleMode.entries.map { stringResource(it.label) },
+                selectedIndex = subtitleMode.ordinal,
+                onIndexSelected = {
+                    val mode = SubtitleMode.entries[it]
+                    if (mode == SubtitleMode.ALWAYS && hasNoLanguage) choosingLanguage = true else onModeChanged(mode)
+                },
+            )
+            SubtitleLanguageMenu(
+                expanded = choosingLanguage,
+                onDismiss = { choosingLanguage = false },
+                onChosen = onAlwaysOnWithLanguage,
+                suggestions = subtitleLanguageSuggestions,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
+        }
 
         SettingsSwitchRow(
             label = stringResource(CommonR.string.settings_control_forced),
             checked = showForcedSubtitles,
             onCheckedChange = onForcedSubtitlesChanged,
         )
+    }
+}
+
+/**
+ * The list that opens when Always is chosen and there is no preferred subtitle
+ * language: the Language setting's own, without None. Closing it changes nothing.
+ */
+@Composable
+internal fun SubtitleLanguageMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onChosen: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    suggestions: List<String> = emptyList(),
+) {
+    val languages = remember(suggestions) {
+        LanguageOptions.namedOptions(SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE, runtimeValues = suggestions)
+    }
+    Box(modifier) {
+        SiloDropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+            SiloMenuHeader(title = stringResource(CommonR.string.settings_subtitles_chooseLanguageTitle))
+            languages.forEach { (tag, label) ->
+                SiloMenuItem(
+                    label = label.text(),
+                    checked = false,
+                    onClick = {
+                        onChosen(tag)
+                        onDismiss()
+                    },
+                )
+            }
+        }
     }
 }
 

@@ -91,6 +91,9 @@ class ProfileSettingsController(
          */
         private val known: Map<String, String>,
     ) {
+        /** Whether this says which subtitle language the profile has, or that it has none. */
+        val knowsSubtitleLanguage: Boolean get() = SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE in known
+
         /** What to show where the screen shows [current], which stays for what this doesn't know. */
         fun shown(current: Snapshot): Snapshot = (snapshot ?: current).with(current.values() + known)
 
@@ -209,6 +212,24 @@ class ProfileSettingsController(
     suspend fun setShowForcedSubtitles(enabled: Boolean): WriteResult =
         saveSubtitle(SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES, JsonPrimitive(enabled))
 
+    /**
+     * Always on, with the preferred [language] it picks subtitles by. Saved
+     * together: if the server refuses, neither changes.
+     */
+    suspend fun setAlwaysOnWithLanguage(language: String): WriteResult {
+        val values = linkedMapOf(
+            SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to language.trim(),
+            SettingKeys.PLAYBACK_SUBTITLE_MODE to ALWAYS_ON,
+        )
+        values.keys.forEach(::changed)
+        val owner = captureAuthority?.invoke()
+        if (captureAuthority != null && owner?.profileId == null) return WriteResult(false, null)
+        if (queue != null && owner != null) return written(queue.saveTogether(values, clearDevice = true, owner), owner)
+        // Without a queue, the mode only follows once the language is saved.
+        val saved = setSubtitleLanguage(language)
+        return if (saved.succeeded) setSubtitleMode(ALWAYS_ON) else saved
+    }
+
     private suspend fun saveSubtitle(key: String, value: JsonElement?): WriteResult {
         changed(key)
         val owner = captureAuthority?.invoke()
@@ -249,7 +270,9 @@ class ProfileSettingsController(
         value: String,
         clearDevice: Boolean,
         owner: AuthScopeSnapshot,
-    ): WriteResult = when (queue.save(key, value, clearDevice, owner)) {
+    ): WriteResult = written(queue.save(key, value, clearDevice, owner), owner)
+
+    private suspend fun written(save: ProfileSettingsQueue.Save, owner: AuthScopeSnapshot): WriteResult = when (save) {
         ProfileSettingsQueue.Save.SAVED -> WriteResult(succeeded = true, snapshot = reresolve(owner))
         ProfileSettingsQueue.Save.WAITING -> WriteResult(succeeded = false, snapshot = null, waiting = true)
         ProfileSettingsQueue.Save.REFUSED -> WriteResult(succeeded = false, snapshot = null)
@@ -310,7 +333,8 @@ class ProfileSettingsController(
 
     private companion object {
         const val DEFAULT_SUBTITLE_MODE = "auto"
-        val SUBTITLE_MODES = setOf("auto", "always", "off")
+        const val ALWAYS_ON = "always"
+        val SUBTITLE_MODES = setOf("auto", ALWAYS_ON, "off")
 
         /**
          * Every profile-scoped key these screens read, in one round trip.
