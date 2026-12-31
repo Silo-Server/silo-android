@@ -122,8 +122,8 @@ private class StallCount(private val now: () -> Long) {
 
 /** The player as the session sees it. */
 internal interface LivePicture {
-    /** Plays [url] from where its playlist says to start. */
-    fun load(url: String)
+    /** Plays [url] from where its playlist says to start. [closeToLive]: it may start nearer to live than it is to stay. */
+    fun load(url: String, closeToLive: Boolean)
 
     /** Stops loading and keeps the last frame. */
     fun halt()
@@ -436,7 +436,7 @@ internal class LiveStreamSession(
         val session = held ?: return Trouble()
         val playlist = connection.playlist(session) ?: return Trouble(LiveStop.Failed)
         while (troubles.tryReceive().isSuccess) Unit
-        picture.load(playlist)
+        picture.load(playlist, closeToLive = session.quickStart)
         return coroutineScope {
             launch {
                 while (true) {
@@ -479,6 +479,7 @@ internal class LiveStreamSession(
     private suspend fun untilReady(connection: TvStreamApi, current: Watch): Trouble? {
         val readyBy = now() + START_LIMIT_MS
         var beatAt = now() + (sessionOf(current)?.beatMs ?: 0)
+        var askedAt = now() - POLL_MS
         while (true) {
             val session = sessionOf(current) ?: return Trouble()
             if (session.state == "ready") return null
@@ -489,10 +490,15 @@ internal class LiveStreamSession(
                 }
                 return Trouble(notAnswering = true)
             }
-            delay(POLL_MS)
-            val beat = now() >= beatAt
-            if (beat) beatAt = now() + session.beatMs
-            when (val answer = ask { if (beat) connection.heartbeat(session.id, paused.value, stallsOf(session)) else connection.read(session.id) }) {
+            // A server that holds the read answers when the channel is ready. Any other is asked once a second.
+            delay(askedAt + POLL_MS - now())
+            askedAt = now()
+            val beat = askedAt >= beatAt
+            if (beat) beatAt = askedAt + session.beatMs
+            val hold = ((beatAt - askedAt) / 1_000).coerceIn(1, HOLD_READ_SECONDS).toInt()
+            when (val answer = ask {
+                if (beat) connection.heartbeat(session.id, paused.value, stallsOf(session)) else connection.read(session.id, hold)
+            }) {
                 is TvStreamAnswer.Session -> take(answer.session)?.let { return it }
                 is TvStreamAnswer.Refused -> return if (answer.sessionGone) ended(connection, session) else trouble(answer)
                 TvStreamAnswer.NoAnswer -> return Trouble()
@@ -662,6 +668,9 @@ internal class LiveStreamSession(
         private const val OVERTAKING_MS = 10_000L
         private const val MAX_RESTARTS = 3
         internal const val POLL_MS = 1_000L
+
+        /** Shorter than [ANSWER_MS], which gives up on an answer. */
+        private const val HOLD_READ_SECONDS = 8L
 
         /** The server gives up on a source sooner, and may take 5 seconds more to load the viewer's extra buffer. */
         internal const val START_LIMIT_MS = 50_000L

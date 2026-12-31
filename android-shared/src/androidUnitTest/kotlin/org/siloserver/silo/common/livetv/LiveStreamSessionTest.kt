@@ -68,7 +68,7 @@ class LiveStreamSessionTest {
             return onStart(start)
         }
 
-        override suspend fun read(id: String) = when {
+        override suspend fun read(id: String, waitSeconds: Int) = when {
             !online -> TvStreamAnswer.NoAnswer
             else -> sessions[id]?.let { TvStreamAnswer.Session(it) } ?: TvStreamAnswer.Refused(404, "not_found")
         }
@@ -92,7 +92,7 @@ class LiveStreamSessionTest {
         val server = Server(test)
         val loads = mutableListOf<String>()
         private val picture = object : LivePicture {
-            override fun load(url: String) {
+            override fun load(url: String, closeToLive: Boolean) {
                 loads += url
             }
 
@@ -951,7 +951,7 @@ class LiveStreamSessionTest {
         val rig = Rig(this)
         rig.play("news")
         val hung = object : TvStreamApi by rig.server {
-            override suspend fun read(id: String): TvStreamAnswer = awaitCancellation()
+            override suspend fun read(id: String, waitSeconds: Int): TvStreamAnswer = awaitCancellation()
         }
         rig.session.leave()
         rig.session.watch("news", false) { hung }

@@ -19,11 +19,13 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.Util
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.PlayerView
@@ -70,6 +72,10 @@ internal fun liveItem(url: String): MediaItem = MediaItem.Builder().setUri(url).
     MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build(),
 ).build()
 
+/** As the web player does. Nobody hears the difference. */
+private const val EASING_SPEED = .95f
+private const val EASING_CHECK_MS = 500L
+
 /** One live player per Live TV destination. Resizing its surface never opens another session. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class LiveStreamPlayer(
@@ -93,11 +99,13 @@ class LiveStreamPlayer(
         private set
 
     private val picture = object : LivePicture {
-        override fun load(url: String) {
+        override fun load(url: String, closeToLive: Boolean) {
             val player = engine ?: return
             quickReloadAt = Long.MIN_VALUE / 2
             behind = false
             started = false
+            easesBack = closeToLive
+            stopEasing()
             player.setMediaItem(liveItem(url))
             player.prepare()
             watchForStall(player)
@@ -105,6 +113,7 @@ class LiveStreamPlayer(
 
         override fun halt() {
             stall?.cancel()
+            stopEasing()
             engine?.stop()
         }
     }
@@ -141,6 +150,10 @@ class LiveStreamPlayer(
     private var brokeWhilePaused = false
     private var quickReloadAt = Long.MIN_VALUE / 2
     private var stall: Job? = null
+
+    /** The channel started nearer to live than its playlist wants it to stay. */
+    private var easesBack = false
+    private var easing: Job? = null
     private var loadControl: LiveLoadControl? = null
 
     /** The viewer went elsewhere in the channel, and the picture isn't there yet. */
@@ -243,6 +256,7 @@ class LiveStreamPlayer(
                         Player.STATE_READY -> {
                             stall?.cancel()
                             started = true
+                            if (easesBack) easeBack(player)
                             seeking = false
                             session.pictureStarted()
                         }
@@ -304,6 +318,34 @@ class LiveStreamPlayer(
             if (timeshiftSeconds == 0) player.seekToDefaultPosition() else behind = true
         }
         if (player.playbackState == Player.STATE_BUFFERING) watchForStall(player)
+    }
+
+    /**
+     * A channel that starts on its first part has little loaded. It plays a little slower until it is as far
+     * behind live as the playlist wants it. Media3 does so by itself only where the playlist has dates.
+     */
+    private fun easeBack(player: ExoPlayer) {
+        easesBack = false
+        easing = viewModelScope.launch {
+            player.setPlaybackSpeed(EASING_SPEED)
+            // A pause ends it too, or leaves less to do: live goes on meanwhile.
+            do delay(EASING_CHECK_MS) while (isTooCloseToLive(player))
+            stopEasing()
+        }
+    }
+
+    /** By what the playlist says of all players. The point it gives this one to start at is nearer to live. */
+    private fun isTooCloseToLive(player: ExoPlayer): Boolean {
+        val playlist = (player.currentManifest as? HlsManifest)?.mediaPlaylist ?: return false
+        val control = playlist.serverControl
+        val wantedUs = listOf(control.partHoldBackUs, control.holdBackUs).firstOrNull { it != C.TIME_UNSET } ?: return false
+        return Util.usToMs(playlist.durationUs - wantedUs) < player.currentPosition
+    }
+
+    private fun stopEasing() {
+        easing?.cancel()
+        easing = null
+        engine?.setPlaybackSpeed(1f)
     }
 
     /** A connection that went quiet gives no error for half a minute, so standing still is timed here. */
@@ -409,6 +451,7 @@ class LiveStreamPlayer(
     /** [keepReason]: the app may come back, and a channel that had stopped then still says why. */
     fun stop(keepReason: Boolean = false) {
         stall?.cancel()
+        stopEasing()
         if (!keepReason || session.state !is LiveSessionState.Stopped) session.leave()
         mediaSession?.release()
         mediaSession = null
