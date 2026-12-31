@@ -212,6 +212,15 @@ class AutoSubtitleResolverTest {
         assertNull(autoSubtitleLanguageKey(" "))
     }
 
+    @Test
+    fun aPreferredLanguageOfNoneLeavesTheFallbackOut() {
+        assertNull(effectiveSubtitleFallback(preferred = "", fallback = "en"))
+        assertNull(effectiveSubtitleFallback(preferred = "nl", fallback = ""))
+        assertEquals("en", effectiveSubtitleFallback(preferred = "nl", fallback = "en"))
+        // An older answer without the language leaves it to the profile.
+        assertEquals("en", effectiveSubtitleFallback(preferred = null, fallback = "en"))
+    }
+
     /** Catalog ordinal of the resolved track — no externals, so ordinal == combined. */
     private fun autoOrdinal(
         tracks: List<SubtitleTrack>,

@@ -40,6 +40,7 @@ import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleCho
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.model.playback.applyResumeRewind
 import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
+import org.siloserver.silo.model.playback.effectiveSubtitleFallback
 import org.siloserver.silo.model.playback.resolvePlaybackStartRequestPosition
 import org.siloserver.silo.model.playback.resolvedSelectedSubtitleIndex
 import org.siloserver.silo.model.playback.videoQualityPreference
@@ -708,7 +709,10 @@ internal class MobileVideoPlaybackStarter(
                 // chose a language.
                 preferredTextLanguage = watchDetail.effectiveSubtitleLanguage.orNullIfBlank()
                     ?: activeProfile?.subtitleLanguage.orNullIfBlank(),
-                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
+                fallbackTextLanguage = effectiveSubtitleFallback(
+                    watchDetail.effectiveSubtitleLanguage,
+                    watchDetail.effectiveSubtitleFallbackLanguage,
+                ),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles

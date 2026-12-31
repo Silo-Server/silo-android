@@ -120,6 +120,22 @@ class EpisodeSelectionHandoffTest {
         assertTrue(resolved.intentSpecified)
     }
 
+    @Test
+    fun aForcedTrackDoesNotCarryAFullChoiceWhenTheFallbackLanguageHasAFullTrack() {
+        val picked = subtitle(1, "nl", "srt", "Dutch", "embedded", forced = false)
+        val intent = captureEpisodeSubtitleIntent(1, listOf(picked))
+        val forced = subtitle(3, "nl", "srt", "Dutch (Forced)", "embedded", forced = true)
+        val english = subtitle(4, "en", "srt", "English", "embedded", forced = false)
+        fun carried(targets: List<PlayerSubtitleInfo>, fallback: String?) =
+            resolveEpisodeSubtitleIntent(intent, targets, fallback).trackIndex
+
+        assertNull(carried(listOf(forced, english), "en"))
+        assertEquals(3, carried(listOf(forced, english), null))
+        assertEquals(3, carried(listOf(forced, english), "nl-BE"))
+        assertEquals(3, carried(listOf(forced, english.copy(forced = true)), "en"))
+        assertEquals(1, carried(listOf(forced, english, picked), "en"))
+    }
+
     private fun version(
         fileId: Int,
         resolution: String,

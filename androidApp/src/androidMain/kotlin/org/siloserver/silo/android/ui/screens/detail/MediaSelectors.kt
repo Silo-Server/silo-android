@@ -70,6 +70,7 @@ import org.siloserver.silo.model.catalog.SubtitleTrack
 import org.siloserver.silo.model.playback.AutoSubtitleContext
 import org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
+import org.siloserver.silo.model.playback.effectiveSubtitleFallback
 import org.siloserver.silo.model.playback.isHearingImpaired
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
 import org.siloserver.silo.model.playback.resolveAutoSubtitle
@@ -602,7 +603,7 @@ internal fun subtitleAutoContext(
         showForced = showForced ?: profile?.showForcedSubtitles ?: true,
         audioLanguage = (audio ?: audioTracks.firstOrNull())?.language,
         trackSignature = detail.effectiveSubtitleTrackSignature,
-        fallbackLanguage = detail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
+        fallbackLanguage = effectiveSubtitleFallback(detail.effectiveSubtitleLanguage, detail.effectiveSubtitleFallbackLanguage),
     )
 }
 

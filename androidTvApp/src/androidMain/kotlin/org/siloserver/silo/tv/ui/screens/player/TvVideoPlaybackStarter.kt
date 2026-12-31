@@ -40,6 +40,7 @@ import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.applyResumeRewind
 import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.buildPlaybackSubtitleChoices
+import org.siloserver.silo.model.playback.effectiveSubtitleFallback
 import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.isExplicitStartOver
 import org.siloserver.silo.playback.firstPlaybackPart
@@ -228,6 +229,10 @@ class TvVideoPlaybackStarter(
                 preferredQuality = preferredQuality,
                 fromBeginning = isExplicitStartOver(request.resumePositionOverride),
                 targetVariants = watchDetail.playbackVariants,
+                fallbackSubtitleLanguage = effectiveSubtitleFallback(
+                    watchDetail.effectiveSubtitleLanguage,
+                    watchDetail.effectiveSubtitleFallbackLanguage,
+                ),
             )
             val version = watchDetail.versions.first { it.fileId == resolvedEpisodeSelection.fileId }
             // The server rejects -1, while the Ready result retains it for the
@@ -565,7 +570,10 @@ class TvVideoPlaybackStarter(
                 // non-null blank language as an explicit "subtitles off".
                 preferredTextLanguage = watchDetail.effectiveSubtitleLanguage.orNullIfBlank()
                     ?: activeProfile?.subtitleLanguage.orNullIfBlank(),
-                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
+                fallbackTextLanguage = effectiveSubtitleFallback(
+                    watchDetail.effectiveSubtitleLanguage,
+                    watchDetail.effectiveSubtitleFallbackLanguage,
+                ),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles
@@ -705,6 +713,7 @@ fun resolveTvPlaybackStartSelection(
     /** A start from the beginning opens a multi-part item at its first part. */
     fromBeginning: Boolean = false,
     targetVariants: List<org.siloserver.silo.model.catalog.PlaybackVariant> = emptyList(),
+    fallbackSubtitleLanguage: String? = null,
 ): ResolvedEpisodeSelection {
     require(targetVersions.isNotEmpty()) { "targetVersions must not be empty" }
 
@@ -725,6 +734,7 @@ fun resolveTvPlaybackStartSelection(
             catalogTracks = selectedVersion.subtitleTracks.orEmpty(),
             plannedTracks = emptyList(),
         ),
+        fallbackLanguage = fallbackSubtitleLanguage,
     )
     // Audio travels the same way subtitles do — by what the track IS, not where
     // it sat. The next episode's list is a different list, so a remembered

@@ -98,6 +98,14 @@ data class AutoSubtitleContext(
     val fallbackLanguage: String? = null,
 )
 
+/**
+ * The server's [fallback] subtitle language for an item, or null where its
+ * [preferred] one is "", the viewer's None. Callers read the profile's language
+ * then, which must not bring the fallback with it.
+ */
+fun effectiveSubtitleFallback(preferred: String?, fallback: String?): String? =
+    fallback?.takeIf { it.isNotBlank() && preferred != "" }
+
 sealed class AutoSubtitleResolution {
     /** Auto picked nothing, and nothing needs turning off. */
     data object NoChange : AutoSubtitleResolution()

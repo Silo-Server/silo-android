@@ -962,7 +962,10 @@ class SettingsViewModel(
         viewModelScope.launch {
             val result = profileSettings.setSubtitleFallbackLanguage(language)
             if (result.waiting) {
-                activeProfileStore.update { it.copy(subtitleFallbackLanguage = language) }
+                if (editGeneration > subtitleFallbackConfirmedGeneration) {
+                    subtitleFallbackConfirmedGeneration = editGeneration
+                    activeProfileStore.update { it.copy(subtitleFallbackLanguage = language) }
+                }
                 return@launch
             }
             if (!result.succeeded) {

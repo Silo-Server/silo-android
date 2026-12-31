@@ -593,6 +593,9 @@ class DefaultServerSettingsFlusher(
             .toMap()
     }
 
+    override suspend fun stores(owner: AuthScopeSnapshot, key: String): Boolean? =
+        contractRevision.storesKey(owner.serverUrl, key)
+
     override suspend fun flushNow() {
         synchronized(lock) {
             flushJob?.cancel()

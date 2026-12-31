@@ -44,6 +44,7 @@ import org.siloserver.silo.model.catalog.pendingEpisodeTranslationLanguage
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.buildPlaybackSubtitleChoices
+import org.siloserver.silo.model.playback.effectiveSubtitleFallback
 import org.siloserver.silo.playback.SUBTITLE_OFF_FINGERPRINT
 import org.siloserver.silo.playback.audioTrackFingerprint
 import org.siloserver.silo.playback.resolveAudioTrackOrdinal
@@ -311,7 +312,10 @@ internal fun TvItemDetailUiState.subtitleAutoContext(
         showForced = detail?.effectiveShowForcedSubtitles ?: showForcedSubtitles,
         audioLanguage = audioLanguage,
         trackSignature = detail?.effectiveSubtitleTrackSignature,
-        fallbackLanguage = detail?.effectiveSubtitleFallbackLanguage?.takeIf { it.isNotBlank() },
+        fallbackLanguage = effectiveSubtitleFallback(
+            detail?.effectiveSubtitleLanguage,
+            detail?.effectiveSubtitleFallbackLanguage,
+        ),
     )
 }
 
@@ -3070,6 +3074,10 @@ class TvItemDetailViewModel(
         val carriedSubtitle = resolveEpisodeSubtitleIntent(
             intent = handoff?.subtitle ?: EpisodeSubtitleIntent.auto(),
             targetSubtitles = targetSubtitleChoices,
+            fallbackLanguage = effectiveSubtitleFallback(
+                detail.effectiveSubtitleLanguage,
+                detail.effectiveSubtitleFallbackLanguage,
+            ),
         )
         val durable = userItemState.localTrackSelection(episodeContentId, selectedVersion.fileId)
             ?.withSeriesTrackChoices(

@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.model.profile.Profile
-import org.siloserver.silo.model.settings.DeviceSettingRevisions
 import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
@@ -141,22 +140,18 @@ class ProfileSettingsController(
     suspend fun load(): LoadResult {
         val before = changes.value
         val unsavedBefore = unsavedValues()
-        val capabilities = repository.contractCapabilities()
-        val availability = when (capabilities) {
+        val availability = when (repository.contractCapabilities()) {
             is ApiResult.Success -> Availability.AVAILABLE
             is ApiResult.Error, is ApiResult.NetworkError -> Availability.UNAVAILABLE
         }
-        val serverId = captureAuthority?.invoke()?.serverId
-        (capabilities as? ApiResult.Success)?.data?.let {
-            subtitleFallbackSupport = FallbackSupport(serverId, it.manifestRevision >= DeviceSettingRevisions.SUBTITLE_FALLBACK_LANGUAGE)
-        }
-        val fallbackSupported = subtitleFallbackSupport?.takeIf { it.serverId == serverId }?.supported
-        var result = if (availability == Availability.AVAILABLE) repository.getEffectiveValues(readableKeys()) else null
+        val owner = captureAuthority?.invoke()
+        val fallbackSupported = storesFallback(owner)
+        var result = if (availability == Availability.AVAILABLE) repository.getEffectiveValues(readableKeys(owner)) else null
         // Read after the server's answer, so a change that lands meanwhile is in one or the other.
         val unsaved = unsavedValues()
         // The answer can be older than a change that left the queue meanwhile.
         if (result is ApiResult.Success && !unsaved.keys.containsAll(unsavedBefore.keys)) {
-            result = repository.getEffectiveValues(readableKeys())
+            result = repository.getEffectiveValues(readableKeys(owner))
         }
         return if (result is ApiResult.Success) {
             val snapshot = snapshotOf(result.data).with(unsaved)
@@ -188,18 +183,26 @@ class ProfileSettingsController(
         return filterKeys { now[it] == before[it] }
     }
 
-    private data class FallbackSupport(val serverId: String?, val supported: Boolean)
+    private suspend fun storesFallback(owner: AuthScopeSnapshot?): Boolean? =
+        owner?.let { queue?.stores(it, SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE) }
+
+    /** A server that lacks a key answers a read naming it with 404 for every key. */
+    private suspend fun readableKeys(owner: AuthScopeSnapshot?): List<String> =
+        if (storesFallback(owner) == true) PROFILE_KEYS else PROFILE_KEYS - SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE
 
     /**
-     * Whether a server has the fallback subtitle language, kept so the setting
-     * stays offered while that server can't be reached. A server that lacks a
-     * key answers a read naming it with 404 for every key.
+     * The active profile's fallback subtitle language, a change not saved yet
+     * included; "" for none, null when the server can't say. The server's
+     * profile doesn't carry it.
      */
-    @kotlin.concurrent.Volatile
-    private var subtitleFallbackSupport: FallbackSupport? = null
-
-    private fun readableKeys(): List<String> =
-        if (subtitleFallbackSupport?.supported == true) PROFILE_KEYS else PROFILE_KEYS - SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE
+    suspend fun subtitleFallbackLanguage(): String? {
+        val key = SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE
+        val owner = captureAuthority?.invoke() ?: return null
+        queue?.unsavedValues(owner, listOf(key))?.get(key)?.let { return it }
+        if (storesFallback(owner) != true) return null
+        val result = repository.getEffectiveValues(listOf(key), authority = owner)
+        return (result as? ApiResult.Success)?.data?.stringOrEmpty(key)
+    }
 
     private suspend fun unsavedValues(): Map<String, String> =
         captureAuthority?.invoke()?.let { queue?.unsavedValues(it, PROFILE_KEYS) }.orEmpty()
@@ -221,7 +224,7 @@ class ProfileSettingsController(
      * still the best guess until the next load.
      */
     private suspend fun reresolve(authority: AuthScopeSnapshot? = null): Snapshot? =
-        when (val result = repository.getEffectiveValues(readableKeys(), authority = authority)) {
+        when (val result = repository.getEffectiveValues(readableKeys(authority), authority = authority)) {
             is ApiResult.Success -> snapshotOf(result.data)
             is ApiResult.Error, is ApiResult.NetworkError -> null
         }
@@ -252,7 +255,7 @@ class ProfileSettingsController(
 
         // The profile edit already landed. A lost delete response does not
         // imply that a device override still shadows it.
-        val readback = repository.getEffectiveValues(readableKeys(), authority = owner)
+        val readback = repository.getEffectiveValues(readableKeys(owner), authority = owner)
         if (readback !is ApiResult.Success) return WriteResult(false, null)
         val effective = readback.data[key] ?: return WriteResult(false, null)
         val device = SettingScope.PROFILE_DEVICE.wire

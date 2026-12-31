@@ -288,9 +288,15 @@ fun resolveEpisodeSourceIntent(
         ?.fileId
 }
 
+/**
+ * [fallbackLanguage] is the viewer's fallback subtitle language. Where a full
+ * track was chosen and only a forced one is left in its language, a full track
+ * in the fallback language goes first: no index then, so Auto picks it.
+ */
 fun resolveEpisodeSubtitleIntent(
     intent: EpisodeSubtitleIntent,
     targetSubtitles: List<PlayerSubtitleInfo>,
+    fallbackLanguage: String? = null,
 ): ResolvedEpisodeSubtitle = when (intent.mode) {
     EpisodeSubtitleMode.AUTO -> ResolvedEpisodeSubtitle(
         trackIndex = null,
@@ -310,10 +316,21 @@ fun resolveEpisodeSubtitleIntent(
                     .filter { episodeSubtitleMatchComparator.compare(it, best) == 0 }
                     .singleOrNull()
                     ?.track
+                    ?.takeUnless { track ->
+                        track.forced == true && intent.forced != true &&
+                            canonicalSubtitleLanguage(fallbackLanguage) != intent.language &&
+                            !targetSubtitles.hasFullTrackIn(intent.language) &&
+                            targetSubtitles.hasFullTrackIn(fallbackLanguage)
+                    }
                     ?.index
             },
         intentSpecified = true,
     )
+}
+
+private fun List<PlayerSubtitleInfo>.hasFullTrackIn(language: String?): Boolean {
+    val wanted = canonicalSubtitleLanguage(language) ?: return false
+    return any { it.forced != true && !it.unplayable && canonicalSubtitleLanguage(it.language) == wanted }
 }
 
 private fun FileVersion.matchesEpisodeVideoCodec(intent: EpisodeSourceIntent): Boolean =

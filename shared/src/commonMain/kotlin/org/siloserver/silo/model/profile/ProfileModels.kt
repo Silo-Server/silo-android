@@ -33,8 +33,8 @@ data class Profile(
     val language: String? = null,
     @SerialName("subtitle_language") val subtitleLanguage: String? = null,
     /**
-     * The fallback subtitle language last set in Settings on this device, ""
-     * for none. The server's profile doesn't carry it, so null is unknown.
+     * The fallback subtitle language, "" for none. The server's profile doesn't
+     * carry it: [ActiveProfileStore] reads it from the settings. Null is unknown.
      */
     @kotlinx.serialization.Transient val subtitleFallbackLanguage: String? = null,
     @SerialName("preferred_metadata_language") val preferredMetadataLanguage: String? = null,

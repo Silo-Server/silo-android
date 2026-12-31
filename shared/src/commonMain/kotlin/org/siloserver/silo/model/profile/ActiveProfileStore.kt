@@ -25,6 +25,8 @@ import org.siloserver.silo.repository.ProfileRepository
  */
 class ActiveProfileStore(
     private val profileRepository: ProfileRepository,
+    /** Reads what the server's profile doesn't carry: [Profile.subtitleFallbackLanguage]. Null is unknown. */
+    private val readSubtitleFallback: suspend () -> String? = { null },
 ) {
     private val _activeProfile = MutableStateFlow<Profile?>(null)
     val activeProfile: StateFlow<Profile?> = _activeProfile.asStateFlow()
@@ -61,8 +63,16 @@ class ActiveProfileStore(
             is ApiResult.Success -> {
                 val profile = result.data.firstOrNull { it.id == activeProfileId }
                 if (profile != null) {
-                    _activeProfile.value = profile
+                    val known = _activeProfile.value?.subtitleFallbackLanguage
+                    _activeProfile.value = profile.copy(subtitleFallbackLanguage = known)
                     loadedForProfileId = activeProfileId
+                    val fallback = readSubtitleFallback()
+                    // A change made in Settings meanwhile is newer than this answer.
+                    if (fallback != null) {
+                        update {
+                            if (it.id == activeProfileId && it.subtitleFallbackLanguage == known) it.copy(subtitleFallbackLanguage = fallback) else it
+                        }
+                    }
                 }
                 profile != null
             }
