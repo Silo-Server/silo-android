@@ -83,6 +83,8 @@ fun LiveAction(
     selected: Boolean = false,
     showLabel: Boolean = false,
     showChevron: Boolean = false,
+    /** As high as the controls above Apple TV's guide. */
+    compact: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -96,23 +98,20 @@ fun LiveAction(
             })
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { this.selected = selected }
-            .then(if (tv) Modifier.height(36.dp).widthIn(min = 36.dp) else Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)),
+            .then(if (compact) Modifier.height(28.dp) else if (tv) Modifier.height(36.dp).widthIn(min = 36.dp) else Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)),
         contentAlignment = Alignment.Center,
     ) {
         if (icon != null && !showLabel) {
             Image(icon, label, Modifier.size(if (tv) 20.dp else 23.dp), colorFilter = ColorFilter.tint(tint))
         } else {
             Row(
-                Modifier.padding(horizontal = if (icon == null) 13.dp else 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.padding(horizontal = if (icon == null || compact) 13.dp else 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp),
             ) {
-                if (icon != null) Image(icon, null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(tint))
-                LiveText(label, Modifier.weight(1f, fill = false), tint, if (tv) 14 else 15, bold = true)
-                if (showChevron) Image(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(tint))
+                if (icon != null) Image(icon, null, Modifier.size(if (compact) 14.dp else 18.dp), colorFilter = ColorFilter.tint(tint))
+                LiveText(label, Modifier.weight(1f, fill = false), tint, if (compact) 13 else if (tv) 14 else 15, bold = true)
+                if (showChevron) Image(Icons.Rounded.ExpandMore, null, Modifier.size(if (compact) 14.dp else 16.dp), colorFilter = ColorFilter.tint(tint))
             }
-        }
-        if (tv && selected) {
-            Spacer(Modifier.align(Alignment.BottomCenter).width(24.dp).height(3.dp).background(Color(0xFFFA405B)))
         }
     }
 }

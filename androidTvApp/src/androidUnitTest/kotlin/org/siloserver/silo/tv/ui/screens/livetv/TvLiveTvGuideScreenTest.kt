@@ -276,6 +276,35 @@ class TvLiveTvGuideScreenTest {
     }
 
     @Test
+    fun backLeadsToTheControlsAndDownFromThereToTheSameChannel() {
+        open(GuideView.FullGuide)
+        press(Key.DirectionDown, times = 12)
+        goBack()
+        assertOn("Full Guide")
+        press(Key.DirectionDown)
+        assertOn("Chan12.")
+
+        // Whoever goes on along the controls comes down on Now, the way they lie on the screen.
+        goBack()
+        press(Key.DirectionRight, times = 2)
+        assertOn("All")
+        press(Key.DirectionLeft, times = 2)
+        press(Key.DirectionDown)
+        assertOn("Now")
+
+        press(Key.DirectionUp)
+        press(Key.DirectionRight)
+        assertOn("On Now")
+        press(Key.DirectionCenter)
+        assertEquals(GuideView.OnNow, viewModel!!.state.value.view)
+        assertOn("Chan")
+        press(Key.DirectionUp)
+        assertOn("On Now")
+        goBack()
+        assertOn("Live")
+    }
+
+    @Test
     fun theGuideOpensWhereItWasAfterTheSystemEndedTheApp() {
         open(GuideView.FullGuide)
         viewModel!!.setFilter(GuideFilter.Favorites)
@@ -505,6 +534,7 @@ class TvLiveTvGuideScreenTest {
         viewModel = newViewModel(view)
         screen += 1
         if (screen == 1) restoration.setContent {
+            backPresses = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
             CompositionLocalProvider(LocalLayoutDirection provides direction) {
                 key(screen) { TvLiveTvGuideScreen(viewModel!!, {}, { watched += it }, {}, TvLiveNavigation(), true, {}) }
             }

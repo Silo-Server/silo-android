@@ -2,10 +2,12 @@ package org.siloserver.silo.tv.ui.screens.livetv
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -153,9 +157,12 @@ fun TvLiveTvGuideScreen(
     var headerRequest by remember { mutableIntStateOf(0) }
     val hasLiveTab = liveTvAvailable && !denied
     val accessFocus = remember { TvGuideAccessFocus() }
-    // Removing a popup's anchor does not invoke onDismiss. Release focus when
-    // this profile loses the tab.
-    var choosingMode by remember(hasLiveTab) { mutableStateOf(false) }
+    // The view on screen, in the controls above the listing: the way in from the menu, and out to it.
+    val viewFocus = remember { TvFocusClaim() }
+    var controlsFocused by remember { mutableStateOf(false) }
+    // Back led from the listing to the controls: Down returns to the same channel, past what lies between.
+    var returnsToList by remember { mutableStateOf(false) }
+    var listHasFocus by remember { mutableStateOf(false) }
     val searchFocus = remember { TvFocusClaim() }
     var filtersOpen by remember(denied) { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(state.search.isNotEmpty()) }
@@ -183,7 +190,11 @@ fun TvLiveTvGuideScreen(
             denied -> onBack()
             searching -> cancelSearch()
             headerFocused -> onBack()
-            else -> headerRequest++
+            controlsFocused -> headerRequest++
+            else -> {
+                returnsToList = listHasFocus
+                focusScope.launch { viewFocus.claim() }
+            }
         }
     }
     // The outgoing Home shell still owns focus during the navigation fade.
@@ -211,7 +222,6 @@ fun TvLiveTvGuideScreen(
     // A list read anew leaves the screen for a moment, and Android hands the remote's focus to the
     // menu. The list is owed it back, unless the viewer goes on from the menu first.
     val hasRows = ((if (state.view == GuideView.FullGuide) state.guide?.total else state.onNow?.total) ?: 0) > 0
-    var listHasFocus by remember { mutableStateOf(false) }
     var focusOwed by remember { mutableStateOf(false) }
     fun enterGrid() {
         // No row to stand on: the filters are the way out of an empty guide.
@@ -246,7 +256,7 @@ fun TvLiveTvGuideScreen(
         val undoVisible = viewModel.availableNotice(noticeId) is GuideNotice.CollectionHidden
         if (accessFocus.requestHeader(denied, hasLiveTab, undoVisible)) headerRequest++
     }
-    val focusBlocked = denied || !resumed || choosingMode || filtersOpen || (searching && entry == 0) ||
+    val focusBlocked = denied || !resumed || filtersOpen || (searching && entry == 0) ||
         state.selection != null || collectionsOpen || undo != null
     // The first rows arrived, or a panel closed, and nothing on the page holds
     // focus: the grid takes it, where the viewer was. A filter keeps its focus.
@@ -282,9 +292,9 @@ fun TvLiveTvGuideScreen(
                     else -> focusScope.launch { filterFocus.claim() }
                 }
             }
-            val chooseMode = { choosingMode = true }
+            val toControls: () -> Unit = { focusScope.launch { viewFocus.claim() } }
             val toTop: () -> Unit = {
-                if (searching) focusScope.launch { searchField.claim() } else headerRequest++
+                if (searching) focusScope.launch { searchField.claim() } else toControls()
             }
             val openProfile = { onNavigate(TvLiveNavigation.Target.Panel(TvTopMenuPanel.Profile)) }
             TvTopMenuBar(
@@ -294,71 +304,82 @@ fun TvLiveTvGuideScreen(
                 onSelectRoot = { onNavigate(TvLiveNavigation.Target.Root(it)) },
                 onSelectTab = { onNavigate(TvLiveNavigation.Target.Root(TvRootDestination.LibraryType(it))) },
                 onSearchClick = { onNavigate(TvLiveNavigation.Target.Search) },
-                onLiveTvClick = chooseMode.takeIf { hasLiveTab },
+                onLiveTvClick = toControls.takeIf { hasLiveTab },
                 isLiveTvActive = hasLiveTab,
-                liveTvMenu = {
-                    if (choosingMode) {
-                        val active = remember { TvFocusClaim() }
-                        TvGuideMenu(onDismiss = { choosingMode = false }) {
-                            fun choose(view: GuideView) {
-                                choosingMode = false
-                                viewModel.setView(view)
-                                entry++
-                            }
-                            TvPanelRow(stringResource(CommonR.string.tv_view_fullGuide), { choose(GuideView.FullGuide) },
-                                if (fullGuide) active.modifier else Modifier, icon = Icons.Rounded.TableChart, selected = fullGuide)
-                            TvPanelRow(stringResource(CommonR.string.tv_view_onNow), { choose(GuideView.OnNow) },
-                                if (!fullGuide) active.modifier else Modifier, icon = Icons.Rounded.GridView, selected = !fullGuide)
-                            LaunchedEffect(Unit) { active.claim() }
-                        }
-                    }
-                },
                 onProfileClick = openProfile,
                 onProfileDwell = {},
                 onProfileBlur = {},
                 onEnterProfileMenu = openProfile,
                 onEnterPanel = { onNavigate(TvLiveNavigation.Target.Panel(it)) },
-                onMoveDown = enterContent,
+                onMoveDown = toControls,
                 isMenuFocused = headerFocused,
                 onMenuFocusChange = { _, _ -> },
                 modifier = Modifier.onFocusChanged { headerFocused = it.hasFocus },
                 isFocusSuppressed = false,
                 focusRequest = headerRequest,
-                liveTvActions = if (denied) null else ({
-                    val labelScale = LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
-                    val option = options.firstOrNull { it.filter == state.filter }
-                    val down = Modifier.onPreviewKeyEvent { event ->
-                        if (event.key != Key.DirectionDown || !hasRows) false else {
-                            if (event.type == KeyEventType.KeyDown) enterContent()
-                            true
+            )
+            Column(Modifier.fillMaxSize().padding(horizontal = TvSkyline.safeAreaX)) {
+                val hero = remember(state.guide, gridFocus.row, gridFocus.place, nowMs / 60_000) {
+                    guideHero(state.guide?.get(gridFocus.row), gridFocus.place.timeAt(nowMs))
+                }
+                if (!denied) GuideControls(
+                    view = state.view,
+                    viewFocus = viewFocus,
+                    onView = {
+                        viewModel.setView(it)
+                        entry++
+                    },
+                    onUp = { headerRequest++ },
+                    onDown = {
+                        when {
+                            searching && !returnsToList -> focusScope.launch { searchField.claim() }
+                            !hasRows -> return@GuideControls false
+                            returnsToList && !fullGuide -> entry++
+                            returnsToList -> enterGrid()
+                            else -> enterContent()
                         }
-                    }
+                        true
+                    },
+                    modifier = Modifier.onFocusChanged {
+                        controlsFocused = it.hasFocus
+                        if (!it.hasFocus) returnsToList = false
+                    }.onPreviewKeyEvent { event ->
+                        // Who goes along the controls comes down on what lies below them.
+                        if (event.key == Key.DirectionLeft || event.key == Key.DirectionRight) returnsToList = false
+                        false
+                    },
+                ) {
                     LiveFilterMenu(
                         choices = options,
-                        selected = option ?: options.first(),
+                        selected = options.firstOrNull { it.filter == state.filter } ?: options.first(),
                         tv = true,
                         onChoose = { viewModel.setFilter(it.filter) },
-                        modifier = filterFocus.modifier.then(down).widthIn(max = 144.dp * labelScale),
+                        modifier = filterFocus.modifier.widthIn(max = 280.dp),
                         onCollections = if (state.lineup.allCollections.isEmpty()) null else ({ collectionsOpen = true }),
                         onHideCollection = if (state.filter is GuideFilter.Collection) viewModel::hideSelectedCollection else null,
                         onExpandedChange = { filtersOpen = it },
+                        compact = true,
                     )
-                    LiveAction(stringResource(CommonR.string.nav_search), searchFocus.modifier.then(down).widthIn(max = 126.dp * labelScale),
-                        Icons.Rounded.Search, tv = true, showLabel = true, selected = searching) {
+                    LiveAction(
+                        stringResource(CommonR.string.nav_search),
+                        searchFocus.modifier.focusProperties { end = FocusRequester.Cancel },
+                        Icons.Rounded.Search, tv = true, showLabel = true, selected = searching, compact = true,
+                    ) {
                         if (searching) cancelSearch() else {
                             entry = 0
                             searching = true
                             gridFocus.searchOpened()
                         }
                     }
-                }),
-            )
-            Column(Modifier.fillMaxSize().padding(horizontal = TvSkyline.safeAreaX)) {
-                val hero = remember(state.guide, gridFocus.row, gridFocus.place, nowMs / 60_000) {
-                    guideHero(state.guide?.get(gridFocus.row), gridFocus.place.timeAt(nowMs))
                 }
                 if (searching && !denied) {
-                    Box(searchField.modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Box(
+                        searchField.modifier.fillMaxWidth().padding(top = 8.dp).onPreviewKeyEvent { event ->
+                            if (event.key != Key.DirectionUp) return@onPreviewKeyEvent false
+                            if (event.type == KeyEventType.KeyDown) toControls()
+                            true
+                        },
+                    ) {
                         LiveSearch(query, {
                             query = it
                             entry = 0
@@ -371,7 +392,7 @@ fun TvLiveTvGuideScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(if (fullGuide) 4.dp else 12.dp))
                 if (fullGuide) ProgramPreview(hero, format, nowMs, state.incomplete)
                 fun clearResults() {
                     if (state.search.isNotBlank()) cancelSearch() else viewModel.setFilter(GuideFilter.All)
@@ -520,6 +541,56 @@ fun TvLiveTvGuideScreen(
             onSetHidden = { collection, hidden -> viewModel.setCollectionHidden(collection, hidden) },
             onDismiss = { collectionsOpen = false },
         )
+    }
+}
+
+/**
+ * Guide or On Now, then the filter and the search, as on Apple TV. [onDown] says whether it had somewhere to
+ * go: with an empty list, focus looks for what is below by itself.
+ */
+@Composable
+private fun GuideControls(
+    view: GuideView,
+    viewFocus: TvFocusClaim,
+    onView: (GuideView) -> Unit,
+    onUp: () -> Unit,
+    onDown: () -> Boolean,
+    modifier: Modifier,
+    filters: @Composable RowScope.() -> Unit,
+) {
+    val label = stringResource(CommonR.string.tv_view_label)
+    Row(
+        modifier.fillMaxWidth().padding(top = 12.dp).onPreviewKeyEvent { event ->
+            when (event.key) {
+                Key.DirectionUp -> {
+                    if (event.type == KeyEventType.KeyDown) onUp()
+                    true
+                }
+                Key.DirectionDown -> event.type == KeyEventType.KeyDown && onDown()
+                else -> false
+            }
+        }.focusGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.semantics { contentDescription = label },
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val views = listOf(
+                Triple(GuideView.FullGuide, CommonR.string.tv_view_fullGuide, Icons.Rounded.TableChart),
+                Triple(GuideView.OnNow, CommonR.string.tv_view_onNow, Icons.Rounded.GridView),
+            )
+            views.forEachIndexed { index, (choice, name, icon) ->
+                LiveAction(
+                    stringResource(name),
+                    (if (choice == view) viewFocus.modifier else Modifier)
+                        .focusProperties { if (index == 0) start = FocusRequester.Cancel },
+                    icon, tv = true, showLabel = true, selected = choice == view, compact = true,
+                ) { onView(choice) }
+            }
+        }
+        filters()
     }
 }
 

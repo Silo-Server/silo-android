@@ -57,6 +57,7 @@ fun LiveFilterMenu(
     onCollections: (() -> Unit)? = null,
     onHideCollection: (() -> Unit)? = null,
     onExpandedChange: (Boolean) -> Unit = {},
+    compact: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
     val label = stringResource(R.string.tv_guide_filterLabel)
@@ -65,7 +66,7 @@ fun LiveFilterMenu(
         onExpandedChange(value)
     }
     LiveAction(
-        selected.title, modifier, selected.icon, tv, showLabel = true, showChevron = true,
+        selected.title, modifier, selected.icon, tv, showLabel = true, showChevron = true, compact = compact,
     ) { setOpen(true) }
     if (!open) return
     Dialog(onDismissRequest = { setOpen(false) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {

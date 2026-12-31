@@ -223,8 +223,6 @@ fun TvTopMenuBar(
     profileFocusRequest: Int = 0,
     isSearchActive: Boolean = false,
     isLiveTvActive: Boolean = false,
-    liveTvActions: (@Composable () -> Unit)? = null,
-    liveTvMenu: (@Composable () -> Unit)? = null,
     visibility: Float = 1f,
     openPanel: TvTopMenuPanel? = null,
     onDwell: (TvTopMenuPanel?) -> Unit = {},
@@ -553,10 +551,7 @@ fun TvTopMenuBar(
                         // (tvOS parity, silo-apple #1195). Home/Calendar/Search keep
                         // the move-to-content behavior.
                         val panel = panelForFocus(focus)
-                        if (focus == null && liveTvActions != null) {
-                            // Trailing actions own Down.
-                            return@onPreviewKeyEvent false
-                        } else if (focus == TvTopMenuFocus.LiveTv && isLiveTvActive) {
+                        if (focus == TvTopMenuFocus.LiveTv && isLiveTvActive) {
                             onMoveDown()
                         } else if (focus == TvTopMenuFocus.LiveTv && onLiveTvClick != null) {
                             onLiveTvClick()
@@ -607,7 +602,7 @@ fun TvTopMenuBar(
         // and an invisible same-size twin at the trailing end keeps the tab
         // group itself screen-centered.
         Row(
-            // Give the actions and avatar their intrinsic widths before the tab
+            // Give the avatar its intrinsic width before the tab
             // group. Large fonts or extra media tabs can scroll within the rest.
             // Live TV is the last tab. Anchor the strip at that end even when
             // library tabs arrive after the viewer has entered from Home.
@@ -723,7 +718,7 @@ fun TvTopMenuBar(
                 }
             }
 
-            if (onLiveTvClick != null) Box {
+            if (onLiveTvClick != null) {
                 TvTopMenuTab(
                     label = stringResource(CommonR.string.tv_title),
                     isSelected = isLiveTvActive,
@@ -739,12 +734,11 @@ fun TvTopMenuBar(
                     },
                     onClick = onLiveTvClick,
                 )
-                liveTvMenu?.invoke()
             }
 
             // Invisible twin of the search button so the tab group stays
             // centered on screen with search sitting to its left.
-            if (liveTvActions == null) Spacer(modifier = Modifier.size(TvSkyline.barIconSize))
+            Spacer(modifier = Modifier.size(TvSkyline.barIconSize))
         }
 
         // Trailing cluster: profile avatar.
@@ -755,7 +749,6 @@ fun TvTopMenuBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(TvSkyline.barTrailingSpacing),
         ) {
-            liveTvActions?.invoke()
             TvTopMenuProfileButton(
                 accountState = accountState,
                 isFocused = focusedButton == TvTopMenuFocus.Profile,

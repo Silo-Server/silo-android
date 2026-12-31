@@ -430,7 +430,7 @@ private fun TimeMenu(
             if (event.type == KeyEventType.KeyDown) action()
             true
         },
-        icon = Icons.Rounded.Schedule, tv = true, showLabel = true, showChevron = true,
+        icon = Icons.Rounded.Schedule, tv = true, showLabel = true, showChevron = true, compact = true,
     ) { open = true }
     if (!open) return
     val first = remember { TvFocusClaim() }
