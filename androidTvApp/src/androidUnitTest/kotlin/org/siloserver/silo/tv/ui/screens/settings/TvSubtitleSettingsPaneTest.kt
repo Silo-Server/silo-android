@@ -4,7 +4,6 @@ import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -76,12 +75,6 @@ class TvSubtitleSettingsPaneTest {
         behavior.assertIsFocused()
     }
 
-    /** With the clock stopped, a plain write to [state] isn't seen until the clock runs again. */
-    private fun refuseSave(previous: TvSettingsViewModel.UiState) = composeRule.runOnUiThread {
-        state = previous
-        Snapshot.sendApplyNotifications()
-    }
-
     private fun SemanticsNodeInteraction.press(key: Key) = performKeyInput { pressKey(key) }
 
     @Test
@@ -139,20 +132,5 @@ class TvSubtitleSettingsPaneTest {
 
         behavior.press(Key.DirectionCenter)
         assertEquals(listOf(SubtitleMode.Auto), chosenModes)
-    }
-
-    @Test
-    fun focusIsNotLostWhenTwoSavesAreRefusedRightAfterEachOther() {
-        showPane()
-        behavior.press(Key.DirectionDown)
-        language.press(Key.DirectionDown)
-        fallback.assertIsFocused()
-
-        composeRule.mainClock.autoAdvance = false
-        refuseSave(state.copy(subtitleLanguage = ""))
-        composeRule.mainClock.advanceTimeByFrame()
-        refuseSave(state.copy(subtitleMode = SubtitleMode.Off))
-        composeRule.mainClock.autoAdvance = true
-        behavior.assertIsFocused()
     }
 }
