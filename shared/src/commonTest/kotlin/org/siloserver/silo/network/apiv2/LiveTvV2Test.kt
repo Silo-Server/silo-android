@@ -429,6 +429,7 @@ class LiveTvV2Test {
         var refuses = false
         var hangs = false
         val asked = mutableListOf<String>()
+        val attempts = mutableListOf<String>()
         val session = """{"id":"s","channel_id":"news","state":"starting","heartbeat_interval_seconds":10,"quick_start":true}"""
         val c = client {
             when (it.url.encodedPath) {
@@ -437,7 +438,9 @@ class LiveTvV2Test {
                 else -> {
                     val body = (it.body as? TextContent)?.text
                     val quick = it.url.encodedQuery.ifEmpty { null } ?: body?.let { sent ->
-                        SiloJson.parseToJsonElement(sent).jsonObject.getValue("client_capabilities").toString()
+                        val start = SiloJson.parseToJsonElement(sent).jsonObject
+                        attempts += start.getValue("attempt_id").toString()
+                        start.getValue("client_capabilities").toString()
                     }
                     asked += quick.orEmpty()
                     if (refuses && "quick_start" in quick.orEmpty()) problem(HttpStatusCode.UnprocessableEntity, "validation_failed")
@@ -460,6 +463,7 @@ class LiveTvV2Test {
             service.start("news", "viewer", "3", null) { true }
             service.read("s", waitSeconds = 8)
             assertEquals(listOf("""{"quick_start":true}""", "{}", "{}", ""), asked)
+            assertEquals(attempts, attempts.distinct(), "The server repeats a refusal to the attempt it refused")
 
             asked.clear()
             capability = "{}"

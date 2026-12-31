@@ -149,6 +149,9 @@ class TvStreamClient internal constructor(
     /** A server of the cluster refused a member that belongs to quick starts: it is older than the one that offered them. */
     private var refusedQuickStart = false
 
+    /** The attempt that was refused for it. The server repeats a refusal to the same one, so it goes on as another. */
+    private var refusedAttempt: String? = null
+
     /** The channel does not wait long for the answer: it starts without this too. */
     private suspend fun startsQuickly(): Boolean =
         !refusedQuickStart && withTimeoutOrNull(CAPABILITY_MS) { capabilities() }?.liveQuickStart == true
@@ -170,7 +173,7 @@ class TvStreamClient internal constructor(
         fun body(quickly: Boolean) = buildJsonObject {
             put("installation_id", known)
             put("player_instance_id", player)
-            put("attempt_id", attempt)
+            put("attempt_id", if (attempt == refusedAttempt) "$attempt-whole" else attempt)
             put("client_capabilities", buildJsonObject {
                 hevc?.payload()?.forEach { (name, value) -> put(name, value) }
                 if (quickly) put("quick_start", true)
@@ -186,6 +189,7 @@ class TvStreamClient internal constructor(
             if (quickly && answer.isInvalid) {
                 refusedQuickStart = true
                 quickly = false
+                refusedAttempt = attempt
                 if (!wanted()) return TvStreamAnswer.NoAnswer
                 answer = session(HttpMethod.Post, path, body(quickly), HttpStatusCode.Created)
             }
