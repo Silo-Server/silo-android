@@ -26,6 +26,7 @@ import org.siloserver.silo.model.livetv.TvGroupList
 import org.siloserver.silo.model.livetv.TvGuideCell
 import org.siloserver.silo.model.livetv.TvGuideQuery
 import org.siloserver.silo.model.livetv.TvOnNowQuery
+import org.siloserver.silo.model.livetv.TvProgramKind
 import org.siloserver.silo.model.livetv.TvTune
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeAttributeKey
@@ -712,6 +713,30 @@ class LiveTvV2Test {
             assertEquals("Final", first.matched?.programTitle)
             assertEquals(231, (api.groups() as ApiResult.Success).data.items.single().channelCount)
             assertEquals(4210, (api.collections(false) as ApiResult.Success).data.items.single().channelCount)
+        } finally {
+            c.close()
+        }
+    }
+
+    @Test
+    fun onNowIsNarrowedToOneTypeOfProgramAndListsWhatFollows() = runTest {
+        val seen = mutableListOf<String>()
+        val c = client {
+            seen += it.url.parameters.entries().sortedBy { e -> e.key }.joinToString("&") { e -> "${e.key}=${e.value.single()}" }
+            json(
+                """{"items":[{"channel":{"id":"1","name":"One"},"now":{"program":{"id":"a","kind":"news"}},
+                "upcoming":[{"program":{"id":"b","kind":"later_kind"}},{"program":{"id":"c"}}]}],"lineup_revision":"rev"}""",
+            )
+        }
+        try {
+            val api = LiveTvV2Api(c, tokens, ApiV2Gate.Unrestricted)
+            suspend fun read(query: TvOnNowQuery) = (api.onNow(query) as ApiResult.Success).data.items.single()
+            val item = read(TvOnNowQuery(40, programKind = TvProgramKind.News))
+            assertEquals(TvProgramKind.News, item.now?.program?.programKind)
+            // A type this app does not know, and none at all.
+            assertEquals(listOf(null, null), item.upcoming?.map { it.program.programKind })
+            read(TvOnNowQuery(1, channelId = "1", upcoming = 5, programKind = TvProgramKind.News))
+            assertEquals(listOf("limit=40&program_kind=news", "channel_id=1&limit=1&upcoming=5"), seen)
         } finally {
             c.close()
         }

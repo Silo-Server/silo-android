@@ -35,6 +35,7 @@ import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.livetv.TvCollection
 import org.siloserver.silo.model.livetv.TvGuideCell
 import org.siloserver.silo.model.livetv.TvProgram
+import org.siloserver.silo.model.livetv.TvProgramKind
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.map
 import org.siloserver.silo.repository.CatalogRepository
@@ -52,11 +53,12 @@ sealed interface GuideFilter {
 }
 
 /** The filter as the lists are read with it. */
-fun GuideFilter.asListFilter(search: String = ""): ListFilter = ListFilter(
+fun GuideFilter.asListFilter(search: String = "", kind: TvProgramKind? = null): ListFilter = ListFilter(
     collectionId = (this as? GuideFilter.Collection)?.id,
     favoritesOnly = this == GuideFilter.Favorites,
     search = search,
     group = (this as? GuideFilter.Group)?.name,
+    kind = kind,
 )
 
 /** The program (or stretch of unavailable time) whose details are open. */
