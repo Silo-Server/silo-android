@@ -1,6 +1,9 @@
 package org.siloserver.silo.android.ui.screens.player
 
 import androidx.media3.common.Player
+import org.siloserver.silo.android.ui.screens.detail.ItemDetailUiState
+import org.siloserver.silo.android.ui.screens.detail.autoSubtitleProfile
+import org.siloserver.silo.android.ui.screens.detail.subtitleAutoContext
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 
@@ -707,6 +710,44 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             assertEquals(2_520.0, starter.request(1).resumePositionOverride)
         } finally {
             store.clear()
+        }
+    }
+
+    @Test
+    fun aForcedTrackIsCarriedOnlyWhenTheViewerPickedIt() = runTest(dispatcher) {
+        val forced = PlayerSubtitleInfo(index = 0, language = "ko", codec = "srt", forced = true, url = "")
+        val english = PlayerSubtitleInfo(index = 1, language = "en", codec = "srt", url = "")
+        // The track picked on the title page; one that never loads leaves the forced track playing.
+        for (pick in listOf(null, forced, english)) {
+            val starter = DeferredNonCooperativeStarter()
+            val fixture = playerViewModel(starter, backgroundScope)
+            fixture.manager.sequenced = true
+            val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+            try {
+                val viewModel = fixture.viewModel
+                viewModel.loadContent(contentId = "movie", preferredFileId = 1, initialSubtitleTrackIndex = pick?.index)
+                starter.awaitRequestCount(1)
+                starter.complete(0, ready(starter.request(0), "session-1").copy(playbackPlan = executionPlan(), subtitleUrls = listOf(forced, english)))
+                viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+                val mount = viewModel.uiState.value.mediaMountGeneration
+                viewModel.onMediaMountApplied(mount)
+                viewModel.onFirstVideoFrameRendered(mount)
+                viewModel.mutableUiState().update {
+                    it.copy(
+                        committedSubtitleIdentity = mobileSubtitleIdentity(forced),
+                        pendingSubtitleIdentity = null,
+                        error = PlayerMessage.Raw("stopped"),
+                        playbackPlan = null,
+                    )
+                }
+
+                viewModel.retry()
+                starter.awaitRequestCount(2)
+
+                assertEquals(pick == forced, starter.request(1).carriedTrackChoices?.subtitle != null, "pick=$pick")
+            } finally {
+                store.clear()
+            }
         }
     }
 
@@ -1965,6 +2006,29 @@ class MobileVideoPlaybackStarterSubtitlePreferenceTest {
         assertEquals("ja", ready.preferredTextLanguage)
         assertEquals("always", ready.preferredSubtitleMode)
         assertFalse(ready.showForcedSubtitles)
+    }
+
+    @Test
+    fun anItemSetToNoLanguageIsNotGivenTheProfiles() = runTest(dispatcher) {
+        val profile = Profile(id = PROFILE_ID, name = "Profile", subtitleLanguage = "en")
+        val item = org.siloserver.silo.model.catalog.ItemDetail(contentId = "starter", type = "movie", title = "Starter")
+        fun onThePage(effective: String?) = subtitleAutoContext(
+            item.copy(effectiveSubtitleLanguage = effective),
+            version = null,
+            selectedAudioIndex = null,
+            profile = profile,
+        )?.preferredLanguage
+
+        assertNull(onThePage(effective = ""))
+        assertEquals("en", onThePage(effective = null))
+        assertNull(start(effective = "\"effective_subtitle_language\": \"\",", profile = profile).preferredTextLanguage)
+
+        // Back to Auto on the page: a None that isn't the profile's leaves the answer unknown.
+        val backToAuto = ItemDetailUiState(
+            pickedSeriesSubtitleChoices = mapOf("starter" to org.siloserver.silo.model.playback.PendingSeriesSubtitleChoice(null)),
+        )
+        assertNull(backToAuto.autoSubtitleProfile(item.copy(effectiveSubtitleLanguage = ""), profile))
+        assertEquals(profile, backToAuto.autoSubtitleProfile(item, profile))
     }
 
     private fun assertChannelStart(allocation: MobileVideoSessionAllocation?, adopted: StartParams?, startPosition: Double) {
