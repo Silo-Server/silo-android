@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import org.siloserver.silo.model.livetv.TvCapabilities
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.livetv.TvChannelQuery
 import org.siloserver.silo.model.livetv.TvCollection
@@ -103,6 +104,11 @@ class LiveTvStore(
 
     /** The server's own extra buffer for live channels, or null where the profile has no such choice. */
     val liveBufferDefault: StateFlow<Int?> = _liveBufferDefault.asStateFlow()
+
+    private val _liveChannels = MutableStateFlow(true)
+
+    /** False once the server says it has scheduled channels only. */
+    val liveChannels: StateFlow<Boolean> = _liveChannels.asStateFlow()
 
     private val _homeRowsAvailable = MutableStateFlow(false)
     val homeRowsAvailable: StateFlow<Boolean> = _homeRowsAvailable.asStateFlow()
@@ -270,6 +276,7 @@ class LiveTvStore(
         beside = null
         _available.value = false
         _liveBufferDefault.value = null
+        _liveChannels.value = true
         setHomeRowsAvailable(false)
         _knownUnavailable.value = false
         _lineup.value = TvLineup()
@@ -289,6 +296,7 @@ class LiveTvStore(
                 capabilityServed = true
                 setAvailable(answer.data.isAvailable)
                 _liveBufferDefault.value = answer.data.offeredLiveBuffer
+                _liveChannels.value = TvCapabilities.MODE_LIVE in answer.data.supportedModes
                 setHomeRowsAvailable(answer.data.isAvailable && answer.data.homeRows)
             }
             // The server answered: one without TV channels has no such route.
@@ -488,8 +496,9 @@ class LiveTvStore(
         listed { stamp ->
             val query = TvOnNowQuery(
                 ask.limit, ask.offset, ask.around, filter.collectionId, filter.favoritesOnly, backdropWidth, filter.search, filter.group,
+                programKind = filter.kind,
             )
-            api.onNow(query).map { it.listAnswer(ask, now(), stamp) }
+            api.onNow(query).map { it.listAnswer(ask, now(), stamp, byKind = filter.kind != null) }
         }
 
     private suspend fun <T> listed(read: suspend (stamp: Long) -> ApiResult<ListAnswer<T>>): ApiResult<ListAnswer<T>> {
@@ -612,10 +621,11 @@ class LiveTvStore(
         return if (asked == homeRowsGeneration.value) LiveTvHomeAnswer(result, failed) else none
     }
 
-    /** What one channel shows, also one the profile unlisted. */
-    suspend fun onNow(channelId: String, backdropWidth: Int? = null): ApiResult<OnNow> {
+    /** What one channel shows, also one the profile unlisted, and with [upcoming] as many programs after that ([OnNowEntry.following]). */
+    suspend fun onNow(channelId: String, backdropWidth: Int? = null, upcoming: Int? = null): ApiResult<OnNow> {
         val stamp = readStamp()
-        return guarded { api.onNow(TvOnNowQuery(limit = 1, channelId = channelId, backdropWidth = backdropWidth)) }.map { page ->
+        val query = TvOnNowQuery(limit = 1, channelId = channelId, backdropWidth = backdropWidth, upcoming = upcoming)
+        return guarded { api.onNow(query) }.map { page ->
             page.onNow(now(), stamp).also {
                 _clockOffsetMs.value = it.clockOffsetMs
                 noteLineupRevision(it.lineupRevision)

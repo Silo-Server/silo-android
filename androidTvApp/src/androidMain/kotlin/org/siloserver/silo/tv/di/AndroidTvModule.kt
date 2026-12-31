@@ -212,6 +212,12 @@ val androidTvModule = module {
     }
     single { AudioTrackManager() }
     single {
+        val registry = get<org.siloserver.silo.network.ServerRegistry>()
+        org.siloserver.silo.tv.ui.screens.player.TvTitleReturns(
+            owner = { registry.activeEntry.value?.let { entry -> "${entry.id}|${entry.profileId}" } },
+        )
+    }
+    single {
         VideoPlaybackBackendFactory(
             playerFactory = get(),
             audioTrackManager = get(),
@@ -750,6 +756,15 @@ val androidTvModule = module {
             store = get(),
             // One line per tune, play start, file end and stop, for counting rollovers.
             log = { android.util.Log.i("SiloLiveTv", it) },
+        )
+    }
+    viewModel {
+        val registry = get<org.siloserver.silo.network.ServerRegistry>()
+        val owner = { registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } } }
+        org.siloserver.silo.tv.ui.screens.livetv.TvPlayerRows(
+            store = get(),
+            recentIds = org.siloserver.silo.common.livetv.DeviceRecentChannels(androidContext(), owner),
+            tip = org.siloserver.silo.tv.ui.screens.livetv.TvListTip(androidContext(), owner),
         )
     }
     single {

@@ -578,14 +578,14 @@ class TvVideoPlaybackStarter(
                     ?: activeProfile?.showForcedSubtitles
                     ?: true,
                 preferredSubtitleTrackSignature = watchDetail.effectiveSubtitleTrackSignature,
-                // Skip prompts, chapters and the next episode belong to a library
+                // Skip prompts and the next episode belong to a library
                 // title; a channel moves on by its schedule.
                 intro = effectiveVersion?.intro.takeIf { channel == null },
                 credits = effectiveVersion?.credits.takeIf { channel == null },
                 recap = effectiveVersion?.recap.takeIf { channel == null },
                 preview = effectiveVersion?.preview.takeIf { channel == null },
                 markerSegments = effectiveVersion?.markerSegments.takeIf { channel == null },
-                chapters = effectiveVersion?.chapters.orEmpty().takeIf { channel == null }.orEmpty(),
+                chapters = effectiveVersion?.chapters.orEmpty(),
                 seriesId = watchDetail.seriesId.takeIf { channel == null },
                 seriesTitle = watchDetail.seriesTitle,
                 year = watchDetail.year,

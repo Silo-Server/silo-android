@@ -15,7 +15,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
@@ -42,6 +44,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.player.PlaybackStatsContext
+import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.probe.LiveStreamActivity
 import org.siloserver.silo.network.apiv2.LiveTvV2Api
 import org.siloserver.silo.network.apiv2.TvHevc
@@ -56,6 +60,9 @@ data class StreamStatus(
     /** A live channel only: its picture is being brought back, or why it is not playing. */
     val live: LiveSessionState = LiveSessionState.Idle,
 ) {
+    /** The channel plays or is paused: not on its way, not coming back and not stopped. */
+    val hasPicture: Boolean get() = !tuning && !failed && !recovering
+
     /** The picture stopped and comes back by itself. */
     val recovering: Boolean get() = live is LiveSessionState.Recovering
 }
@@ -75,6 +82,47 @@ internal fun liveItem(url: String): MediaItem = MediaItem.Builder().setUri(url).
 /** As the web player does. Nobody hears the difference. */
 private const val EASING_SPEED = .95f
 private const val EASING_CHECK_MS = 500L
+
+/** Why a skip went nowhere. */
+enum class LiveSkipLimit { Live, Unavailable }
+
+/**
+ * The part of a channel the viewer can move through, on its player's own time line, in seconds.
+ * Apple TV's `LiveTVRewind`.
+ */
+data class LiveSpan(
+    /** The oldest moment there still is. */
+    val start: Double,
+    /** Where the viewer would be had they not paused or rewound. */
+    val live: Double,
+    val position: Double,
+    /** How close to [start] the viewer can go: the oldest moment leaves while they look at it. */
+    val room: Double = 0.0,
+    /** Further behind than this is worth a "Go to live". */
+    val lag: Double = AT_LIVE,
+) {
+    val earliest: Double get() = (start + room).coerceAtMost(live)
+    val behind: Double get() = (live - position).coerceAtLeast(0.0)
+    val isBehind: Boolean get() = behind > lag
+
+    fun clamped(seconds: Double): Double = seconds.coerceIn(earliest, live)
+
+    /** Why there is nowhere left to go that way. Part of the way is still a move. */
+    fun limit(seconds: Double): LiveSkipLimit? =
+        if (seconds > 0) LiveSkipLimit.Live.takeIf { behind <= AT_LIVE }
+        else LiveSkipLimit.Unavailable.takeIf { position - earliest < 1 }
+
+    companion object {
+        /** Closer to live than this is live. */
+        const val AT_LIVE = 5.0
+
+        /** A scheduled channel's stream starts some seconds late by itself, and one skip back is still live. */
+        const val SCHEDULED_LAG = 20.0
+    }
+}
+
+/** A sound track of a live channel. The app that shows it names it. */
+class LiveAudioTrack(val format: Format, val selected: Boolean, val select: () -> Unit)
 
 /** One live player per Live TV destination. Resizing its surface never opens another session. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -245,7 +293,10 @@ class LiveStreamPlayer(
             }
             disableCaptions(player)
             player.addListener(object : Player.Listener {
-                override fun onTracksChanged(tracks: Tracks) = updateCaptions(player, tracks)
+                override fun onTracksChanged(tracks: Tracks) {
+                    updateCaptions(player, tracks)
+                    updateAudio(player, tracks)
+                }
 
                 override fun onVideoSizeChanged(size: VideoSize) {
                     videoSize = size
@@ -408,7 +459,10 @@ class LiveStreamPlayer(
         player.clearMediaItems()
         services = emptyList()
         captionChoices.value = emptyList()
+        audioChoices.value = emptyList()
+        liveAnchor = null
         disableCaptions(player)
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
         // The session first: to it, a paused player that is let go would be Play on the channel before.
         session.watch(id, canGoBack, startPaused) { api.streamClient() }
         begin(player, play = !startPaused)
@@ -440,10 +494,114 @@ class LiveStreamPlayer(
         player.playWhenReady = !player.playWhenReady
     }
 
-    fun goLive() {
+    /** Live moves on in jumps, a segment at a time, so between them it is counted. */
+    private var liveAnchor: Pair<Double, Long>? = null
+
+    /** How far this channel can be rewound and where the viewer is, or null when it can't be. */
+    fun span(): LiveSpan? {
+        val player = engine ?: return null
+        val window = window(player) ?: return null
+        // A window slides along its period, which stands still.
+        val from = window.positionInFirstPeriodMs / 1_000.0
+        val end = from + window.defaultPositionMs / 1_000.0
+        val now = SystemClock.elapsedRealtime()
+        val counted = liveAnchor?.let { (at, since) -> at + (now - since) / 1_000.0 }
+        val live = counted?.takeIf { it >= end && it - end < LIVE_DRIFT_SECONDS } ?: end
+        liveAnchor = live to now
+        val atLive = !behind && player.playWhenReady
+        return LiveSpan(
+            start = from,
+            live = live,
+            position = if (atLive) live else (from + player.currentPosition / 1_000.0).coerceAtMost(live),
+            room = OLDEST_MS / 1_000.0,
+        )
+    }
+
+    private fun window(player: ExoPlayer): Timeline.Window? {
+        if (timeshiftSeconds == 0 || player.currentTimeline.isEmpty) return null
+        return Timeline.Window().also { player.currentTimeline.getWindow(player.currentMediaItemIndex, it) }.takeIf { it.isSeekable }
+    }
+
+    /** Moves by [seconds] within what the channel keeps. Returns why it couldn't, or null. */
+    fun skip(seconds: Double): LiveSkipLimit? {
+        if (engine == null) return null
+        val span = span() ?: return LiveSkipLimit.Unavailable
+        span.limit(seconds)?.let { return it }
+        // A short step back from live is no way to live, however near it stays.
+        if (seconds > 0) seekTo(span.position + seconds) else moveTo(span.position + seconds, span)
+        return null
+    }
+
+    /**
+     * Goes to a place on [span]'s time line. The end of it is live, which counts as reached a little before
+     * it: the picture there is always some seconds old. A paused channel stays paused.
+     */
+    fun seekTo(seconds: Double) {
+        val span = span() ?: return
+        if (seconds >= span.live - LiveSpan.AT_LIVE) moveToLive() else moveTo(seconds, span)
+    }
+
+    private fun moveTo(seconds: Double, span: LiveSpan) {
         val player = engine ?: return
-        player.seekToDefaultPosition()
-        player.play()
+        player.seekTo(((span.clamped(seconds) - span.start) * 1_000).toLong())
+        behind = true
+        publish()
+    }
+
+    /** How the picture fills the screen, as `AspectRatioFrameLayout` names it. */
+    var resizeMode by mutableStateOf(0)
+
+    private val audioChoices = MutableStateFlow<List<LiveAudioTrack>>(emptyList())
+    val audio = audioChoices.asStateFlow()
+
+    private fun updateAudio(player: ExoPlayer, tracks: Tracks) {
+        if (player !== engine) return
+        audioChoices.value = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
+            (0 until group.length).filter(group::isTrackSupported).map { index ->
+                LiveAudioTrack(group.getTrackFormat(index), group.isTrackSelected(index)) {
+                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index))
+                        .build()
+                }
+            }
+        }
+    }
+
+    /** What reaches the screen now, or null without a picture. */
+    fun stats(): Pair<PlayerStatsSnapshot, PlaybackStatsContext>? {
+        val player = engine ?: return null
+        val video = player.videoFormat
+        val audio = player.audioFormat
+        if (video == null && audio == null) return null
+        return PlayerStatsSnapshot(
+            videoCodec = video?.codecs ?: video?.sampleMimeType,
+            videoMimeType = video?.sampleMimeType,
+            videoWidth = video?.width?.takeIf { it > 0 },
+            videoHeight = video?.height?.takeIf { it > 0 },
+            resolution = video?.takeIf { it.width > 0 && it.height > 0 }?.let { "${it.width}x${it.height}" },
+            frameRate = video?.frameRate?.takeIf { it > 0 },
+            audioCodec = audio?.codecs ?: audio?.sampleMimeType,
+            audioChannels = audio?.channelCount?.takeIf { it > 0 },
+            droppedFrames = player.videoDecoderCounters?.droppedBufferCount ?: 0,
+        ) to PlaybackStatsContext(
+            isPlaying = player.isPlaying,
+            isPaused = !player.playWhenReady,
+            bufferedAheadSeconds = player.totalBufferedDuration / 1_000.0,
+        )
+    }
+
+    /** The sleep timer ran out. */
+    fun pause() {
+        engine?.playWhenReady = false
+    }
+
+    fun goLive() {
+        moveToLive()
+        engine?.play()
+    }
+
+    private fun moveToLive() {
+        engine?.seekToDefaultPosition()
         behind = false
         publish()
     }
@@ -461,12 +619,18 @@ class LiveStreamPlayer(
         videoSize = VideoSize.UNKNOWN
         services = emptyList()
         captionChoices.value = emptyList()
+        audioChoices.value = emptyList()
+        liveAnchor = null
     }
 
     override fun onCleared() = stop()
 
     private companion object {
         const val QUICK_RELOAD_MS = 30_000L
+        const val OLDEST_MS = 10_000L
+
+        /** Further ahead of the playlist than this, the count is wrong and starts again. */
+        const val LIVE_DRIFT_SECONDS = 20.0
         const val STALL_BROKE_MS = 12_000L
 
         /** What is loaded during a stall can move its limits. */
@@ -479,13 +643,18 @@ class LiveStreamPlayer(
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun StreamVideo(player: LiveStreamPlayer, modifier: Modifier = Modifier) {
+fun StreamVideo(
+    player: LiveStreamPlayer,
+    modifier: Modifier = Modifier,
+    /** How far up the picture the controls can push captions. */
+    maxLift: Float = CAPTION_LIFT,
+) {
     val reach = rememberUpdatedState(LocalLiveControlsReachPx.current)
     fun placeCaptions(view: PlayerView) {
         val captions = view.subtitleView ?: return
         // Live captions are drawn inside the content frame, which may already clear the controls.
         val frame = captions.parent as android.view.View
-        captions.keepAbove(reach.value - (view.height - frame.top - captions.bottom))
+        captions.keepAbove(reach.value - (view.height - frame.top - captions.bottom), maxLift)
     }
     val engine = player.engine ?: return
     // A view keeps its surface through every resize. Another player gets a view of its own.
@@ -504,10 +673,19 @@ fun StreamVideo(player: LiveStreamPlayer, modifier: Modifier = Modifier) {
                 }
             },
             onRelease = { it.player = null },
-            update = ::placeCaptions,
+            update = {
+                it.resizeMode = player.resizeMode
+                placeCaptions(it)
+            },
         )
     }
 }
+
+/** Captions keep half of the picture, whatever covers the rest. */
+const val CAPTION_LIFT = 0.5f
+
+/** On a TV the controls reach past the middle while a row is open. */
+const val TV_CAPTION_LIFT = 0.75f
 
 /**
  * Keeps every caption above the lowest [coveredPx] of this view. Broadcast
@@ -515,9 +693,9 @@ fun StreamVideo(player: LiveStreamPlayer, modifier: Modifier = Modifier) {
  * smaller screen moves them. The letters keep the size they have without it.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-internal fun SubtitleView.keepAbove(coveredPx: Int) {
+internal fun SubtitleView.keepAbove(coveredPx: Int, maxLift: Float = CAPTION_LIFT) {
     if (height <= 0) return
-    val covered = coveredPx.coerceIn(0, height / 2)
+    val covered = coveredPx.coerceIn(0, (height * maxLift).toInt())
     setPadding(0, 0, 0, covered)
     val viewers = context.getSystemService(CaptioningManager::class.java)?.takeIf { it.isEnabled }?.fontScale ?: 1f
     setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * viewers * height / (height - covered))

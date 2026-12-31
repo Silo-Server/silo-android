@@ -235,6 +235,30 @@ class LiveViewerTest {
     }
 
     @Test
+    fun theLastChannelIsTheOneThatShowedAPictureLastAlsoWhileAnotherTunes() = withViewer { viewer, _, _, guide ->
+        val (x, a, b) = listOf("x", "a", "b").map { TvChannel(it, it, mode = "live") }
+        fun pick(station: TvChannel) = viewer.watch(station, guide.state.value) { it() }
+        for (station in listOf(x, a)) {
+            pick(station)
+            viewer.pictureShown(station)
+        }
+        assertEquals(x, viewer.previousChannel)
+        pick(b)
+        assertEquals(a, viewer.previousChannel)
+        viewer.pictureShown(b)
+        assertEquals(a, viewer.previousChannel)
+        pick(a)
+        assertEquals(b, viewer.previousChannel)
+    }
+
+    @Test
+    fun aPickedChannelIsWhereTheListOpensNext() = withViewer { viewer, _, _, guide ->
+        viewer.listStart = "end of a row"
+        viewer.watch(TvChannel("a", "a", mode = "live"), guide.state.value) { it() }
+        assertNull(viewer.listStart)
+    }
+
+    @Test
     fun aRefusedChangeGoesBackOnceAndTheKeysCountOnFromTheRefusedChannel() = withViewer { viewer, _, _, guide ->
         val stations = (1..5).map { TvChannel("$it", "Station $it", mode = "live") }
         fun step(by: Int) = viewer.step(by, { guide.state.value }, { it() }) { from, places ->
@@ -406,5 +430,12 @@ class LiveViewerTest {
             assertEquals(channel, viewer.channel)
             assertTrue(viewer.drawer)
         }
+    }
+
+    @Test
+    fun aPickForgetsWhereACardOpenedTheList() = withViewer { viewer, _, _, guide ->
+        viewer.listStart = "edge"
+        viewer.watch(TvChannel("1", "One"), guide.state.value) { it() }
+        assertNull(viewer.listStart)
     }
 }
