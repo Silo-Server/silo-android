@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.common.R as CommonR
 
@@ -86,11 +87,15 @@ internal fun tvTitleReturnName(left: TvTitleReturn, playing: TvPlayerViewModel.U
     return if (name.length > TITLE_RETURN_LENGTH) name.take(TITLE_RETURN_LENGTH - 1).trim() + "…" else name
 }
 
-/** "E3", "S2 E1" when that is not the season playing, or the date for a series named by date. Null for a film. */
+/**
+ * "E3", "S2 E1" when that is not the season playing, "S1·E4–E5" for a video of several episodes, or the date for
+ * a series named by date. Null for a film.
+ */
 @Composable
-internal fun tvEpisodeMark(season: Int?, episode: Int?, playingSeason: Int?, labels: String?, airDate: String?): String? {
+internal fun tvEpisodeMark(season: Int?, episode: Int?, playingSeason: Int?, labels: String?, airDate: String?, end: Int? = null): String? {
     if (season == null || episode == null || episode <= 0) return null
     EpisodeLabel.airDate(labels, airDate)?.let { return it.text() }
+    if (end != null && end > episode) return EpisodeLabel.code(season, episode, EpisodeCodeStyle.Dotted, end).text()
     return if (season == playingSeason) {
         stringResource(CommonR.string.calendar_episodeShort, episode.toString())
     } else {

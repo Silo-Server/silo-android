@@ -142,6 +142,7 @@ import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.domain.player.settlingFalseEdges
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.domain.player.MarkerKind
 import org.siloserver.silo.domain.player.MarkerTimeline
@@ -909,6 +910,9 @@ data class NextEpisodeState(
     val isUnwatched: Boolean = true,
     /** False for a shuffled movie, which has no season or episode line. */
     val isEpisode: Boolean = true,
+    /** The last episode its video plays, when that is more than one. */
+    val episodeNumberEnd: Int? = null,
+    val stillThumbhash: String? = null,
 )
 
 /** What Up Next says while it has no [NextEpisodeState]. */
@@ -6761,8 +6765,10 @@ class TvPlayerViewModel(
                     contentId = next.contentId,
                     seasonNumber = next.seasonNumber,
                     episodeNumber = next.episodeNumber,
+                    episodeNumberEnd = EpisodeRange.end(next),
                     title = next.title,
                     stillUrl = next.stillUrl,
+                    stillThumbhash = next.stillThumbhash,
                     stillIsEpisodeStill = next.stillIsEpisodeStill,
                     overview = next.overview,
                     seriesTitle = state.seriesTitle,
@@ -7494,6 +7500,7 @@ class TvPlayerViewModel(
                 episodeNumber = pick.episodeNumber,
                 title = pick.title,
                 stillUrl = pick.stillUrl,
+                stillThumbhash = pick.stillThumbhash,
                 overview = pick.overview,
                 seriesTitle = pick.seriesTitle,
                 episodeLabels = pick.episodeLabels,
