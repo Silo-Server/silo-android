@@ -35,6 +35,84 @@ class MembershipV2Test {
         } finally { client.close() }
     }
 
+    /** A burst of 404s for "not on the list" can get the viewer's address banned. */
+    @Test fun membershipIsReadWithoutA404() = runTest {
+        val paths = mutableListOf<String>()
+        val result = readBoth(paths) { path ->
+            when (path) {
+                "/api/v2/capabilities/personal-lists" -> """{"state":"available","membership_supported":true}"""
+                "/api/v2/favorites/item/membership" ->
+                    """{"item_id":"item","is_member":true,"added_at":"2026-12-01T00:00:00.000Z"}"""
+                "/api/v2/watchlist/item/membership" -> """{"item_id":"item","is_member":false}"""
+                else -> null
+            }
+        }
+        assertEquals(ApiResult.Success(true) to ApiResult.Success(false), result)
+        assertEquals(
+            listOf(
+                "/api/v2/capabilities/personal-lists", "/api/v2/favorites/item/membership", "/api/v2/watchlist/item/membership",
+            ),
+            paths,
+        )
+    }
+
+    @Test fun aServerWithoutTheMembershipReadIsAskedForTheEntry() = runTest {
+        val paths = mutableListOf<String>()
+        val result = readBoth(paths) { path ->
+            """{"item_id":"item","added_at":"2026-12-01T00:00:00.000Z"}""".takeIf { path == "/api/v2/favorites/item" }
+        }
+        assertEquals(ApiResult.Success(true) to ApiResult.Success(false), result)
+        assertEquals(
+            listOf("/api/v2/capabilities/personal-lists", "/api/v2/favorites/item", "/api/v2/watchlist/item"),
+            paths,
+        )
+    }
+
+    @Test fun explicitLackOfSupportUsesEntryReads() = runTest {
+        val paths = mutableListOf<String>()
+        val results = readBoth(paths) { path ->
+            """{"membership_supported":false}""".takeIf { path == "/api/v2/capabilities/personal-lists" }
+        }
+        assertEquals(ApiResult.Success(false) to ApiResult.Success(false), results)
+        assertEquals(listOf("/api/v2/capabilities/personal-lists", "/api/v2/favorites/item", "/api/v2/watchlist/item"), paths)
+    }
+
+    @Test fun missingMembershipIsNotANegativeAnswer() = runTest {
+        val results = readBoth(mutableListOf()) { path ->
+            """{"membership_supported":true}""".takeIf { path == "/api/v2/capabilities/personal-lists" }
+        }
+        assertEquals(listOf(404, 404), results.toList().map { (it as? ApiResult.Error)?.code })
+    }
+
+    @Test fun failedDiscoveryDoesNotProbeLegacyEntries() = runTest {
+        val paths = mutableListOf<String>()
+        val results = readBoth(paths, HttpStatusCode.ServiceUnavailable) { null }
+        assertEquals(listOf(503, 503), results.toList().map { (it as? ApiResult.Error)?.code })
+        assertTrue(paths.all { it == "/api/v2/capabilities/personal-lists" }, paths.toString())
+    }
+
+    private suspend fun readBoth(
+        paths: MutableList<String>,
+        failure: HttpStatusCode = HttpStatusCode.NotFound,
+        answer: (String) -> String?,
+    ): Pair<ApiResult<Boolean>, ApiResult<Boolean>> {
+        val owner = AuthScopeSnapshot("server", "p1", "https://example.invalid", null)
+        val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
+        val client = HttpClient(MockEngine { request ->
+            paths += request.url.encodedPath
+            val body = answer(request.url.encodedPath)
+            respond(
+                body ?: "{}",
+                if (body == null) failure else HttpStatusCode.OK,
+                headersOf(HttpHeaders.ContentType, "application/json"),
+            )
+        }) { install(ContentNegotiation) { json(SiloJson) } }
+        try {
+            val api = MembershipV2Api(client, ApiV2Gate.Unrestricted, tokens)
+            return api.isFavorite("item", owner) to api.isOnWatchlist("item", owner)
+        } finally { client.close() }
+    }
+
     @Test fun expiredTokenIsRefreshedBeforeTheOnlyMembershipWrite() = runTest {
         val owner = AuthScopeSnapshot("server", "p1", "https://example.invalid", null)
         val saved = TokenManagerImpl().apply {
