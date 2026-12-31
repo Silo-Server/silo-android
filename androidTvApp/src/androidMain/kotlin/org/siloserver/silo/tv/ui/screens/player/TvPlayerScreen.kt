@@ -1996,7 +1996,9 @@ fun TvPlayerScreen(
                 !latestShowPartyPanel
             ) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) controlsBackDownTime = event.downTime
-                if (event.action == KeyEvent.ACTION_UP && event.downTime == controlsBackDownTime) {
+                // Where the system answers Back itself, the BackHandler had this press already
+                // and its release comes canceled. A second answer would close one level more.
+                if (event.action == KeyEvent.ACTION_UP && event.downTime == controlsBackDownTime && !event.isCanceled) {
                     // While scrubbing, Back cancels the in-flight scrub (drop the
                     // preview, keep playing) rather than hiding the whole overlay.
                     if (playerState.isScrubbing) {
