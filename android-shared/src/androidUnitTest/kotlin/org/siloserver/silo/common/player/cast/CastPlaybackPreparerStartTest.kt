@@ -130,6 +130,7 @@ class CastPlaybackPreparerStartTest {
             assertEquals("$SERVER/api/v2/playback/transcode/session-1/master.m3u8?st=signed-token", assertNotNull(spec).streamUrl)
             // The server chose another version for the receiver; the phone still finds its own file.
             assertEquals(42, spec.fileId)
+            assertEquals(43, spec.receiverFileId)
         } finally {
             client.close()
         }

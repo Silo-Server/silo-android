@@ -189,6 +189,7 @@ class CastPlaybackPreparer(
 
         return CastMediaSpec(
             fileId = request.fileId,
+            receiverFileId = plan.effectiveMediaFileId ?: request.fileId,
             streamUrl = castUrl,
             mimeType = mimeType,
             title = request.title,
@@ -376,8 +377,10 @@ data class CastPrepareRequest(
 
 /** Self-contained media descriptor handed to the Cast receiver. */
 data class CastMediaSpec(
-    /** The file the phone asked to cast. The server may give the receiver another version of it. */
+    /** The file the phone asked to cast. */
     val fileId: Int,
+    /** The file the receiver plays: [fileId], or another version of it that the server chose. */
+    val receiverFileId: Int,
     val streamUrl: String,
     val mimeType: String,
     val title: String,

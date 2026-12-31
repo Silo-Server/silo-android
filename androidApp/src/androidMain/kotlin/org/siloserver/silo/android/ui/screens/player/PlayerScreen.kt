@@ -1006,12 +1006,12 @@ fun PlayerScreen(
     // (idempotent — castState.fileId flips to the staged file, ending the loop).
     LaunchedEffect(castState.isConnected, castState.fileId, uiState.mediaFileId) {
         val fileId = uiState.mediaFileId
-        if (castState.isConnected && fileId != null && castState.fileId != fileId) {
+        if (castState.isConnected && fileId != null && !castState.hasFile(fileId)) {
             // prepareGoogleCastMedia is single-flight, so this may resolve to
             // the same spec the cast-button path is already staging — recheck
             // the LIVE cast state before loading to avoid a duplicate load.
             val spec = viewModel.prepareGoogleCastMedia()
-            if (spec != null && castManager.castState.value.fileId != spec.fileId) {
+            if (spec != null && !castManager.castState.value.hasFile(spec.fileId)) {
                 castManager.prepareMedia(spec)
             }
         }
@@ -1022,7 +1022,9 @@ fun PlayerScreen(
     LaunchedEffect(sessionPlayer, videoBackend, inRoom) {
         if (inRoom) return@LaunchedEffect
         combine(castManager.castState, viewModel.uiState) { cast, state ->
-            cast.loadedFileId?.takeIf { cast.isConnected && viewModel.canHandOffToCast(state, it) }
+            state.mediaFileId?.takeIf {
+                cast.isConnected && cast.isLoaded && cast.hasFile(it) && viewModel.canHandOffToCast(state, it)
+            }
         }.distinctUntilChanged().collect { fileId ->
             if (fileId != null && viewModel.handOffToCast(fileId)) {
                 castHandOffs++
