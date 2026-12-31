@@ -692,9 +692,8 @@ class DefaultServerSettingsFlusher(
                     val failedEarlier = retryable[composite]
                     return when {
                         failedEarlier == null -> queued
-                        queued is PendingOp.Set ->
-                            (if (deviceWroteSinceFailure(composite)) queued else queued.keepingDeviceClearOf(failedEarlier))
-                                .keepingGroupOf(failedEarlier)
+                        queued is PendingOp.Set && !deviceWroteSinceFailure(composite) ->
+                            queued.keepingDeviceClearOf(failedEarlier)
                         // A revision-gated clear enqueued while the device
                         // write it replaces was on the wire never saw it in
                         // the queue; it still owes that write where the
@@ -707,8 +706,9 @@ class DefaultServerSettingsFlusher(
                 // a setting it was saved together with, and after what the
                 // device wrote before that change.
                 val sending = LinkedHashMap<PendingKey, PendingOp>()
-                for ((composite, queued) in snapshot) {
-                    val group = (takingOver(composite, queued) as? PendingOp.Set)?.group
+                for ((composite, taken) in snapshot) {
+                    val queued = (taken as? PendingOp.Set)?.keepingGroupOf(retryable[composite]) ?: taken
+                    val group = (queued as? PendingOp.Set)?.group
                     for ((slot, failed) in retryable) {
                         if (group == null || slot in snapshot || (failed as? PendingOp.Set)?.group?.id != group.id) continue
                         val deviceWrote = deviceWroteSinceFailure(slot) || slot.copy(profileLevel = false) in sending
@@ -717,6 +717,8 @@ class DefaultServerSettingsFlusher(
                     }
                     sending[composite] = queued
                 }
+                // For the journal, which a profile switch goes back to.
+                synchronized(lock) { inFlight.putAll(sending) }
                 val sentTogether = HashMap<PendingKey, Sent>()
                 sending.forEach { (composite, queued) ->
                     sequence += 1

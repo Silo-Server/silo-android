@@ -833,6 +833,40 @@ class ServerSettingsFlusherTest {
     }
 
     @Test
+    fun `a profile switch before settings are sent together again keeps them together and the newer device value`() = runTest {
+        val owner = signedIn()
+        var active = owner
+        lateinit var flusher: DefaultServerSettingsFlusher
+        val language = SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE
+        val api = RecordingSettingsApi().apply {
+            batchesWrites()
+            batchAnswers += offline
+            onBatch = {
+                if (batches.size == 1) {
+                    flusher.enqueue("p1", language, "de", owner.serverUrl, owner)
+                    flusher.enqueue("p1", mode, "off", owner.serverUrl, owner, SettingWriteScope.Profile(clearDevice = false))
+                }
+            }
+            onPut = { active = signedIn("p2", generation = 2) }
+        }
+        flusher = flusher(api, MemoryJournal(), { active })
+        flusher.saveTogether(alwaysOnInEnglish, clearDevice = true, owner)
+        assertEquals(1, api.batches.size)
+
+        active = signedIn(generation = 3)
+        flusher.flushNow()
+
+        assertEquals(listOf(JsonPrimitive("de")), api.calls.map { it.value })
+        assertEquals(2, api.batches.size)
+        assertEquals(
+            mapOf(language to JsonPrimitive("en"), mode to JsonPrimitive("off")),
+            api.batches.last().filter { it.scope == SettingScope.PROFILE }.associate { it.key to it.value },
+        )
+        assertFalse(SettingValueChange(language, SettingScope.PROFILE_DEVICE, null) in api.batches.last())
+        coroutineContext.cancelChildren()
+    }
+
+    @Test
     fun `a change to one of the settings held together sends both again`() = runTest {
         val api = RecordingSettingsApi().apply {
             batchesWrites()
