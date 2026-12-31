@@ -104,6 +104,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -2771,6 +2772,8 @@ private fun HeroActionRow(
             title = stringResource(CommonR.string.detail_more_title),
             options = options,
             onDismiss = { moreOpen = false },
+            // Let the padded popup bound the list so a two-line Watch Party row fits when space allows.
+            maxListHeight = Dp.Infinity,
             // Shuffle is first and takes focus over a selected toggle below it.
             initialFocusKey = options.firstOrNull()?.key?.takeIf { it.startsWith("shuffle-") },
         )
