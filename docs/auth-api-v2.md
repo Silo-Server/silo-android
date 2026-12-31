@@ -255,6 +255,34 @@ whose access token has expired and whose refresh got that answer is not sent;
 the screen says the provider can't be reached, that the person is still
 signed in, and to try again.
 
+## Two-step sign-in
+
+The password screen reads `GET /auth/second-factor/capability` when it opens.
+A password joins that read and waits for it at most a second. `login` carries
+`second_factor: true` only when the server answered `sign_in: true`; an older
+server refuses the member. A server that never answered and then refuses with
+`local_login_disabled` may only be missing the member, so
+`AuthRepository.passwordLogin` reads again and repeats the login once with it,
+or reports a network error when there is still no answer.
+
+403 `second_factor_required` opens the code step (`SecondFactorStep`).
+`completeLoginSecondFactor` answers the challenge with a 6-digit or recovery
+code, and its tokens land like `login`'s. A wrong code (422 at `body.code`),
+429, a lost connection and a server error keep the step; `challenge_invalid`
+goes back to the password. The challenge, code and password are never saved or
+logged. An answer that comes after the person left the step signs nobody in.
+
+An action refused with 403 `recent_second_factor_required` goes through
+`RecentSecondFactor`: approving a device, casting to a TV that needs a sign-in,
+and linking or unlinking an identity. It asks for a code in a prompt that names
+the server and account, sends `verifySecondFactor`, then sends the action once
+more. The prompt belongs to what started it: it closes, or never opens, once the
+TV, the request or the screen is gone, and the action isn't repeated then.
+Canceling shows a note, not an error. Never run background work through it.
+
+Codes are sent once: the client doesn't retry these calls, and a 401 to one
+neither refreshes nor ends the open session.
+
 ## Email invitation claims
 
 The phone claim flow uses public v2 invitation capabilities, lookup and acceptance.
