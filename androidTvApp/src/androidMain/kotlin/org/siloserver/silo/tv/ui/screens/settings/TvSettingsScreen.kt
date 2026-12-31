@@ -2135,7 +2135,11 @@ private fun TvSubtitleSettingsPane(
                         ).text(),
                         onClick = { activePicker = SubtitlePicker.Language },
                         caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
-                        supportingText = if (hasNoLanguage) stringResource(CommonR.string.settings_subtitles_chooseLanguageNote) else null,
+                        supportingText = if (hasNoLanguage && state.subtitleMode != SubtitleMode.Off) {
+                            stringResource(CommonR.string.settings_subtitles_chooseLanguageNote)
+                        } else {
+                            null
+                        },
                         focusRequester = firstFocusRequester,
                     )
                     TvSettingsSegmentedRow(

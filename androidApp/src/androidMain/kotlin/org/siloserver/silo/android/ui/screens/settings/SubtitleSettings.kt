@@ -213,7 +213,11 @@ fun SubtitleTracksSection(
             options = languageLabels.map { it.text() },
             selectedIndex = languageLabels.indexOf(languageValue),
             onIndexSelected = { onLanguageChanged(subtitleLanguageOptions[it].first) },
-            description = if (hasNoLanguage) stringResource(CommonR.string.settings_subtitles_chooseLanguageNote) else null,
+            description = if (hasNoLanguage && subtitleMode != SubtitleMode.OFF) {
+                stringResource(CommonR.string.settings_subtitles_chooseLanguageNote)
+            } else {
+                null
+            },
             showDivider = false,
         )
 
