@@ -44,6 +44,7 @@ class TvSubtitleSettingsPaneTest {
     private val behavior get() = composeRule.onNode(hasText("Behavior"))
     private val language get() = composeRule.onNode(hasText("Language"))
     private val fallback get() = composeRule.onNode(hasText("Fallback subtitle language") and hasText("English"))
+    private val openList get() = composeRule.onNode(hasText("Choose an option"))
     private val forced get() = composeRule.onNode(hasText("Show Forced Subtitles"))
 
     private fun showPane() {
@@ -113,9 +114,24 @@ class TvSubtitleSettingsPaneTest {
         state = state.copy(subtitleMode = SubtitleMode.Auto)
         behavior.press(Key.DirectionDown)
         language.press(Key.DirectionCenter)
-        composeRule.onNode(hasText("Dutch")).assertExists()
+        openList.assertExists()
         state = state.copy(subtitleMode = SubtitleMode.Off)
-        composeRule.onNode(hasText("Dutch")).assertDoesNotExist()
+        openList.assertDoesNotExist()
+        behavior.assertIsFocused()
+    }
+
+    @Test
+    fun focusIsNotLostWhenTwoSavesAreRefusedRightAfterEachOther() {
+        showPane()
+        behavior.press(Key.DirectionDown)
+        language.press(Key.DirectionDown)
+        fallback.assertIsFocused()
+
+        composeRule.mainClock.autoAdvance = false
+        state = state.copy(subtitleLanguage = "")
+        composeRule.mainClock.advanceTimeByFrame()
+        state = state.copy(subtitleMode = SubtitleMode.Off)
+        composeRule.mainClock.autoAdvance = true
         behavior.assertIsFocused()
     }
 }
