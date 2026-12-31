@@ -47,6 +47,14 @@ internal class TvRowPlace(private var key: String? = null) {
         Modifier.focusRequester(requesters.getOrPut(cardKey) { FocusRequester() })
             .onFocusChanged { if (it.isFocused) key = cardKey }
 
+    /** Whether the row was left on this card. */
+    fun isAt(cardKey: String): Boolean = key == cardKey
+
+    /** Enters the row at this card from now on, for a caller about to send focus to it. */
+    fun moveTo(cardKey: String?) {
+        key = cardKey
+    }
+
     companion object {
         val Saver = Saver<TvRowPlace, String>(save = { it.key }, restore = { TvRowPlace(it) })
     }
