@@ -506,8 +506,11 @@ fun LiveViewerLayout(
     /** Skips over the bare picture, and what stopped the last one short. */
     var skips by remember(station?.id) { mutableIntStateOf(0) }
     var limit by remember(station?.id) { mutableStateOf<LiveSkipLimit?>(null) }
-    fun skipOverPicture(by: Double) {
-        limit = skip(by)
+    // Kept apart from the controls, so opening them or Back drops no press that still waits.
+    val burst = remember(station?.id) { LiveSkipBurst(scope) }
+    DisposableEffect(burst) { onDispose(burst::drop) }
+    fun skipOverPicture(by: Double) = burst.press(by) { seconds ->
+        limit = skip(seconds)
         skips++
     }
     fun retry() {

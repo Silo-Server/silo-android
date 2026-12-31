@@ -304,14 +304,19 @@ internal fun BoxScope.TvChannelControls(
     }
 
     fun enterRow(row: TvShelfRow) = shelfState.enter(row, entryOf(row))
+    /** The button used last, or Pause where it has gone, such as Audio after a change of stream. */
+    fun buttonLeft(): Place.Button = Place.Button(
+        lastButton.takeUnless { it is TvTransportTarget.Menu && it.menu !in menus || it == TvTransportTarget.Corner && !isBehind }
+            ?: TvTransportTarget.PlayPause,
+    )
     fun move(up: Boolean) {
         // Also the row that focus is still on its way to.
         val row = shelfState.focused ?: shelfState.current.takeIf { shelfState.isEntering }
         when {
-            timelineHasFocus -> if (!up) land(Place.Button(lastButton))
+            timelineHasFocus -> if (!up) land(buttonLeft())
             row != null -> {
                 val to = shown.indexOf(row) + if (up) -1 else 1
-                if (to < 0) land(Place.Button(lastButton)) else shown.getOrNull(to)?.let(::enterRow)
+                if (to < 0) land(buttonLeft()) else shown.getOrNull(to)?.let(::enterRow)
             }
             !up -> enterRow(shown.first())
             canSeek -> land(Place.Timeline)
@@ -324,7 +329,7 @@ internal fun BoxScope.TvChannelControls(
             menu != null -> if (!menuState.back()) closeMenu()
             panel != null -> closePanel()
             picking -> cancelPick()
-            shelfState.focused != null -> land(Place.Button(lastButton))
+            shelfState.focused != null -> land(buttonLeft())
             else -> return false
         }
         return true
@@ -498,7 +503,7 @@ internal fun BoxScope.TvChannelControls(
                 moves++
             },
             onCancel = ::cancelPick,
-            onLeave = { land(Place.Button(lastButton)) },
+            onLeave = { land(buttonLeft()) },
             onHide = actions.hide,
             onFocused = { has ->
                 timelineHasFocus = has
@@ -581,7 +586,7 @@ internal fun BoxScope.TvChannelControls(
                         }
                     },
                     entry = ::entryOf,
-                    onLeave = { land(Place.Button(lastButton)) },
+                    onLeave = { land(buttonLeft()) },
                     modifier = Modifier
                         .graphicsLayer { alpha = if (menu != null || picking) 0f else 1f },
                 ) { row, index, focus ->
@@ -708,7 +713,7 @@ internal fun BoxScope.TvChannelControls(
                     if (isLast) shelfState.onLeft()
                     panel = null
                     panelReady = false
-                    land(if (isLast) Place.Button(lastButton) else Place.Row(TvShelfRow.RecentChannels, target.index))
+                    land(if (isLast) buttonLeft() else Place.Row(TvShelfRow.RecentChannels, target.index))
                 }
             },
         )

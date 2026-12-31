@@ -1,6 +1,8 @@
 package org.siloserver.silo.tv.ui.screens.livetv
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -59,6 +61,7 @@ import org.siloserver.silo.livetv.ChannelPlay
 import org.siloserver.silo.livetv.GuideView
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import org.siloserver.silo.tv.ui.screens.player.PlayerTrackEntry
+import org.siloserver.silo.tv.ui.screens.player.TvBackKey
 import org.siloserver.silo.tv.ui.screens.player.TvChannelPlayback
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerLaunchArgs
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerRemoteKeyBridge
@@ -473,9 +476,12 @@ fun LiveTvDestination(
             )
         },
         bindTransport = { dispatch ->
-            DisposableEffect(dispatch) {
-                TvPlayerRemoteKeyBridge.install(dispatch, inWatchParty = false)
-                onDispose { TvPlayerRemoteKeyBridge.clear(dispatch) }
+            val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            DisposableEffect(dispatch, backDispatcher) {
+                val back = TvBackKey { backDispatcher?.onBackPressed() }
+                val keys = { key: KeyEvent -> back.handle(key.keyCode, key.action, key.downTime, key.isCanceled) || dispatch(key) }
+                TvPlayerRemoteKeyBridge.install(keys, inWatchParty = false)
+                onDispose { TvPlayerRemoteKeyBridge.clear(keys) }
             }
         },
     )

@@ -136,6 +136,38 @@ class LiveDoublePress {
     }
 }
 
+/**
+ * Quick skips on a channel. The first press jumps at once, and those that follow
+ * within a moment make one more jump together, so a run of them stops only twice.
+ */
+class LiveSkipBurst(private val scope: CoroutineScope) {
+    private var window: Job? = null
+    private var waiting = 0.0
+
+    fun press(seconds: Double, skip: (Double) -> Unit) {
+        val follows = window?.isActive == true
+        if (follows) waiting += seconds else skip(seconds)
+        window?.cancel()
+        window = scope.launch {
+            delay(WINDOW_MS)
+            val rest = waiting
+            waiting = 0.0
+            if (rest != 0.0) skip(rest)
+        }
+    }
+
+    fun drop() {
+        window?.cancel()
+        window = null
+        waiting = 0.0
+    }
+
+    companion object {
+        /** The library player on TV uses the same. */
+        const val WINDOW_MS = 350L
+    }
+}
+
 /** Some TV remotes send buttons straight to the active session, skipping Activity.dispatchKeyEvent. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class LiveMediaButtons : MediaSession.Callback {
