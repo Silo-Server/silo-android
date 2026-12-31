@@ -287,6 +287,7 @@ internal val SharedString.resId: Int
         SharedString.LanguageUnset -> R.string.settings_languageUnset
         SharedString.AudioLanguageUnset -> R.string.settingsManifest_playback_audio_language_unsetLabel
         SharedString.SubtitleLanguageUnset -> R.string.settingsManifest_playback_subtitle_language_unsetLabel
+        SharedString.SubtitleFallbackLanguageUnset -> R.string.settingsManifest_playback_subtitle_fallback_language_unsetLabel
         SharedString.MetadataLanguageUnset -> R.string.settingsManifest_catalog_metadata_language_unsetLabel
         SharedString.AppLanguageUnset -> R.string.settingsManifest_ui_app_language_unsetLabel
         SharedString.FilterDecade -> R.string.filters_decade

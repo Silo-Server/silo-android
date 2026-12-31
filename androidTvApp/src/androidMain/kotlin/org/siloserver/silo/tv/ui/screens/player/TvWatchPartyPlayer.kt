@@ -528,11 +528,10 @@ internal fun tvRoomPlayerState(playbackState: Int?, hasMedia: Boolean): RoomPlay
 
 /**
  * The speed a SiloCast `setPlaybackSpeed` may apply, or null to refuse it.
- * A Watch Party plays at 1x (plus the room's own correction), so a phone
- * cannot change it there.
+ * Both scheduled channels and Watch Parties own their playback clock.
  */
-internal fun tvSiloCastPlaybackSpeed(inWatchParty: Boolean, requested: Double): Double? =
-    requested.takeIf { !inWatchParty && it.isFinite() && it > 0.0 }
+internal fun tvSiloCastPlaybackSpeed(inWatchParty: Boolean, isChannel: Boolean, requested: Double): Double? =
+    requested.takeIf { !inWatchParty && !isChannel && it.isFinite() && it > 0.0 }
 
 /**
  * One step down the same file's quality ladder: the highest rung below the

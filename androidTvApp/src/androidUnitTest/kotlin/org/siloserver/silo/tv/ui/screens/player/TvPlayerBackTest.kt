@@ -17,8 +17,8 @@ class TvPlayerBackTest {
         hudOpen = false,
         partyPanelOpen = false,
         showControls = false,
+        rowHasFocus = false,
         awaitingFirstFrame = false,
-        paused = false,
         inWatchParty = false,
         showingError = false,
     )
@@ -57,6 +57,14 @@ class TvPlayerBackTest {
         assertEquals(TvPlayerBackStep.ClosePartyPanel, step(buffering.copy(qualityOffered = false)))
         assertEquals(TvPlayerBackStep.OpenPartyPanel, step(nothingUp.copy(inWatchParty = true)))
         assertEquals(TvPlayerBackStep.Leave, step(nothingUp))
+    }
+
+    @Test
+    fun aRowGoesBackToTheButtonsBeforeTheControlsClose() {
+        val row = nothingUp.copy(showControls = true, rowHasFocus = true)
+        assertEquals(TvPlayerBackStep.LeaveRow, step(row))
+        assertEquals(TvPlayerBackStep.HideControls, step(row.copy(rowHasFocus = false)))
+        assertEquals(TvPlayerBackStep.Leave, step(row.copy(showingError = true)))
     }
 
     @Test

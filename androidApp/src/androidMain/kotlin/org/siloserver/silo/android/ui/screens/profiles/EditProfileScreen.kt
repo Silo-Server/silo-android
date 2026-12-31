@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -79,6 +80,7 @@ fun EditProfileScreen(
     }
     val allowancesState by allowances.uiState.collectAsState()
     val formScroll = rememberScrollState()
+    val errors = rememberProfileFormErrors(formScroll, state.error)
 
     // Load the profile data once.
     LaunchedEffect(profileId) {
@@ -150,6 +152,7 @@ fun EditProfileScreen(
                     .fillMaxSize()
                     .verticalScroll(formScroll)
                     .imePadding()
+                    .navigationBarsPadding()
                     .padding(horizontal = 24.dp),
             ) {
                 state.error?.let { error ->
@@ -196,6 +199,8 @@ fun EditProfileScreen(
                     value = state.name,
                     onValueChange = viewModel::onNameChanged,
                     label = stringResource(CommonR.string.profiles_form_name),
+                    modifier = errors.nameField,
+                    error = state.nameError?.text(),
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
@@ -272,19 +277,21 @@ fun EditProfileScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // -- Subtitle mode --
-                DropdownField(
-                    label = stringResource(CommonR.string.profiles_form_subtitles),
-                    selected = subtitleModeLabel(subtitleModeOption(state.subtitleMode)),
-                    options = SUBTITLE_MODES,
-                    optionLabel = { subtitleModeLabel(it) },
-                    onSelected = viewModel::onSubtitleModeSelected,
+                SubtitleModeField(
+                    mode = state.subtitleMode,
+                    language = state.subtitleLanguage,
+                    onModeSelected = viewModel::onSubtitleModeSelected,
+                    onAlwaysOnWithLanguage = viewModel::onAlwaysOnWithLanguageSelected,
                 )
 
                 Spacer(modifier = Modifier.height(32.dp))
 
                 SiloButton(
                     text = stringResource(CommonR.string.profiles_edit_save),
-                    onClick = viewModel::onSaveClick,
+                    onClick = {
+                        viewModel.onSaveClick()
+                        errors.reveal(viewModel.uiState.value.nameError, viewModel.uiState.value.error)
+                    },
                     isLoading = state.isSaving,
                     enabled = !state.isReadingPhoto,
                 )

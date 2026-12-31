@@ -36,6 +36,7 @@ internal fun ResolvedSection.isTvAudioProgressSection(): Boolean =
     isTvProgressRow() && items.isNotEmpty() && items.all { isAudiobookMediaType(it.type) }
 
 internal fun ResolvedSection.tvHomeRowStyle(): TvRowStyle = when {
+    sectionType == "live_tv" -> TvRowStyle.Backdrop
     isTvAudioProgressSection() -> TvRowStyle.Poster
     isTvProgressRow() -> TvRowStyle.Backdrop
     else -> TvRowStyle.Poster

@@ -212,6 +212,12 @@ val androidTvModule = module {
     }
     single { AudioTrackManager() }
     single {
+        val registry = get<org.siloserver.silo.network.ServerRegistry>()
+        org.siloserver.silo.tv.ui.screens.player.TvTitleReturns(
+            owner = { registry.activeEntry.value?.let { entry -> "${entry.id}|${entry.profileId}" } },
+        )
+    }
+    single {
         VideoPlaybackBackendFactory(
             playerFactory = get(),
             audioTrackManager = get(),
@@ -617,7 +623,7 @@ val androidTvModule = module {
     viewModel {
         CalendarViewModel(
             repository = get(),
-            timezoneId = java.util.TimeZone.getDefault().id,
+            timezoneProvider = { java.util.TimeZone.getDefault().id },
             todayProvider = { java.time.LocalDate.now().toString() },
             filterStore = org.siloserver.silo.tv.ui.screens.calendar.TvCalendarFilterStore(
                 org.siloserver.silo.common.calendar.CalendarPrefsStore(androidContext()),
@@ -738,6 +744,36 @@ val androidTvModule = module {
             },
         )
     }
+    viewModel {
+        org.siloserver.silo.viewmodel.LiveTvGuideViewModel(
+            store = get(),
+            catalog = get(),
+            viewPreference = org.siloserver.silo.common.livetv.DeviceGuideViewPreference(androidContext()),
+        )
+    }
+    viewModel {
+        org.siloserver.silo.viewmodel.LiveTvChannelViewModel(
+            store = get(),
+            // One line per tune, play start, file end and stop, for counting rollovers.
+            log = { android.util.Log.i("SiloLiveTv", it) },
+        )
+    }
+    viewModel {
+        val registry = get<org.siloserver.silo.network.ServerRegistry>()
+        val owner = { registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } } }
+        org.siloserver.silo.tv.ui.screens.livetv.TvPlayerRows(
+            store = get(),
+            recentIds = org.siloserver.silo.common.livetv.DeviceRecentChannels(androidContext(), owner),
+            tip = org.siloserver.silo.tv.ui.screens.livetv.TvListTip(androidContext(), owner),
+        )
+    }
+    single {
+        org.siloserver.silo.common.livetv.LiveTvForegroundStarter(
+            store = get(),
+            profileSwitches = get<org.siloserver.silo.repository.ProfileRepository>().profileSwitches,
+            identityTransitions = get(),
+        )
+    }
     viewModel { params ->
         TvPlayerViewModel(
             videoPlaybackCoordinator = get(),
@@ -818,6 +854,7 @@ val androidTvModule = module {
             playbackConnection = get(),
             bandwidthProbe = get(),
             advisoryAgeStore = get(),
+            liveTvStore = get(),
         )
     }
     viewModel { TvDiagnosticsViewModel(get()) }

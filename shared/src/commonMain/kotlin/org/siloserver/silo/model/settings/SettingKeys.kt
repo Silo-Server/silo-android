@@ -24,7 +24,7 @@ data class SettingPresentation(
 )
 
 object SettingKeys {
-    const val REVISION = 37
+    const val REVISION = 40
 
     /** Blur unwatched episode images */
     const val CATALOG_HIDE_UNWATCHED_EPISODE_IMAGES = "catalog.hide_unwatched_episode_images"
@@ -90,6 +90,8 @@ object SettingKeys {
     const val PLAYBACK_SUBTITLE_APPEARANCE = "playback.subtitle_appearance"
     /** Subtitle brightness */
     const val PLAYBACK_SUBTITLE_BRIGHTNESS = "playback.subtitle_brightness"
+    /** Fallback subtitle language */
+    const val PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE = "playback.subtitle_fallback_language"
     /** Preferred subtitle language */
     const val PLAYBACK_SUBTITLE_LANGUAGE = "playback.subtitle_language"
     /** Subtitles */
@@ -136,6 +138,14 @@ object SettingKeys {
     const val SEARCH_MEDIA_SCOPE = "search.media_scope"
     /** Match device caption settings */
     const val SUBTITLE_MATCHES_DEVICE = "subtitle.matches_device"
+    /** Last channel */
+    const val TV_LAST_CHANNEL = "tv.last_channel"
+    /** Live TV buffer */
+    const val TV_LIVE_BUFFER_SECONDS = "tv.live_buffer_seconds"
+    /** Channel logos on screen */
+    const val TV_ON_SCREEN_LOGOS = "tv.on_screen_logos"
+    /** TV time zone */
+    const val TV_TIMEZONE = "tv.timezone"
     /** App language */
     const val UI_APP_LANGUAGE = "ui.app_language"
     /** Poster badges */
@@ -150,6 +160,8 @@ object SettingKeys {
     const val UI_CARD_QUICK_ACTIONS_ENABLED = "ui.card_quick_actions_enabled"
     /** Episode counts on unstarted shows */
     const val UI_CARD_UNSTARTED_EPISODE_COUNTS = "ui.card_unstarted_episode_counts"
+    /** Custom poster badges */
+    const val UI_CUSTOM_CARD_OVERLAYS = "ui.custom_card_overlays"
     /** Custom CSS */
     const val UI_CUSTOM_CSS = "ui.custom_css"
     /** Custom theme variables */
@@ -218,6 +230,7 @@ object SettingKeys {
         PLAYBACK_SHOW_MARKER_SOURCE,
         PLAYBACK_SUBTITLE_APPEARANCE,
         PLAYBACK_SUBTITLE_BRIGHTNESS,
+        PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE,
         PLAYBACK_SUBTITLE_LANGUAGE,
         PLAYBACK_SUBTITLE_MODE,
         PLAYER_AUDIO_SYNC_MS,
@@ -237,6 +250,10 @@ object SettingKeys {
         PLAYER_VIDEO_SKIP_FORWARD_SECONDS,
         REQUESTS_WATCHLIST_AUTO_REQUEST,
         SEARCH_MEDIA_SCOPE,
+        TV_LAST_CHANNEL,
+        TV_LIVE_BUFFER_SECONDS,
+        TV_ON_SCREEN_LOGOS,
+        TV_TIMEZONE,
         UI_APP_LANGUAGE,
         UI_CARD_OVERLAYS,
         UI_CARD_OVERLAYS_ENABLED,
@@ -244,6 +261,7 @@ object SettingKeys {
         UI_CARD_QUICK_ACTIONS,
         UI_CARD_QUICK_ACTIONS_ENABLED,
         UI_CARD_UNSTARTED_EPISODE_COUNTS,
+        UI_CUSTOM_CARD_OVERLAYS,
         UI_CUSTOM_CSS,
         UI_CUSTOM_THEME_VARS,
         UI_DATE_FORMAT,
@@ -293,6 +311,7 @@ object SettingKeys {
     val SERVER_LOCAL: Set<String> = setOf(
         NAV_SHORTCUTS,
         UI_CARD_OVERLAYS,
+        UI_CUSTOM_CARD_OVERLAYS,
         UI_DISABLED_LIBRARY_IDS,
         UI_LIBRARY_ORDER,
         UI_SIDEBAR_PINS,
@@ -318,6 +337,7 @@ object SettingKeys {
         PLAYER_MATCH_FRAME_RATE,
         PLAYER_SEEK_CACHE_ENABLED,
         REQUESTS_WATCHLIST_AUTO_REQUEST,
+        TV_ON_SCREEN_LOGOS,
         UI_CARD_OVERLAYS_ENABLED,
         UI_CARD_QUICK_ACTIONS_ENABLED,
         UI_CARD_UNSTARTED_EPISODE_COUNTS,
@@ -521,6 +541,10 @@ object SettingPresentationMetadata {
         SettingKeys.PLAYBACK_AUDIO_LANGUAGE to SettingPresentation(
             suggestedOptions = "playback_audio_languages",
             unsetLabel = "Original language",
+        ),
+        SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE to SettingPresentation(
+            suggestedOptions = "playback_subtitle_languages",
+            unsetLabel = "None",
         ),
         SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to SettingPresentation(
             suggestedOptions = "playback_subtitle_languages",

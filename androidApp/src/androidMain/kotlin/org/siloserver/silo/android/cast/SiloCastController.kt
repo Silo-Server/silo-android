@@ -116,6 +116,9 @@ data class SiloCastControllerState(
     val error: SiloCastText? = null,
     val isPlaying: Boolean = playbackState?.isPlaying == true,
 ) {
+    val supportsPlaybackSpeed: Boolean
+        get() = !noPlaybackSpeed && playbackState?.contentId != null && playbackState.supportsPlaybackSpeed != false
+
     // An unconfirmed passive attachment must never intercept a Play meant for this phone.
     val destination: SiloCastTarget? get() = connectedTarget?.takeUnless { isAutoResuming }
     val isConnected: Boolean get() = destination != null && !isReconnecting
@@ -967,7 +970,7 @@ class SiloCastController(
     }
 
     fun setPlaybackSpeed(speed: Double) {
-        sendControl(SiloCastControlCommand.setPlaybackSpeed(speed))
+        if (_state.value.supportsPlaybackSpeed) sendControl(SiloCastControlCommand.setPlaybackSpeed(speed))
     }
 
     fun performAction(action: SiloCastContextAction) {
