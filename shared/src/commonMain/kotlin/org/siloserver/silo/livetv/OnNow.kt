@@ -50,6 +50,17 @@ data class OnNowEntry(
     val upcoming: List<OnNowProgram> = listOfNotNull(next),
 ) : ListedChannel<OnNowEntry> {
     override fun withChannel(channel: TvChannel) = if (channel === this.channel) this else copy(channel = channel)
+
+    /**
+     * What the channel shows at [nowMs], some time after the read. A program that is over makes way for the
+     * one after it, or for nothing: the server may leave gaps between them.
+     */
+    fun at(nowMs: Long): OnNowEntry {
+        if (changesAtMs == null || nowMs < changesAtMs) return this
+        val onAir = upcoming.firstOrNull { nowMs in it.startMs until it.endMs }
+        val following = upcoming.firstOrNull { it.startMs > nowMs }
+        return copy(now = onAir, next = following, noListing = false, changesAtMs = onAir?.endMs ?: following?.startMs)
+    }
 }
 
 /** What some channels show, as of one instant on the server. */
