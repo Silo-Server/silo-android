@@ -49,6 +49,7 @@ import org.siloserver.silo.livetv.OnNowProgram
 import org.siloserver.silo.livetv.find
 import org.siloserver.silo.livetv.nowAndNext
 import org.siloserver.silo.model.livetv.TvChannel
+import org.siloserver.silo.model.livetv.TvProgramKind
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.LiveTvV2Api
 import org.siloserver.silo.network.apiv2.isTvNotFound
@@ -503,8 +504,13 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
 /** What opened the TV's channel list. Only the button leaves the shortcut to learn. */
 enum class LiveListOpener { Button, Hold, Card }
 
-/** What the TV's channel list shows: the recent channels, or those [filter] and [search] keep. */
-data class LiveListChoice(val filter: GuideFilter, val search: String? = null, val recent: Boolean = false)
+/** What the TV's channel list shows: the recent channels, or those [filter] and [search] keep. [kind] narrows any of them. */
+data class LiveListChoice(
+    val filter: GuideFilter,
+    val search: String? = null,
+    val recent: Boolean = false,
+    val kind: TvProgramKind? = null,
+)
 
 /** Only the destination with a tuned channel can defer a pending profile prompt. */
 @Composable
