@@ -54,7 +54,8 @@ data class ServerEntry(
             ?: url
 }
 
-private fun hostFromUrl(url: String): String? {
+/** The host of [url], with its port when it names one. */
+fun hostFromUrl(url: String): String? {
     val withoutScheme = url.substringAfter("://", missingDelimiterValue = url)
     val hostWithPort = withoutScheme.substringBefore('/')
     return hostWithPort.takeIf { it.isNotBlank() }

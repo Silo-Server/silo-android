@@ -76,6 +76,7 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.isTimeout
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.api.DeviceLoginApi
@@ -1497,7 +1498,7 @@ class SiloCastController(
             ?: throw SiloCastFailure(CommonR.string.cast_remote_error_accountUnavailable)
         if (scope.serverId != server.id) throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
 
-        val handoff = PendingHandoff(requestId = UUID.randomUUID().toString())
+        val handoff = PendingHandoff(requestId = UUID.randomUUID().toString(), serverUrl = server.url)
         pendingHandoff = handoff
         var challenge: SiloCastHandoffChallenge? = null
         try {
@@ -1815,8 +1816,13 @@ class SiloCastController(
                     val error = SiloCastHandoffRefusal(
                         reason = cancel.reason,
                         nowPlaying = cancel.nowPlaying,
-                        text = cancel.message?.let(SiloCastText::Verbatim)
-                            ?: SiloCastText.Res(CommonR.string.cast_remote_error_setupCancelled),
+                        text = cancel.message?.let { message ->
+                            when (cancel.reason) {
+                                SiloCastHandoffCancelReason.HandoffFailed, SiloCastHandoffCancelReason.ServerUnreachable ->
+                                    tvErrorText(message, _state.value.connectedTarget?.isRoku == true, it.serverUrl)
+                                else -> SiloCastText.Verbatim(message)
+                            }
+                        } ?: SiloCastText.Res(CommonR.string.cast_remote_error_setupCancelled),
                     )
                     it.handoffChallenge.completeExceptionally(error)
                     it.handoffReady.completeExceptionally(error)
@@ -2112,6 +2118,7 @@ class SiloCastController(
 
     private data class PendingHandoff(
         val requestId: String,
+        val serverUrl: String,
         val handoffChallenge: CompletableDeferred<SiloCastHandoffChallenge> = CompletableDeferred(),
         val handoffReady: CompletableDeferred<SiloCastHandoffReady> = CompletableDeferred(),
     ) {
@@ -2145,7 +2152,11 @@ class SiloCastController(
             // Shown in the app language; the TV gets the server's own text.
             SiloCastFailure(SiloCastText.Verbatim(message), english = detail)
         }
-        is ApiResult.NetworkError -> throw exception
+        // The exception's own message can name the server's address.
+        is ApiResult.NetworkError -> throw SiloCastFailure(
+            SiloCastText.Res(if (isTimeout) CommonR.string.catalog_error_timeout else CommonR.string.catalog_error_network),
+            cause = exception,
+        )
     }
 
     private companion object {
