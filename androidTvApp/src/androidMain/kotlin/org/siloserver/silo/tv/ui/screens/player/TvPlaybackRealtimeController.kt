@@ -4,6 +4,7 @@ import org.siloserver.silo.network.PlaybackRealtimeClient
 import org.siloserver.silo.network.PlaybackRealtimeEvent
 import org.siloserver.silo.playback.PlaybackAction
 import org.siloserver.silo.playback.adminTransportNotice
+import org.siloserver.silo.playback.decodeChapterThumbnail
 import org.siloserver.silo.playback.decodeMarkersUpdate
 import org.siloserver.silo.playback.decodePlaybackSubtitleReady
 import org.siloserver.silo.playback.decodePlaybackSubtitleSyncUpdated
@@ -24,7 +25,7 @@ import kotlinx.coroutines.launch
  * Reuses the shared client + decoder + dispatcher; sends hello on
  * [PlaybackRealtimeEvent.Opened] (R2), acks/results each command, and applies it
  * via the VM's remote-control surface. Socket loss never interrupts playback —
- * the loop reconnects with capped backoff.
+ * the loop reconnects with capped backoff until the server says the session ended.
  */
 class TvPlaybackRealtimeController(
     private val sessionId: String,
@@ -49,6 +50,7 @@ class TvPlaybackRealtimeController(
     fun start() {
         scope.launch {
             var backoff = BACKOFF_START_MS
+            var sessionEnded = false
             while (isActive) {
                 try {
                     client.connect(sessionId).collect { event ->
@@ -59,7 +61,7 @@ class TvPlaybackRealtimeController(
                             }
                             is PlaybackRealtimeEvent.Command -> handleCommand(event)
                             is PlaybackRealtimeEvent.ServerEvent -> handleServerEvent(event)
-                            is PlaybackRealtimeEvent.Closed -> { /* fall through to reconnect */ }
+                            is PlaybackRealtimeEvent.Closed -> sessionEnded = event.sessionEnded
                         }
                     }
                 } catch (e: CancellationException) {
@@ -67,6 +69,7 @@ class TvPlaybackRealtimeController(
                 } catch (_: Throwable) {
                     // A send failed during a close race etc. — reconnect, don't die.
                 }
+                if (sessionEnded) break
                 delay(backoff)
                 backoff = (backoff * 2).coerceAtMost(BACKOFF_MAX_MS)
             }
@@ -125,7 +128,7 @@ class TvPlaybackRealtimeController(
             "subtitle_translation_started", "subtitle_translation_cues" ->
                 decodePlaybackSubtitleTranslation(event)?.let(viewModel::applySubtitleTranslation)
             "markers_updated" -> viewModel.applyMarkersUpdate(decodeMarkersUpdate(event))
-            // chapter_thumbnail_ready: no scrubber-thumbnail UI yet → nothing to update.
+            "chapter_thumbnail_ready" -> decodeChapterThumbnail(event)?.let(viewModel::applyChapterThumbnail)
             else -> { /* ignore */ }
         }
     }

@@ -2770,7 +2770,9 @@ internal fun ItemDetailUiState.autoSubtitleProfile(detail: ItemDetail, profile: 
     fun String?.answers(preference: String?) = isNullOrBlank() || equals(preference, ignoreCase = true)
     return profile?.takeIf {
         detail.effectiveSubtitleTrackSignature == null &&
-            detail.effectiveSubtitleLanguage.answers(it.subtitleLanguage) &&
+            // Unlike an absent language, an empty one is an answer: None.
+            (detail.effectiveSubtitleLanguage ?: it.subtitleLanguage).orEmpty()
+                .equals(it.subtitleLanguage.orEmpty(), ignoreCase = true) &&
             detail.effectiveSubtitleMode.answers(it.subtitleMode)
     }
 }

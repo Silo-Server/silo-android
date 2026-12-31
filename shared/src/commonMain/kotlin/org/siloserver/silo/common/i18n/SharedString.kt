@@ -309,6 +309,7 @@ enum class SharedString(val key: String) {
     LanguageUnset("settings.languageUnset"),
     AudioLanguageUnset("settingsManifest.playback.audio_language.unsetLabel"),
     SubtitleLanguageUnset("settingsManifest.playback.subtitle_language.unsetLabel"),
+    SubtitleFallbackLanguageUnset("settingsManifest.playback.subtitle_fallback_language.unsetLabel"),
     MetadataLanguageUnset("settingsManifest.catalog.metadata_language.unsetLabel"),
     AppLanguageUnset("settingsManifest.ui.app_language.unsetLabel"),
 

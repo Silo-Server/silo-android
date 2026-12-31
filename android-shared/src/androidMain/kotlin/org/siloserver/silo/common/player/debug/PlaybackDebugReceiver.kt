@@ -279,7 +279,8 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
                 if (positionMs < 0) {
                     return json.put("ok", false).put("reason", "seek needs --el positionMs <ms>")
                 }
-                player.seekTo(positionMs)
+                // A Live TV channel is held to its own position on this path too.
+                player.seekTo(org.siloserver.silo.common.player.LiveSeekLimit.clamp(positionMs, player.currentPosition))
             }
             else -> return json.put("ok", false).put("reason", "unknown cmd")
         }

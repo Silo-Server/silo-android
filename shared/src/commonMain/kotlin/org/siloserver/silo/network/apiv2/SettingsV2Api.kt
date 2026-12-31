@@ -125,6 +125,30 @@ class SettingsV2Api(
         client.delete("/api/v2/settings/values/${key.encodeURLPathPart()}") { identity(scope, profileId, owner) }
     }) { _, _ -> }
 
+    /** PUT /api/v2/settings/values/batch: stores every one of [changes], or none if one is refused. */
+    suspend fun putAll(
+        changes: List<SettingValueChange>, profileId: String?, expected: AuthScopeSnapshot?,
+    ): ApiResult<Unit> = exchange<JsonObject, Unit>(expected, HttpStatusCode.OK, { owner ->
+        client.put("/api/v2/settings/values/batch") {
+            authScope(owner); requireSiloAuth()
+            contentType(ContentType.Application.Json)
+            setBody(
+                buildJsonObject {
+                    putJsonArray("entries") {
+                        for (change in changes) {
+                            addJsonObject {
+                                put("key", change.key)
+                                put("scope", change.scope.wire)
+                                if (change.scope != SettingScope.ACCOUNT) profileId?.let { put("profile_id", it) }
+                                if (change.value == null) put("delete", true) else put("value", change.value)
+                            }
+                        }
+                    }
+                },
+            )
+        }
+    }) { _, _ -> }
+
     private fun HttpRequestBuilder.identity(scope: SettingScopeIdentity, profileId: String?, owner: AuthScopeSnapshot) {
         authScope(owner); requireSiloAuth()
         url {

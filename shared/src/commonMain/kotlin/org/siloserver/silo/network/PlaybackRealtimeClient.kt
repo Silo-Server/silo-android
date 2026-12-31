@@ -41,8 +41,10 @@ import kotlinx.serialization.json.jsonObject
  *
  * Note: [PlaybackRealtimeEvent.Opened]/[Closed] are produced by the socket
  * lifecycle, not by this decoder.
+ *
+ * An event's pictures come with addresses of [serverUrl], as in any answer.
  */
-fun decodePlaybackFrame(json: Json, raw: String): PlaybackRealtimeEvent? {
+fun decodePlaybackFrame(json: Json, raw: String, serverUrl: String? = null): PlaybackRealtimeEvent? {
     val obj: JsonObject = try {
         json.parseToJsonElement(raw).jsonObject
     } catch (_: Exception) {
@@ -65,11 +67,27 @@ fun decodePlaybackFrame(json: Json, raw: String): PlaybackRealtimeEvent? {
         }
         "event" -> {
             val name = str("name") ?: return null
-            PlaybackRealtimeEvent.ServerEvent(sessionId, name, payload)
+            PlaybackRealtimeEvent.ServerEvent(
+                sessionId, name, if (serverUrl == null) payload else payload.resolveArtworkUrls(serverUrl) as JsonObject,
+            )
         }
         else -> null
     }
 }
+
+/** The close reason for a session the server says is gone for good. */
+internal const val PLAYBACK_SESSION_ENDED = "playback_session_ended"
+
+/** The problem codes of the 410 for such a session: it was stopped, or left paused too long. */
+private val SESSION_ENDED_CODES = setOf(PLAYBACK_SESSION_ENDED, "playback_session_paused_timeout")
+
+/** Why no control ticket came back. Every answer but an ended session is worth another try. */
+internal fun controlTicketFailureReason(result: ApiResult<*>): String =
+    if (result is ApiResult.Error && result.code == HttpStatusCode.Gone.value && result.error in SESSION_ENDED_CODES) {
+        PLAYBACK_SESSION_ENDED
+    } else {
+        "control_ticket_unavailable"
+    }
 
 /** One owner-bound v2 ticket and one upgrade per collection. Controllers own reconnect. */
 interface PlaybackRealtimeClient {
@@ -131,7 +149,7 @@ class DefaultPlaybackRealtimeClient(
         }) {
             is ApiResult.Success -> result.data
             else -> {
-                trySend(PlaybackRealtimeEvent.Closed("control_ticket_unavailable"))
+                trySend(PlaybackRealtimeEvent.Closed(controlTicketFailureReason(result)))
                 close()
                 return@callbackFlow
             }
@@ -182,7 +200,7 @@ class DefaultPlaybackRealtimeClient(
                         for (frame in incoming) {
                             if (!current(owner, sessionId)) break
                             if (frame !is Frame.Text) continue
-                            decodePlaybackFrame(json, frame.readText())?.let {
+                            decodePlaybackFrame(json, frame.readText(), owner.first.serverUrl)?.let {
                                 val matches = when (it) {
                                     is PlaybackRealtimeEvent.Command -> it.sessionId == sessionId
                                     is PlaybackRealtimeEvent.ServerEvent -> it.sessionId == sessionId

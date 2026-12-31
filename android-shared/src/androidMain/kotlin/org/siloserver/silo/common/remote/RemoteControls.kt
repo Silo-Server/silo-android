@@ -41,7 +41,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -60,7 +59,6 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
 import org.siloserver.silo.network.apiv2.RemoteDevice
-import org.siloserver.silo.common.ui.components.RoomsIcon
 
 /** Recompose the player on membership changes, without following the roster's position samples. */
 @Composable
@@ -111,7 +109,6 @@ private fun Label(label: String, modifier: Modifier = Modifier, title: Boolean =
 private fun Choice(
     text: String,
     modifier: Modifier = Modifier,
-    icon: ImageVector? = null,
     click: () -> Unit,
 ) {
     var focus by remember { mutableStateOf(false) }
@@ -123,7 +120,6 @@ private fun Choice(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
-        if (icon != null) Image(icon, null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(color))
         BasicText(text, style = TextStyle(color = color, fontSize = 15.sp, fontWeight = FontWeight.Medium))
     }
 }
@@ -306,19 +302,4 @@ fun ActiveRooms.names(): String {
     val here = stringResource(R.string.remote_devices_thisDevice)
     val names = rooms.map { it ?: here }
     return if (names.size > 2) "${names.first()} +${LocaleFormat.integer(names.size - 1)}" else nameList(names)
-}
-
-/** Opens the rooms picker, which each app shows above its navigation. */
-@Composable
-fun RemoteControls(
-    devices: RemoteDevices,
-    session: String?,
-    modifier: Modifier = Modifier,
-    onOpen: () -> Unit = {},
-) {
-    if (devices.activeRooms(session).isEmpty()) return
-    Choice(stringResource(R.string.remote_devices_title), modifier, RoomsIcon) {
-        devices.openPicker(session)
-        onOpen()
-    }
 }

@@ -9,15 +9,11 @@ package org.siloserver.silo.playback
  * artifact for the selection fallback, so matching uses the primary language.
  */
 /**
- * A resolved subtitle preference, with "" collapsed back to null.
+ * A resolved preference, with "" collapsed back to null.
  *
- * The two representations mean the same thing in the settings store — the
- * contract spells "no preference" as JSON null, the store spells it as the
- * empty string — but they mean opposite things to subtitle auto-selection: a
- * blank-but-present language is read as an explicit "off", while null means
- * "nothing chosen, decide normally". Any preference crossing from settings
- * into playback goes through here so the store's spelling cannot be mistaken
- * for a user's choice.
+ * Both mean "no preference" once resolved. They differ before that: for a
+ * language, the server's "" is the viewer's own None, while an absent value
+ * leaves the choice to the next scope. Pick the scope first, then collapse.
  */
 fun String?.orNullIfBlank(): String? = this?.takeIf { it.isNotBlank() }
 
