@@ -104,7 +104,7 @@ class EditProfileViewModel(
     fun loadProfile(profileId: String) {
         loadLibraries()
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, profileId = profileId, requestsAllowedSupported = null, photo = null, error = null) }
+            _uiState.update { it.copy(isLoading = true, profileId = profileId, requestsAllowedSupported = null, photo = null, nameError = null, error = null) }
 
             when (val result = profileRepository.householdProfiles()) {
                 is ApiResult.Success -> {
