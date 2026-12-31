@@ -293,6 +293,8 @@ fun LiveTvDestination(
         if (handle != null && source != null) {
             val value = handle.remove<String>(HOME_FILTER_KEY)
             guide.showView(GuideView.OnNow)
+            // The tab keeps its last search, which would hide channels of the row.
+            guide.clearSearch()
             when (source) {
                 "favorites" -> guide.setFilter(GuideFilter.Favorites)
                 "collection" -> value?.let { guide.setFilter(GuideFilter.Collection(it)) }

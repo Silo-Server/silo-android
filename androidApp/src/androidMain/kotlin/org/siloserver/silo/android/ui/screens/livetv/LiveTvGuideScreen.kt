@@ -195,6 +195,16 @@ fun LiveTvGuideScreen(
         place.time.value = null
         searching = true
     }
+    // Can be asked for while the player hides the guide, with the search saved.
+    var searchClears by rememberSaveable { mutableIntStateOf(state.searchClears) }
+    LaunchedEffect(state.searchClears) {
+        if (state.searchClears > searchClears) {
+            query = ""
+            searching = false
+            timeBeforeSearch = null
+        }
+        searchClears = state.searchClears
+    }
     fun cancelSearch() {
         query = ""
         searching = false

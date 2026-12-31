@@ -112,6 +112,8 @@ data class GuideUiState(
     val notAvailable: Boolean = false,
     /** Counts the viewer asking for now, so a grid scrolled away from it returns. */
     val nowRequests: Int = 0,
+    /** Counts the times the search was cleared from outside the guide, whose field then empties too. */
+    val searchClears: Int = 0,
     /** Repeated writes can produce the same message. Each gets its own display time. */
     val noticeId: Long = 0,
 ) {
@@ -355,6 +357,13 @@ class LiveTvGuideViewModel(
         }
         _state.update { it.copy(search = query) }
         openLists(around = beforeSearch.takeIf { query.isEmpty() })
+    }
+
+    /** Ends a search left in the guide, for a visit that asks for something else. */
+    fun clearSearch() {
+        search("")
+        beforeSearch = null
+        _state.update { it.copy(searchClears = it.searchClears + 1) }
     }
 
     fun setFilter(filter: GuideFilter) {
