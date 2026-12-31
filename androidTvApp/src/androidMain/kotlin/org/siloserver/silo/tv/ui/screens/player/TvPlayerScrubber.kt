@@ -297,6 +297,12 @@ fun TvPlayerScrubber(
         }
     }
 
+    fun playOn() {
+        if (!pausedToPick) return
+        pausedToPick = false
+        if (currentlyPaused && playIntent() == intentOfPause) latestOnPlayPause()
+    }
+
     // An external cancel (remote-key bridge Back, setControlsVisible(false))
     // clears the VM's isScrubbing without any key event or blur reaching this
     // composable — resync the local timeline state and kill the auto-seek loop
@@ -306,11 +312,8 @@ fun TvPlayerScrubber(
             isTimelineScrubbing = false
             stopAutoSeek()
         }
-        // However it ended: picked, cancelled, or the controls went.
-        if (!isScrubbing && pausedToPick) {
-            pausedToPick = false
-            if (currentlyPaused && playIntent() == intentOfPause) latestOnPlayPause()
-        }
+        // Cancelled, or the controls went.
+        if (!isScrubbing) playOn()
     }
 
     val startSec = channel?.startSec ?: 0.0
@@ -441,6 +444,8 @@ fun TvPlayerScrubber(
                                 stopAutoSeek()
                                 if (isTimelineScrubbing || isScrubbing) {
                                     isTimelineScrubbing = false
+                                    // First: a pick that restarts the stream keeps it as it was, playing or paused.
+                                    playOn()
                                     onCommitScrub()
                                 } else if (onBeginScrub()) {
                                     if (pausesToPick && !isPaused) {
