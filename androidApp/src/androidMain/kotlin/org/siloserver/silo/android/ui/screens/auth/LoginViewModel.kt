@@ -174,6 +174,7 @@ class LoginViewModel(
         viewModelScope.launch {
             val serverUrl = authRepository.getServerUrl()
             _uiState.update { it.copy(serverHostLabel = loginServerHostLabel(serverUrl)) }
+            if (serverUrl.isNotBlank()) launch { authRepository.prepareSecondFactor(serverUrl) }
             val options = if (serverUrl.isBlank()) SignInOptions.PasswordOnly else externalSignIn.signInOptions(serverUrl)
             _uiState.update {
                 it.copy(options = options ?: SignInOptions.PasswordOnly, optionsUnavailable = options == null)
@@ -594,6 +595,7 @@ internal fun passwordLoginMessage(
         PasswordLoginFailure.NoSecondFactorMethod -> uiText(CommonR.string.signIn_twoStep_noMethod)
         PasswordLoginFailure.SecondFactorUnavailable -> uiText(CommonR.string.error_second_factor_unavailable)
         PasswordLoginFailure.SecondFactorEnded -> uiText(CommonR.string.signIn_twoStep_startAgain)
+        PasswordLoginFailure.NotSaved -> uiText(CommonR.string.tvSignIn_error_saveFailed)
         PasswordLoginFailure.Other -> error.errorText(CommonR.string.tvSignIn_error_loginFailed)
     }
 

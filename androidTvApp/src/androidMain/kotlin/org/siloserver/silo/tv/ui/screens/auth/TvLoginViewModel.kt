@@ -68,6 +68,7 @@ internal fun tvLoginError(result: ApiResult.Error): TvLoginError = when {
         PasswordLoginFailure.NoSecondFactorMethod -> TvLoginError.Server(uiText(CommonR.string.signIn_twoStep_noMethod))
         PasswordLoginFailure.SecondFactorUnavailable -> TvLoginError.Server(uiText(CommonR.string.error_second_factor_unavailable))
         PasswordLoginFailure.SecondFactorEnded -> TvLoginError.Server(uiText(CommonR.string.signIn_twoStep_startAgain))
+        PasswordLoginFailure.NotSaved -> TvLoginError.SaveFailed
         PasswordLoginFailure.Other -> TvLoginError.Server(result.errorTextOrNull())
     }
 }
@@ -960,6 +961,7 @@ class TvLoginViewModel(
         val entry = serverRegistry?.activeEntry?.value ?: return
         signInOptionsJob?.cancel()
         signInOptionsJob = viewModelScope.launch {
+            launch { authRepository.prepareSecondFactor(entry.url) }
             val options = discovery.signInOptions(entry.url) ?: return@launch
             if (serverRegistry.activeEntry.value?.id != entry.id) return@launch
             _uiState.update {

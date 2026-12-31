@@ -237,6 +237,9 @@ enum class PasswordLoginFailure {
 
     /** The code step ended: it took too long, or there were too many wrong codes. */
     SecondFactorEnded,
+
+    /** The server accepted the sign-in, but this device couldn't save it. */
+    NotSaved,
     Other;
 
     companion object {
@@ -244,6 +247,7 @@ enum class PasswordLoginFailure {
             problem == SECOND_FACTOR_REQUIRED -> NoSecondFactorMethod
             problem == SECOND_FACTOR_UNAVAILABLE -> SecondFactorUnavailable
             problem == "challenge_invalid" -> SecondFactorEnded
+            problem == SESSION_NOT_SAVED -> NotSaved
             problem == "local_login_disabled" -> LocalLoginDisabled
             problem == "not_permitted" -> NotPermitted
             problem == "password_expired" -> PasswordExpired

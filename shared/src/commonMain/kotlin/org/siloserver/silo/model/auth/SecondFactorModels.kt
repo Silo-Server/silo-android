@@ -13,6 +13,9 @@ const val RECENT_SECOND_FACTOR_REQUIRED = "recent_second_factor_required"
 /** 403: none of the account's codes can be checked any more. */
 const val SECOND_FACTOR_UNAVAILABLE = "second_factor_unavailable"
 
+/** The server took the code, but this device couldn't save the session. Never sent by a server. */
+const val SESSION_NOT_SAVED = "session_not_saved"
+
 /** 422 at `body.code`: the code is wrong or was used before. */
 const val WRONG_SECOND_FACTOR_CODE = "wrong_second_factor_code"
 

@@ -15,6 +15,7 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlinx.coroutines.awaitCancellation
@@ -22,12 +23,18 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.model.auth.PasswordLoginFailure
 import org.siloserver.silo.model.auth.SECOND_FACTOR_REQUIRED
 import org.siloserver.silo.model.auth.SecondFactorAnswer
+import org.siloserver.silo.model.auth.SecondFactorMethod
+import org.siloserver.silo.model.auth.SecondFactorStep
 import org.siloserver.silo.model.auth.WRONG_SECOND_FACTOR_CODE
+import org.siloserver.silo.network.AccountSessionExpectation
+import org.siloserver.silo.network.AccountSignIn
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.SiloAuthPlugin
 import org.siloserver.silo.network.SiloJson
+import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.AuthApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
@@ -44,9 +51,12 @@ class SecondFactorSignInTest {
         HttpStatusCode.fromValue(status), headersOf(HttpHeaders.ContentType, "application/problem+json"),
     )
 
-    private inner class Fixture(scope: TestScope, val answer: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData) {
+    private inner class Fixture(
+        scope: TestScope,
+        val tokens: TokenManager = TokenManagerImpl(),
+        val answer: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+    ) {
         val sent = mutableListOf<Pair<String, String>>()
-        val tokens = TokenManagerImpl()
         private val client = HttpClient(
             MockEngine(
                 MockEngineConfig().apply {
@@ -88,6 +98,41 @@ class SecondFactorSignInTest {
         assertEquals(plain, loginBody { awaitCancellation() }, "a server that doesn't answer in time")
     }
 
+    /** The sign-in screen read it already, also that an older server has none: a password waits for nothing. */
+    @Test
+    fun aPasswordUsesWhatTheScreenReadAhead() = runTest {
+        for (known in listOf(true, false)) {
+            val f = Fixture(this) {
+                when {
+                    !it.url.encodedPath.endsWith("/capability") -> problem(401, "invalid_credentials")
+                    known -> respond("""{"sign_in":true}""", HttpStatusCode.OK, jsonHeader)
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            f.tokens.setServerUrl("https://silo.test")
+            f.repository.prepareSecondFactor("https://silo.test/")
+            repeat(2) { f.repository.login("u", "p") }
+            assertEquals(listOf("/auth/second-factor/capability", "/auth/login", "/auth/login"), f.sent.map { it.first })
+            assertEquals(known, "second_factor" in f.sent.last().second)
+        }
+    }
+
+    /** Another server's answer says nothing about this one. */
+    @Test
+    fun whatWasReadAheadBelongsToItsServer() = runTest {
+        val f = Fixture(this) {
+            when {
+                !it.url.encodedPath.endsWith("/capability") -> respond(tokenPair, HttpStatusCode.OK, jsonHeader)
+                it.url.host == "new.test" -> respond("""{"sign_in":true}""", HttpStatusCode.OK, jsonHeader)
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+        f.repository.prepareSecondFactor("https://new.test")
+        f.tokens.setServerUrl("https://silo.test")
+        f.repository.login("u", "p")
+        assertFalse("second_factor" in f.sent.last().second)
+    }
+
     @Test
     fun aChallengeReachesTheCallerAndItsCodeSignsIn() = runTest {
         val f = Fixture(this) {
@@ -113,6 +158,29 @@ class SecondFactorSignInTest {
         val f = Fixture(this) { onStep = false; respond(tokenPair, HttpStatusCode.OK, jsonHeader) }.signedIn()
         assertIs<ApiResult.Error>(f.repository.completeSecondFactor(SecondFactorAnswer("totp", "123456", "c1")) { onStep })
         assertEquals("old", f.tokens.getAccessToken())
+    }
+
+    /** The code is spent by then, so this is no lost connection to try the same code on again. */
+    @Test
+    fun aSessionThatCannotBeSavedSaysSo() = runTest {
+        val real = TokenManagerImpl()
+        val full = object : TokenManager by real {
+            override suspend fun replaceAccountSession(
+                serverId: String?,
+                serverUrl: String?,
+                accessToken: String,
+                refreshToken: String,
+                expiresIn: Long,
+                profileId: String?,
+                profileToken: String?,
+                expectedIdentity: AccountSessionExpectation?,
+                account: AccountSignIn?,
+            ): String? = error("storage is full")
+        }
+        val f = Fixture(this, full) { respond(tokenPair, HttpStatusCode.OK, jsonHeader) }.signedIn()
+        val refused = assertIs<ApiResult.Error>(f.repository.completeSecondFactor(SecondFactorAnswer("totp", "123456", "c1")))
+        assertEquals(PasswordLoginFailure.NotSaved, PasswordLoginFailure.of(refused.code, refused.error))
+        assertNull(SecondFactorStep(listOf(SecondFactorMethod.Totp), SecondFactorMethod.Totp, "c1").after(refused, 0), "back to the password")
     }
 
     /** A 401 about a code says nothing about the session: no refresh, no second try, no sign-out. */
