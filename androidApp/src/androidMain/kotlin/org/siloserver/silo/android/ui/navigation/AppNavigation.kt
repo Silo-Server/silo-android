@@ -1299,6 +1299,7 @@ fun AppNavigation(
                         // A member of a party can look at any page without leaving it.
                     } == true && watchTogetherRepository.roomSnapshot.value == null
                 },
+                isVisible = { presence.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) },
                 open = { start ->
                     soloPlayer.open(
                         context,

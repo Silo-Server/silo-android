@@ -2639,6 +2639,7 @@ class PlayerViewModel(
                             playbackState.retryable,
                             playbackState.diagnosticsCode,
                         )
+                        channelHasNoStream = org.siloserver.silo.common.player.video.hasNoStream(playbackState.terminalReason)
                         loadOwners.runIfOwned(loadOwner) {
                             val message = if (playbackState.directUnavailable) {
                                 directUnavailableMessage()
@@ -2676,6 +2677,7 @@ class PlayerViewModel(
                     }
                     is VideoPlayerUiState.ServerUnreachable -> {
                         channelFailureTransient = true
+                        channelHasNoStream = false
                         loadOwners.runIfOwned(loadOwner) {
                             if (returnToUpNext(SERVER_UNREACHABLE_MESSAGE)) return@runIfOwned
                             _uiState.update {
@@ -4742,6 +4744,7 @@ class PlayerViewModel(
         _uiState.value.chapters.getOrNull(chapterIndex)?.startSeconds
 
     fun onSeek(position: Double) {
+        if (staysAtLive) return
         autoPlayGuard.recordUserAction() // deliberate interaction resets the pass-out streak
         pendingApproachingEndVideoEnded = null
         // A deliberate scrub while the Up Next card is showing is the user
@@ -4768,6 +4771,7 @@ class PlayerViewModel(
      * target, so those wait for the last tap.
      */
     fun onSkipBy(deltaSeconds: Double) {
+        if (staysAtLive) return
         damageRecovery.cancelPending()
         autoPlayGuard.recordUserAction()
         pendingApproachingEndVideoEnded = null
@@ -4832,6 +4836,13 @@ class PlayerViewModel(
      * unconditionally, without counting as the viewer's own interaction.
      */
     fun seekImmediate(position: Double) {
+        if (!staysAtLive) moveImmediately(position)
+    }
+
+    /** Rooms play this channel together, and none of them rewinds or skips. */
+    private val staysAtLive: Boolean get() = currentChannel?.maySeek?.invoke() == false
+
+    private fun moveImmediately(position: Double) {
         cancelPendingQuickSkip()
         beginAndExecuteSeek(position, immediate = true)
     }
@@ -5517,6 +5528,11 @@ class PlayerViewModel(
     var channelFailureTransient: Boolean = true
         private set
 
+    /** The start that just failed was refused because every stream is taken. */
+    @Volatile
+    var channelHasNoStream: Boolean = false
+        private set
+
     /** A replan the server refused: whether the channel may try the same start again. */
     private fun noteChannelTerminal(terminal: VideoSessionStartV3.Terminal) {
         channelFailureTransient = org.siloserver.silo.common.player.video.channelStartFailureIsTransient(
@@ -5524,6 +5540,7 @@ class PlayerViewModel(
             terminal.retryable,
             diagnosticsCode = null,
         )
+        channelHasNoStream = org.siloserver.silo.common.player.video.hasNoStream(terminal.reason)
     }
 
     /** The channel's position in the file, the furthest any seek may go; null for library playback. */
@@ -5538,7 +5555,7 @@ class PlayerViewModel(
     /** Back to where the channel is now, playing. */
     fun goToLive() {
         val live = channelLiveSeconds() ?: return
-        seekImmediate(live)
+        moveImmediately(live)
         if (_uiState.value.isPaused) onPlayPause()
     }
 

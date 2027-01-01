@@ -31,12 +31,29 @@ class RemoteChannelStart(val viewing: String, val channelId: String, val isWante
     fun end(end: End) { ended.compareAndSet(null, end) }
 }
 
+/** Which viewing of a channel the server may still count a stream for. Called on Main. */
+interface RemoteChannelReleases {
+    fun isOpen(viewing: String): Boolean
+
+    /** Tries to have every stream of [viewing] stopped. True once the server has confirmed that none is left. */
+    suspend fun released(viewing: String): Boolean
+}
+
+/** Where no channel plays there is nothing to free. */
+internal object NoReleases : RemoteChannelReleases {
+    override fun isOpen(viewing: String) = false
+    override suspend fun released(viewing: String) = true
+}
+
 /** Live TV on this device, while its screen is there. Called on Main. */
 interface RemoteChannelPlayer {
     /** The viewing on its way to the screen, or else the one on it. */
     val viewing: String?
 
-    /** Takes the place of whatever Live TV opens. What it shows stays until [start] has its picture, or for good. */
+    /**
+     * Takes the place of whatever Live TV opens, which ends at once. What it shows stays until [start] has its
+     * picture, or for good.
+     */
     fun open(start: RemoteChannelStart)
 
     /** Nobody waits for [start] any more. The channel before comes back, or nothing is left. Then [start] ends. */
@@ -47,11 +64,8 @@ interface RemoteChannelPlayer {
     /** Plays at live. */
     fun goLive()
 
-    /** Closes the channel, or the one that opens. True once the server answered the stop of its session, false when it didn't. */
-    suspend fun stop(): Boolean
-
-    /** Waits for every stop so far. True when the server answered them all. */
-    suspend fun stopped(): Boolean
+    /** Closes the channel, or the one that opens. Its streams are freed after that. */
+    suspend fun stop()
 }
 
 /** The account has no stream left for the channel. */

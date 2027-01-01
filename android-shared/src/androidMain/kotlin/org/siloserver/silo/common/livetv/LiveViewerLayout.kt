@@ -726,6 +726,7 @@ fun LiveViewerLayout(
             onLeft = if (tv) guide::goTo else null,
             awaitStopped = awaitStopped,
             endsOnRebuild = endsOnRebuild,
+            releases = rooms?.releases,
             inWindow = pictureInPicture?.coordinator?.isInPictureInPictureMode,
         )
         val top = if (inline) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() else 0.dp

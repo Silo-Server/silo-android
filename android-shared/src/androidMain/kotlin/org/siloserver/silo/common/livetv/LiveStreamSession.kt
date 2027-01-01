@@ -121,6 +121,19 @@ private class StallCount(private val now: () -> Long) {
     }
 }
 
+/** Hears which sessions a player has the server hold, and for which viewing. */
+internal interface LiveStreamLedger {
+    fun starts(attempt: String, viewing: String?)
+
+    /** [session] is null when the start was refused. */
+    fun answered(attempt: String, session: String?)
+
+    fun unanswered(attempt: String)
+
+    /** The server ended it. */
+    fun ended(session: String)
+}
+
 /** The player as the session sees it. */
 internal interface LivePicture {
     /** Plays [url] from where its playlist says to start. [closeToLive]: it may start nearer to live than it is to stay. */
@@ -159,9 +172,15 @@ internal class LiveStreamSession(
     private val limits: suspend () -> TvHevc? = { null },
     /** The picture is back after a pause, and at live. */
     private val onMovedToLive: (MovedToLive) -> Unit = {},
+    private val ledger: LiveStreamLedger? = null,
 ) {
     /** One pick of a channel, with what its recovery has to remember. */
-    private class Watch(val channelId: String, val canGoBack: Boolean, val connect: suspend () -> TvStreamApi?) {
+    private class Watch(
+        val channelId: String,
+        val canGoBack: Boolean,
+        val viewing: () -> String?,
+        val connect: suspend () -> TvStreamApi?,
+    ) {
         /** Sent again only while its answer is missing, so the repeat finds the session the first one made. */
         var attempt: Attempt? = null
         var omitHevc = false
@@ -231,10 +250,16 @@ internal class LiveStreamSession(
      * [canGoBack]: another channel was playing, so a refusal ends this pick at once instead of being tried again.
      * [startPaused]: the viewer had it paused when the app went away. It starts when they press Play.
      */
-    fun watch(channelId: String, canGoBack: Boolean, startPaused: Boolean = false, connect: suspend () -> TvStreamApi?) {
+    fun watch(
+        channelId: String,
+        canGoBack: Boolean,
+        startPaused: Boolean = false,
+        viewing: () -> String? = { null },
+        connect: suspend () -> TvStreamApi?,
+    ) {
         if (watch?.channelId == channelId && state !is LiveSessionState.Stopped) return
         begin(
-            Watch(channelId, canGoBack, connect).also {
+            Watch(channelId, canGoBack, viewing, connect).also {
                 it.asked = !startPaused
                 it.started = startPaused
                 it.pickedAt = now()
@@ -245,7 +270,7 @@ internal class LiveStreamSession(
     /** The viewer's own try, with a fresh ten minutes. */
     fun retry() {
         val last = watch ?: return
-        begin(Watch(last.channelId, canGoBack = false, last.connect).also {
+        begin(Watch(last.channelId, canGoBack = false, last.viewing, last.connect).also {
             it.started = last.started
             it.omitHevc = last.omitHevc
         })
@@ -483,7 +508,7 @@ internal class LiveStreamSession(
         if (kept != null) {
             when (val answer = ask { connection.read(kept.id) }) {
                 is TvStreamAnswer.Session -> take(answer.session)?.let { if (it.why != null) return it }
-                is TvStreamAnswer.Refused -> if (answer.sessionGone) drop(kept) else return trouble(answer)
+                is TvStreamAnswer.Refused -> if (answer.sessionGone) gone(kept) else return trouble(answer)
                 TvStreamAnswer.NoAnswer -> return Trouble()
             }
         }
@@ -540,12 +565,17 @@ internal class LiveStreamSession(
         val passed = opening
         opening = null
         before?.let { givenUp += it.id }
+        ledger?.starts(attempt.id, current.viewing())
         val flight = cleanup.async {
-            withTimeoutOrNull(START_ANSWER_MS) {
+            var sent = false
+            val answer = withTimeoutOrNull(START_ANSWER_MS) {
                 connection.start(current.channelId, player, attempt.id, attempt.replacing, attempt.hevc) {
-                    watch === current && current.attempt === attempt
+                    (watch === current && current.attempt === attempt).also { if (it) sent = true }
                 }
             } ?: TvStreamAnswer.NoAnswer
+            if (answer == TvStreamAnswer.NoAnswer && sent) ledger?.unanswered(attempt.id)
+            else ledger?.answered(attempt.id, (answer as? TvStreamAnswer.Session)?.session?.id)
+            answer
         }
         current.flights += flight
         val answer = try {
@@ -613,7 +643,7 @@ internal class LiveStreamSession(
     private suspend fun ended(connection: TvStreamApi, session: TvStreamSession): Trouble {
         val answer = ask { connection.read(session.id) }
         if (answer is TvStreamAnswer.Session) return take(answer.session) ?: Trouble()
-        if (answer is TvStreamAnswer.Refused) drop(session)
+        if (answer is TvStreamAnswer.Refused) gone(session)
         return Trouble()
     }
 
@@ -624,6 +654,7 @@ internal class LiveStreamSession(
     ): Trouble? {
         drop(session)
         if (session.state == "ended") {
+            ledger?.ended(session.id)
             session.refusal?.let { return trouble(TvStreamAnswer.Refused(it)) }
             val why = endedBecause(session.endReason)
             return Trouble(why.takeUnless { it == LiveStop.Replaced && (session.id in givenUp || overtaken()) })
@@ -636,6 +667,8 @@ internal class LiveStreamSession(
             opening = session
             openingHevc = hevc
         } else {
+            // The server ended the one before for it.
+            held?.let { ledger?.ended(it.id) }
             held = session
             heldHevc = hevc
             replacing = null
@@ -656,6 +689,12 @@ internal class LiveStreamSession(
     private fun overtaken(): Boolean {
         val current = watch ?: return false
         return current.pickedAt != null && current.restarts++ < MAX_RESTARTS
+    }
+
+    /** The server has no such session. */
+    private fun gone(session: TvStreamSession) {
+        drop(session)
+        ledger?.ended(session.id)
     }
 
     private fun drop(session: TvStreamSession) {

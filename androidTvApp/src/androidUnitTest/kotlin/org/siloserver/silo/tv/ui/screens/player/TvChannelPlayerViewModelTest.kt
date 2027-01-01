@@ -194,6 +194,28 @@ class TvChannelPlayerViewModelTest {
         }
     }
 
+    /** Chapters, a remote and a phone that only knows the program all end up here. */
+    @Test
+    fun aChannelThatRoomsPlayTogetherOnlyGoesToLive() = runTest(dispatcher) {
+        var together = true
+        val rig = rig(backgroundScope, ChannelPlaybackContext(fileId = 41, maySeek = { !together }) { 2045.0 })
+        try {
+            rig.playing()
+            rig.showing(positionSeconds = 1200.0, durationSeconds = 3360.0)
+            rig.viewModel.seekImmediate(300.0)
+            rig.viewModel.onSkipBy(-10.0)
+            rig.viewModel.remoteSeek(300.0)
+            assertEquals(1200.0, rig.viewModel.uiState.value.position)
+            rig.viewModel.goToLive()
+            assertEquals(2045.0, rig.viewModel.uiState.value.position)
+            together = false
+            rig.viewModel.seekImmediate(300.0)
+            assertEquals(300.0, rig.viewModel.uiState.value.position)
+        } finally {
+            rig.close()
+        }
+    }
+
     @Test
     fun aRefusalTheServerMarksRetryableIsTriedAgainAndAnyOtherRefusalIsNot() = runTest(dispatcher) {
         suspend fun transientAfter(result: (VideoPlaybackStartRequest) -> VideoPlaybackStartResult): Boolean {

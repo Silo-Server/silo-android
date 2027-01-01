@@ -180,7 +180,7 @@ class TvStreamClient internal constructor(
             })
             replacing?.let { put("replace_session_id", it) }
         }
-        var quickly = wanted() && startsQuickly()
+        var quickly = startsQuickly()
         val path = "/api/v2/tv/channels/${channel.encodeURLPathPart()}/session"
         // The second request is for a lost answer. It repeats the attempt, so it opens nothing twice.
         repeat(2) {

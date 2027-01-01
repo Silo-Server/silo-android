@@ -207,6 +207,12 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     internal var onAir by mutableStateOf<OnAir?>(null)
         private set
 
+    /** [onAir] let go of its stream for the next channel. It counts again with its next picture. */
+    internal var hasLetGo by mutableStateOf(false)
+
+    /** Told when the channel that plays goes on under another viewing. */
+    internal var onRenamed: ((from: String, to: String) -> Unit)? = null
+
     /** The channel before a refused one is on its way back. */
     internal var comesBack by mutableStateOf(false)
         private set
@@ -287,6 +293,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
                 request.station.id == channel?.id -> {
                     endLaunch()?.onCancelled?.invoke()
                     val now = ChannelViewing(request.viewingId ?: viewing?.id ?: UUID.randomUUID().toString(), request.requestId)
+                    rename(viewing, now)
                     viewing = now
                     if (!isOpening) {
                         shownViewing = now
@@ -303,6 +310,10 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
                 }
             }
         }
+    }
+
+    private fun rename(from: ChannelViewing?, to: ChannelViewing) {
+        if (from != null && from.id != to.id) onRenamed?.invoke(from.id, to.id)
     }
 
     private fun beginLaunch(request: ChannelLaunch) {
@@ -497,6 +508,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         shown = station
         shownViewing = viewing
         onAir = viewing?.let { OnAir(station, it) }
+        hasLetGo = false
         comesBack = false
         endLaunch()?.onShown?.invoke()
         return true
@@ -580,6 +592,12 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     }
 
     internal fun leftApp(fromWindow: Boolean, paused: Boolean) {
+        // A remote's channel must not open by itself once the app is back.
+        endLaunch()?.let { launch ->
+            if (isOpening) shown?.let(::goBackTo) ?: close()
+            launch.onCancelled()
+        }
+        if (channel == null) return
         away = true
         if (!gaveWay) pausedWhenLeft = paused
         leftFromWindow = fromWindow
@@ -634,6 +652,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
             // Back to the channel that is still on the screen: its session goes on, and so does its viewing.
             viewing = shownViewing?.takeIf { station.id == shown?.id && request?.viewingId == null }?.copy(requestId = request?.requestId)
                 ?: ChannelViewing(request?.viewingId ?: UUID.randomUUID().toString(), request?.requestId)
+                    .also { if (station.id == shown?.id) rename(shownViewing, it) }
         }
         if (docked || launchView == null) launchView = guide.view
         drawer = false
@@ -863,7 +882,13 @@ fun BindLiveViewer(
     inWindow: StateFlow<Boolean>? = null,
     /** True when the login the channel plays under ends with the activity, also when that is only made anew. */
     endsOnRebuild: () -> Boolean = { false },
+    /** Hears whose stream is whose. */
+    releases: ChannelReleases? = null,
 ) {
+    DisposableEffect(viewer, releases) {
+        viewer.onRenamed = releases?.let { it::renamed }
+        onDispose { viewer.onRenamed = null }
+    }
     val station = viewer.channel
     val context = LocalContext.current
     LaunchedEffect(station?.id, viewer.away, viewer.gaveWay, viewer.scheduledStop, viewer.liveStopped, viewer.launchHeld) {
@@ -878,7 +903,10 @@ fun BindLiveViewer(
         if (station?.mode == "live") {
             viewer.stopScheduled(scheduled)
             if (!viewer.liveStopped) {
-                stream.tune(api, station.id, context, viewer.canGoBackFrom(station), startPaused = viewer.pausedWhenLeft) {
+                stream.tune(
+                    api, station.id, context, viewer.canGoBackFrom(station), startPaused = viewer.pausedWhenLeft,
+                    viewing = { viewer.viewing?.id },
+                ) {
                     // From one live channel to the next nothing is waited for: the new session replaces the old one.
                     viewer.otherKindStopped(live = true, awaitStopped)
                 }
@@ -919,6 +947,7 @@ fun BindLiveViewer(
                     viewer.launchRefused(station, LiveStop.ServerUnreachable)
                     return@LaunchedEffect
                 }
+                viewer.viewing?.let { releases?.opensScheduled(it.id) }
                 scheduled.session.open(station.id, paused = viewer.pausedWhenLeft)
                 launch {
                     snapshotFlow { viewer.relaunches }.collectLatest {

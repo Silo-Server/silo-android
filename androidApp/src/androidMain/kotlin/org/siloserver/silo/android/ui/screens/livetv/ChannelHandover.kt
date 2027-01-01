@@ -162,8 +162,4 @@ internal class ChannelHandover(
         return silocast.isOfTheViewerHere(play) && viewer.viewing === viewing
     }
 
-    private companion object {
-        /** How long the server may take to answer a stop, as on a TV. */
-        const val STOP_TIMEOUT_MS = 15_000L
-    }
 }

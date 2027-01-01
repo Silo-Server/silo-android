@@ -60,6 +60,10 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
     /** The request that changes the channel in every room. Until it is settled the rooms are out of the group, but still this playback's. */
     private var tuning: String? = null
 
+    /** The rooms it is for. */
+    var tuned = emptySet<String>()
+        private set
+
     private val on get() = playing.filterTo(linkedSetOf()) { wishes[it] != false } + wishes.filterValues { it }.keys
 
     val state get() = RoomsState(source, playing, on, failures.toMap(), changes.values.any { it.operation.action == "move" })
@@ -94,7 +98,10 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
         beforeEverywhere = null
     }
 
-    fun tunes(operationId: String?) { tuning = operationId }
+    fun tunes(operationId: String?, rooms: Set<String>) {
+        tuning = operationId
+        tuned = rooms
+    }
 
     /** The requests that are still under way, by room. */
     val underWay: Map<String, String> get() = changes.mapValues { it.value.operation.id }
@@ -293,7 +300,7 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
     /** The playback can change its leader, its screens and its episode between two snapshots. */
     private fun follow(roster: RemoteSnapshot) {
         val before = source ?: return
-        if (tuning != null) {
+        if (tuning != null && before.id in tuned) {
             source = roster.devices.find { it.id == before.id && it.sessionId != null } ?: before
             return
         }

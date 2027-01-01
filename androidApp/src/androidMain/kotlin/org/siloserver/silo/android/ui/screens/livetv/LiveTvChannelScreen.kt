@@ -36,6 +36,7 @@ import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.cast.SiloCastController
@@ -54,7 +55,7 @@ import org.siloserver.silo.android.ui.screens.watchparty.WatchPartySoloGuardDial
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartySoloGuard
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.LivePictureInPicture
-import org.siloserver.silo.common.livetv.LiveStreamCleanup
+import org.siloserver.silo.common.livetv.ChannelReleases
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveTrack
 import org.siloserver.silo.common.livetv.LiveTvFormat
@@ -65,9 +66,7 @@ import org.siloserver.silo.common.livetv.ScheduledChannelWaiting
 import org.siloserver.silo.common.livetv.StreamStatus
 import org.siloserver.silo.common.livetv.TrackPlayback
 import org.siloserver.silo.common.livetv.rememberLiveRooms
-import org.siloserver.silo.common.livetv.settledWith
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
-import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.player.video.ChannelPlaybackContext
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.settings.PlayerSettingsStore
@@ -154,12 +153,12 @@ private fun ChannelPlayer(
     }
     // The player of the program before goes once this one is in the tree.
     SideEffect { stores.keepOnly(play.mountKey) }
-    val context = remember(play.mountKey) { ChannelPlaybackContext(play.fileId, session::livePositionSeconds) }
+    val context = remember(play.mountKey) { ChannelPlaybackContext(play.fileId, maySeek = { viewer.rooms?.grouped != true }, session::livePositionSeconds) }
     val channel = remember(play.mountKey) {
         MobileChannelPlayback(
             context = context,
             onEnded = { session.playerEnded(play) },
-            onStartFailed = { transient, reason -> session.playerStartFailed(play, transient, reason) },
+            onStartFailed = { transient, reason, noStream -> session.playerStartFailed(play, transient, reason, noStream) },
             onPlayback = { position, playing -> session.playerReported(play, context.onSchedule(position), playing) },
             onTransport = { viewer.scheduledLive = it },
             onSystemPress = { viewer.rooms?.setRooms(it) == true },
@@ -244,6 +243,9 @@ internal fun channelPlaybackRequest(
     }
 }
 
+/** How long the server may take to answer a stop, as on a TV. */
+internal const val STOP_TIMEOUT_MS = 15_000L
+
 private const val HOME_SOURCE_KEY = "tvHomeSource"
 private const val HOME_FILTER_KEY = "tvHomeFilter"
 private const val HOME_CHANNEL_KEY = "tvHomeChannel"
@@ -292,14 +294,13 @@ fun LiveTvDestination(
     val context = LocalContext.current
     val devices: RemoteDevices = koinInject()
     val stream: LiveStreamPlayer = koinViewModel()
-    val lifecycle: PlaybackSessionLifecycle = koinInject()
-    val cleanup: LiveStreamCleanup = koinInject()
+    val releases: ChannelReleases = koinInject()
     /** A channel another device is being picked for. */
     var playOn by remember { mutableStateOf<SiloCastPlay.Channel?>(null) }
     val handover = viewModel {
         ChannelHandover(
             silocast, viewer, devices.state, tuneRooms = { silocast.tuneRooms(devices, it) },
-            giveWay = { viewer.giveWay(stream, scheduled) }, settled = { cleanup.settledWith(lifecycle) },
+            giveWay = { viewer.giveWay(stream, scheduled) }, settled = releases::settled,
         )
     }
     val pass by rememberUpdatedState(requestPlay)
@@ -353,11 +354,10 @@ fun LiveTvDestination(
     }
     val rooms = rememberLiveRooms(
         devices, viewer, stream, scheduled, guide, store, LocalActivity.current, requestPlay,
-        settled = { cleanup.settledWith(lifecycle) },
+        releases = releases,
         close = {
             viewer.close()
-            stream.stop()
-            scheduled.session.close()
+            viewer.stopSessions(stream, scheduled)
             viewer.releaseScheduled?.invoke()
         },
     )
@@ -401,6 +401,7 @@ fun LiveTvDestination(
         scheduled = scheduled,
         owner = LocalLifecycleOwner.current,
         onExit = onExit,
+        awaitStopped = { withTimeoutOrNull(STOP_TIMEOUT_MS) { releases.settled() } != null },
         backHandler = { enabled, action -> BackHandler(enabled, action) },
         listing = { watch ->
             // Above the small player nothing of the list lies under the tab bar.

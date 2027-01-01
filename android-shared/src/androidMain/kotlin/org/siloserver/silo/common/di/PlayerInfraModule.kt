@@ -141,6 +141,7 @@ val playerInfraModule = module {
             org.siloserver.silo.common.remote.RemotePermissions(
                 androidContext().getSharedPreferences("remote-permissions", android.content.Context.MODE_PRIVATE),
             ),
+            releases = get<org.siloserver.silo.common.livetv.ChannelReleases>(),
         )
     }
     single<org.siloserver.silo.repository.NotificationSyncStore> {

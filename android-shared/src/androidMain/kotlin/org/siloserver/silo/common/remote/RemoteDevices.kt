@@ -182,7 +182,10 @@ data class RemoteTune(
 ) {
     /** While [source] still has the playback this was asked for. */
     fun isFor(source: RemoteDevice) = operation.sourceId == source.id &&
-        (operation.sessionId == source.sessionId || source.channelId == channel.id || source.channelId in earlier)
+        (operation.sessionId == source.sessionId || names(source.channelId))
+
+    /** The rooms are on [channelId] on their way. */
+    fun names(channelId: String?) = channelId != null && (channelId == channel.id || channelId in earlier)
 }
 
 /** A title this device asked [device] to play. Its viewer may have to agree first. */
@@ -444,7 +447,32 @@ private class Joining(private val cmd: RemoteCommand, private val writtenAtMs: L
  * A `tune` that named [from]. The server goes on naming that until it hears what became of it, so a newer command
  * with this name is meant for this screen too. Not once its viewer has gone on to a channel outside [viewings].
  */
-private class Tuned(val from: String?, val viewings: Set<String>)
+private class Tuned(val from: String, val viewings: Set<String>)
+
+/**
+ * What the server and this device have told each other, for one viewer. A break in the connection, or an activity
+ * made anew, changes none of it.
+ */
+private class Exchange(val generation: Long) {
+    var selfId: String? = null
+    /** Of the last snapshot. The server ignores a report that is older than an answer it took. */
+    var revision = 0L
+    /** Answers about channels, by command. The server asks again until it has them. */
+    val answers = linkedMapOf<String, RemoteResponse>()
+    /** The last `tune` taken here. */
+    var lastTune: Tuned? = null
+    /** This phone stopped for a channel change, and starts again without being asked, until then. */
+    var returnsUntil = 0L
+
+    /** The server knows this device by another ID now, and nothing of what was before. */
+    fun restart() {
+        selfId = null
+        revision = 0
+        answers.clear()
+        lastTune = null
+        returnsUntil = 0
+    }
+}
 
 /** One foreground controller per Android process. All mutations run on Main. */
 class RemoteDevices(
@@ -455,6 +483,7 @@ class RemoteDevices(
     private val lifecycle: PlaybackSessionLifecycle,
     private val timings: SyncTimings = SyncTimings(),
     private val answers: RemotePermissions = RemotePermissions(),
+    private val releases: RemoteChannelReleases = NoReleases,
 ) {
     private val mutable = MutableStateFlow(RemoteState())
     val state = mutable.asStateFlow()
@@ -472,8 +501,8 @@ class RemoteDevices(
     private val viewers = LinkedHashMap<String, Long>(VIEWINGS_KEPT, 0.75f, true)
     private val shownChannel = MutableStateFlow<RemoteChannel?>(null)
     /**
-     * [shownChannel] as the server hears of it. A viewing stays here until the stop of its own session is answered,
-     * also when the next one is on the screen already.
+     * [shownChannel] as the server hears of it. A viewing stays here until the server has confirmed that its streams
+     * are free, also when the next one is on the screen already.
      */
     private val channel = MutableStateFlow<RemoteChannel?>(null)
     private val channelStarts = MutableStateFlow<RemoteChannelStart?>(null)
@@ -481,6 +510,7 @@ class RemoteDevices(
     val channelStart = channelStarts.asStateFlow()
     private val wake = MutableStateFlow(0L)
     private var connection: Connection? = null
+    private var exchange = Exchange(-1)
     private var answer: CompletableDeferred<RemoteAnswer>? = null
     private val remembered = MutableStateFlow(emptyList<RemotePermission>())
     /** Whose answers [remembered] holds. They can be read and taken back while Remote is out of reach. */
@@ -577,10 +607,14 @@ class RemoteDevices(
             connection?.returnsNoMore()
         }
         shownChannel.value = now
-        if (channel.value?.viewing != now?.viewing) {
+        if (channel.value?.viewing == now?.viewing) {
+            connection?.keeps()
+        } else {
             connection?.forgetTransport()
             // Its stream is only free once the server has answered the stop.
-            if (connection?.letGo(owner) == true) return
+            if (connection?.letGo() == true) return
+            // The next connection goes on with that.
+            if (channel.value?.let { releases.isOpen(it.viewing) } == true) return
         }
         channel.value = now
         wake.value++
@@ -618,6 +652,8 @@ class RemoteDevices(
         tv: Boolean,
         name: String? = null,
         canOpen: () -> Boolean,
+        /** The app is on the screen, whatever plays there. */
+        isVisible: () -> Boolean = { true },
         /** Brings Live TV to the screen, which takes [channelStart]. Null where there is none. */
         openChannels: (() -> Unit)? = null,
         open: (RemoteStart) -> Unit,
@@ -630,6 +666,7 @@ class RemoteDevices(
                 shownChannel.value = null
                 channel.value = null
             }
+            if (generation != exchange.generation) exchange = Exchange(generation)
             channelStarts.value = null
             if (retained?.first != generation) retained = null
             answersOf = null
@@ -656,8 +693,9 @@ class RemoteDevices(
                     coroutineScope {
                         val channels = REMOTE_CHANNELS in caps.features && openChannels != null
                         val shown = if (channels) base.copy(features = base.features.orEmpty() + REMOTE_PLAYS_CHANNELS) else base
-                        val active = Connection(this, scope, shown, canOpen, open, openChannels.takeIf { channels }, sampleTime = REMOTE_SAMPLE_TIME in caps.features)
+                        val active = Connection(this, scope, shown, canOpen, isVisible, open, openChannels.takeIf { channels }, sampleTime = REMOTE_SAMPLE_TIME in caps.features)
                         connection = active
+                        active.resumeParting()
                         mutable.value = RemoteState(
                             move = REMOTE_MOVE in caps.features,
                             group = REMOTE_GROUP in caps.features,
@@ -765,13 +803,21 @@ class RemoteDevices(
     /** Changes the channel in every room of the playback on [source]. The newest channel wins. */
     fun tune(source: RemoteDevice, channel: TvChannel) { connection?.tune(source, channel) }
 
-    /** As [tune], where the playback on [session] has several rooms. False where it is one screen's own matter. */
-    fun tuneRooms(session: String?, channel: TvChannel): Boolean {
+    /**
+     * As [tune], where the playback on [session] has several rooms. False where it is one screen's own matter.
+     * [onChannel] is what that screen shows or opens.
+     */
+    fun tuneRooms(session: String?, onChannel: String?, channel: TvChannel): Boolean {
         val current = mutable.value
-        if (session == null || !current.channels) return false
+        val devices = current.roster?.devices
+        if (session == null || devices == null || !current.channels) return false
         // The rooms are out of the group while they change channel. The playback is still theirs.
-        val source = current.roster?.devices?.find { it.sessionId == session && it.channelId != null }
-            ?.takeIf { it.groupId != null || current.tuning?.isFor(it) == true } ?: return false
+        val source = devices.find { it.sessionId == session && it.channelId != null }
+            ?.takeIf { it.groupId != null || current.tuning?.isFor(it) == true }
+            // Until they have, the server doesn't know the viewing that opens on the screen.
+            ?: current.tuning?.takeIf { asked -> asked.names(onChannel) && devices.none { it.sessionId == session } }
+                ?.let { asked -> devices.find { it.id == asked.operation.sourceId } }
+            ?: return false
         tune(source, channel)
         return true
     }
@@ -924,6 +970,7 @@ class RemoteDevices(
         val scope: AuthScopeSnapshot,
         val base: RemotePresence,
         val canOpen: () -> Boolean,
+        val isVisible: () -> Boolean,
         val open: (RemoteStart) -> Unit,
         val openChannels: (() -> Unit)?,
         val sampleTime: Boolean,
@@ -973,8 +1020,8 @@ class RemoteDevices(
         private var wasVisible = true
         /** A Pause is coming, so a picture that waits for its leader keeps standing until then. */
         private var pauseComes = false
-        /** True from the moment this player is told to stop until the server has its answer. */
-        private val leaving = MutableStateFlow(false)
+        /** The commands this player was told to stop by, until the server has the answer. */
+        private val leaving = MutableStateFlow(emptySet<String>())
         private var loggedEvent = ""
         private var loggedAt = 0L
         /** The session whose sound path keeps its speed whatever is asked. */
@@ -986,13 +1033,13 @@ class RemoteDevices(
         private var leftBehind: String? = null
         private var running: Job? = null
         private var runningId: String? = null
-        /** The last `tune` taken here. */
-        private var lastTune: Tuned? = null
+        /** Answers on their way to the server, which can take longer than the next command may wait. */
+        private val delivering = mutableMapOf<String, Job>()
+        /** The channel a command opens here. */
+        private var opening: RemoteChannelStart? = null
         private var parting: Job? = null
-        /** This phone stopped for a channel change, and starts again without being asked, until then. */
-        private var returnsUntil = 0L
         /** Something else plays here now. */
-        fun returnsNoMore() { returnsUntil = 0 }
+        fun returnsNoMore() { exchange.returnsUntil = 0 }
         /** The viewing the server does not take: this profile can no longer see its channel. */
         private var refusedViewing: String? = null
         private var tuneRetry: Job? = null
@@ -1004,9 +1051,12 @@ class RemoteDevices(
 
         private fun renewLease() {
             work.coroutineContext.cancelChildren()
-            channel.value = shownChannel.value
             running = null
             runningId = null
+            delivering.clear()
+            leaving.value = emptySet()
+            parting = null
+            exchange.restart()
             answer?.cancel()
             answer = null
             replies.clear()
@@ -1021,15 +1071,17 @@ class RemoteDevices(
             clock = newClock()
             val before = mutable.value
             mutable.value = RemoteState(move = before.move, group = before.group, launch = before.launch, channels = before.channels)
-            lastTune = null
-            returnsUntil = 0
+            resumeParting()
+        }
+
+        /** A channel was left before this connection, and the server has yet to confirm its stop. */
+        fun resumeParting() {
+            if (channel.value?.viewing != shownChannel.value?.viewing) letGo()
         }
 
         fun close() {
             stopKeeping()
             work.coroutineContext[Job]?.cancel()
-            // Nobody waits for the answer to a stop any more.
-            channel.value = shownChannel.value
             disabled.cancel()
         }
 
@@ -1070,7 +1122,7 @@ class RemoteDevices(
 
         /** A player that stops pauses first. The rest of its group must not take that for a pause of their own. */
         private suspend fun awaitDeparture() {
-            withTimeoutOrNull(DEPARTURE_MS) { leaving.first { !it } }
+            withTimeoutOrNull(DEPARTURE_MS) { leaving.first { it.isEmpty() } }
         }
 
         suspend fun poll() {
@@ -1084,7 +1136,7 @@ class RemoteDevices(
                     // The next question comes in a moment. A long one would only be cut off by it.
                     if (!immediate && steadying?.isActive == true) delay(ASK_MS * 2)
                     settle()
-                    val revision = mutable.value.roster?.revision ?: 0
+                    val revision = exchange.revision
                     val prompt = immediate || mutable.value.roster?.commands?.isNotEmpty() == true
                     val request = presence().copy(revision = revision, waitMs = if (immediate) 0 else if (tracked == null) 10_000 else FOLLOW_WAIT_MS)
                     val sent = SystemClock.elapsedRealtime()
@@ -1094,7 +1146,7 @@ class RemoteDevices(
                         val next = result.data
                         // Only the current sync request can renew a lease. An old operation
                         // response must never switch this connection back to a retired id.
-                        val former = mutable.value.roster?.selfId
+                        val former = exchange.selfId
                         val renewed = former != null && next.selfId.isNotBlank() && former != next.selfId
                         if (renewed) renewLease()
                         if (prompt) record(sent, next)
@@ -1156,21 +1208,35 @@ class RemoteDevices(
             return true
         }
 
-        /** The server hears of what is on the screen now once it has answered the stop of the viewing before. */
-        fun letGo(owner: RemoteChannelPlayer): Boolean {
+        /** The server hears of what is on the screen now once it has confirmed the end of the viewing before. */
+        fun letGo(): Boolean {
             val last = channel.value?.viewing ?: return false
             if (parting?.isActive == true) return true
             parting = work.launch {
                 val since = SystemClock.elapsedRealtime()
-                val stopped = launch { while (!owner.stopped()) delay(STOP_RETRY_MS) }
+                val freed = launch { awaitFreed(setOf(last)) }
                 // A new channel can't stay a secret for as long as a stream that may still be taken.
                 fun patience() = if (shownChannel.value != null) STOP_ANSWER_MS else STOP_GIVEN_UP_MS
-                while (stopped.isActive && SystemClock.elapsedRealtime() - since < patience()) withTimeoutOrNull(LOOK_MS) { stopped.join() }
-                stopped.cancel()
+                while (freed.isActive && SystemClock.elapsedRealtime() - since < patience()) withTimeoutOrNull(LOOK_MS) { freed.join() }
+                freed.cancel()
                 if (channel.value?.viewing == last) hearOfShown()
             }
             return true
         }
+
+        /** Returns once the server has confirmed that no stream of [viewings] is left. [beforeTry] comes before each try. */
+        private suspend fun awaitFreed(viewings: Set<String>, beforeTry: suspend () -> Unit = {}) {
+            var wait = STOP_RETRY_MS
+            while (true) {
+                beforeTry()
+                if (viewings.all { releases.released(it) }) return
+                delay(wait)
+                wait = (wait * 2).coerceAtMost(STOP_RETRY_MAX_MS)
+            }
+        }
+
+        /** The channel is back on the screen. */
+        fun keeps() { parting?.cancel() }
 
         private fun hearOfShown() {
             channel.value = shownChannel.value
@@ -1186,7 +1252,7 @@ class RemoteDevices(
         /** Others go by what this screen said last, and that no longer holds: it stalled, landed or jumped. */
         private fun owesReport(): Boolean {
             val owner = player ?: return false
-            val frame = playedHere()?.takeIf { !leaving.value } ?: return false
+            val frame = playedHere()?.takeIf { leaving.value.isEmpty() } ?: return false
             val roster = mutable.value.roster ?: return false
             val self = roster.self?.takeIf { it.sessionId == frame.session } ?: return false
             val leads = self.groupId != null && self.leader
@@ -1206,7 +1272,7 @@ class RemoteDevices(
             work.launch {
                 try {
                     val sent = SystemClock.elapsedRealtime()
-                    val result = api.remoteSync(scope, presence().copy(revision = mutable.value.roster?.revision ?: 0, waitMs = 0))
+                    val result = api.remoteSync(scope, presence().copy(revision = exchange.revision, waitMs = 0))
                     if (!current() || refused(result)) return@launch
                     if (retired(result)) wake.value++
                     // Out of reach, there is no point in asking five times a second.
@@ -1388,11 +1454,14 @@ class RemoteDevices(
 
         fun tune(source: RemoteDevice, channel: TvChannel) {
             tuneRetry?.cancel()
-            forgetTransport()
+            val before = mutable.value.tuning?.takeIf { it.isFor(source) }
+            // Out of the group while they change channel, they still belong together.
+            val rooms = mutable.value.roster?.roomsWith(source).orEmpty() + if (before != null) plan.tuned else emptySet()
+            // The picker may be for another playback, which goes on as it is.
+            if (mutable.value.rooms.source?.let { it.id in rooms } != false) forgetTransport()
             val request = RemoteOperation(UUID.randomUUID().toString(), "tune", source.id, source.sessionId, channelId = channel.id)
             dismissFailure()
-            plan.tunes(request.id)
-            val before = mutable.value.tuning?.takeIf { it.isFor(source) }
+            plan.tunes(request.id, rooms)
             val earlier = before?.earlier.orEmpty() + setOfNotNull(before?.channel?.id, source.channelId)
             mutable.value = mutable.value.copy(tuning = RemoteTune(request, channel, earlier))
             sendTune(request, giveUpAt = SystemClock.elapsedRealtime() + TUNE_PATIENCE_MS)
@@ -1411,7 +1480,7 @@ class RemoteDevices(
                     if (!wanted()) return@launch
                     if (source == null) return@launch tuned(RemoteFailure(refusal.reason, everywhere = true))
                     val again = request.copy(id = UUID.randomUUID().toString(), sessionId = source.sessionId)
-                    plan.tunes(again.id)
+                    plan.tunes(again.id, plan.tuned)
                     mutable.value = mutable.value.let { it.copy(tuning = it.tuning?.copy(operation = again)) }
                     sendTune(again, giveUpAt)
                 }
@@ -1419,7 +1488,7 @@ class RemoteDevices(
         }
 
         private fun tuned(failure: RemoteFailure?) {
-            plan.tunes(null)
+            plan.tunes(null, emptySet())
             mutable.value = mutable.value.copy(tuning = null)
             if (failure != null) fail(failure.copy(channel = true))
         }
@@ -1596,12 +1665,14 @@ class RemoteDevices(
         }
 
         private fun receive(snapshot: RemoteSnapshot): Boolean {
-            if (snapshot.selfId.isBlank()) return false
+            if (snapshot.selfId.isBlank() || exchange.selfId?.let { it != snapshot.selfId } == true) return false
             val before = mutable.value
             val last = before.roster
             if (last != null && (last.selfId != snapshot.selfId || last.revision > snapshot.revision ||
                     (last.revision == snapshot.revision && last.serverMs > snapshot.serverMs))
             ) return false
+            exchange.selfId = snapshot.selfId
+            exchange.revision = snapshot.revision
             val observedAt = stampedAt(snapshot)
             fun receipt(operation: RemoteOperation?) = snapshot.operations
                 .find { it.id == operation?.id && (it.status == "completed" || it.status == "failed") }
@@ -1676,7 +1747,7 @@ class RemoteDevices(
                 if (command.action == "pause") pauseComes = true else stopKeeping()
                 stopCorrecting()
             }
-            if (running?.isActive == true && runningId == command.id) return true
+            if (running?.isActive == true && runningId == command.id || delivering[command.id]?.isActive == true) return true
             // A response can deliver the next stage before the next long poll.
             val previous = running
             runningId = command.id
@@ -1684,13 +1755,40 @@ class RemoteDevices(
                 try {
                     previous?.join()
                     if (!current() || !offered(command)) return@launch
-                    answer(command, replies[command.id] ?: execute(command, snapshot, observedAt) ?: return@launch)
+                    deliver(command, answerTo(command) ?: execute(command, snapshot, observedAt) ?: return@launch)
                 } finally {
-                    leaving.value = false
+                    if (delivering[command.id]?.isActive != true) leaving.value -= command.id
                     if (runningId == command.id) stopKeeping()
                 }
             }
             return true
+        }
+
+        /** What was answered before, as far as it still holds. */
+        private fun answerTo(command: RemoteCommand): RemoteResponse? {
+            if (command.channelId == null) return replies[command.id]
+            val given = exchange.answers[command.id] ?: return null
+            val shown = shownChannel.value?.viewing
+            return if (given.result == "started" && given.sessionId != shown) RemoteResponse(command.id, "failed", sessionId = shown) else given
+        }
+
+        private fun remember(command: RemoteCommand, response: RemoteResponse) {
+            val given = if (command.channelId == null) replies else exchange.answers
+            given[command.id] = response
+            if (given.size > 64) given.remove(given.keys.first())
+        }
+
+        /** The server can take a minute to take an answer. The next command does not wait for that. */
+        private fun deliver(command: RemoteCommand, response: RemoteResponse) {
+            val delivery = work.launch {
+                try {
+                    answer(command, response)
+                } finally {
+                    leaving.value -= command.id
+                }
+            }
+            delivering.values.removeAll { !it.isActive }
+            delivering[command.id] = delivery
         }
 
         private suspend fun answer(command: RemoteCommand, response: RemoteResponse) {
@@ -1704,9 +1802,8 @@ class RemoteDevices(
             }
             // Stop everywhere can withdraw a start in the moment its picture appears.
             if (!offered(command)) return abandon()
-            replies[command.id] = response
+            remember(command, response)
             if (response.result == "started" && command.joinsGroup) joined = command.id
-            if (replies.size > 64) replies.remove(replies.keys.first())
             val reply = api.remoteRespond(scope, response)
             if (!current() || refused(reply)) return
             when (reply) {
@@ -1718,7 +1815,7 @@ class RemoteDevices(
                     // A player that had to restart plays another attempt than the assigned one, which
                     // the server never takes. Say it failed, or the source waits for the deadline.
                     if (reply.code == 409 && response.result == "started") {
-                        replies[command.id] = RemoteResponse(command.id, "failed")
+                        remember(command, RemoteResponse(command.id, "failed"))
                     }
                 }
                 else -> Unit
@@ -1893,7 +1990,7 @@ class RemoteDevices(
                     val here = read(source)
                     lifecycle.reportPosition(here.position, source.duration, source.paused, session)
                     val autoAdvances = owner.autoAdvances()
-                    leaving.value = true
+                    leaving.value += cmd.id
                     owner.play(false, false)
                     val stopped = lifecycle.stopForRemote(session)
                     if (owner === player && output.value?.session == session) {
@@ -1932,8 +2029,8 @@ class RemoteDevices(
                 RemoteResponse(cmd.id, "failed", sessionId = shownChannel.value?.viewing.takeIf { cmd.action == "tune" }, reason = reason)
             if (cmd.action == "start" || cmd.action == "restore") {
                 val asked = consent.remove(cmd.operationId)
-                val returns = cmd.operationAction == "tune" && SystemClock.elapsedRealtime() < returnsUntil
-                returnsUntil = 0
+                val returns = cmd.operationAction == "tune" && SystemClock.elapsedRealtime() < exchange.returnsUntil
+                exchange.returnsUntil = 0
                 if (base.platform == "android" && !asked && !returns) return failed()
                 val free = player == null && channel.value == null && channelPlayer?.viewing == null && canOpen()
                 if (!free) {
@@ -1943,45 +2040,26 @@ class RemoteDevices(
                 return openChannel(cmd, nowMs, ::failed)
             }
             val named = cmd.sessionId ?: return failed()
-            val owner = channelPlayer
+            val tuned = exchange.lastTune?.takeIf { it.from == named }
+            val now = channelPlayer?.viewing
             val shown = shownChannel.value?.viewing
-            // What opens here, or else what is on the screen. The viewer may have picked it.
-            val now = owner?.viewing
-            val mine = named == now || lastTune?.let { it.from == named && now in it.viewings } == true
             when (cmd.action) {
                 "tune" -> {
-                    if (owner == null || !mine) return failed()
-                    lastTune = Tuned(named, setOfNotNull(now, shown, cmd.nextViewing))
+                    // What opens here, or else what is on the screen. The viewer may have picked it.
+                    val isMeant = now != null && (now == named || tuned != null && now in tuned.viewings)
+                    if (!isMeant || !isVisible()) {
+                        opening?.let { channelPlayer?.giveUp(it) }
+                        return failed()
+                    }
+                    exchange.lastTune = Tuned(named, tuned?.viewings.orEmpty() + listOfNotNull(named, now, shown, cmd.nextViewing))
                     return openChannel(cmd, nowMs, ::failed)
                 }
-                "yield", "stop" -> {
-                    val here = mine || named == shown
-                    // The viewer went on from it, and the server has yet to answer the stop of its session.
-                    val before = named == channel.value?.viewing
-                    val nothing = now == null && channel.value == null
-                    if (!nothing && !here && !before) return failed()
-                    val ended = withTimeoutOrNull(cmd.remainingMs(nowMs())) {
-                        if (here && owner != null) owner.stop() else channel.first { it?.viewing != named } == null || shownChannel.value != null
-                    }
-                    // Unconfirmed, the stream may still be taken. The server goes by what this screen reports then.
-                    if (ended != true) return null
-                    // Only what played here may come back without a question.
-                    if (here && cmd.operationAction == "tune") returnsUntil = SystemClock.elapsedRealtime() + RETURNS_WITHIN_MS
-                    if (here && cmd.action == "yield") {
-                        consent.add(cmd.operationId)
-                        if (consent.size > 16) consent.remove(consent.first())
-                    }
-                    if (here) {
-                        lastTune = null
-                        parting?.cancel()
-                        channel.value = null
-                    }
-                    return RemoteResponse(cmd.id, "ended", sessionId = named)
-                }
+                "yield", "stop" -> return stopChannel(cmd, named, nowMs)
                 "play", "pause" -> {
                     cmd.executeAtMs?.let {
                         withTimeoutOrNull((it - nowMs()).coerceIn(0, cmd.remainingMs(nowMs()))) { mutable.first { !offered(cmd) } }
                     }
+                    val owner = channelPlayer
                     // Not when the viewer has gone on to another channel, or is on the way to one.
                     if (!current() || !live() || owner == null || owner.viewing != named || shownChannel.value?.viewing != named) return failed()
                     when {
@@ -1995,13 +2073,46 @@ class RemoteDevices(
             }
         }
 
+        /**
+         * Ends [named] and whatever a `tune` from it opened here. Null while the server has not confirmed every stop:
+         * a stream may still be taken then, and the server goes by what this screen reports.
+         */
+        private suspend fun stopChannel(cmd: RemoteCommand, named: String, nowMs: () -> Long): RemoteResponse? {
+            val viewings = exchange.lastTune?.takeIf { it.from == named }?.viewings.orEmpty() + named
+            fun playsHere() = channelPlayer?.viewing in viewings
+            val nothing = channelPlayer?.viewing == null && channel.value == null
+            val wasHere = shownChannel.value?.viewing in viewings || channel.value?.viewing in viewings || viewings.any(releases::isOpen)
+            if (!nothing && !wasHere && !playsHere()) return RemoteResponse(cmd.id, "failed")
+            if (playsHere()) {
+                // Only what played here may come back without a question.
+                if (cmd.operationAction == "tune") exchange.returnsUntil = SystemClock.elapsedRealtime() + RETURNS_WITHIN_MS
+                if (cmd.action == "yield") {
+                    consent.add(cmd.operationId)
+                    if (consent.size > 16) consent.remove(consent.first())
+                }
+            }
+            withTimeoutOrNull(cmd.remainingMs(nowMs())) {
+                // The viewer may have gone on to another channel, which is not stopped. When that one is refused, this one is back.
+                awaitFreed(viewings) { if (playsHere()) channelPlayer?.stop() }
+            } ?: return null
+            exchange.lastTune = null
+            if (channel.value?.viewing in viewings) {
+                parting?.cancel()
+                channel.value = shownChannel.value?.takeIf { it.viewing !in viewings }
+            }
+            return RemoteResponse(cmd.id, "ended", sessionId = named)
+        }
+
         /** Live TV opens the channel as if its viewer had picked it. Null when the server withdrew the command meanwhile. */
         private suspend fun openChannel(cmd: RemoteCommand, nowMs: () -> Long, failed: (String?) -> RemoteResponse): RemoteResponse? {
             val viewing = cmd.nextViewing ?: return failed(null)
             val budget = cmd.startBudgetMs(nowMs()).coerceAtMost(START_BUDGET_MS)
             val show = openChannels?.takeIf { budget > 0 } ?: return failed(null)
-            val start = RemoteChannelStart(viewing, cmd.channelId ?: return failed(null)) { offered(cmd) && cmd.remainingMs(nowMs()) > 0 }
+            val start = RemoteChannelStart(viewing, cmd.channelId ?: return failed(null)) {
+                offered(cmd) && cmd.remainingMs(nowMs()) > 0 && isVisible()
+            }
             refusedViewing = null
+            opening = start
             channelStarts.value = start
             try {
                 if (cmd.action != "tune") show()
@@ -2012,7 +2123,9 @@ class RemoteDevices(
                 if (offered(cmd)) {
                     // Nothing may start later by itself, and the answer names what is back.
                     channelPlayer?.giveUp(start)
-                    withTimeoutOrNull(STOP_ANSWER_MS) { start.end.first { it != null } }
+                    withTimeoutOrNull(SETTLES_WITHIN_MS.coerceAtMost(cmd.remainingMs(nowMs()))) { start.end.first { it != null } }
+                    // What opened here may have taken the last stream.
+                    withTimeoutOrNull(STOP_ANSWER_MS.coerceAtMost(cmd.remainingMs(nowMs()))) { awaitFreed(setOf(viewing)) }
                     return failed((end as? RemoteChannelStart.End.Refused)?.reason)
                 }
                 // A command that takes the place of this one says what to do with the channel. Without one it is over.
@@ -2031,7 +2144,8 @@ class RemoteDevices(
 
         /**
          * The picture of [viewing] is there, and the server has answered the stop of what it replaced. That one's stream
-         * may stay taken for a while, which is no reason to keep the picture from the others.
+         * may stay taken for a while, which is no reason to keep the picture from the others. This is the only answer
+         * that goes without the server's confirmation.
          */
         private suspend fun isOnScreen(viewing: String, cmd: RemoteCommand, nowMs: () -> Long): Boolean {
             fun shows() = shownChannel.value?.viewing == viewing
@@ -2343,11 +2457,14 @@ class RemoteDevices(
         /** As long as a screen has to start. */
         const val STOP_PATIENCE_MS = 100_000L
         const val STOP_RETRY_MS = 500L
+        const val STOP_RETRY_MAX_MS = 4_000L
         /** A source that changes channel names its new viewing by then. */
         const val TUNE_PATIENCE_MS = 10_000L
         /** As long as the server waits for the rooms to stop and the source to change channel, with some to spare. */
         const val RETURNS_WITHIN_MS = 120_000L
         const val STOP_ANSWER_MS = 10_000L
+        /** A channel that comes back after a refused change has its picture by then. */
+        const val SETTLES_WITHIN_MS = 30_000L
         /** The server ends a session nobody has reported on for as long. */
         const val STOP_GIVEN_UP_MS = 90_000L
         const val CANCELLED = "cancelled"

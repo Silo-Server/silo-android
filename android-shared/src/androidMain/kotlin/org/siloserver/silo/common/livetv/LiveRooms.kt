@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.remote.CHANNEL_UNAVAILABLE
 import org.siloserver.silo.common.remote.RemoteChannel
 import org.siloserver.silo.common.remote.RemoteChannelPlayer
@@ -43,8 +42,7 @@ class LiveRooms internal constructor(
     private val stream: LiveStreamPlayer,
     private val scheduled: LiveTvChannelViewModel,
     private val store: LiveTvStore,
-    /** Waits for every session stop under way. False when the server answered one of them with nothing. */
-    private val settled: suspend () -> Boolean,
+    internal val releases: ChannelReleases,
     private val launch: (ChannelLaunch, again: () -> Unit) -> Unit,
     /** Leaves the channel and has its session stopped. */
     private val close: () -> Unit,
@@ -74,16 +72,19 @@ class LiveRooms internal constructor(
         lookup?.cancel()
         // A phone nearby may have asked for another channel, which is still looked up.
         viewer.onPicked?.invoke()
+        opening?.end(RemoteChannelStart.End.Refused(null))
         opening = start
+        // What still opens for the command before shows nothing any more, whatever becomes of this one.
+        viewer.holdLaunch()
         val before = viewer.viewing?.id
         // The viewer, or the server, can go on to something else during the lookup, and while a Watch Party is asked about.
         fun isWanted() = opening === start && start.isWanted() && viewer.viewing?.id == before
         lookup = viewer.viewModelScope.launch {
             val answer = store.channel(start.channelId)
             when {
-                !isWanted() -> end(start, null)
+                !isWanted() -> refuse(start, null)
                 answer is ApiResult.Success -> launch(launchOf(start, answer.data, ::isWanted)) { goLive() }
-                else -> end(start, CHANNEL_UNAVAILABLE.takeIf { answer.isTvNotFound() })
+                else -> refuse(start, CHANNEL_UNAVAILABLE.takeIf { answer.isTvNotFound() })
             }
         }
     }
@@ -92,12 +93,12 @@ class LiveRooms internal constructor(
         id = null,
         station = station,
         requestId = null,
-        onOpening = { isWanted().also { if (!it) end(start, null) } },
+        onOpening = { isWanted().also { if (!it) viewer.viewModelScope.launch { refuse(start, null) } } },
         onRefused = { why ->
             viewer.viewModelScope.launch {
                 // Nothing may be left of a channel that had none before it.
-                if (viewer.channel?.id == station.id) leave() else snapshotFlow { viewer.comesBack }.first { !it }
-                end(start, if (why.isStreamLimit) STREAM_LIMIT_REACHED else CHANNEL_UNAVAILABLE)
+                if (viewer.channel?.id == station.id) leave()
+                refuse(start, if (why.isStreamLimit) STREAM_LIMIT_REACHED else CHANNEL_UNAVAILABLE)
             }
         },
         onCancelled = { end(start, null) },
@@ -108,6 +109,15 @@ class LiveRooms internal constructor(
         viewingId = start.viewing,
     )
 
+    /** The channel from before is back, or doesn't come back, by the time [start] ends. */
+    private suspend fun refuse(start: RemoteChannelStart, reason: String?) {
+        if (opening === start) {
+            if (!viewer.endHeldLaunch(goBack = true)) leave()
+            snapshotFlow { viewer.comesBack }.first { !it }
+        }
+        end(start, reason)
+    }
+
     private fun end(start: RemoteChannelStart, reason: String?) {
         if (opening === start) opening = null
         start.end(RemoteChannelStart.End.Refused(reason))
@@ -116,8 +126,9 @@ class LiveRooms internal constructor(
     override fun giveUp(start: RemoteChannelStart) {
         if (opening !== start) return
         lookup?.cancel()
-        // Without a launch it was still being looked up, and nothing has changed here yet.
-        if (viewer.viewing?.id == start.viewing) viewer.launchRefused(viewer.channel, LiveStop.NotAnswering) else end(start, null)
+        // Without a launch it was still being looked up, and nothing of it has opened yet.
+        if (viewer.viewing?.id == start.viewing) viewer.launchRefused(viewer.channel, LiveStop.NotAnswering)
+        else viewer.viewModelScope.launch { refuse(start, null) }
     }
 
     /** The screen is gone for good. */
@@ -161,39 +172,40 @@ class LiveRooms internal constructor(
         }
     }
 
-    override suspend fun stop(): Boolean {
+    override suspend fun stop() {
         release()
-        return leave()
+        leave()
     }
 
-    private suspend fun leave(): Boolean {
-        if (viewer.channel != null) {
-            close()
-            snapshotFlow { viewer.channel }.first { it == null }
-        }
-        return stopped()
+    private suspend fun leave() {
+        if (viewer.channel == null) return
+        close()
+        snapshotFlow { viewer.channel }.first { it == null }
     }
 
-    override suspend fun stopped(): Boolean {
-        // A player's screen ends its session as it goes, a moment after the channel is left.
-        delay(PLAYER_LEAVES_MS)
-        return settled()
-    }
+    private data class OnScreen(val onAir: OnAir?, val channelId: String?, val isLeaving: Boolean, val paused: Boolean)
 
     internal fun reports(): Flow<RemoteChannel?> = combine(
-        snapshotFlow { viewer.onAir to (viewer.channel?.id to viewer.scheduledStatus.paused) }, stream.state, scheduled.state,
-    ) { (onAir, now), live, slot ->
-        val station = onAir?.station ?: return@combine null
-        val paused = now.first == station.id &&
+        snapshotFlow {
+            val isLeaving = viewer.gaveWay || viewer.onAir?.viewing?.id != viewer.viewing?.id
+            OnScreen(viewer.onAir, viewer.channel?.id, isLeaving || viewer.hasLetGo, viewer.scheduledStatus.paused)
+        },
+        stream.state, scheduled.state, releases.changes,
+    ) { now, live, slot, _ ->
+        val (station, viewing) = now.onAir ?: return@combine null
+        // The next channel opens over it, and doesn't hand its stream on.
+        if (now.isLeaving && (viewer.hasLetGo || !releases.isInUse(viewing.id))) {
+            viewer.hasLetGo = true
+            return@combine null
+        }
+        val paused = now.channelId == station.id &&
             if (station.mode == "live") live.live.channelId == station.id && live.paused
             // The player knows first. Between two programs there is none.
-            else now.second || slot.channelId == station.id && slot.paused
-        RemoteChannel(onAir.viewing.id, station.id, paused)
+            else now.paused || slot.channelId == station.id && slot.paused
+        RemoteChannel(viewing.id, station.id, paused)
     }.distinctUntilChanged()
 
     private companion object {
-        const val PLAYER_LEAVES_MS = 200L
-
         /** More than the parts a source arrives in. */
         const val BEHIND_SECONDS = 15.0
         const val BEHIND_CHECK_MS = 1_000L
@@ -213,15 +225,14 @@ fun rememberLiveRooms(
     store: LiveTvStore,
     activity: Activity?,
     requestPlay: (() -> Unit) -> Unit,
-    settled: suspend () -> Boolean,
+    releases: ChannelReleases,
     close: () -> Unit,
 ): LiveRooms {
-    val wait by rememberUpdatedState(settled)
     val play by rememberUpdatedState(requestPlay)
     val leave by rememberUpdatedState(close)
-    val rooms = remember(devices, viewer, stream, scheduled, store) {
+    val rooms = remember(devices, viewer, stream, scheduled, store, releases) {
         LiveRooms(
-            devices, viewer, stream, scheduled, store, settled = { wait() },
+            devices, viewer, stream, scheduled, store, releases,
             launch = { launch, again -> viewer.launch(launch, guide, { play(it) }, again) }, close = { leave() },
         )
     }
@@ -258,12 +269,6 @@ fun rememberLiveRooms(
     val paused = (if (viewer.channel?.mode == "live") live else viewer.scheduledStatus).paused
     LaunchedEffect(rooms, session, grouped, paused) { if (grouped && !paused) rooms.stayLive() }
     return rooms
-}
-
-/** Waits for the session stops of both kinds of channel. False when the server didn't answer one. */
-suspend fun LiveStreamCleanup.settledWith(programs: PlaybackSessionLifecycle): Boolean {
-    programs.awaitStops()
-    return settled() && !programs.stopUnanswered
 }
 
 /** No stream was free for it. */

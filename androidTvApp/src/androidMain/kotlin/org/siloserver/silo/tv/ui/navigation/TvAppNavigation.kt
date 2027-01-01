@@ -1117,6 +1117,7 @@ fun TvAppNavigation(
                             it != TvRoute.WatchPartyLobby.ROUTE && it != TvRoute.WatchPartyHub.ROUTE
                     } == true
                 },
+                isVisible = { remoteLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) },
                 open = { start ->
                     navController.navigate(
                         TvRoute.Player(

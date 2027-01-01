@@ -151,6 +151,10 @@ data class RemoteSnapshot(
     }
 
     val self get() = devices.firstOrNull { it.id == selfId }
+
+    /** The screens that play together with [source], itself included. */
+    fun roomsWith(source: RemoteDevice): Set<String> =
+        devices.filter { it.id == source.id || source.groupId != null && it.groupId == source.groupId }.mapTo(hashSetOf(source.id)) { it.id }
 }
 
 data class RemoteStart(

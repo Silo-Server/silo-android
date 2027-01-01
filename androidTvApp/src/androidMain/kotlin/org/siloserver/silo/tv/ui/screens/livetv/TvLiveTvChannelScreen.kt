@@ -53,8 +53,6 @@ import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 import androidx.activity.compose.LocalActivity
-import org.siloserver.silo.common.livetv.LiveStreamCleanup
-import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveTrack
@@ -68,7 +66,6 @@ import org.siloserver.silo.common.livetv.TrackPlayback
 import org.siloserver.silo.common.livetv.LiveRooms
 import org.siloserver.silo.common.livetv.rememberChannelDisplay
 import org.siloserver.silo.common.livetv.rememberLiveRooms
-import org.siloserver.silo.common.livetv.settledWith
 import org.siloserver.silo.common.player.ChannelDisplayMode
 import org.siloserver.silo.common.player.playbackDisplayId
 import org.siloserver.silo.common.player.video.ChannelPlaybackContext
@@ -201,7 +198,7 @@ private fun TvChannelPlayer(
     val session = viewModel.session
     val state by viewModel.state.collectAsState()
     var moves by remember(play.mountKey) { mutableStateOf(false) }
-    val context = remember(play.mountKey) { ChannelPlaybackContext(play.fileId, session::livePositionSeconds) }
+    val context = remember(play.mountKey) { ChannelPlaybackContext(play.fileId, maySeek = { viewer.rooms?.grouped != true }, session::livePositionSeconds) }
     val channel = remember(play.mountKey) {
         TvChannelPlayback(
             context = context,
@@ -491,11 +488,9 @@ fun LiveTvDestination(
         )
     }
     val devices: RemoteDevices = koinInject()
-    val lifecycle: PlaybackSessionLifecycle = koinInject()
-    val cleanup: LiveStreamCleanup = koinInject()
     val rooms = rememberLiveRooms(
         devices, viewer, stream, scheduled, guide, store, LocalActivity.current, requestPlay,
-        settled = { cleanup.settledWith(lifecycle) },
+        releases = koinInject(),
         close = remote::stop,
     )
     SideEffect { remote.rooms = rooms }

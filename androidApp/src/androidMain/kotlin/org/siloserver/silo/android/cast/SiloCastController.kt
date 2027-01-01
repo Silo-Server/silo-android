@@ -961,7 +961,7 @@ class SiloCastController(
 
     /** Puts [channel] on every screen that plays with the connected TV. False when that one plays alone. */
     fun tuneRooms(devices: RemoteDevices, channel: TvChannel): Boolean =
-        devices.tuneRooms(_state.value.playbackState?.sessionId, channel)
+        _state.value.playbackState.let { devices.tuneRooms(it?.sessionId, it?.channel?.id, channel) }
 
     /** The user agreed to replace what the TV is playing. */
     fun confirmReplace() {

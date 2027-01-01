@@ -657,6 +657,39 @@ class SequencedPlaybackTest {
         } finally { c.close() }
     }
 
+    /** The viewer's other rooms may need its stream. A stop that was refused freed nothing. */
+    @Test fun aChannelsProgramIsOpenUntilTheServerConfirmsItsStop() = runTest {
+        val identity = Identity()
+        var stopStatus = HttpStatusCode.Unauthorized
+        val c = client { req -> when (req.url.encodedPath) {
+            "/api/v2/playback/capabilities" -> reply(caps())
+            "/api/v2/account/me" -> reply(account)
+            "/api/v2/playback/start" -> {
+                val attempt = SiloJson.parseToJsonElement(req.body.toByteArray().decodeToString()).jsonObject["playback_attempt_id"]!!.jsonPrimitive.content
+                if (attempt == "lost") throw IllegalStateException("the answer is lost")
+                reply(decision("session-$attempt"), HttpStatusCode.Created)
+            }
+            else -> if (stopStatus == HttpStatusCode.OK) reply("""{"outcome":"stopped","stop_id":"$stopId"}""")
+                else reply("""{"type":"x","title":"","status":401,"detail":""}""", stopStatus)
+        } }
+        try {
+            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, Store()) { stopId }
+            runtime.start(request().copy(playbackAttemptId = "film"))
+            assertEquals(emptyList(), runtime.openPrograms.value, "a title is none of theirs")
+            runtime.start(request().copy(playbackAttemptId = "program", origin = PLAYBACK_ORIGIN_TV))
+            assertEquals(listOf(OpenProgram("program", "session-program", stopAsked = false)), runtime.openPrograms.value)
+            assertIs<ApiResult.Error>(runtime.stop("session-program"))
+            runtime.stopAgain("program")
+            assertEquals(listOf(OpenProgram("program", "session-program", stopAsked = true)), runtime.openPrograms.value)
+            stopStatus = HttpStatusCode.OK
+            runtime.stopAgain("program")
+            assertEquals(emptyList(), runtime.openPrograms.value)
+
+            runtime.start(request().copy(playbackAttemptId = "lost", origin = PLAYBACK_ORIGIN_TV))
+            assertEquals(listOf(OpenProgram("lost", null, stopAsked = false)), runtime.openPrograms.value, "the server may have made one")
+        } finally { c.close() }
+    }
+
     @Test fun aSessionTheServerLostIsNeverStoppedByALaterStartNorAfterARestart() = runTest {
         val identity = Identity(); val store = Store(); var starts = 0
         val stopped = mutableListOf<String>()
