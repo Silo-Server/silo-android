@@ -251,7 +251,7 @@ fun SiloCastRemoteScreen(
         RemoteTopBar(
             playback = playback?.takeUnless { transitioning || state.isReconnecting },
             // A channel can be stopped while it still opens.
-            canStop = !state.isReconnecting && (launch?.channel != null || !transitioning && playback?.isIdle == false),
+            canStop = !state.isReconnecting && (state.channelId != null || !transitioning && playback?.isIdle == false),
             onMinimize = onBack,
             onChooseTv = { showTargetPicker = true },
             onStopPlayback = controller::stopPlayback,
@@ -995,12 +995,17 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
                 }
             } else {
                 RemoteSlider(
-                    // A channel that can't be rewound is always at live.
-                    value = if (onChannel && span == null) 1f else live.toFloat(),
+                    // A channel's line moves under the finger, so its slider only knows how far along it is. One that
+                    // can't be rewound is always at live.
+                    value = when {
+                        !onChannel -> live.toFloat()
+                        duration > from -> ((live - from) / (duration - from)).toFloat()
+                        else -> 1f
+                    },
                     interactions = interactions,
-                    onValueChange = { preview = it },
+                    onValueChange = { preview = if (onChannel) (from + it * (duration - from)).toFloat() else it },
                     onValueChangeFinished = { commit() },
-                    valueRange = from.toFloat()..duration.coerceAtLeast(from + 1.0).toFloat(),
+                    valueRange = if (onChannel) 0f..1f else 0f..duration.coerceAtLeast(1.0).toFloat(),
                     enabled = duration > from,
                     modifier = Modifier.fillMaxWidth().semantics {
                         contentDescription = position
@@ -1042,7 +1047,7 @@ private fun SiloCastChannelState.isBehind(position: Double): Boolean {
 @Composable
 private fun RemoteGoLive(playback: SiloCastPlaybackState?, isPlaying: Boolean, controller: SiloCastController) {
     val channel = playback?.channel
-    val behind by produceState(false, channel, isPlaying) {
+    val behind by produceState(false, playback, isPlaying) {
         while (true) {
             value = channel != null && !playback.isLoading && playback.error == null &&
                 (!isPlaying || channel.isBehind(controller.displayTime()))

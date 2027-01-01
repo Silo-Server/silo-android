@@ -1,6 +1,19 @@
 package org.siloserver.silo.android.cast
 
 import android.content.Context
+import org.siloserver.silo.viewmodel.LiveTvChannelViewModel
+import org.siloserver.silo.viewmodel.GuideUiState
+import org.siloserver.silo.livetv.LiveTvStore
+import org.siloserver.silo.common.livetv.LiveViewer
+import org.siloserver.silo.common.livetv.LiveStreamPlayer
+import org.siloserver.silo.android.ui.screens.livetv.ChannelHandover
+import org.robolectric.Shadows.shadowOf
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.Flow
+import kotlin.test.assertIs
+import androidx.media3.datasource.DefaultHttpDataSource
+import android.os.Looper
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -241,7 +254,7 @@ class SiloCastFollowedTvTest {
         phone.controller.connect(office.target)
         phone.eventually("the TV says what it plays") { state.value.playbackState?.contentId == "film" && state.value.playsChannels == true }
 
-        assertTrue(phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-5", "News", number = "5")))
+        assertNotNull(phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-5", "News", number = "5")))
         assertEquals("film", state.value.pendingReplace?.consent?.contentId)
         phone.controller.confirmReplace()
         phone.eventually("the TV is asked for the channel") { office.channels.size == 1 }
@@ -261,6 +274,105 @@ class SiloCastFollowedTvTest {
         assertEquals(SiloCastText.Res(CommonR.string.tv_live_refused_limit_title), state.value.error)
     }
 
+    @Test fun whatBecameOfAChannelIsKnownByItsRequest() {
+        office.signedIn = true
+        val phone = Phone().onAChannel()
+        fun sent() = office.channels.size.let { before ->
+            phone.sends("ch-5").also { phone.eventually("the TV is asked") { office.channels.size > before } }
+        }
+        val broken = sent()
+        office.shows("ch-5", broken.requestId, error = "Nothing comes from its source.")
+        assertEquals(SiloCastChannelOutcome.Refused(SiloCastText.Verbatim("Nothing comes from its source.")), phone.endOf(broken))
+
+        val first = sent()
+        val second = sent()
+        assertEquals(SiloCastChannelOutcome.Replaced(second), phone.endOf(first))
+        office.shows("ch-5", second.requestId)
+        assertEquals(SiloCastChannelOutcome.Playing, phone.endOf(second))
+
+        // Only a TV that had been asked can be playing the channel.
+        val asked = sent()
+        office.drop()
+        val lost = SiloCastText.Res(CommonR.string.cast_remote_error_lostTv)
+        assertEquals(SiloCastChannelOutcome.Lost(lost), phone.endOf(asked))
+        phone.eventually("it is connected again") { phone.controller.state.value.let { it.isConnected && it.playsChannels == true } }
+        val waits = CompletableDeferred<Unit>()
+        phone.controller.freeStreamHere += { _ -> waits.complete(Unit); delay(60_000) }
+        val unasked = phone.sends("ch-5")
+        phone.eventually("the TV is ready") { waits.isCompleted }
+        office.drop()
+        assertEquals(SiloCastChannelOutcome.Refused(lost), phone.endOf(unasked))
+    }
+
+    @Test fun nothingStopsHereForAnotherViewerAndATvThatChangesItsMindIsHeard() {
+        office.signedIn = true
+        val phone = Phone().onAChannel()
+        var stopped = 0
+        phone.controller.freeStreamHere += { _ -> stopped++ }
+        office.beforeReady = { phone.scope = phone.scope.copy(profileId = "p2", identityGeneration = 1) }
+        assertIs<SiloCastChannelOutcome.Refused>(phone.endOf(phone.sends("ch-5")))
+        assertEquals(0 to 0, stopped to office.channels.size)
+        office.beforeReady = null
+        phone.scope = phone.scope.copy(profileId = "p1", identityGeneration = 0)
+        office.regrets = true
+        assertIs<SiloCastChannelOutcome.Refused>(phone.endOf(phone.sends("ch-5")))
+        assertNull(phone.controller.state.value.launch)
+    }
+
+    @Test fun aPressIsForTheTvAndTheViewerOfThatMoment() {
+        office.signedIn = true
+        office.busy = true
+        val phone = Phone()
+        assertNull(phone.controller.press())
+        phone.controller.connect(office.target)
+        val early = assertNotNull(phone.controller.press(), "the TV is chosen, if not connected yet")
+        office.busy = false
+        assertEquals(true, runBlocking { phone.controller.takesChannels(early) })
+        assertTrue(runBlocking { phone.controller.stands(early) })
+        phone.controller.stopPlayback()
+        assertFalse(runBlocking { phone.controller.stands(early) }, "Stop ends what was pressed before it")
+        val late = assertNotNull(phone.controller.press())
+        assertTrue(runBlocking { phone.controller.stands(late) })
+        phone.scope = phone.scope.copy(profileId = "p2", identityGeneration = 1)
+        assertFalse(runBlocking { phone.controller.stands(late) }, "another viewer did not press it")
+    }
+
+    /** All of it without a screen, as while the activity is built anew. */
+    @Test fun theChannelHereComesBackOrStaysOffByWhatBecameOfTheOneOnTheTv() {
+        office.signedIn = true
+        val phone = Phone().onAChannel()
+        val viewer = LiveViewer()
+        val store = LiveTvStore(unreachable(), unreachable(), CoroutineScope(Dispatchers.Main), { 0L }, { emptyFlow() })
+        val handover = ChannelHandover(
+            phone.controller, viewer, giveWay = { viewer.giveWay(LiveStreamPlayer(DefaultHttpDataSource.Factory()), LiveTvChannelViewModel(store)) }, settled = {},
+        )
+        fun eventually(what: String, condition: () -> Boolean) = phone.eventually(what) {
+            shadowOf(Looper.getMainLooper()).idle()
+            condition()
+        }
+        fun sends() {
+            val before = office.channels.size
+            viewer.watch(TvChannel("ch-2", "Here"), GuideUiState()) { it() }
+            handover.send(TvChannel("ch-5", "News"), checkNotNull(phone.controller.press())) { error("The TV plays channels.") }
+            eventually("the TV is asked") { office.channels.size > before }
+            assertTrue(viewer.gaveWay, "the one here has stopped by then")
+        }
+        sends()
+        office.refuses("stream_limit")
+        eventually("the phone says why") { handover.next == ChannelHandover.Next.Say(SiloCastText.Res(CommonR.string.tv_live_refused_limit_title)) }
+        assertEquals("ch-2" to false, viewer.channel?.id to viewer.gaveWay, "it is back")
+
+        sends()
+        office.shows("ch-5", office.channels.last().requestId)
+        eventually("the remote opens") { handover.next == ChannelHandover.Next.Remote }
+        assertNull(viewer.channel)
+
+        sends()
+        office.drop()
+        eventually("the phone says that the TV is gone") { handover.next == ChannelHandover.Next.Say(SiloCastText.Res(CommonR.string.cast_remote_error_lostTv)) }
+        assertNull(viewer.channel, "the TV may be playing")
+    }
+
     @Test fun theChannelHereStopsOnceTheTvIsReadyAndBeforeTheTvOpensItsOwn() {
         office.signedIn = true
         val phone = Phone()
@@ -270,28 +382,29 @@ class SiloCastFollowedTvTest {
         phone.eventually("a channel is on") { phone.controller.state.value.channelId == "ch-1" }
         val asked = CompletableDeferred<Unit>()
         val answered = CompletableDeferred<Unit>()
-        phone.controller.freeStreamHere = {
+        val frees: suspend (SiloCastPlay.Channel) -> Unit = {
             asked.complete(Unit)
             answered.await()
         }
-        val sports = TvChannel("ch-5", "Sports")
-        phone.controller.launchChannelOnConnectedTarget(sports)
+        phone.controller.freeStreamHere += frees
+        val first = phone.sends("ch-5")
         phone.eventually("the stream here ends") { asked.isCompleted }
         assertEquals(1, office.offers.size, "the TV has agreed by then")
         assertEquals(0, office.channels.size, "and has yet to be asked for the channel")
         answered.complete(Unit)
         phone.eventually("the TV is asked") { office.channels.size == 1 }
         office.refuses("stream_limit")
-        assertEquals(SiloCastController.ChannelLaunch.Refused, runBlocking { phone.controller.awaitChannel(sports) })
+        assertIs<SiloCastChannelOutcome.Refused>(phone.endOf(first))
 
-        phone.controller.freeStreamHere = { throw SiloCastFailure(CommonR.string.cast_remote_error_unableToCast) }
-        phone.controller.launchChannelOnConnectedTarget(sports)
-        assertEquals(SiloCastController.ChannelLaunch.Refused, runBlocking { phone.controller.awaitChannel(sports) })
+        phone.controller.freeStreamHere -= frees
+        val fails: suspend (SiloCastPlay.Channel) -> Unit = { throw SiloCastFailure(CommonR.string.cast_remote_error_unableToCast) }
+        phone.controller.freeStreamHere += fails
+        assertIs<SiloCastChannelOutcome.Refused>(phone.endOf(phone.sends("ch-5")))
         assertEquals(1, office.channels.size, "no stream is free for it")
 
-        phone.controller.freeStreamHere = { phone.scope = phone.scope.copy(profileId = "p2", identityGeneration = 1) }
-        phone.controller.launchChannelOnConnectedTarget(sports)
-        assertEquals(SiloCastController.ChannelLaunch.Refused, runBlocking { phone.controller.awaitChannel(sports) })
+        phone.controller.freeStreamHere -= fails
+        phone.controller.freeStreamHere += { _ -> phone.scope = phone.scope.copy(profileId = "p2", identityGeneration = 1) }
+        assertIs<SiloCastChannelOutcome.Refused>(phone.endOf(phone.sends("ch-5")))
         assertEquals(SiloCastText.Res(CommonR.string.cast_remote_error_serverChanged), phone.controller.state.value.error)
         assertEquals(1, office.channels.size, "another profile did not pick it")
     }
@@ -344,7 +457,7 @@ class SiloCastFollowedTvTest {
         phone.eventually("the connection is lost") { state.value.isReconnecting }
         assertNull(state.value.playsChannels)
         office.busy = false
-        assertEquals(true, runBlocking { phone.controller.takesChannels() })
+        assertEquals(true, runBlocking { phone.controller.takesChannels(checkNotNull(phone.controller.press())) })
     }
 
     @Test fun aPickedTvIsPickedAgainAtItsNewAddress() {
@@ -907,6 +1020,18 @@ class SiloCastFollowedTvTest {
             follow(from, to)
         }
 
+        /** On [office], with a channel on. */
+        fun onAChannel() = apply {
+            controller.connect(office.target)
+            eventually("it is connected") { controller.state.value.playsChannels == true }
+            office.shows("ch-1", request = null)
+            eventually("a channel is on") { controller.state.value.channelId == "ch-1" }
+        }
+
+        fun sends(channel: String) = checkNotNull(controller.launchChannelOnConnectedTarget(TvChannel(channel, "Channel")))
+
+        fun endOf(play: SiloCastPlay.Channel): SiloCastChannelOutcome = runBlocking { withTimeout(15_000) { play.outcome.await() } }
+
         fun isAt(tv: Tv) = controller.state.value.connectedTarget.let { it?.deviceId == tv.id && it.port == tv.target.port }
 
         /** The app opens, and goes back to the saved TV by itself. */
@@ -993,6 +1118,9 @@ class SiloCastFollowedTvTest {
         @Volatile var reports = true
         /** It answers an offer only once this is over. */
         @Volatile var thinks = false
+        @Volatile var beforeReady: (() -> Unit)? = null
+        /** It takes every offer back as soon as it said that it is ready. */
+        @Volatile var regrets = false
         /** It turns every offer down with this text. */
         @Volatile var failsWith: String? = null
         @Volatile var approved = false
@@ -1103,8 +1231,11 @@ class SiloCastFollowedTvTest {
                         offers += offer
                         val failure = failsWith
                         if (failure != null) say(SiloCastMessage.HandoffCancel(SiloCastHandoffCancel(offer.requestId, SiloCastHandoffCancelReason.HandoffFailed, failure)))
-                        else if (signedIn || takesTokens && offer.resumeToken == "token-$id") ready(offer.requestId)
-                        else {
+                        else if (signedIn || takesTokens && offer.resumeToken == "token-$id") {
+                            beforeReady?.invoke()
+                            ready(offer.requestId)
+                            if (regrets) say(SiloCastMessage.HandoffCancel(SiloCastHandoffCancel(offer.requestId, SiloCastHandoffCancelReason.ControllerCancelled, "Gone.")))
+                        } else {
                             thread(isDaemon = true) {
                                 while (thinks) Thread.sleep(10)
                                 runCatching {
@@ -1141,10 +1272,11 @@ class SiloCastFollowedTvTest {
 
         fun shows(
             channel: String, request: String?, isLoading: Boolean = false, keeps: ClosedFloatingPointRange<Double>? = null,
+            error: String? = null,
         ) = say(
             SiloCastMessage.State(
                 playing("", "viewing-$channel").copy(
-                    contentId = null, isLoading = isLoading,
+                    contentId = null, isLoading = isLoading, error = error,
                     channel = SiloCastChannelState(channel, "live", canPause = true, keeps?.start, keeps?.endInclusive, request),
                 ),
             ),
@@ -1170,6 +1302,10 @@ class SiloCastFollowedTvTest {
             drop()
         }
     }
+
+    private inline fun <reified T> unreachable(): T = Proxy.newProxyInstance(
+        T::class.java.classLoader, arrayOf(T::class.java),
+    ) { _, method, _ -> if (Flow::class.java.isAssignableFrom(method.returnType)) emptyFlow<Any>() else error(method.name) } as T
 
     private fun registry(entry: ServerEntry): ServerRegistry = Proxy.newProxyInstance(
         ServerRegistry::class.java.classLoader, arrayOf(ServerRegistry::class.java),

@@ -53,7 +53,10 @@ fun rememberSiloCastArtwork(state: SiloCastControllerState): SiloCastArtwork {
     val store: LiveTvStore = koinInject()
     val active by koinInject<ServerRegistry>().activeEntry.collectAsState()
     val owner = active?.let { Triple(it.id, it.accountId, it.profileId) }
-    val launched = state.launch?.channel?.channel
+    val picked = state.launch?.channel?.channel
+    // What this phone knew of it belongs to who picked it.
+    val pickedBy = remember(picked) { owner }
+    val launched = picked.takeIf { pickedBy == owner }
     var artwork by remember(channelId, owner) { mutableStateOf(SiloCastArtwork(isChannel = true, channel = launched)) }
     // This phone's own server, by the channel's ID. A profile that may not see it has only the TV's text.
     LaunchedEffect(channelId, owner, store) { store.followCastArtwork(channelId) { artwork = it } }

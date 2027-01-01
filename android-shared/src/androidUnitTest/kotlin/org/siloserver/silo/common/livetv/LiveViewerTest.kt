@@ -154,7 +154,9 @@ class LiveViewerTest {
         runCurrent()
         viewer.step(1, { guide.state.value }, { it() }) { _, _ -> TvChannel("4", "Four", mode = "live") }
         runCurrent()
-        assertEquals(listOf("2", "3", "4"), onTv)
+        // Also the one that plays here already.
+        viewer.followLink("1", store, guide) { it() }
+        assertEquals(listOf("2", "3", "4", "1"), onTv)
         assertEquals(first, viewer.channel)
     }
 

@@ -2,8 +2,7 @@ package org.siloserver.silo.android.ui.screens.livetv
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import org.siloserver.silo.android.ui.screens.watchparty.WatchPartySoloGuardDialog
-import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartySoloGuard
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -15,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -33,16 +33,10 @@ import androidx.navigation.NavHostController
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.cast.SiloCastController
-import org.siloserver.silo.android.cast.SiloCastFailure
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.navigation.SoloPlayer
@@ -52,6 +46,8 @@ import org.siloserver.silo.android.ui.screens.cast.SiloCastReplaceDialog
 import org.siloserver.silo.android.ui.screens.player.MobileChannelPlayback
 import org.siloserver.silo.android.ui.screens.player.PlayerScreen
 import org.siloserver.silo.android.ui.screens.player.PlayerViewModel
+import org.siloserver.silo.android.ui.screens.watchparty.WatchPartySoloGuardDialog
+import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartySoloGuard
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.LivePictureInPicture
 import org.siloserver.silo.common.livetv.LiveStreamCleanup
@@ -71,9 +67,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.livetv.ChannelPhase
 import org.siloserver.silo.livetv.ChannelPlay
 import org.siloserver.silo.livetv.GuideView
-import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.livetv.TvHomeRow
-import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.viewmodel.GuideFilter
 import org.siloserver.silo.viewmodel.LiveTvChannelViewModel
 import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
@@ -241,9 +235,6 @@ internal fun channelPlaybackRequest(
     }
 }
 
-/** How long the server may take to answer a stop, as on a TV. */
-private const val STOP_TIMEOUT_MS = 15_000L
-
 private const val HOME_SOURCE_KEY = "tvHomeSource"
 private const val HOME_FILTER_KEY = "tvHomeFilter"
 private const val HOME_CHANNEL_KEY = "tvHomeChannel"
@@ -293,48 +284,37 @@ fun LiveTvDestination(
     val stream: LiveStreamPlayer = koinViewModel()
     val liveStops: LiveStreamCleanup = koinInject()
     val programStops: PlaybackSessionLifecycle = koinInject()
-    DisposableEffect(viewer, silocast, guard, navController, resources) {
-        var sending: Job? = null
-        fun remote() {
-            viewer.close()
-            navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true }
-        }
-        suspend fun send(station: TvChannel, owner: Deferred<AuthScopeSnapshot?>, here: () -> Unit) {
-            val onTv = silocast.takesChannels()
-            if (onTv == false) return here()
-            if (onTv == true && silocast.launchChannelOnConnectedTarget(station, owner)) {
-                if (viewer.channel == null) return remote()
-                // Until the TV is ready the channel here plays on, and it comes back when the TV doesn't open the new one.
-                val became = silocast.awaitChannel(station)
-                when {
-                    viewer.channel == null -> Unit
-                    became == SiloCastController.ChannelLaunch.Playing -> return remote()
-                    became == SiloCastController.ChannelLaunch.Refused -> viewer.takeBack()
-                    viewer.gaveWay -> viewer.close()
-                }
-            }
-            silocast.state.value.error?.let { Toast.makeText(context, it.resolve(resources), Toast.LENGTH_LONG).show() }
-        }
-        viewer.playElsewhere = { station, here ->
-            sending?.cancel()
-            // A Watch Party is asked about first, as for a title.
-            if (silocast.state.value.destination == null) here()
-            else {
-                val owner = silocast.viewerNow()
-                guard.run { sending = scope.launch { send(station, owner, here) } }
-            }
-        }
-        val freeStream: suspend () -> Unit = {
-            withContext(Dispatchers.Main.immediate) { viewer.giveWay(stream, scheduled) }
-            withTimeoutOrNull(STOP_TIMEOUT_MS) {
+    val handover = viewModel {
+        ChannelHandover(
+            silocast, viewer, giveWay = { viewer.giveWay(stream, scheduled) },
+            settled = {
                 programStops.awaitStops()
                 liveStops.settled()
-            } ?: throw SiloCastFailure(CommonR.string.cast_remote_error_unableToCast)
+            },
+        )
+    }
+    val pass by rememberUpdatedState(requestPlay)
+    val window = LocalActivity.current
+    DisposableEffect(viewer, silocast, handover, guard) {
+        viewer.playElsewhere = { station, here ->
+            handover.cancel()
+            val press = silocast.press()
+            // A Watch Party is asked about first, as for a title.
+            if (press == null) here(pass) else guard.run { handover.send(station, press, here) }
         }
-        silocast.freeStreamHere = freeStream
         onDispose {
             viewer.playElsewhere = null
-            if (silocast.freeStreamHere === freeStream) silocast.freeStreamHere = null
+            // The viewer left the page before the TV could say whether it plays channels.
+            if (window?.isChangingConfigurations != true) handover.cancel()
+        }
+    }
+    LaunchedEffect(handover.next) {
+        val next = handover.next ?: return@LaunchedEffect
+        handover.taken(next)
+        when (next) {
+            is ChannelHandover.Next.Here -> next.play(pass)
+            ChannelHandover.Next.Remote -> navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true }
+            is ChannelHandover.Next.Say -> Toast.makeText(context, next.why.resolve(resources), Toast.LENGTH_LONG).show()
         }
     }
     if (viewer.channel != null) SiloCastReplaceDialog(silocast)

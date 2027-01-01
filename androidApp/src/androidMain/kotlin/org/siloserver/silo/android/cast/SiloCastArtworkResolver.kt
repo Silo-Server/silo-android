@@ -118,7 +118,7 @@ internal suspend fun LiveTvStore.followCastArtwork(channelId: String, show: (Sil
         val entry = (answer as? ApiResult.Success)?.data?.items?.firstOrNull()
         if (entry != null) show(entry.castArtwork())
         // Not this profile's to see. A read that failed says nothing, so what is there stays.
-        else if (answer is ApiResult.Success) show(SiloCastArtwork(isChannel = true))
+        else if (answer is ApiResult.Success || answer is ApiResult.Error && answer.code in setOf(403, 404)) show(SiloCastArtwork(isChannel = true))
         val change = entry?.changesAtMs?.let { it + 1_000L - serverNow() } ?: CHANNEL_ART_RETRY_MS
         delay(change.coerceIn(CHANNEL_ART_FLOOR_MS, CHANNEL_ART_RETRY_MS))
     }

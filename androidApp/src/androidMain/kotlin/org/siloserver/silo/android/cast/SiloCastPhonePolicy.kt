@@ -15,6 +15,7 @@ import org.siloserver.silo.cast.SiloCastNowPlayingSummary
 import org.siloserver.silo.common.cast.SiloCastTarget
 import org.siloserver.silo.network.AuthScopeSnapshot
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 
 /**
@@ -89,8 +90,44 @@ sealed interface SiloCastPlay {
         override val serverId: String,
         val channel: TvChannel,
         val requestId: String = UUID.randomUUID().toString(),
-    ) : SiloCastPlay
+    ) : SiloCastPlay {
+        private val ended = CompletableDeferred<SiloCastChannelOutcome>()
+
+        /** What came of this request. It is kept for as long as somebody asks. */
+        val outcome: Deferred<SiloCastChannelOutcome> get() = ended
+
+        /** Only the first end counts. */
+        internal fun end(outcome: SiloCastChannelOutcome) { ended.complete(outcome) }
+    }
 }
+
+/** What became of a channel picked for the TV. */
+sealed interface SiloCastChannelOutcome {
+    /** Its picture is on the TV. */
+    data object Playing : SiloCastChannelOutcome
+
+    /** The TV does not open it. */
+    data class Refused(val why: SiloCastText?) : SiloCastChannelOutcome
+
+    /** The TV was lost after it had been asked. It may be playing the channel. */
+    data class Lost(val why: SiloCastText) : SiloCastChannelOutcome
+
+    /** The viewer said no, stopped it, let go of the TV or sent it a title. */
+    data object Dropped : SiloCastChannelOutcome
+
+    /** The viewer went on to another channel. */
+    data class Replaced(val by: SiloCastPlay.Channel) : SiloCastChannelOutcome
+}
+
+/**
+ * Who pressed a button that leads to a channel, and for which TV. Finding the channel takes a while, and the press
+ * is no good any more once the viewer stopped the TV, picked something else or is somebody else.
+ */
+class SiloCastPress internal constructor(
+    internal val tv: String,
+    internal val owner: Deferred<AuthScopeSnapshot?>,
+    internal val intent: Long,
+)
 
 /** "5 News", as the TV names it. */
 val TvChannel.numberedName: String get() = listOfNotNull(number, name).joinToString(" ")

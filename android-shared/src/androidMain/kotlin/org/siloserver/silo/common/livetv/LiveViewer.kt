@@ -371,7 +371,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         onPicked?.invoke()
         cancelLookup()
         lostLink = null
-        if (id == channel?.id) return restore()
+        channel?.takeIf { it.id == id }?.let { return route(it, requestPlay) { restore() } }
         pending = viewModelScope.launch {
             val answer = store.channel(id)
             if (!isActive) return@launch
@@ -406,9 +406,10 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
 
     /**
      * Takes a channel the viewer picked to another device, or calls `here` to play it on this one. Every pick goes
-     * through it, also one in the player here. What plays here stays until the other device has the new one.
+     * through it, also one in the player here. What plays here stays until the other device has the new one. `here`
+     * takes the way to start playback of the screen that is there by then.
      */
-    var playElsewhere: ((TvChannel, here: () -> Unit) -> Unit)? = null
+    var playElsewhere: ((TvChannel, here: (requestPlay: (() -> Unit) -> Unit) -> Unit) -> Unit)? = null
 
     // Both player types start as soon as channel changes. Keep every selection
     // behind the destination's Watch Party guard, including a resolved link.
@@ -416,10 +417,11 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         picks++
         onPicked?.invoke()
         cancelLookup()
-        route(station) { requestPlay { select(station, guide) } }
+        route(station, requestPlay) { play -> play { select(station, guide) } }
     }
 
-    private fun route(station: TvChannel, here: () -> Unit) = playElsewhere?.invoke(station, here) ?: here()
+    private fun route(station: TvChannel, requestPlay: (() -> Unit) -> Unit, here: (requestPlay: (() -> Unit) -> Unit) -> Unit) =
+        playElsewhere?.invoke(station, here) ?: here(requestPlay)
 
     /**
      * One press of a channel key. Each press counts from the one before it, and
@@ -442,7 +444,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
             // From a refused channel, the one that still plays can be next. Landing there does nothing, so go on.
             val next = if (nearest.id == channel?.id) beside(nearest.id, by) ?: return@launch else nearest
             // The player can be closed, or another channel picked, before the answer is here or a Watch Party is left.
-            if (asked == picks) route(next) { requestPlay { if (asked == picks) select(next, guide(), settle = true) } }
+            if (asked == picks) route(next, requestPlay) { play -> play { if (asked == picks) select(next, guide(), settle = true) } }
         }
     }
 
