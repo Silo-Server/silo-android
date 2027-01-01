@@ -486,9 +486,20 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         viewing = shownViewing
     }
 
-    /** A channel was let go: a [live] one, or a scheduled one. */
-    internal fun stops(live: Boolean) {
-        if (live) liveStops = true else scheduledStops = true
+    /** Lets go of whatever plays. */
+    fun stopSessions(stream: LiveStreamPlayer, scheduled: LiveTvChannelViewModel) {
+        stopLive(stream)
+        stopScheduled(scheduled)
+    }
+
+    internal fun stopLive(stream: LiveStreamPlayer) {
+        if (stream.state.value.live != LiveSessionState.Idle) liveStops = true
+        stream.stop()
+    }
+
+    internal fun stopScheduled(scheduled: LiveTvChannelViewModel) {
+        if (scheduled.state.value.channelId != null) scheduledStops = true
+        scheduled.session.close()
     }
 
     /** Before a channel starts: true once the server answered the stop of one of the other kind that played before. */
@@ -782,8 +793,7 @@ fun BindLiveViewer(
         if (viewer.away || viewer.scheduledStop != null) return@LaunchedEffect
         if (station != null && viewer.settling) delay(SETTLE_MS)
         if (station?.mode == "live") {
-            if (scheduled.state.value.channelId != null) viewer.stops(live = false)
-            scheduled.session.close()
+            viewer.stopScheduled(scheduled)
             if (!viewer.liveStopped) {
                 stream.tune(api, station.id, context, viewer.canGoBackFrom(station), startPaused = viewer.pausedWhenLeft) {
                     // From one live channel to the next nothing is waited for: the new session replaces the old one.
@@ -815,11 +825,9 @@ fun BindLiveViewer(
                 }
             }
         } else {
-            if (stream.state.value.live != LiveSessionState.Idle) viewer.stops(live = true)
-            stream.stop()
+            viewer.stopLive(stream)
             if (station == null) {
-                if (scheduled.state.value.channelId != null) viewer.stops(live = false)
-                scheduled.session.close()
+                viewer.stopScheduled(scheduled)
             } else {
                 if (!viewer.otherKindStopped(live = false, awaitStopped)) {
                     if (!viewer.changeRefused(station, LiveStop.ServerUnreachable)) viewer.scheduledStop = LiveStop.ServerUnreachable

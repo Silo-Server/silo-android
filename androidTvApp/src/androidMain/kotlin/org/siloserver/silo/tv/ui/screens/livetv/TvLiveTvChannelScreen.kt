@@ -482,7 +482,11 @@ fun LiveTvDestination(
             },
         )
     }
-    BindChannelRemote(remote, viewer, guide, receiver, channelLaunch, onChannelLaunchTaken, requestPlay)
+    val scheduledPlayers: TvChannelPlayerStores = viewModel()
+    BindChannelRemote(remote, viewer, guide, receiver, channelLaunch, onChannelLaunchTaken, requestPlay) {
+        viewer.stopSessions(stream, scheduled)
+        scheduledPlayers.release()
+    }
     val rows: TvPlayerRows = koinViewModel()
     val sleepTimer = koinInject<SleepTimerController>()
     // It goes on from one channel to the next, and ends with the last: it must not pause a film started later.
