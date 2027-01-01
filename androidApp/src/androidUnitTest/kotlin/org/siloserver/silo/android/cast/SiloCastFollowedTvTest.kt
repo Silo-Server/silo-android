@@ -547,8 +547,9 @@ class SiloCastFollowedTvTest {
 
         phone.controller.freeStreamHere -= fails
         phone.controller.freeStreamHere += { _ -> phone.scope = phone.scope.copy(profileId = "p2", identityGeneration = 1) }
-        assertIs<SiloCastChannelOutcome.Refused>(phone.endOf(phone.sends("ch-5")))
-        assertEquals(SiloCastText.Res(CommonR.string.cast_remote_error_serverChanged), phone.controller.state.value.error)
+        val changed = SiloCastText.Res(CommonR.string.cast_remote_error_serverChanged)
+        assertEquals(SiloCastChannelOutcome.Refused(changed), phone.endOf(phone.sends("ch-5")))
+        phone.eventually("the remote says why") { phone.controller.state.value.error == changed }
         assertEquals(1, office.channels.size, "another profile did not pick it")
     }
 
