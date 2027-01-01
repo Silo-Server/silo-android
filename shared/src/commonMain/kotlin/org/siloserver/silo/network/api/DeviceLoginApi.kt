@@ -10,6 +10,7 @@ import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
 import org.siloserver.silo.model.auth.DeviceLoginStartRequest
 import org.siloserver.silo.model.auth.DeviceLoginStartResponse
 import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.network.apiv2.refusesBodyField
 import org.siloserver.silo.network.apiv2.safeApiV2Call
 import org.siloserver.silo.network.map
 import org.siloserver.silo.network.singleAttempt
@@ -23,6 +24,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 
@@ -141,6 +143,17 @@ interface DeviceLoginApi {
         scope: AuthScopeSnapshot,
         code: String,
     ): ApiResult<DeviceLoginDecisionResponse> = unsupportedScopedDeviceLoginOperation()
+
+    /**
+     * [approveDeviceLoginForScope] for a device this phone found on its own
+     * network. Only call it when the capability reports `nearby_approval`. A
+     * server that doesn't know the member after all (one of several still on
+     * the previous version) is asked once more without it.
+     */
+    suspend fun approveNearbyDeviceLoginForScope(
+        scope: AuthScopeSnapshot,
+        code: String,
+    ): ApiResult<DeviceLoginDecisionResponse> = approveDeviceLoginForScope(scope, code)
 
     suspend fun approveRemotePlaybackForScope(
         scope: AuthScopeSnapshot,
@@ -320,14 +333,29 @@ class DefaultDeviceLoginApi(private val client: HttpClient, private val gate: Ap
         scope: AuthScopeSnapshot,
         code: String,
     ): ApiResult<DeviceLoginDecisionResponse> = safeApiV2Call(gate.forServer(scope.serverId)) {
+        sendApproval(scope, DeviceLoginDecisionRequest(code = code))
+    }
+
+    override suspend fun approveNearbyDeviceLoginForScope(
+        scope: AuthScopeSnapshot,
+        code: String,
+    ): ApiResult<DeviceLoginDecisionResponse> {
+        var unknownMember = false
+        val result = safeApiV2Call<DeviceLoginDecisionResponse>(gate.forServer(scope.serverId)) {
+            sendApproval(scope, DeviceLoginDecisionRequest(code = code, nearby = true))
+                .also { unknownMember = it.refusesBodyField("nearby", code = "unknown_field") }
+        }
+        return if (unknownMember) approveDeviceLoginForScope(scope, code) else result
+    }
+
+    private suspend fun sendApproval(scope: AuthScopeSnapshot, decision: DeviceLoginDecisionRequest): HttpResponse =
         client.post("/api/v2/auth/device/approve") {
             authScope(scope)
             // The approver refreshes before deciding (TV sign-in spec).
             freshSiloAuth()
             contentType(ContentType.Application.Json)
-            setBody(DeviceLoginDecisionRequest(code = code))
+            setBody(decision)
         }.requireAuthStatus(200)
-    }
 
     override suspend fun approveRemotePlaybackForScope(
         scope: AuthScopeSnapshot,

@@ -25,6 +25,7 @@ import org.siloserver.silo.network.apiv2.Problem
 import org.siloserver.silo.network.apiv2.ProblemText
 import org.siloserver.silo.network.apiv2.invalidResponse
 import org.siloserver.silo.network.apiv2.SetupStatus
+import org.siloserver.silo.network.apiv2.refusesBodyField
 import org.siloserver.silo.network.apiv2.safeApiV2Call
 
 class AuthApi(
@@ -80,12 +81,6 @@ class AuthApi(
         }
         return if (isWrongCode && result is ApiResult.Error) result.copy(error = WRONG_SECOND_FACTOR_CODE) else result
     }
-
-    /** Whether this is a 422 naming `body.<name>`. The call still reads the body as a problem. */
-    private suspend fun HttpResponse.refusesBodyField(name: String): Boolean =
-        status == HttpStatusCode.UnprocessableEntity &&
-            runCatching { SiloJson.decodeFromString(Problem.serializer(), bodyAsText()) }.getOrNull()
-                ?.errors.orEmpty().any { it.location == "body.$name" }
 
     suspend fun refresh(request: RefreshRequest): ApiResult<RefreshResponse> = safeApiV2Call(apiV2Gate) {
         client.post("/api/v2/auth/refresh") {

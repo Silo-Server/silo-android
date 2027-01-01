@@ -122,6 +122,28 @@ class CompanionPairingMultiAccountTest {
     private fun key(server: CompanionPairingServer, accountId: String) =
         CompanionPairingDestination.destinationKey(server.id, accountId)
 
+    /** Home knows nearby approval and Lake House is older: each target goes by its own server. */
+    @Test
+    fun everyTargetIsNearbyOnlyIfItsOwnServerKnowsIt() = runTest {
+        val tv = MultiPushTv()
+        val nearbyBy = mutableMapOf<String, Boolean>()
+        val approver = object : CompanionDeviceLoginApprover by AccountApprover(tv) {
+            override suspend fun knowsNearbyApproval(server: CompanionPairingServer) = server.id == "home"
+            override suspend fun approve(
+                destination: CompanionPairingDestination,
+                code: String,
+                nearby: Boolean,
+                abandoned: suspend () -> Unit,
+            ): ApiResult<DeviceLoginDecisionResponse> {
+                nearbyBy[destination.key] = nearby
+                return approve(destination, code)
+            }
+        }
+        val all = setOf(key(home, "alex"), key(home, "sam"), key(lake, "alex-lake"))
+        coordinator(tv, approver).pair(acctTv, chooseAccounts = { all })
+        assertEquals(mapOf(key(home, "alex") to true, key(home, "sam") to true, key(lake, "alex-lake") to false), nearbyBy)
+    }
+
     /**
      * A later lookup without a binding asks for its own comparison; one with
      * a different binding is refused without asking, and the session goes on

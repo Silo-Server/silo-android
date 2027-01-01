@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.i18n.messageRes
 import org.siloserver.silo.model.auth.SecondFactorStop
@@ -365,12 +367,20 @@ interface CompanionDeviceLoginApprover {
     suspend fun approve(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse>
     suspend fun deny(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse>
 
-    /** [approve], closing a code prompt it opened once [abandoned] returns. */
+    /**
+     * [approve], closing a code prompt it opened once [abandoned] returns.
+     * [nearby] tells the server that this phone found the TV on its own
+     * network, which spares a phone that gave a code before another one.
+     */
     suspend fun approve(
         destination: CompanionPairingDestination,
         code: String,
+        nearby: Boolean,
         abandoned: suspend () -> Unit,
     ): ApiResult<DeviceLoginDecisionResponse> = approve(destination, code)
+
+    /** Whether [server] takes `nearby` with an approval. False when it can't be read. */
+    suspend fun knowsNearbyApproval(server: CompanionPairingServer): Boolean = false
 
     /**
      * The account approving signs the TV in as, read from the server with
@@ -464,8 +474,12 @@ class RepositoryCompanionDeviceLoginApprover(
     override suspend fun approve(
         destination: CompanionPairingDestination,
         code: String,
+        nearby: Boolean,
         abandoned: suspend () -> Unit,
-    ): ApiResult<DeviceLoginDecisionResponse> = repository.approve(destination.scope(), code, abandoned)
+    ): ApiResult<DeviceLoginDecisionResponse> = repository.approve(destination.scope(), code, abandoned, nearby)
+
+    override suspend fun knowsNearbyApproval(server: CompanionPairingServer): Boolean =
+        repository.capability(server.url)?.nearbyApproval == true
 
     override suspend fun deny(
         destination: CompanionPairingDestination,
@@ -618,6 +632,8 @@ class CompanionPairingCoordinator(
                     selected.forEachIndexed { index, destination ->
                         val step = TargetStep(destination, position = index + 1, total = selected.size)
                         inFlight = step
+                        // Read while the TV gets its code and the person compares it, so the tap doesn't wait.
+                        val knowsNearby = async { deviceLoginApprover.knowsNearbyApproval(destination.server) }
                         val outcome = try {
                             pushAndApprove(
                                 target = target,
@@ -626,12 +642,15 @@ class CompanionPairingCoordinator(
                                 inbox = inbox,
                                 peer = peer,
                                 trust = trust,
+                                knowsNearby = knowsNearby,
                                 confirmMatch = confirmMatch,
                             )
                             CompanionTargetOutcome(destination.server.displayName, step.accountName)
                         } catch (failure: TargetFailedException) {
                             Log.w(TAG, "Companion target ${index + 1} of ${selected.size} failed: ${failure.text}")
                             CompanionTargetOutcome(destination.server.displayName, step.accountName, failure.text)
+                        } finally {
+                            knowsNearby.cancel()
                         }
                         inFlight = null
                         outcomes += outcome
@@ -785,6 +804,7 @@ class CompanionPairingCoordinator(
         inbox: Channel<PairingMessage>,
         peer: PeerState,
         trust: BindingTrust,
+        knowsNearby: Deferred<Boolean>,
         confirmMatch: suspend (CompanionPairingApproval) -> Boolean,
     ) {
         val server = step.server
@@ -918,7 +938,9 @@ class CompanionPairingCoordinator(
             step.position,
             step.total,
         )
-        val approved = deviceLoginApprover.approve(destination, started.userCode) { peer.awaitInterruption(server.url) }
+        val nearby = withTimeoutOrNull(NEARBY_CAPABILITY_WAIT_MS) { knowsNearby.await() } == true
+        ensureAttemptLive()
+        val approved = deviceLoginApprover.approve(destination, started.userCode, nearby) { peer.awaitInterruption(server.url) }
         when (approved) {
             is ApiResult.Success -> Unit
             is ApiResult.Error -> {
@@ -1060,6 +1082,9 @@ class CompanionPairingCoordinator(
         const val FIRST_DEVICE_STARTED_TIMEOUT_MS = 90_000L
         const val NEXT_DEVICE_STARTED_TIMEOUT_MS = 30_000L
         const val SERVER_RESULT_TIMEOUT_MS = 30_000L
+
+        /** How long a confirmed approval waits for a capability read that is still under way. */
+        const val NEARBY_CAPABILITY_WAIT_MS = 1_000L
     }
 }
 

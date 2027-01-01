@@ -364,9 +364,20 @@ class DeviceLoginRepository(
     suspend fun lookup(scope: AuthScopeSnapshot, code: String) =
         api.lookupDeviceLoginForScope(scope, code)
 
-    /** [abandoned] returns when the device stopped waiting, which closes a code prompt this opened. */
-    suspend fun approve(scope: AuthScopeSnapshot, code: String, abandoned: (suspend () -> Unit)? = null) =
-        approving(scope, abandoned) { api.approveDeviceLoginForScope(scope, code) }
+    /**
+     * [abandoned] returns when the device stopped waiting, which closes a code
+     * prompt this opened. [nearby]: this phone found the device on its own
+     * network, and the server's capability reports `nearby_approval`. Never
+     * for a typed code, a QR code or a link.
+     */
+    suspend fun approve(
+        scope: AuthScopeSnapshot,
+        code: String,
+        abandoned: (suspend () -> Unit)? = null,
+        nearby: Boolean = false,
+    ) = approving(scope, abandoned) {
+        if (nearby) api.approveNearbyDeviceLoginForScope(scope, code) else api.approveDeviceLoginForScope(scope, code)
+    }
 
     private suspend fun approving(
         scope: AuthScopeSnapshot?,

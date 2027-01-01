@@ -118,6 +118,8 @@ data class DeviceLoginCapabilityResponse(
     val openedSignal: Boolean = false,
     /** The server checks a session binding on start and poll. */
     val sessionBinding: Boolean = false,
+    /** Approving takes [DeviceLoginDecisionRequest.nearby]. */
+    val nearbyApproval: Boolean = false,
 )
 
 @Serializable
@@ -129,6 +131,11 @@ data class DeviceLoginCancelResponse(
 data class DeviceLoginDecisionRequest(
     val token: String? = null,
     val code: String? = null,
+    /**
+     * Approving only: this phone found the device on its own network and the
+     * person confirmed it there. Older servers refuse the member.
+     */
+    val nearby: Boolean? = null,
 )
 
 @Serializable

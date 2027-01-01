@@ -79,6 +79,9 @@ class DevicePairingServerChoiceTest {
             return ApiResult.Success(DeviceLoginDecisionResponse("approved"))
         }
 
+        /** A typed code, a QR code or a link says nothing about where the TV is. */
+        override suspend fun approveNearbyDeviceLoginForScope(scope: AuthScopeSnapshot, code: String) = error("not nearby")
+
         override suspend fun lookupDeviceLogin(token: String?, code: String?): ApiResult<DeviceLoginLookupResponse> {
             unscopedLookups++
             return ApiResult.Error(404, "not_found", "Device login request not found")

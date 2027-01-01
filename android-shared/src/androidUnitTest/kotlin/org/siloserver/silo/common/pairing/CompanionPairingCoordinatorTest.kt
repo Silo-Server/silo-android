@@ -4,6 +4,7 @@ import kotlin.test.assertIsNot
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.consumeAsFlow
@@ -283,7 +284,7 @@ class CompanionPairingCoordinatorTest {
     @Test
     fun aClosedCodeStepIsNoFailure() = runTest {
         val approver = object : CompanionDeviceLoginApprover by FakeCompanionApprover() {
-            override suspend fun approve(destination: CompanionPairingDestination, code: String, abandoned: suspend () -> Unit) =
+            override suspend fun approve(destination: CompanionPairingDestination, code: String, nearby: Boolean, abandoned: suspend () -> Unit) =
                 ApiResult.Error(0, "second_factor_canceled", "")
         }
         val coordinator = arrayOfNulls<CompanionPairingCoordinator>(1)
@@ -294,6 +295,54 @@ class CompanionPairingCoordinatorTest {
         assertIsNot<CompanionPairingResult.Failed>(result)
         assertIsNot<CompanionPairingResult.Completed>(result)
         assertIsNot<CompanionPairingStatus.Failed>(coordinator[0]?.status?.value)
+    }
+
+    /** What [answer] to the capability read makes of the approval; null when nothing was approved. */
+    private suspend fun approvedNearby(answer: suspend () -> Boolean): Boolean? {
+        var sent: Boolean? = null
+        val approver = object : CompanionDeviceLoginApprover by FakeCompanionApprover() {
+            override suspend fun knowsNearbyApproval(server: CompanionPairingServer) = answer()
+            override suspend fun approve(destination: CompanionPairingDestination, code: String, nearby: Boolean, abandoned: suspend () -> Unit) =
+                ApiResult.Error(409, "conflict", "").also { sent = nearby }
+        }
+        pairWithTvThat(approver = approver) { inbound, push ->
+            inbound.send(PairingMessage.DeviceStarted(push.serverURL, "ABCD-0001", "MATCH-1"))
+        }
+        return sent
+    }
+
+    @Test
+    fun onlyAServerThatKnowsNearbyApprovalIsToldOfIt() = runTest {
+        assertEquals(true, approvedNearby { true })
+        assertEquals(false, approvedNearby { false })
+        assertEquals(true, approvedNearby { delay(500); true }, "a read that is almost done")
+    }
+
+    @Test
+    fun aServerThatDoesNotAnswerHoldsTheApprovalForASecondAtMost() = runTest {
+        assertEquals(false, approvedNearby { awaitCancellation() })
+        assertTrue(testScheduler.currentTime <= 1_000L, "took ${testScheduler.currentTime} ms")
+    }
+
+    @Test
+    fun aTvThatLeavesDuringThatSecondIsNotApproved() = runTest {
+        var inbox: Channel<PairingMessage>? = null
+        var approved = false
+        val approver = object : CompanionDeviceLoginApprover by FakeCompanionApprover() {
+            override suspend fun knowsNearbyApproval(server: CompanionPairingServer): Boolean {
+                delay(500)
+                inbox!!.send(PairingMessage.Cancel(reason = "user_cancelled"))
+                awaitCancellation()
+            }
+            override suspend fun approve(destination: CompanionPairingDestination, code: String, nearby: Boolean, abandoned: suspend () -> Unit) =
+                ApiResult.Success(DeviceLoginDecisionResponse("approved")).also { approved = true }
+        }
+        val result = pairWithTvThat(approver = approver) { inbound, push ->
+            inbox = inbound
+            inbound.send(PairingMessage.DeviceStarted(push.serverURL, "ABCD-0001", "MATCH-1"))
+        }
+        assertEquals(EnglishResult.Failed("Den TV cancelled."), result.inEnglish())
+        assertEquals(false, approved)
     }
 
     /** A Roku keeps one server and refuses a second push (silo-roku `docs/companion-pairing.md` section 4). */
