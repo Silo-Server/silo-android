@@ -1944,13 +1944,15 @@ class SiloCastController(
                     try {
                         while (reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
                             val attempt = ++reconnectAttempts
+                            // Each attempt goes by what the network says of the TV by then.
+                            browser.resolveAgain(target)
                             delay(attempt.coerceAtMost(4) * 1_000L)
                             if (suppressReconnect) return@launch
                             val reconnected = connectionMutex.withLock {
                                 if (session != null) return@launch
                                 try {
                                     // Still passive if the user never engaged, and picked or not as before.
-                                    openSessionLocked(target, passive = sessionIsAutoResumed)
+                                    reopenSessionLocked(target, passive = sessionIsAutoResumed)
                                     // The TV can hang up before this job has ended.
                                     reconnectJob = null
                                     true
@@ -1976,6 +1978,20 @@ class SiloCastController(
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * The lost [target] where it was. Or else where the network shows it now: its app may have started again, or
+     * listen on another port since it plays. Something else under its ID gets nothing while it is still there.
+     */
+    private suspend fun reopenSessionLocked(target: SiloCastTarget, passive: Boolean) {
+        try {
+            openSessionLocked(target, passive)
+        } catch (e: IOException) {
+            val moved = _state.value.targets.firstOrNull { it.deviceId == target.deviceId && it.transport == target.transport }
+            if (moved == null || moved.isAt(target) || moved.serverId != target.serverId) throw e
+            openSessionLocked(moved.copy(isPicked = target.isPicked), passive)
         }
     }
 

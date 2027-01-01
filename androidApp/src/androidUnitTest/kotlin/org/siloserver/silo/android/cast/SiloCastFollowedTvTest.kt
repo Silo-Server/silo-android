@@ -776,6 +776,29 @@ class SiloCastFollowedTvTest {
         assertEquals(0, other.hellos)
     }
 
+    /** An Apple TV takes another port when it starts to play. The network says so before the phone loses it, or after. */
+    @Test fun aReconnectFindsTheTvAtItsNewPort() {
+        val phone = Phone()
+        phone.controller.connect(office.target)
+        phone.eventually("it connects") { phone.controller.state.value.playbackState != null }
+        val moved = Tv("office", "Office", session = "before")
+        phone.finds(moved)
+        office.close()
+        phone.eventually("it connects at the new port") { phone.isAt(moved) && moved.hellos == 1 }
+
+        val again = Tv("office", "Office", session = "before")
+        moved.close()
+        phone.eventually("it is lost") { phone.controller.state.value.isReconnecting }
+        phone.finds(again)
+        phone.eventually("it connects at the next one") { phone.isAt(again) && again.hellos == 1 }
+
+        val elsewhere = Tv("office", "Office", session = "before", server = "another")
+        phone.finds(elsewhere)
+        again.close()
+        phone.eventually("it gives up") { phone.controller.state.value.let { !it.isReconnecting && it.error != null } }
+        assertEquals(0, elsewhere.dialled, "a TV of another server is not the one it lost")
+    }
+
     @Test fun aTvRememberedByAnEarlierVersionCountsAsPicked() {
         context.getSharedPreferences("silocast", Context.MODE_PRIVATE).edit()
             .putString("last_target", """{"deviceId":"bedroom","name":"Bedroom","serverId":"server"}""").commit()
