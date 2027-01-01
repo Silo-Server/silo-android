@@ -6,6 +6,7 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -372,11 +373,14 @@ class SiloCastController(
         val consent: SiloCastReplaceConsent?,
         val owner: Deferred<AuthScopeSnapshot?>,
     ) {
-        fun end(outcome: SiloCastChannelOutcome) { (play as? SiloCastPlay.Channel)?.end(outcome) }
+        val channel get() = play as? SiloCastPlay.Channel
+
+        /** [connect] sends it over the connection it makes. What ends on the one before does not end the Play. */
+        @Volatile
+        var goesAlong = false
     }
 
-    @Volatile
-    private var waitingPlay: WaitingPlay? = null
+    private val waitingPlay = AtomicReference<WaitingPlay?>()
 
     /**
      * End the channel this phone plays, if any, and return once the server answered: an account may have one
@@ -544,8 +548,7 @@ class SiloCastController(
         val disconnectsAtTap = disconnectCount()
         val scopeAtTap = owner ?: viewerNow()
         val waiting = WaitingPlay(target, play, replaceConsent, scopeAtTap)
-        waitingPlay?.takeIf { it.play !== play }?.end(channel?.let(SiloCastChannelOutcome::Replaced) ?: SiloCastChannelOutcome.Dropped)
-        waitingPlay = waiting
+        waitingPlay.getAndSet(waiting)?.channel?.takeIf { it !== play }?.endFor(channel)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val self = currentCoroutineContext()[Job] ?: return@launch
             val detail = async {
@@ -564,15 +567,15 @@ class SiloCastController(
                     val viewer = scopeAtTap.await()
                     ensureConnected(
                         target, allowCrossServer = true, disconnectsAtStart = disconnectsAtTap, launchId = pending.id, isPick = isPick,
-                        stillWanted = { waitingPlay === waiting },
+                        stillWanted = { waitingPlay.get() === waiting },
                     )
                     markEngaged()
                     val isPicked = prepareRemoteIdentity(play, pending.id, replaceConsent, viewer)
                     if (channel != null) {
-                        // The TV may have taken it back as soon as it was ready. And nothing here stops for
-                        // somebody who did not ask for it.
-                        if (_state.value.launch?.id != pending.id) return@launch
+                        // Nothing here stops for somebody who did not ask for it. And the TV may have taken it
+                        // back as soon as it was ready.
                         requireSameViewer(viewer)
+                        if (_state.value.launch?.id != pending.id) return@launch
                         freeStreamHere.forEach { it(channel) }
                     }
                     val launch = when (play) {
@@ -581,23 +584,30 @@ class SiloCastController(
                             SiloCastChannelLaunchRequest(play.serverId, play.channel.id, play.requestId),
                         )
                     }
-                    requireSameViewer(viewer)
-                    // Mark the launch before the write. A fast TV can answer before
-                    // the sending coroutine resumes, especially on a same-title reload.
-                    _state.update {
-                        if (it.launch?.id == pending.id) {
-                            it.copy(launch = it.launch.copy(
-                                isSent = true,
-                                replacingContentId = it.playbackState?.playingId,
-                                replacingSessionId = it.playbackState?.sessionId,
-                                replacingError = it.playbackState?.error,
-                            ))
-                        } else it
+                    val isSent = send(launch) {
+                        // It may have waited behind another frame for a while.
+                        requireSameViewer(viewer)
+                        // Mark the launch before the write. A fast TV can answer before
+                        // the sending coroutine resumes, especially on a same-title reload.
+                        _state.update {
+                            if (it.launch?.id == pending.id) {
+                                it.copy(launch = it.launch.copy(
+                                    isSent = true,
+                                    replacingContentId = it.playbackState?.playingId,
+                                    replacingSessionId = it.playbackState?.sessionId,
+                                    replacingError = it.playbackState?.error,
+                                ))
+                            } else it
+                        }
+                        currentCoroutineContext().ensureActive()
+                        val stillWanted = _state.value.launch?.id == pending.id
+                        if (stillWanted) {
+                            channel?.earlierMayPlay = false
+                            waitingPlay.compareAndSet(waiting, null)
+                        }
+                        stillWanted
                     }
-                    currentCoroutineContext().ensureActive()
-                    if (_state.value.launch?.id != pending.id) return@launch
-                    waitingPlay = null
-                    send(launch)
+                    if (!isSent) return@launch
                     // A cross-server handoff changes the TV's advertised
                     // server after the socket was opened. Persist the actual
                     // remote session scope, not the target's stale discovery
@@ -657,6 +667,7 @@ class SiloCastController(
                     synchronized(lastTargetLock) { lastTargetStore.clear() }
                     suppressReconnect = true
                     runCatching { send(SiloCastMessage.Close()) }
+                    channel?.refuse(error.text)
                     closeConnectionLocked()
                     _state.update { it.copy(error = error.text) }
                 }
@@ -668,6 +679,7 @@ class SiloCastController(
                 }
             } finally {
                 detail.cancel()
+                if (!waiting.goesAlong) waitingPlay.compareAndSet(waiting, null)
                 synchronized(launchJobLock) {
                     if (launchJob === self) launchJob = null
                 }
@@ -691,10 +703,16 @@ class SiloCastController(
 
     /** [next] takes the place of the channel on its way, or asked about. */
     private fun SiloCastControllerState.replaceChannel(next: SiloCastPlay?) {
+        val nextChannel = next as? SiloCastPlay.Channel
+        if (launch?.channel?.let { it !== next && (launch.isSent || it.earlierMayPlay) } == true) nextChannel?.earlierMayPlay = true
         for (channel in listOf(launch?.channel, pendingReplace?.play as? SiloCastPlay.Channel)) {
-            if (channel !== next) channel?.end((next as? SiloCastPlay.Channel)?.let(SiloCastChannelOutcome::Replaced) ?: SiloCastChannelOutcome.Dropped)
+            if (channel !== next) channel?.endFor(nextChannel)
         }
     }
+
+    /** The viewer went on to [next], or to something that is not a channel. */
+    private fun SiloCastPlay.Channel.endFor(next: SiloCastPlay.Channel?) =
+        end(next?.let(SiloCastChannelOutcome::Replaced) ?: SiloCastChannelOutcome.Dropped)
 
     /** [not] is connected, or can't be. Another TV the viewer chose since is still on its way. */
     private fun SiloCastControllerState.chooses(not: SiloCastTarget) =
@@ -702,17 +720,24 @@ class SiloCastController(
 
     /** The TV is gone. Only a TV that had been asked can be playing the channel. */
     private fun SiloCastControllerState.launchLost(why: SiloCastText) {
-        val lost = launch ?: return
-        lost.channel?.end(if (lost.isSent) SiloCastChannelOutcome.Lost(why) else SiloCastChannelOutcome.Refused(why))
+        val channel = launch?.channel ?: return
+        if (launch.isSent) channel.end(SiloCastChannelOutcome.Lost(why)) else if (!channel.goesAlong()) channel.refuse(why)
     }
+
+    private fun SiloCastPlay.Channel.goesAlong() = waitingPlay.get()?.let { it.play === this && it.goesAlong } == true
 
     /** What the viewer presses now for the TV they chose. Null without a TV. */
     fun press(): SiloCastPress? = _state.value.chosenTv?.let { SiloCastPress(it, viewerNow(), picks.get()) }
 
     /** Whether [press] still counts. */
     suspend fun stands(press: SiloCastPress): Boolean =
-        press.owner.await()?.isSameIdentityAs(tokenManager.snapshotCurrentScope()) == true &&
-            press.intent == picks.get() && press.tv == _state.value.chosenTv
+        isStillHere(press.owner) && press.intent == picks.get() && press.tv == _state.value.chosenTv
+
+    /** Whether who picked [play] still uses this phone. */
+    suspend fun isOfTheViewerHere(play: SiloCastPlay.Channel): Boolean = isStillHere(play.owner)
+
+    private suspend fun isStillHere(owner: Deferred<AuthScopeSnapshot?>): Boolean =
+        owner.await()?.isSameIdentityAs(tokenManager.snapshotCurrentScope()) == true
 
     /** Who uses this phone now, to hand along with what they pick when that takes a while. */
     fun viewerNow(): Deferred<AuthScopeSnapshot?> = scope.async { tokenManager.snapshotCurrentScope() }
@@ -735,7 +760,7 @@ class SiloCastController(
     /** Also holds the [error] for a while: the TV's next report is at most a moment away, and would clear it. */
     private fun SiloCastControllerState.playFailed(error: SiloCastText?): SiloCastControllerState {
         errorStaysUntilMs = nowMs() + ERROR_SHOWN_MS
-        launch?.channel?.end(SiloCastChannelOutcome.Refused(error))
+        launch?.channel?.takeIf { !it.goesAlong() }?.refuse(error)
         return copy(launch = null, error = error)
     }
 
@@ -912,8 +937,8 @@ class SiloCastController(
         val current = _state.value
         val target = current.destination?.takeIf { current.playsChannels != false && (press == null || press.tv == it.deviceId) } ?: return null
         val server = serverRegistry.activeEntry.value ?: return null
-        val play = SiloCastPlay.Channel(server.id, channel)
         val owner = press?.owner ?: viewerNow()
+        val play = SiloCastPlay.Channel(server.viewer, channel, owner)
         val playing = current.playbackState
         val title = playing?.contentId?.takeIf { playing.channel == null && it.isNotEmpty() }
         if (title != null) {
@@ -960,25 +985,27 @@ class SiloCastController(
         val disconnectsAtTap = disconnectCount()
         val pick = target.copy(isPicked = true)
         _state.update { it.copy(chosenDeviceId = pick.deviceId) }
-        val play = waitingPlay?.takeIf { _state.value.launch?.isSent == false && it.target.deviceId == target.deviceId }
+        val play = waitingPlay.get()?.takeIf { _state.value.launch?.isSent == false && it.target.deviceId == target.deviceId }
         val goesAlong = play != null && pick.isAt(play.target)
         // Still queued, it would lead the Remote back.
-        if (!goesAlong) {
-            waitingPlay?.end(SiloCastChannelOutcome.Refused(SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart)))
-            waitingPlay = null
-        }
+        if (goesAlong) play?.goesAlong = true
+        else waitingPlay.getAndSet(null)?.channel?.refuse(SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart))
         scope.launch {
             runCatching {
                 ensureConnected(pick, disconnectsAtStart = disconnectsAtTap, isPick = true)
-                if (play == null || _state.value.launch != null || generation != intentGeneration.get()) return@runCatching
+                // Whatever came since decides about the Play.
+                if (play == null || generation != intentGeneration.get()) return@runCatching
+                play.goesAlong = false
+                if (_state.value.launch != null) return@runCatching
                 if (!goesAlong) sayItDidNotStart()
-                else if (waitingPlay === play) launch(pick, play.play, play.consent, owner = play.owner)
+                else if (waitingPlay.get() === play) launch(pick, play.play, play.consent, owner = play.owner)
             }
                 .onFailure { error ->
+                    val why = if (error is CancellationException) SiloCastText.Res(CommonR.string.cast_remote_error_lostTv)
+                        else error.castText(CommonR.string.cast_remote_error_unableToConnect)
+                    // It went along with this connection, which the TV can also have ended.
+                    if (goesAlong && generation == intentGeneration.get() && waitingPlay.compareAndSet(play, null)) play?.channel?.refuse(why)
                     if (error !is CancellationException) {
-                        val why = error.castText(CommonR.string.cast_remote_error_unableToConnect)
-                        // It went along with this connection.
-                        if (goesAlong) play?.end(SiloCastChannelOutcome.Refused(why))
                         _state.update { it.copy(isConnecting = false, connectingDeviceId = null, error = why).chooses(not = pick) }
                     }
                 }
@@ -1093,7 +1120,7 @@ class SiloCastController(
         // sent to this TV, in between.
         val closing = session
         _state.value.replaceChannel(null)
-        waitingPlay?.end(SiloCastChannelOutcome.Dropped)
+        waitingPlay.getAndSet(null)?.channel?.end(SiloCastChannelOutcome.Dropped)
         clearSessionState()
         // No report from the TV will take it away any more.
         _state.update { it.copy(error = null, chosenDeviceId = null) }
@@ -1215,9 +1242,13 @@ class SiloCastController(
         if (opening != null) {
             val job = synchronized(launchJobLock) { launchJob.also { launchJob = null } }
             job?.cancel(CancellationException("Stopped on the remote."))
-            waitingPlay = null
             opening.channel?.end(SiloCastChannelOutcome.Dropped)
             _state.update { if (it.launch?.id == opening.id) it.copy(launch = null, error = null) else it }
+        }
+        // Also one that is between two connections.
+        waitingPlay.get()?.takeIf { it.channel != null }?.let {
+            it.channel?.end(SiloCastChannelOutcome.Dropped)
+            waitingPlay.compareAndSet(it, null)
         }
         sendControl(SiloCastControlCommand.stop(), namesSession = opening == null)
     }
@@ -2176,6 +2207,7 @@ class SiloCastController(
                     quietDisconnect()
                 } else if (launch != null && !launch.isSent && message.error.code in LAUNCH_ERRORS) {
                     // About a launch before this one, whose own answer to its offer is `handoff_cancel`.
+                    launch.channel?.earlierMayPlay = false
                 } else if (channelLaunch?.isSent == true && message.error.code !in CONTROL_ONLY_ERRORS) {
                     failLaunch(
                         when (message.error.code) {
@@ -2261,11 +2293,18 @@ class SiloCastController(
         }
     }
 
-    private suspend fun send(message: SiloCastMessage, over: SiloCastConnection? = session) {
+    /** [isWanted] is asked right before the write, which may have waited behind another frame. False when it said no. */
+    private suspend fun send(
+        message: SiloCastMessage,
+        over: SiloCastConnection? = session,
+        isWanted: suspend () -> Boolean = { true },
+    ): Boolean {
         val connection = over ?: throw SiloCastFailure(CommonR.string.cast_remote_error_notConnected)
         val payload = json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray()
-        sendMutex.withLock {
-            withContext(Dispatchers.IO) { connection.writeFrame(payload) }
+        return sendMutex.withLock {
+            val wanted = isWanted()
+            if (wanted) withContext(Dispatchers.IO) { connection.writeFrame(payload) }
+            wanted
         }
     }
 
@@ -2331,9 +2370,7 @@ class SiloCastController(
             _state.update {
                 // A Play that only waits for its TV at another address goes on.
                 val kept = it.launch?.takeIf { pending -> keepPendingLaunch || pending.id == launchId }
-                if (kept == null && (it.launch?.channel == null || waitingPlay?.play !== it.launch.channel)) {
-                    it.launchLost(SiloCastText.Res(CommonR.string.cast_remote_error_lostTv))
-                }
+                if (kept == null) it.launchLost(SiloCastText.Res(CommonR.string.cast_remote_error_lostTv))
                 (it.pendingReplace?.play as? SiloCastPlay.Channel)?.end(SiloCastChannelOutcome.Dropped)
                 it.copy(
                     connectedTarget = null,

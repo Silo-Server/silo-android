@@ -17,6 +17,7 @@ import org.siloserver.silo.android.cast.SiloCastPlay
 import org.siloserver.silo.android.cast.SiloCastPress
 import org.siloserver.silo.android.cast.SiloCastText
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.livetv.ChannelViewing
 import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.model.livetv.TvChannel
 
@@ -47,11 +48,17 @@ internal class ChannelHandover(
     private var sending: Job? = null
     private var followed: SiloCastPlay.Channel? = null
 
+    /** What stopped here, and for which pick. */
+    private var stopped: Pair<ChannelViewing?, SiloCastPlay.Channel>? = null
+
     private val freeStream: suspend (SiloCastPlay.Channel) -> Unit = { play ->
         withContext(Dispatchers.Main.immediate) {
             // Its end may have come in the meantime, and would not bring the channel here back.
             if (viewer.channel != null && !play.outcome.isCompleted) {
-                giveWay()
+                if (!viewer.gaveWay) {
+                    giveWay()
+                    stopped = viewer.viewing to play
+                }
                 follow(play)
             }
         }
@@ -74,6 +81,8 @@ internal class ChannelHandover(
         cancel()
         sending = viewModelScope.launch {
             val onTv = silocast.takesChannels(press)
+            // That can take a while, and the viewer may have pressed Stop or picked something else since.
+            if (onTv != null && !silocast.stands(press)) return@launch
             if (onTv == false) {
                 next = Next.Here(here)
                 return@launch
@@ -92,31 +101,40 @@ internal class ChannelHandover(
         if (followed === play) return
         followed = play
         viewModelScope.launch {
+            var last = play
             var end = play.outcome.await()
             while (end is SiloCastChannelOutcome.Replaced) {
                 // A newer pick, which somebody else may be following already.
                 if (followed === end.by) return@launch
-                followed = end.by
-                end = end.by.outcome.await()
+                last = end.by
+                followed = last
+                end = last.outcome.await()
             }
+            val isForViewer = silocast.isOfTheViewerHere(last)
+            val comesBack = end is SiloCastChannelOutcome.Refused && isStoppedForViewer()
+            // A pick made since takes care of what stopped here.
+            if (followed !== last) return@launch
+            followed = null
             // The viewer closed it meanwhile.
             if (viewer.channel == null) return@launch
+            if (viewer.gaveWay) {
+                stopped = null
+                if (comesBack) viewer.takeBack() else viewer.close()
+            }
+            if (!isForViewer) return@launch
             when (end) {
-                SiloCastChannelOutcome.Playing -> {
-                    viewer.close()
-                    next = Next.Remote
-                }
-                is SiloCastChannelOutcome.Refused -> {
-                    viewer.takeBack()
-                    next = end.why?.let(Next::Say)
-                }
-                is SiloCastChannelOutcome.Lost -> {
-                    if (viewer.gaveWay) viewer.close()
-                    next = Next.Say(end.why)
-                }
-                else -> if (viewer.gaveWay) viewer.close()
+                SiloCastChannelOutcome.Playing -> next = Next.Remote
+                is SiloCastChannelOutcome.Refused -> next = end.why?.let(Next::Say)
+                is SiloCastChannelOutcome.Lost -> next = end.why?.let(Next::Say)
+                else -> Unit
             }
         }
+    }
+
+    /** The channel that stopped here is still the one on the screen, and its viewer still there. */
+    private suspend fun isStoppedForViewer(): Boolean {
+        val (viewing, play) = stopped ?: return false
+        return silocast.isOfTheViewerHere(play) && viewer.viewing === viewing
     }
 
     private companion object {

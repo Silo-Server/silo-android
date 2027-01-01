@@ -10,6 +10,7 @@ import org.siloserver.silo.cast.SiloCastPlaybackRequest
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
+import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastNowPlayingSummary
 import org.siloserver.silo.common.cast.SiloCastTarget
@@ -77,6 +78,11 @@ internal val SiloCastChannelState.span: ClosedFloatingPointRange<Double>?
         return (from..to).takeIf { to > from }
     }
 
+/** Who uses this phone, as what it shows of a pick needs to know at once. */
+data class SiloCastViewer(val serverId: String, val accountId: String?, val profileId: String?)
+
+val ServerEntry.viewer: SiloCastViewer get() = SiloCastViewer(id, accountId, profileId)
+
 /** What a tap on this phone asks a TV to play. */
 sealed interface SiloCastPlay {
     val serverId: String
@@ -87,10 +93,13 @@ sealed interface SiloCastPlay {
 
     /** The TV's state carries [requestId] once it is on the channel. */
     data class Channel(
-        override val serverId: String,
+        val pickedBy: SiloCastViewer,
         val channel: TvChannel,
+        /** [pickedBy] to compare with who is there later. Somebody who left and came back is not the same. */
+        internal val owner: Deferred<AuthScopeSnapshot?>,
         val requestId: String = UUID.randomUUID().toString(),
     ) : SiloCastPlay {
+        override val serverId get() = pickedBy.serverId
         private val ended = CompletableDeferred<SiloCastChannelOutcome>()
 
         /** What came of this request. It is kept for as long as somebody asks. */
@@ -98,6 +107,14 @@ sealed interface SiloCastPlay {
 
         /** Only the first end counts. */
         internal fun end(outcome: SiloCastChannelOutcome) { ended.complete(outcome) }
+
+        /** The TV had been asked for the channel that this one replaces, and may play that until it is asked for this one. */
+        @Volatile
+        internal var earlierMayPlay = false
+
+        /** The TV does not open it. */
+        internal fun refuse(why: SiloCastText?) =
+            end(if (earlierMayPlay) SiloCastChannelOutcome.Lost(why) else SiloCastChannelOutcome.Refused(why))
     }
 }
 
@@ -109,8 +126,8 @@ sealed interface SiloCastChannelOutcome {
     /** The TV does not open it. */
     data class Refused(val why: SiloCastText?) : SiloCastChannelOutcome
 
-    /** The TV was lost after it had been asked. It may be playing the channel. */
-    data class Lost(val why: SiloCastText) : SiloCastChannelOutcome
+    /** The TV was lost after it had been asked. It may be playing the channel, or the one picked before. */
+    data class Lost(val why: SiloCastText?) : SiloCastChannelOutcome
 
     /** The viewer said no, stopped it, let go of the TV or sent it a title. */
     data object Dropped : SiloCastChannelOutcome

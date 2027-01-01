@@ -678,7 +678,7 @@ private fun RemoteNowPlaying(
         val store: LiveTvStore = koinInject()
         val lineup by store.available.collectAsState()
         val scope = rememberCoroutineScope()
-        val steps = remember(scope, store, controller) { RemoteChannelSteps(scope, store, controller) }
+        val steps = remember(scope, store, controller) { RemoteChannelSteps(scope, store::channelBeside, controller) }
         val actions = active?.contextActions.orEmpty()
         val next = actions.firstOrNull { it.name == SiloCastContextAction.PlayNext }
         val controls: @Composable () -> Unit = {

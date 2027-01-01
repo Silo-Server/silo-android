@@ -12,6 +12,7 @@ import org.siloserver.silo.android.cast.SiloCastArtwork
 import org.siloserver.silo.android.cast.SiloCastControllerState
 import org.siloserver.silo.android.cast.followCastArtwork
 import org.siloserver.silo.android.cast.resolveCastArtwork
+import org.siloserver.silo.android.cast.viewer
 import org.siloserver.silo.android.cast.withTitle
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.network.ServerRegistry
@@ -52,11 +53,9 @@ fun rememberSiloCastArtwork(state: SiloCastControllerState): SiloCastArtwork {
     if (channelId == null) return title
     val store: LiveTvStore = koinInject()
     val active by koinInject<ServerRegistry>().activeEntry.collectAsState()
-    val owner = active?.let { Triple(it.id, it.accountId, it.profileId) }
-    val picked = state.launch?.channel?.channel
-    // What this phone knew of it belongs to who picked it.
-    val pickedBy = remember(picked) { owner }
-    val launched = picked.takeIf { pickedBy == owner }
+    val owner = active?.viewer
+    // What this phone knew of it belongs to who picked it, also when this remote opens later.
+    val launched = state.launch?.channel?.takeIf { it.pickedBy == owner }?.channel
     var artwork by remember(channelId, owner) { mutableStateOf(SiloCastArtwork(isChannel = true, channel = launched)) }
     // This phone's own server, by the channel's ID. A profile that may not see it has only the TV's text.
     LaunchedEffect(channelId, owner, store) { store.followCastArtwork(channelId) { artwork = it } }
