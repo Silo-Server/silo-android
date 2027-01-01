@@ -246,7 +246,8 @@ fun TvAudiobookPlayerScreen(
         onExit()
     }
     DisposableEffect(Unit) {
-        val registration = siloCastReceiver.registerBook { leave() }
+        // Back can have left already, with the server yet to answer. Leaving twice would close the screen below.
+        val registration = siloCastReceiver.registerBook { if (!exitRequested) leave() }
         onDispose {
             viewModel.flushPosition()
             val stop = viewModel.stopPlaybackSession() ?: sessionStop.value

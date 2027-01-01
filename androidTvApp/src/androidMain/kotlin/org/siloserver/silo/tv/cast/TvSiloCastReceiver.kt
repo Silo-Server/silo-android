@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -214,12 +213,13 @@ class TvSiloCastReceiver(
         }
     }
     private var identityEndJob: Job? = null
-    // The player registered last was a channel, so the guide is under it.
-    private var channelWasLast = false
-    private val _handBacks = MutableStateFlow(0)
 
-    /** Above 0 while a phone's login is on its way out after a channel. The guide is that profile's until it is gone. */
-    val handBacks: StateFlow<Int> = _handBacks.asStateFlow()
+    /** This TV is signed in as a phone's profile. What is shown and picked then is that profile's. */
+    val isLent: StateFlow<Boolean> = identityManager.isLent
+
+    /** Live TV is open, with its guide under whatever plays. Nobody can use that until the phone's login is gone. */
+    @Volatile
+    private var guideWaits = false
     // An audiobook, which phones don't see. Guarded by the receiver lock.
     private var book: Book? = null
     // A handoff that is stopping what plays to swap the login. Nothing may be launched under the old one meanwhile.
@@ -346,8 +346,13 @@ class TvSiloCastReceiver(
         advertiser.stop()
         nowPlayingMetadata.track(null)
         val stoppedRun = receiverRun
-        pendingLaunch?.lookup?.cancel()
-        pendingLaunch = null
+        pendingLaunch?.let { launch ->
+            launch.lookup?.cancel()
+            pendingLaunch = null
+            // The player can outlive this, as when the activity is made anew. It must not go on waiting for the launch.
+            val held = activePlayer?.onScreen.takeIf { launch.isChannel }
+            identityCleanupScope.launch(Dispatchers.Main.immediate) { held?.endHeldLaunch(back = true) }
+        }
         // A launch navigation has not taken yet belongs to the session being
         // torn down; it must not open when the TV app comes back.
         launchRequestChannel.tryReceive()
@@ -369,7 +374,7 @@ class TvSiloCastReceiver(
         scope = null
         // Always scheduled, even with no identity yet: a handoff from the
         // session being torn down can still install or reuse one after this.
-        val cleanup = identityCleanupScope.launch {
+        identityCleanupScope.launch {
             // The player's ON_STOP observer runs before this (Activity
             // onStop) and has already queued its final progress report and
             // stopSession, which ride on this temporary identity. Ending it
@@ -384,12 +389,20 @@ class TvSiloCastReceiver(
             // nothing else is left to end them.
             identityManager.endIfNotClaimedSince(stoppedRun)
         }
-        if (channelWasLast && identityManager.activeIdentity != null) cleanup.handsBack()
     }
 
-    private fun Job.handsBack() {
-        _handBacks.update { it + 1 }
-        invokeOnCompletion { _handBacks.update { it - 1 } }
+    /** Call while Live TV is open. Close it when it is not. */
+    fun registerGuide(): Closeable {
+        guideWaits = true
+        return Closeable { guideWaits = false }
+    }
+
+    /**
+     * The guide is next, with nothing over it: the phone's login ends now, unless something plays on it or is on its
+     * way. However its last launch ended.
+     */
+    fun returnGuideToTv() {
+        identityManager.activeIdentity?.let { endUnattendedIdentity(it.controllerDeviceId) }
     }
 
     /**
@@ -457,7 +470,6 @@ class TvSiloCastReceiver(
             identityGeneration = identityGeneration,
         )
         activePlayer = player
-        channelWasLast = onScreen.isChannel
         controllers.values.forEach { clearPreparing(it, refresh = false) }
         _standbyState.value = null
         playerStateChanged(launchId)
@@ -476,11 +488,8 @@ class TvSiloCastReceiver(
                         // handoff, until it leaves or the TV sits idle.
                         if (isLenderConnected(generation)) {
                             scheduleIdentityEnd(generation, IDENTITY_IDLE_MS)
-                        } else if (player.onScreen.isChannel) {
-                            // Nobody can pick from the guide until then.
-                            scheduleIdentityEnd(generation, delayMs = 0, keepIfLenderReturns = true)
                         } else {
-                            scheduleIdentityEnd(generation, keepIfLenderReturns = true)
+                            scheduleIdentityEnd(generation, graceMs(), keepIfLenderReturns = true)
                         }
                     }
                     refreshStandbyState()
@@ -613,7 +622,7 @@ class TvSiloCastReceiver(
             active.onEach { removeControllerLocked(it) }
         }
         // With the standby screen gone the guide is next, and no phone comes back to this login.
-        if (channelWasLast) identityManager.activeIdentity?.let { endUnattendedIdentity(it.controllerDeviceId, delayMs = 0) }
+        if (guideWaits) returnGuideToTv()
         if (closing.isNotEmpty()) DiagnosticsCastLogger.event("TV cast control returned to the TV")
         closing.forEach { goodbye(it, SiloCastCloseReason.TvDisconnected) }
         refreshStandbyState()
@@ -907,7 +916,7 @@ class TvSiloCastReceiver(
                     session.passive = message.presence.passive
                     refreshStandbyState()
                     // The standby screen goes with it, and under that is the guide.
-                    if (session.passive && channelWasLast) endUnattendedIdentity(session.controllerDeviceId)
+                    if (session.passive && guideWaits) returnGuideToTv()
                 }
             }
             is SiloCastMessage.Ping -> session.send(SiloCastMessage.Pong())
@@ -1755,7 +1764,7 @@ class TvSiloCastReceiver(
      */
     private fun scheduleIdentityEnd(
         generationId: String,
-        delayMs: Long = IDENTITY_END_GRACE_MS,
+        delayMs: Long,
         keepIfLenderReturns: Boolean = false,
     ): Unit = synchronized(this) {
         identityEndJob?.cancel()
@@ -1814,16 +1823,16 @@ class TvSiloCastReceiver(
             // hand off again; same-server ones keep controlling the TV.
             runRecovering("authorization after an identity end") { reconcileAuthorization() }
         }
-        if (keepIfLenderReturns && channelWasLast) identityEndJob?.handsBack()
     }
 
+    /** A phone that reconnects within it keeps its login. The guide doesn't wait for that. */
+    private fun graceMs(): Long = if (guideWaits) 0 else IDENTITY_END_GRACE_MS
+
     /** Hands back the profile [deviceId] lent, unless something plays on it or that phone is still here. */
-    private fun endUnattendedIdentity(deviceId: String?, delayMs: Long = IDENTITY_END_GRACE_MS) {
+    private fun endUnattendedIdentity(deviceId: String?) {
         val lent = identityManager.activeIdentity?.takeIf { it.controllerDeviceId == deviceId } ?: return
         if (!isIdentityIdle() || isLenderConnected(lent.generationId)) return
-        // On its way already, and somebody waits for it.
-        if (_handBacks.value > 0 && identityEndJob?.isActive == true) return
-        scheduleIdentityEnd(lent.generationId, delayMs, keepIfLenderReturns = true)
+        scheduleIdentityEnd(lent.generationId, graceMs(), keepIfLenderReturns = true)
     }
 
     /** The launch on its way: to its player, and a channel's until its picture shows or it is refused. */
@@ -1934,15 +1943,15 @@ class TvSiloCastReceiver(
     /**
      * Whether a connection from the phone that lent [generationId] is here.
      * Keeping the profile alive needs only that; using it needs the issuing
-     * connection or its resume token. After a channel one that only watches
-     * is no reason to: no standby screen is over the guide then.
+     * connection or its resume token. Over Live TV one that only watches is
+     * no reason to: no standby screen covers the guide then.
      */
     private fun isLenderConnected(generationId: String): Boolean {
         val identity = identityManager.activeIdentity ?: return false
         if (identity.generationId != generationId) return false
         return synchronized(this) {
             controllers.values.any {
-                it.isAuthorized && it.controllerDeviceId == identity.controllerDeviceId && !(channelWasLast && it.passive)
+                it.isAuthorized && it.controllerDeviceId == identity.controllerDeviceId && !(guideWaits && it.passive)
             }
         }
     }

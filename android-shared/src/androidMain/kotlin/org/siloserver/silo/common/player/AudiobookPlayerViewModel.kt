@@ -365,6 +365,9 @@ class AudiobookPlayerViewModel(
      */
     private var operation: Any? = null
 
+    /** Runs the last [operation], and releases the session in an answer that came too late. */
+    private var request: Job? = null
+
     /** The session the server no longer has, until another is taken. */
     private var missingSession: String? = null
 
@@ -860,7 +863,7 @@ class AudiobookPlayerViewModel(
         val own = Any()
         operation = own
         val isCurrent = { operation === own && !isClosing }
-        viewModelScope.launch {
+        this.request = viewModelScope.launch {
             var next = request
             do {
                 val target = wantedSeconds ?: break
@@ -1885,7 +1888,8 @@ class AudiobookPlayerViewModel(
         }
         activePlaybackTimeline = null
         activePlaybackSourceDurationSeconds = null
-        if (sessionId == null) return null
+        val unfinished = request?.takeIf { it.isActive }
+        if (sessionId == null) return unfinished
         if (stoppingSessionId == sessionId) return null
         stoppingSessionId = sessionId
         return viewModelScope.launch {
@@ -1896,6 +1900,7 @@ class AudiobookPlayerViewModel(
                     // can't skip the prompt drain (covers downloaded/offline-while-
                     // online where no connectivity change triggers it).
                     outboxSyncScheduler.requestSync()
+                    unfinished?.join()
                 }
             } finally {
                 if (stoppingSessionId == sessionId) {

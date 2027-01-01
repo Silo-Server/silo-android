@@ -3,6 +3,10 @@ package org.siloserver.silo.tv.ui.screens.livetv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import org.siloserver.silo.cast.SiloCastChannelError
 import org.siloserver.silo.cast.SiloCastChannelState
 import org.siloserver.silo.cast.SiloCastControlCommand
@@ -233,6 +237,33 @@ internal class TvChannelRemote(
                 requestId = viewer.viewing?.requestId,
             ),
         )
+    }
+}
+
+/**
+ * Hands the phone's login back as soon as Live TV's guide is next, however the phone's launches ended, and returns
+ * what the viewer's own picks go through: nothing they pick from the guide plays under that login. [ask] may have a
+ * question first. With a phone's channel on, another one plays under the same login.
+ */
+@Composable
+internal fun rememberPicksUnderOwnLogin(
+    viewer: LiveViewer,
+    receiver: TvSiloCastReceiver,
+    ask: (() -> Unit) -> Unit,
+): (() -> Unit) -> Unit {
+    DisposableEffect(receiver) {
+        val registration = receiver.registerGuide()
+        onDispose { registration.close() }
+    }
+    val isLent by receiver.isLent.collectAsState()
+    val standby by receiver.standbyState.collectAsState()
+    val isNext = isLent && viewer.channel == null && standby == null
+    LaunchedEffect(receiver, isNext) { if (isNext) receiver.returnGuideToTv() }
+    val question by rememberUpdatedState(ask)
+    return remember(viewer, receiver) {
+        fun mayPick() = !receiver.isLent.value || viewer.channel != null
+        val picks: (() -> Unit) -> Unit = { play -> if (mayPick()) question { if (mayPick()) play() } }
+        picks
     }
 }
 

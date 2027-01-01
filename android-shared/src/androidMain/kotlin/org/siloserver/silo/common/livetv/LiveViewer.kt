@@ -196,9 +196,13 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     /** [ChannelLaunch.id] of the launch whose channel is still opening. */
     val launchId: String? get() = launching?.id
 
-    /** A newer launch is being looked up: what opens now shows nothing any more that counts. */
-    private var launchHeld = false
-    private var shownWhileHeld = false
+    /** A newer launch is being looked up. What was opening for the one before it has stopped, and shows nothing. */
+    internal var launchHeld by mutableStateOf(false)
+        private set
+
+    /** Goes up with a launch of the channel that is on already, which waits for a picture of its own. */
+    internal var relaunches by mutableIntStateOf(0)
+        private set
     private var launchLimit: Job? = null
 
     /** Told when the viewer picks a channel on this device, before it is looked up. */
@@ -256,9 +260,11 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
                 !request.onOpening() -> Unit
                 request.station.id == channel?.id -> {
                     endLaunch()?.onCancelled?.invoke()
-                    viewing = viewing?.copy(requestId = request.requestId)
-                    if (isOpening) beginLaunch(request) else shownViewing = viewing
-                    countShownWhileHeld()
+                    val now = ChannelViewing(viewing?.id ?: UUID.randomUUID().toString(), request.requestId)
+                    viewing = now
+                    if (!isOpening) shownViewing = now
+                    beginLaunch(request)
+                    relaunches++
                     restore()
                     again()
                 }
@@ -286,34 +292,29 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         return launching.also { launching = null }
     }
 
-    /** The remote asked for another channel. The one that still opens comes to nothing, whatever becomes of the other. */
+    /** The remote asked for another channel. The one that still opens stops, whatever becomes of the other. */
     fun holdLaunch() {
-        if (launching == null || launchHeld) return
+        if (launching == null) return
+        if (!isOpening) {
+            // It was on already, and goes on until the other one comes.
+            endLaunch()
+            return
+        }
         launchLimit?.cancel()
         launchHeld = true
-        shownWhileHeld = false
     }
 
     /**
      * The other channel doesn't come. With [goBack] the channel from before both is back; false when there was none
-     * and the caller has to close. Without it the viewer chose here, and what opens is theirs.
+     * and the caller has to close. Without it the viewer chose here, and what was opening does so again, for them.
      */
     fun endHeldLaunch(goBack: Boolean): Boolean {
         if (!launchHeld) return true
         endLaunch()
-        if (!goBack) {
-            countShownWhileHeld()
-            return true
-        }
+        if (!goBack) return true
         val back = shown ?: return false
         if (channel?.id != back.id) goBackTo(back)
         return true
-    }
-
-    private fun countShownWhileHeld() {
-        if (!shownWhileHeld) return
-        shownWhileHeld = false
-        channel?.let(::pictureShown)
     }
 
     /**
@@ -445,11 +446,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
 
     /** The change to [station] is done: with its picture, or because nothing is on there. False when it no longer counts. */
     internal fun isOn(station: TvChannel): Boolean {
-        if (channel?.id != station.id) return false
-        if (launchHeld) {
-            shownWhileHeld = true
-            return false
-        }
+        if (channel?.id != station.id || launchHeld) return false
         val before = shown
         if (before != null && before.id != station.id) previousChannel = before
         shown = station
@@ -542,7 +539,6 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     private fun select(station: TvChannel, guide: GuideUiState, settle: Boolean = false, request: ChannelLaunch? = null) {
         cancelLookup()
         endLaunch()?.onCancelled?.invoke()
-        shownWhileHeld = false
         request?.let(::beginLaunch)
         settling = settle
         pausedWhenLeft = false
@@ -788,9 +784,14 @@ fun BindLiveViewer(
 ) {
     val station = viewer.channel
     val context = LocalContext.current
-    LaunchedEffect(station?.id, viewer.away, viewer.scheduledStop, viewer.liveStopped) {
+    LaunchedEffect(station?.id, viewer.away, viewer.scheduledStop, viewer.liveStopped, viewer.launchHeld) {
         // The picture was stopped as the app left, or after ten minutes of trying.
         if (viewer.away || viewer.scheduledStop != null) return@LaunchedEffect
+        if (viewer.launchHeld) {
+            stream.hold()
+            viewer.stopScheduled(scheduled)
+            return@LaunchedEffect
+        }
         if (station != null && viewer.settling) delay(SETTLE_MS)
         if (station?.mode == "live") {
             viewer.stopScheduled(scheduled)
@@ -800,8 +801,10 @@ fun BindLiveViewer(
                     viewer.otherKindStopped(live = true, awaitStopped)
                 }
                 launch {
-                    stream.state.first { it.live.channelId == station.id && it.live is LiveSessionState.Playing && it.started }
-                    viewer.pictureShown(station)
+                    snapshotFlow { viewer.relaunches }.collectLatest {
+                        stream.state.first { it.live.channelId == station.id && it.live is LiveSessionState.Playing && it.started }
+                        viewer.pictureShown(station)
+                    }
                 }
             }
             stream.state.map { it.live }.distinctUntilChanged().collectLatest { live ->
@@ -836,13 +839,14 @@ fun BindLiveViewer(
                 }
                 scheduled.session.open(station.id, paused = viewer.pausedWhenLeft)
                 launch {
-                    snapshotFlow { viewer.scheduledStatus }.first { !it.loading && !it.failed }
-                    viewer.pictureShown(station)
-                }
-                launch {
-                    // There is no picture to wait for.
-                    scheduled.state.first { it.channelId == station.id && it.phase == ChannelPhase.NothingPlaying }
-                    viewer.isOn(station)
+                    snapshotFlow { viewer.relaunches }.collectLatest {
+                        val hasPicture = merge(
+                            snapshotFlow { viewer.scheduledStatus }.filter { !it.loading && !it.failed }.map { true },
+                            // There is no picture to wait for.
+                            scheduled.state.filter { it.channelId == station.id && it.phase == ChannelPhase.NothingPlaying }.map { false },
+                        ).first()
+                        if (hasPicture) viewer.pictureShown(station) else viewer.isOn(station)
+                    }
                 }
                 launch {
                     scheduled.state.filter { it.channelId == station.id }.mapNotNull { it.phase.refusal() }

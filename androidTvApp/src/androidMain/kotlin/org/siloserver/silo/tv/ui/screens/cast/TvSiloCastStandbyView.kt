@@ -18,6 +18,7 @@ import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material.icons.outlined.TvOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,10 +67,12 @@ fun TvSiloCastStandbyView(
 
 /** Instead of the guide for the moment until the phone's profile, whose guide it is, is signed out. Nothing can be picked. */
 @Composable
-internal fun TvHandBackScreen() {
+internal fun TvHandBackScreen(receiver: TvSiloCastReceiver) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    BackHandler { }
+    // With a phone connected, the standby screen is over this one and takes Back.
+    val standby by receiver.standbyState.collectAsState()
+    BackHandler(enabled = standby == null) { }
     val loading = stringResource(CommonR.string.common_loading)
     Box(
         Modifier.fillMaxSize().background(Color.Black).focusRequester(focus).focusable().semantics { contentDescription = loading },

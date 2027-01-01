@@ -35,7 +35,7 @@ class PlaybackTeardownGate(private val lifecycle: PlaybackSessionLifecycle) {
     private val stopEnded = Job()
 
     /**
-     * Call before the screen navigates away, when one of the two routes below
+     * Call before the screen navigates away, when one of the routes below
      * will follow: [PlaybackSessionLifecycle.awaitPlayerExit] then waits for
      * that stop, even if this screen is gone by the time it ends.
      */
@@ -76,6 +76,11 @@ class PlaybackTeardownGate(private val lifecycle: PlaybackSessionLifecycle) {
      */
     fun stopDetached(expectedSessionId: String?) {
         if (claimed.compareAndSet(false, true)) handOver(expectedSessionId)
+    }
+
+    /** Ends an announced teardown that found no session to stop. */
+    fun stopNothing() {
+        if (claimed.compareAndSet(false, true)) stopEnded.complete()
     }
 
     private fun handOver(expectedSessionId: String?) {

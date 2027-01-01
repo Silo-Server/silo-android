@@ -252,6 +252,18 @@ class TvChannelPlayerViewModelTest {
         assertEquals(Triple(0, 0, false), writesFrom(channelAt()))
     }
 
+    /** The subtitles settle first, and a phone's login that the channel played under must outlast the stop after that. */
+    @Test
+    fun aClosedPlayersStopCanBeWaitedForBeforeItIsAskedFor() = runTest(dispatcher) {
+        val rig = rig(backgroundScope, channelAt())
+        rig.playing()
+        rig.store.clear()
+        assertFalse("stop session-1" in rig.requests)
+        rig.lifecycle.awaitStops()
+        assertTrue("stop session-1" in rig.requests)
+        rig.close()
+    }
+
     /**
      * The channel goes on to its next program. The order of the two players decides here, so this runs on the
      * real main thread, where a view model starts loading the moment it is made.
@@ -374,13 +386,14 @@ class TvChannelPlayerViewModelTest {
         val startBodies: List<kotlinx.serialization.json.JsonObject>,
         val trackWrites: List<String>,
         val positions: List<FinalPlaybackPosition>,
-        private val store: ViewModelStore,
+        val store: ViewModelStore,
         private val client: HttpClient,
         /** Another player over the same server, session manager and lifecycle. */
         val newPlayer: () -> TvPlayerViewModel,
         /** The starts and stops the server saw. */
         val requests: MutableList<String>,
         val identityGeneration: Long,
+        val lifecycle: PlaybackSessionLifecycle,
     ) {
         /** The start answered and the player has its stream. */
         suspend fun playing() = viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading && it.error == null }
@@ -539,7 +552,7 @@ class TvChannelPlayerViewModelTest {
         )
         val viewModel = newPlayer()
         val store = ViewModelStore().also { it.put("player", viewModel) }
-        return Rig(viewModel, startBodies, trackWrites, positions, store, client, ::newPlayer, requests, identities.generation.value)
+        return Rig(viewModel, startBodies, trackWrites, positions, store, client, ::newPlayer, requests, identities.generation.value, lifecycle)
     }
 }
 
