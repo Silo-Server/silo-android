@@ -575,7 +575,7 @@ class SiloCastController(
                         // Nothing here stops for somebody who did not ask for it. And the TV may have taken it
                         // back as soon as it was ready.
                         requireSameViewer(viewer)
-                        if (_state.value.launch?.id != pending.id) return@launch
+                        if (channel.isOver || _state.value.launch?.id != pending.id) return@launch
                         freeStreamHere.forEach { it(channel) }
                     }
                     val launch = when (play) {
@@ -600,7 +600,7 @@ class SiloCastController(
                             } else it
                         }
                         currentCoroutineContext().ensureActive()
-                        val stillWanted = _state.value.launch?.id == pending.id
+                        val stillWanted = channel?.isOver != true && _state.value.launch?.id == pending.id
                         if (stillWanted) {
                             channel?.earlierMayPlay = false
                             waitingPlay.compareAndSet(waiting, null)
@@ -985,7 +985,9 @@ class SiloCastController(
         val disconnectsAtTap = disconnectCount()
         val pick = target.copy(isPicked = true)
         _state.update { it.copy(chosenDeviceId = pick.deviceId) }
-        val play = waitingPlay.get()?.takeIf { _state.value.launch?.isSent == false && it.target.deviceId == target.deviceId }
+        val play = waitingPlay.get()?.takeIf {
+            _state.value.launch?.isSent == false && it.channel?.isOver != true && it.target.deviceId == target.deviceId
+        }
         val goesAlong = play != null && pick.isAt(play.target)
         // Still queued, it would lead the Remote back.
         if (goesAlong) play?.goesAlong = true
