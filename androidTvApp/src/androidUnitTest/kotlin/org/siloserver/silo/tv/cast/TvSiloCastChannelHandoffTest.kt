@@ -440,7 +440,7 @@ class TvSiloCastChannelHandoffTest {
     }
 
     /** Back, on the standby screen or in the player, whichever is there. */
-    private fun backDuringALaunch() = assertTrue(onMain { if (screen.viewer.channel == null) tv.receiver.backFromChannelLaunch() else screen.remote.backFromLaunch() })
+    private fun backDuringALaunch() = assertTrue(onMain { if (screen.viewer.channel == null) tv.receiver.backOnStandby() else screen.remote.backFromLaunch() })
 
     @Test fun backEndsAChannelThatIsOpeningAndKeepsThePhone() {
         tv.Phone(features = knowsChannels).use { phone ->
@@ -456,7 +456,7 @@ class TvSiloCastChannelHandoffTest {
             backDuringALaunch()
             assertEquals("controller_cancelled", phone.cancelled().reason)
             eventually("the TV waits for the phone") { screen.viewer.channel == null && tv.receiver.standbyState.value?.let { it.preparing == null } == true }
-            assertFalse(tv.receiver.backFromChannelLaunch(), "Back disconnects again")
+            assertFalse(tv.receiver.backOnStandby(), "Back disconnects again")
 
             // With a channel on, that one goes on.
             phone.opens("ch-6", "third")
@@ -472,6 +472,47 @@ class TvSiloCastChannelHandoffTest {
             assertEquals("controller_cancelled", phone.cancelled().reason)
             eventually("ch-6 is back") { screen.opens("ch-6") }
             assertFalse(tv.receiver.backFromChannelLaunch())
+        }
+    }
+
+    @Test fun backDuringTheHandoffKeepsThePhoneAndTheLaunchAfterItOpensNothing() {
+        val film = SiloCastLaunchRequest(ReceiverOverTheWire.SERVER_ID, SiloCastPlaybackRequest("movie-1", startFromBeginning = true))
+        // The second once the login is gone, which the phone's server came with.
+        val refusals = setOf("handoff_required", "server_mismatch")
+        fun back(phone: ReceiverOverTheWire.Phone) {
+            assertNotNull(tv.receiver.standbyState.value?.preparing)
+            assertTrue(tv.receiver.backOnStandby())
+            assertEquals("controller_cancelled", phone.cancelled().reason)
+            assertFalse(tv.receiver.backOnStandby(), "Back disconnects again")
+        }
+        tv.Phone(features = knowsChannels).use { phone ->
+            tv.api.pollStatus = "pending"
+            phone.offer()
+            phone.await<SiloCastMessage.HandoffChallenge>()
+            back(phone)
+            tv.api.pollStatus = "approved"
+
+            // It may have been ready, and the launch on its way.
+            phone.handOff()
+            assertTrue(tv.receiver.isLent.value)
+            back(phone)
+            phone.asksFor("ch-5", "first")
+            assertTrue(phone.errorCode() in refusals)
+            eventually("the login is gone") { !tv.receiver.isLent.value }
+
+            phone.handOff()
+            back(phone)
+            phone.say(SiloCastMessage.Launch(film))
+            assertTrue(phone.errorCode() in refusals)
+            assertTrue(asked.isEmpty())
+            assertNull(onScreen())
+
+            // A film on its way to its player is held back as well, and makes room for the next.
+            phone.handOff()
+            phone.say(SiloCastMessage.Launch(film))
+            Thread.sleep(200)
+            back(phone)
+            phone.opens("ch-5", "second")
         }
     }
 
