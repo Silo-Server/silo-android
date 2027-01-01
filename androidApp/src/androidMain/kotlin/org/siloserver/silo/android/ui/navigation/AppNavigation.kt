@@ -1313,6 +1313,13 @@ fun AppNavigation(
                         remoteCommand = start.commandId,
                     )
                 },
+                openChannels = {
+                    // Live TV takes the channel itself, on whichever of its pages is open.
+                    if (navController.currentDestination?.route !in setOf(Route.LiveTv.route, Route.LiveTvChannel.ROUTE)) {
+                        switchTab(Route.LiveTv.route)
+                        navController.popBackStack(Route.LiveTv.route, inclusive = false)
+                    }
+                },
             )
         }
     }

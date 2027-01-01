@@ -29,6 +29,7 @@ data class SiloCastArtwork(
     /** The series or movie on its own line. An episode has its own code and title below it. */
     val heading: String? = null,
     val episodeCode: UiText? = null,
+    /** For a channel, the program that is on. */
     val episodeTitle: String? = null,
     /** Seconds by file ID. */
     val durations: Map<String, Double> = emptyMap(),
@@ -52,6 +53,7 @@ internal fun OnNowEntry.castArtwork(): SiloCastArtwork {
         backdropUrl = backdrop?.url,
         backdropThumbhash = backdrop?.thumbhash,
         hasPortraitPoster = poster != null,
+        episodeTitle = now?.program?.title?.takeIf { it.isNotBlank() },
         isChannel = true,
         channel = channel,
     )

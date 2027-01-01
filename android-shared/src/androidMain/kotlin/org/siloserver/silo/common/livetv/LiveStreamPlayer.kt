@@ -34,6 +34,7 @@ import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,7 +49,9 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.player.PlaybackStatsContext
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.probe.LiveStreamActivity
+import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.LiveTvV2Api
+import org.siloserver.silo.network.apiv2.TvStreamApi
 import org.siloserver.silo.network.apiv2.TvHevc
 
 data class StreamStatus(
@@ -135,8 +138,21 @@ class LiveStreamCleanup {
     private val ends = SupervisorJob()
     internal val scope = CoroutineScope(ends + Dispatchers.Main.immediate)
 
-    /** Returns once the server answered every stop asked for so far. */
-    suspend fun settled() = ends.children.toList().joinAll()
+    /** Sessions whose stop got no answer. The server may still count them. */
+    private val unanswered = ConcurrentHashMap<String, TvStreamApi>()
+
+    internal suspend fun stop(connection: TvStreamApi, id: String) {
+        // That the session is gone is an answer too.
+        if (connection.stop(id).let { it is ApiResult.NetworkError || it is ApiResult.Error && it.code >= 500 }) unanswered[id] = connection
+        else unanswered.remove(id)
+    }
+
+    /** Returns once every stop asked for so far is over: true when the server answered them all. */
+    suspend fun settled(): Boolean {
+        ends.children.toList().joinAll()
+        for ((id, connection) in unanswered.toMap()) stop(connection, id)
+        return unanswered.isEmpty()
+    }
 
     companion object {
         /** A start that is given up can take 35 seconds to answer, and its session is stopped after that. */
@@ -189,6 +205,7 @@ class LiveStreamPlayer(
     private val session = LiveStreamSession(
         scope = viewModelScope,
         cleanup = cleanup.scope,
+        end = cleanup::stop,
         picture = picture,
         now = SystemClock::elapsedRealtime,
         onState = { publish() },
@@ -232,6 +249,9 @@ class LiveStreamPlayer(
     /** The player's own way back to live, which is no seek of the viewer. */
     private var reloading = false
 
+    /** The viewer's other devices. While they play along, Play and Pause are for all of them. */
+    internal var rooms: LiveRooms? = null
+
     /** Remote buttons on TV; on a phone, the system's own controls in Picture in Picture. */
     internal fun connectRemote(context: Context) {
         if (mediaSession == null) {
@@ -244,6 +264,26 @@ class LiveStreamPlayer(
                     ).build()
 
                 override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
+
+                override fun play() {
+                    if (rooms?.setRooms(playing = true) != true) super.play()
+                }
+
+                override fun pause() {
+                    if (rooms?.setRooms(playing = false) != true) super.pause()
+                }
+
+                override fun setPlayWhenReady(playWhenReady: Boolean) {
+                    if (rooms?.setRooms(playWhenReady) != true) super.setPlayWhenReady(playWhenReady)
+                }
+
+                // Rooms that play together stay at live.
+                private fun alone(seek: () -> Unit) { if (rooms?.grouped != true) seek() }
+
+                override fun seekTo(positionMs: Long) = alone { super.seekTo(positionMs) }
+                override fun seekTo(mediaItemIndex: Int, positionMs: Long) = alone { super.seekTo(mediaItemIndex, positionMs) }
+                override fun seekBack() = alone { super.seekBack() }
+                override fun seekForward() = alone { super.seekForward() }
             }
             mediaSession = MediaSession.Builder(context.applicationContext, stream)
                 .setId(UUID.randomUUID().toString())
@@ -579,6 +619,13 @@ class LiveStreamPlayer(
             position = if (atLive) live else (from + player.currentPosition / 1_000.0).coerceAtMost(live),
             room = OLDEST_MS / 1_000.0,
         )
+    }
+
+    /** As the player's own position has it. 0 where the channel can't be rewound, or nothing says. */
+    internal fun secondsBehind(): Double {
+        val player = engine ?: return 0.0
+        val window = window(player) ?: return 0.0
+        return (window.defaultPositionMs - player.currentPosition) / 1_000.0
     }
 
     private fun window(player: ExoPlayer): Timeline.Window? {

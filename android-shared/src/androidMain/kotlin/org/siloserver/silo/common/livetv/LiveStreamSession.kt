@@ -151,6 +151,7 @@ internal class LiveStreamSession(
     private val scope: CoroutineScope,
     /** Outlives the player: a session nobody watches is stopped here. */
     private val cleanup: CoroutineScope,
+    private val end: suspend (TvStreamApi, String) -> Unit,
     private val picture: LivePicture,
     private val now: () -> Long,
     private val onState: (LiveSessionState) -> Unit,
@@ -589,12 +590,12 @@ internal class LiveStreamSession(
         abandoned.removeAll { !it.isActive }
         for (flight in left.flights) abandoned += cleanup.launch {
             val made = (flight.await() as? TvStreamAnswer.Session)?.session ?: return@launch
-            if (made.id != held?.id && made.id != opening?.id) connection.stop(made.id)
+            if (made.id != held?.id && made.id != opening?.id) end(connection, made.id)
         }
     }
 
     private fun release(connection: TvStreamApi, id: String) {
-        releasing += cleanup.launch { connection.stop(id) }
+        releasing += cleanup.launch { end(connection, id) }
     }
 
     private suspend fun beat(connection: TvStreamApi, session: TvStreamSession): Trouble? =

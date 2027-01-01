@@ -1130,6 +1130,11 @@ fun TvAppNavigation(
                     )
                     navController.currentBackStackEntry?.savedStateHandle?.set("remote_command", start.commandId)
                 },
+                openChannels = {
+                    if (navController.currentDestination?.route != TvRoute.LiveTv.route &&
+                        !navController.popBackStack(TvRoute.LiveTv.route, inclusive = false)
+                    ) navController.navigate(TvRoute.LiveTv.route)
+                },
             )
         }
     }

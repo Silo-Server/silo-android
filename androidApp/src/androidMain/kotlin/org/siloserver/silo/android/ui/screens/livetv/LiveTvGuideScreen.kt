@@ -164,6 +164,7 @@ fun LiveTvGuideScreen(
     /** Null in the Live tab, which has nothing to go back to. */
     onBackClick: (() -> Unit)?,
     onWatchChannel: (channelId: String) -> Unit,
+    onPlayOn: (TvChannel) -> Unit,
     onOpenInLibrary: (contentId: String) -> Unit,
     viewer: LiveViewer,
     /** The profile button at the end of the header, in the Live tab. */
@@ -323,6 +324,10 @@ fun LiveTvGuideScreen(
             onWatch = {
                 viewModel.clearSelection()
                 onWatchChannel(selection.channel.id)
+            },
+            onPlayOn = {
+                viewModel.clearSelection()
+                onPlayOn(selection.channel)
             },
             onToggleFavorite = { viewModel.toggleFavorite(selection.channel) },
             onOpenInLibrary = { contentId ->

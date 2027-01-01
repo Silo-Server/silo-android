@@ -2408,7 +2408,12 @@ fun TvPlayerScreen(
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
                     // A channel hears the viewer's own pause from its remote and media buttons.
-                    if (channel != null) return
+                    if (channel != null) {
+                        if (provenance.shouldReconcile && viewModel.uiState.value.isPaused == playWhenReady &&
+                            channel.onSystemPress(playWhenReady)
+                        ) restoreCommittedPlayState()
+                        return
+                    }
                     val pressed = remoteEngine.pressed(playWhenReady)
                     if (watchParty == null && provenance.shouldReconcile &&
                         (pressed == null || devices.transport(viewModel.uiState.value.sessionId, pressed))
@@ -2491,7 +2496,8 @@ fun TvPlayerScreen(
                         oldPosition.mediaItemIndex == newPosition.mediaItemIndex && issuedSeeks.isExternal(newPosition.positionMs)
                     ) {
                         val target = viewModel.roomSourcePositionForPlayer(newPosition.positionMs)
-                        if (target != null) devices.transport(viewModel.uiState.value.sessionId, "seek", target)
+                        if (channel != null) channel.onSystemSeek()
+                        else if (target != null) devices.transport(viewModel.uiState.value.sessionId, "seek", target)
                     }
                     val party = watchParty ?: return
                     // A seek this screen did not issue (notification, headset,

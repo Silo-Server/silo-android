@@ -57,6 +57,9 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
     private val waiting = linkedSetOf<String>()
     private var beforeEverywhere: Set<String>? = null
 
+    /** The request that changes the channel in every room. Until it is settled the rooms are out of the group, but still this playback's. */
+    private var tuning: String? = null
+
     private val on get() = playing.filterTo(linkedSetOf()) { wishes[it] != false } + wishes.filterValues { it }.keys
 
     val state get() = RoomsState(source, playing, on, failures.toMap(), changes.values.any { it.operation.action == "move" })
@@ -90,6 +93,8 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
         waiting.clear()
         beforeEverywhere = null
     }
+
+    fun tunes(operationId: String?) { tuning = operationId }
 
     /** The requests that are still under way, by room. */
     val underWay: Map<String, String> get() = changes.mapValues { it.value.operation.id }
@@ -288,13 +293,17 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
     /** The playback can change its leader, its screens and its episode between two snapshots. */
     private fun follow(roster: RemoteSnapshot) {
         val before = source ?: return
+        if (tuning != null) {
+            source = roster.devices.find { it.id == before.id && it.sessionId != null } ?: before
+            return
+        }
         val expected = wishes.filterValues { it }.keys + changes.filterValues { it.on }.keys
         val candidates = roster.devices.filter {
             it.sessionId != null &&
-                (it.id in playing || it.id == before.id || it.id in expected && it.contentId == before.contentId)
+                (it.id in playing || it.id == before.id || it.id in expected && it.playingId == before.playingId)
         }
         val group = candidates.groupBy { it.groupId ?: it.id }.values.maxWithOrNull(
-            compareBy({ rooms -> rooms.any { it.contentId == before.contentId } }, { it.size }, { rooms -> rooms.any { it.id == before.id } }),
+            compareBy({ rooms -> rooms.any { it.playingId == before.playingId } }, { it.size }, { rooms -> rooms.any { it.id == before.id } }),
         )
         if (group == null) {
             playing = emptySet()

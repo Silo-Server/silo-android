@@ -1608,7 +1608,9 @@ fun PlayerScreen(
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
                     if (channel != null) {
-                        viewModel.takeOutsidePlayPause(playWhenReady, provenance)
+                        if (provenance.shouldReconcile && viewModel.uiState.value.isPaused == playWhenReady &&
+                            channel.onSystemPress(playWhenReady)
+                        ) restoreCommittedPlayState() else viewModel.takeOutsidePlayPause(playWhenReady, provenance)
                         return
                     }
                     val pressed = remoteEngine.pressed(playWhenReady)
@@ -1741,7 +1743,7 @@ fun PlayerScreen(
                         oldPosition.mediaItemIndex == newPosition.mediaItemIndex &&
                         issuedSeeks.isExternal(newPositionMs)
                     ) {
-                        devices.transport(
+                        if (channel != null) channel.onSystemSeek() else devices.transport(
                             viewModel.uiState.value.sessionId, "seek",
                             viewModel.sourceSecondsForPlayerMs(newPositionMs),
                         )

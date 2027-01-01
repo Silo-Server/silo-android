@@ -699,6 +699,7 @@ class PlaybackSessionLifecycle(
                     sessionManager.stopSession(sessionId)
                 }
                 confirmed = sessionId == expectedSessionId && stopResult is ApiResult.Success
+                stopUnanswered = stopResult is ApiResult.NetworkError || stopResult is ApiResult.Error && stopResult.code >= 500
                 when (stopResult) {
                     is ApiResult.Error -> Log.w(TAG, "stopSession error: ${stopResult.code} ${stopResult.message}")
                     is ApiResult.NetworkError ->
@@ -804,6 +805,11 @@ class PlaybackSessionLifecycle(
         val job = synchronized(pendingStopLock) { pendingStopJob } ?: return
         job.join()
     }
+
+    /** The last stop never got to the server, which may go on counting the session's stream until it expires. */
+    @Volatile
+    var stopUnanswered = false
+        private set
 
     @Synchronized
     internal fun expectPlayerStop(stop: Job) {

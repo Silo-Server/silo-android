@@ -14,6 +14,7 @@ import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.livetv.LiveTvFormat
 import org.siloserver.silo.network.apiv2.RemoteDevice
 import org.siloserver.silo.network.apiv2.RemoteGroup
 
@@ -51,9 +52,18 @@ data class RoomsPicker(
     val canGroup: Boolean,
     /** One screen hands the title to another. */
     val moving: Boolean = false,
+    /** What plays is a channel: the one it is on, or changes to. */
+    val channel: RoomsChannel? = null,
 ) {
     val on: List<String> get() = rooms.filter { it.on }.map { it.device.id }
 }
+
+/** [name] is its number and name. While it is [tuning] the rooms still come from another one. */
+data class RoomsChannel(val id: String, val name: String, val tuning: Boolean = false)
+
+private fun RemoteState.channel(source: RemoteDevice): RoomsChannel? =
+    tuning?.takeIf { it.isFor(source) }?.channel?.let { RoomsChannel(it.id, LiveTvFormat.channelName(it), tuning = true) }
+        ?: source.channelId?.let { RoomsChannel(it, source.channelTitle.orEmpty()) }
 
 /** The leader, the other screens that play, this device, the rest. The order holds while the picker is open, so no row moves under a finger. */
 internal fun RemoteState.roomOrder(): List<String> {
@@ -73,7 +83,8 @@ internal fun RemoteState.picker(order: List<String>): RoomsPicker? {
     val roster = roster ?: return null
     val source = rooms.source ?: return null
     val switchable = roster.rooms(rooms).associateBy { it.id }
-    val devices = roster.devices.distinctBy { it.id }
+    // A free screen that can't play channels has nothing to do with one.
+    val devices = roster.devices.distinctBy { it.id }.filter { !it.idle || it.id in switchable || source.channelId == null }
     val listed = devices.map { device ->
         Room(
             device, here = device.id == roster.selfId,
@@ -100,6 +111,7 @@ internal fun RemoteState.picker(order: List<String>): RoomsPicker? {
         },
         canGroup = group,
         moving = rooms.moving,
+        channel = channel(source),
     )
 }
 
@@ -120,7 +132,10 @@ fun rememberRoomsPicker(devices: RemoteDevices): RoomsPicker? {
     LaunchedEffect(state.starting != null) { if (state.starting != null) devices.closePicker() }
     if (!open) return null
     val player = devices.playing.collectAsState()
-    val pausedHere by remember(player) { derivedStateOf { player.value?.let { it.session to it.paused } } }
+    val channel = devices.playingChannel.collectAsState()
+    val pausedHere by remember(player, channel) {
+        derivedStateOf { player.value?.let { it.session to it.paused } ?: channel.value?.let { it.viewing to it.paused } }
+    }
     val picker = state.picker(order)?.let { shown ->
         val alone = shown.source.groupId == null && shown.source.id == state.roster?.selfId
         pausedHere?.takeIf { alone && it.first == shown.source.sessionId }?.let { shown.copy(paused = it.second) } ?: shown

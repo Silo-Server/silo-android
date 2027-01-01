@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.cast
 
 import androidx.activity.compose.LocalActivity
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.EaseOut
@@ -48,6 +49,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Movie
@@ -77,6 +80,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -125,6 +129,7 @@ import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 import org.siloserver.silo.android.cast.SiloCastArtwork
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.ui.components.LeftToRight
@@ -137,10 +142,12 @@ import org.siloserver.silo.android.ui.screens.player.PlayerChrome
 import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.android.ui.util.averageTintFromThumbhash
 import org.siloserver.silo.android.ui.util.formatClockTime
-import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.livetv.LiveTvChannelTile
+import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.Room
+import org.siloserver.silo.common.remote.RoomsChannel
 import org.siloserver.silo.common.remote.RoomsPicker
 import org.siloserver.silo.common.remote.name
 import org.siloserver.silo.common.remote.onlyText
@@ -152,6 +159,7 @@ import org.siloserver.silo.common.remote.text
 import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
+import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.model.settings.SeekIntervalPair
 import org.siloserver.silo.network.apiv2.RemoteGroup
 
@@ -221,7 +229,11 @@ internal class RoomVolume(val session: String, val controls: @Composable () -> U
 @Composable
 fun RoomsPickerHost(devices: RemoteDevices, cast: SiloCastController, immersive: Boolean) {
     val picker = rememberRoomsPicker(devices) ?: return
-    val artwork = rememberSiloCastArtwork(picker.source.contentId)
+    val channel = picker.channel
+    val tuning = stringResource(CommonR.string.tv_player_tuning)
+    val artwork = channel?.let { rememberChannelArtwork(it.id) }
+        ?.let { it.copy(heading = channel.name, episodeTitle = if (channel.tuning) tuning else it.episodeTitle) }
+        ?: rememberSiloCastArtwork(picker.source.contentId)
     val intervals = rememberVideoSeekIntervals(SeekIntervalPair(10, 30))
     RoomsPickerSheet(picker, artwork, devices, rememberWindowFold(), intervals, roomVolume(cast), immersive)
 }
@@ -365,15 +377,16 @@ private fun Modifier.fadeUnderHeader() = graphicsLayer { compositingStrategy = C
 @Composable
 private fun Header(style: RoomsHeader, playing: NowPlaying, modifier: Modifier) {
     val artwork = playing.artwork
+    val channel = playing.picker.channel
     Column(modifier.fillMaxWidth().animateContentSize(motion()), horizontalAlignment = Alignment.CenterHorizontally) {
         when (style) {
             RoomsHeader.Compact -> {
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                     if (LocalDensity.current.fontScale < 1.5f) Poster(artwork, 60.dp)
                     Titles(artwork, large = false, centered = false, Modifier.weight(1f))
-                    PlayButton(playing, 48.dp)
+                    if (channel == null) PlayButton(playing, 48.dp)
                 }
-                LeftToRight {
+                if (channel != null) ChannelTransport(playing, channel, 48.dp) else LeftToRight {
                     Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.spacedBy(4.dp)) {
                         SkipButton(playing, forward = false)
                         Scrubber(playing, Modifier.weight(1f))
@@ -386,7 +399,7 @@ private fun Header(style: RoomsHeader, playing: NowPlaying, modifier: Modifier) 
                     Poster(artwork, 104.dp)
                     Titles(artwork, large = true, centered = false, Modifier.weight(1f))
                 }
-                Scrubber(playing, Modifier.fillMaxWidth().padding(top = 12.dp))
+                if (channel == null) Scrubber(playing, Modifier.fillMaxWidth().padding(top = 12.dp))
                 Transport(playing)
                 Spacer(Modifier.height(14.dp))
             }
@@ -395,7 +408,7 @@ private fun Header(style: RoomsHeader, playing: NowPlaying, modifier: Modifier) 
                 Spacer(Modifier.height(8.dp))
                 Poster(artwork, style.artwork)
                 Titles(artwork, large = true, centered = true, Modifier.fillMaxWidth().padding(top = 16.dp))
-                Scrubber(playing, Modifier.fillMaxWidth().padding(top = 8.dp))
+                if (channel == null) Scrubber(playing, Modifier.fillMaxWidth().padding(top = 8.dp))
                 Transport(playing)
             }
         }
@@ -404,13 +417,44 @@ private fun Header(style: RoomsHeader, playing: NowPlaying, modifier: Modifier) 
 
 @Composable
 private fun Transport(playing: NowPlaying) {
-    LeftToRight {
+    val channel = playing.picker.channel
+    if (channel != null) ChannelTransport(playing, channel, 62.dp) else LeftToRight {
         Row(horizontalArrangement = Arrangement.spacedBy(30.dp), verticalAlignment = Alignment.CenterVertically) {
             SkipButton(playing, forward = false)
             PlayButton(playing, 62.dp)
             SkipButton(playing, forward = true)
         }
     }
+}
+
+/** A channel stays at live in every room, so its buttons change channel instead of skipping. */
+@Composable
+private fun ChannelTransport(playing: NowPlaying, channel: RoomsChannel, size: Dp) {
+    val store: LiveTvStore = koinInject()
+    val scope = rememberCoroutineScope()
+    val now by rememberUpdatedState(channel.id)
+    val source by rememberUpdatedState(playing.source)
+    val devices = playing.devices
+    val steps = remember(scope, store, devices) {
+        // It is for this playback. Another channel there is somebody else's pick.
+        fun playback() = source.id to now
+        RemoteChannelSteps(
+            scope, store::channelBeside, ::playback, stands = { it == playback() },
+            current = { now }, tune = { next, _ -> devices.tune(source, next) },
+        )
+    }
+    LeftToRight {
+        Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(30.dp), Alignment.CenterVertically) {
+            ChannelButton(Icons.Filled.KeyboardArrowDown, CommonR.string.tv_player_channelDown) { steps.step(-1) }
+            PlayButton(playing, size)
+            ChannelButton(Icons.Filled.KeyboardArrowUp, CommonR.string.tv_player_channelUp) { steps.step(1) }
+        }
+    }
+}
+
+@Composable
+private fun ChannelButton(icon: ImageVector, @StringRes label: Int, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.size(48.dp)) { Icon(icon, stringResource(label), Modifier.size(32.dp), tint = Paper) }
 }
 
 /** The series poster for an episode, so its still cannot spoil it. */
@@ -422,8 +466,10 @@ private fun Poster(artwork: SiloCastArtwork, height: Dp) {
             .background(Color.White.copy(alpha = 0.06f)).border(0.5.dp, Color.White.copy(alpha = 0.1f), shape),
         contentAlignment = Alignment.Center,
     ) {
-        if (artwork.posterUrl == null && artwork.posterThumbhash == null) Icon(Icons.Outlined.Movie, null, tint = Quiet)
-        else ThumbhashImage(artwork.posterUrl, artwork.posterThumbhash, contentDescription = null, Modifier.fillMaxSize(), ContentScale.Crop)
+        if (artwork.posterUrl == null && artwork.posterThumbhash == null) {
+            if (artwork.channel != null) LiveTvChannelTile(artwork.channel, height * 0.5f)
+            else Icon(if (artwork.isChannel) Icons.Outlined.Tv else Icons.Outlined.Movie, null, tint = Quiet)
+        } else ThumbhashImage(artwork.posterUrl, artwork.posterThumbhash, contentDescription = null, Modifier.fillMaxSize(), ContentScale.Crop)
     }
 }
 

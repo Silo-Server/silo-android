@@ -38,6 +38,10 @@ class TvChannelPlayback(
     val onPictureMoves: () -> Unit,
     /** Hands out "go to live" while this player is mounted, null when it leaves. */
     val onTransport: (goToLive: (() -> Unit)?) -> Unit,
+    /** Play or Pause from a headset or the lock screen. True when the rooms that play along take it. */
+    val onSystemPress: (playing: Boolean) -> Boolean,
+    /** As [onSystemPress], for a seek. Rooms that play together stay at live. */
+    val onSystemSeek: () -> Unit,
     /** Hands out the player as a phone would see it in a film, null when it leaves. The channel is what phones control. */
     val onRemote: (TvSiloCastPlayer?) -> Unit,
 )

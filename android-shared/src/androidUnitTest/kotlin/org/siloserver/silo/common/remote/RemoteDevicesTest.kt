@@ -19,6 +19,7 @@ import java.time.Duration
 import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +44,7 @@ import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.StartParams
 import org.siloserver.silo.common.player.testSequencedPlayback
+import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlayMethod
@@ -50,6 +52,7 @@ import org.siloserver.silo.model.playback.PlaybackSessionResponse
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
+import org.siloserver.silo.network.IdentityTransitionKind
 import org.siloserver.silo.network.DeviceMetadataProvider
 import org.siloserver.silo.network.SiloDeviceMetadata
 import org.siloserver.silo.network.SiloJson
@@ -1849,6 +1852,275 @@ class RemoteDevicesTest {
         assertTrue(devices.state.value.rooms.joining.isEmpty())
     }
 
+    @Test fun aChannelIsReportedByItsViewingAndNothingOfATitle() = withChannels {
+        assertEquals(listOf("direct_start", "channels"), server.synced.last().features)
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = true))
+        settle()
+        val told = server.synced.last()
+        assertEquals(listOf(viewing(1), "ch-5", true), listOf(told.sessionId, told.channelId, told.paused))
+        assertEquals(listOf(null, null, null, null, null), listOf(told.contentId, told.position, told.sampledAtMs, told.audioTrackId, told.subtitleTrackId))
+        live.watch(null)
+        settle()
+        assertEquals(listOf(null, null), server.synced.last().let { listOf(it.sessionId, it.channelId) }, "the server answered its stop")
+    }
+
+    @Test fun aServerThatDoesNotKnowChannelsHearsNothingOfThem() = remote {
+        player.close()
+        devices.attach(live)
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        assertTrue(server.synced.none { it.channelId != null || it.sessionId == viewing(1) || "channels" in it.features.orEmpty() })
+    }
+
+    @Test fun aChannelStartsUnderTheIdOfItsCommandOnceItsPictureShows() = withChannels {
+        server.publish(commands = listOf(channelCommand("start", "ch-5", opens = viewing(1), operationAction = "launch")))
+        advanceTimeBy(500)
+        assertEquals(1, live.shows, "Live TV comes to the screen")
+        assertTrue(server.replies.isEmpty(), "there is no picture yet")
+        settle()
+        assertEquals("started" to viewing(1), server.replies.single().let { it.result to it.sessionId })
+
+        live.watch(null)
+        settle()
+        live.refuses = "stream_limit_reached"
+        server.publish(commands = listOf(channelCommand("start", "ch-6", opens = viewing(2), operationAction = "launch")))
+        settle()
+        assertEquals(listOf("failed", null, "stream_limit_reached"), server.replies.last().let { listOf(it.result, it.sessionId, it.reason) })
+    }
+
+    @Test fun aChannelThatNeverStartsIsGivenUpBeforeTheServerDoes() = withChannels {
+        live.picturesAfterMs = null
+        server.publish(commands = listOf(channelCommand("start", "ch-5", opens = viewing(1), operationAction = "move")))
+        advanceTimeBy(95_000)
+        assertEquals("failed", server.replies.single().result)
+        assertNull(live.viewing, "it must not come up later by itself")
+    }
+
+    @Test fun aRefusedChannelChangeSaysWhatStillPlays() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        live.refuses = "channel_unavailable"
+        server.publish(commands = listOf(channelCommand("tune", "ch-6", session = viewing(1), opens = viewing(2))))
+        settle()
+        assertEquals(listOf("failed", viewing(1), "channel_unavailable"), server.replies.single().let { listOf(it.result, it.sessionId, it.reason) })
+
+        live.refuses = null
+        server.publish(commands = listOf(channelCommand("tune", "ch-7", session = viewing(1), opens = viewing(3))))
+        settle()
+        assertEquals("started" to viewing(3), server.replies.last().let { it.result to it.sessionId })
+        server.publish(commands = listOf(channelCommand("tune", "ch-8", session = "somebody-else", opens = viewing(4))))
+        settle()
+        assertEquals("failed" to viewing(3), server.replies.last().let { it.result to it.sessionId }, "that is not what plays here")
+        assertEquals(listOf("ch-6", "ch-7"), live.opened)
+    }
+
+    /** Both commands still name the first viewing, because the server heard of no other. */
+    @Test fun aNewerChannelChangeTakesThePlaceOfOneThatIsNotAnswered() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        live.picturesAfterMs = null
+        server.publish(commands = listOf(channelCommand("tune", "ch-6", session = viewing(1), opens = viewing(2))))
+        settle()
+        live.picturesAfterMs = 1_000
+        server.publish(commands = listOf(channelCommand("tune", "ch-7", session = viewing(1), opens = viewing(3))))
+        settle()
+        settle()
+        assertEquals(listOf("started" to viewing(3)), server.replies.map { it.result to it.sessionId })
+
+        live.picturesAfterMs = null
+        server.publish(commands = listOf(channelCommand("tune", "ch-8", session = viewing(3), opens = viewing(4))))
+        settle()
+        server.publish(commands = listOf(channelCommand("stop", "ch-5", session = viewing(3), operationAction = "stop_all")))
+        settle()
+        assertEquals("ended" to viewing(3), server.replies.last().let { it.result to it.sessionId })
+        assertNull(live.viewing)
+    }
+
+    @Test fun aStopNobodyConfirmedIsNotCalledAnEnd() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        live.confirmsStops = false
+        server.publish(commands = listOf(channelCommand("stop", "ch-5", session = viewing(1), operationAction = "stop_all")))
+        settle()
+        assertTrue(server.replies.isEmpty(), "its stream may still be taken")
+    }
+
+    @Test fun playBringsARoomOfAGroupToLiveAndResumesOneAlone() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = true))
+        val here = self.idleCopy().copy(channels = true, sessionId = viewing(1), channelId = "ch-5", paused = true)
+        server.publish(devices = listOf(here, idle))
+        settle()
+        server.publish(commands = listOf(channelCommand("play", "ch-5", session = viewing(1))))
+        settle()
+        assertEquals(0 to false, live.goneLive to live.now?.paused)
+        live.setPlaying(false)
+        server.publish(devices = listOf(here.copy(groupId = "g"), leader.copy(contentId = null, fileId = null, channelId = "ch-5")))
+        settle()
+        server.publish(commands = listOf(channelCommand("play", "ch-5", session = viewing(1))))
+        settle()
+        assertEquals(1 to false, live.goneLive to live.now?.paused)
+    }
+
+    /** The server frees a stream when it hears that a viewing is over, so it must not hear it too early. */
+    @Test fun aViewingIsToldUntilItsOwnStopIsAnsweredAndNoLongerThanThat() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        live.confirmsStops = false
+        live.watch(RemoteChannel(viewing(2), "ch-6", paused = false))
+        settle()
+        assertEquals(viewing(1), server.synced.last().sessionId, "its session still lives")
+        server.publish(commands = listOf(channelCommand("stop", "ch-5", session = viewing(1))))
+        settle()
+        assertTrue(server.replies.isEmpty(), "nobody knows that it ended")
+        live.confirmsStops = true
+        settle()
+        assertEquals("ended" to viewing(1), server.replies.single().let { it.result to it.sessionId })
+        assertEquals(0 to viewing(2), live.stops to server.synced.last().sessionId, "what the viewer went on to plays")
+
+        live.confirmsStops = false
+        live.watch(null)
+        advanceTimeBy(20_000)
+        assertEquals(viewing(2), server.synced.last().sessionId)
+        live.watch(RemoteChannel(viewing(3), "ch-7", paused = false))
+        settle()
+        assertEquals(viewing(3), server.synced.last().sessionId, "a picture is not kept from the others that long")
+    }
+
+    @Test fun theNextProfileHearsNothingOfTheChannelThatWasOpenedBefore() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        devices.opens(viewing(2))
+        identity.changing(IdentityTransitionKind.PROFILE_SWITCH) { }
+        settle()
+        val before = server.synced.size
+        // Live TV is still there for a moment: a pause, and the picture of the next channel.
+        live.setPlaying(false)
+        live.watch(RemoteChannel(viewing(2), "ch-6", paused = false))
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        server.publish()
+        settle()
+        assertTrue(server.synced.size > before)
+        assertEquals(emptyList(), server.synced.drop(before).mapNotNull { it.channelId })
+
+        live.watch(RemoteChannel(viewing(3), "ch-7", paused = false))
+        settle()
+        assertEquals("ch-7", server.synced.last().channelId, "what this profile picked")
+    }
+
+    @Test fun aChannelChangeIsDoneOnceItsPictureShowsAlsoWhenNobodyAnswersForTheOneBefore() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        live.confirmsStops = false
+        server.publish(commands = listOf(channelCommand("tune", "ch-6", session = viewing(1), opens = viewing(2))))
+        advanceTimeBy(8_000)
+        assertTrue(server.replies.isEmpty())
+        advanceTimeBy(5_000)
+        assertEquals("started" to viewing(2), server.replies.single().let { it.result to it.sessionId })
+        assertEquals(viewing(2), server.synced.last().sessionId)
+    }
+
+    @Test fun aChannelChangeDoesNotOutliveItsCommandOrThisDevicesConnection() = withChannels {
+        fun tunes(number: Int) = server.publish(
+            commands = listOf(channelCommand("tune", "ch-6", session = viewing(1), opens = viewing(number))),
+        )
+        live.picturesAfterMs = null
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        tunes(2)
+        settle()
+        assertEquals(viewing(2), live.viewing)
+        server.publish(commands = emptyList())
+        settle()
+        assertEquals(viewing(1) to 0, live.viewing to server.replies.size, "the server took it back")
+        tunes(3)
+        settle()
+        assertEquals(viewing(3), live.viewing)
+        leave()
+        settle()
+        assertEquals(viewing(1), live.viewing, "nobody would hear of the new one")
+    }
+
+    @Test fun aCommandForAnEarlierChannelDoesNotReachWhatTheViewerPickedSince() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        server.publish(commands = listOf(channelCommand("tune", "ch-6", session = viewing(1), opens = viewing(2))))
+        settle()
+        settle()
+        live.watch(RemoteChannel(viewing(3), "ch-7", paused = false))
+        settle()
+        server.replies.clear()
+        server.publish(commands = listOf(channelCommand("stop", "ch-6", session = viewing(1))))
+        settle()
+        assertEquals("failed", server.replies.single().result)
+        assertEquals(viewing(3) to 0, live.viewing to live.stops)
+    }
+
+    /** The rooms of a group stop and start for a channel change. Their viewers agreed to the playback before. */
+    @Test fun aPhoneComesBackAfterAChannelChangeWithoutAQuestionOnlyIfItPlayed() {
+        fun changed(played: Boolean) {
+            withChannels(tv = false) {
+                if (played) live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+                settle()
+                server.publish(commands = listOf(channelCommand("stop", "ch-5", session = viewing(1), operationAction = "tune")))
+                settle()
+                // After a second quick change the start belongs to another operation.
+                server.publish(commands = listOf(channelCommand("start", "ch-6", opens = viewing(2), operationAction = "tune")))
+                settle()
+                settle()
+                assertEquals(listOf("ended", if (played) "started" else "failed"), server.replies.map { it.result })
+            }
+        }
+        changed(played = true)
+        changed(played = false)
+    }
+
+    @Test fun aChannelChangeForAllRoomsFollowsASourceThatJustChanged() = withChannels(tv = false) {
+        val tv = leader.copy(contentId = null, fileId = null, channelId = "ch-5", channels = true)
+        val other = idle.copy(sessionId = "k", channelId = "ch-5", groupId = "g", channels = true)
+        server.publish(devices = listOf(self.idleCopy(), tv, other))
+        settle()
+        assertFalse(devices.tuneRooms("unknown", channel("ch-6")))
+        server.operationError = "conflict"
+        assertTrue(devices.tuneRooms("k", channel("ch-6")))
+        advanceTimeBy(200)
+        server.operationError = null
+        server.publish(devices = listOf(self.idleCopy(), tv, other.copy(sessionId = "k2")))
+        settle()
+        settle()
+        assertEquals(listOf("k" to "ch-6", "k2" to "ch-6"), server.operations.map { it.sessionId to it.channelId }.distinct())
+        assertTrue(server.operations.all { it.action == "tune" && it.sourceId == other.id })
+        assertNull(devices.state.value.tuning)
+
+        server.publish(devices = listOf(self.idleCopy(), tv.copy(groupId = null, sessionId = "alone")))
+        settle()
+        assertFalse(devices.tuneRooms("alone", channel("ch-6")), "one screen is its own matter")
+
+        server.publish(devices = listOf(self.idleCopy(), tv, other))
+        settle()
+        server.holdOperations = true
+        devices.tuneRooms("k", channel("ch-7"))
+        settle()
+        assertEquals("ch-7", devices.tuningTo("k"))
+        // Its viewer picked something else there meanwhile.
+        server.publish(devices = listOf(self.idleCopy(), tv, other.copy(sessionId = "k3", channelId = "ch-9", groupId = null)))
+        settle()
+        assertNull(devices.state.value.tuning)
+    }
+
+    @Test fun aPickerForAChannelLeavesOutScreensThatCannotPlayOne() {
+        val tv = leader.copy(contentId = null, fileId = null, channelId = "ch-5", channelName = "News", channelNumber = "5", groupId = null)
+        val able = idle.copy(id = "able", channels = true)
+        val roster = RemoteSnapshot("me", 1, 0, listOf(tv, idle, able))
+        val state = RemoteState(roster, group = true, launch = true, channels = true, rooms = RoomsState(tv, setOf(tv.id), setOf(tv.id)))
+        val picker = assertNotNull(state.picker(state.roomOrder()))
+        assertEquals(listOf(tv.id, "able"), picker.rooms.map { it.device.id })
+        assertEquals(RoomsChannel("ch-5", "5 News"), picker.channel)
+        val phone = able.copy(id = "phone", platform = "android")
+        val launches = state.copy(roster = roster.copy(devices = listOf(tv, phone, phone.copy(id = "older", channels = false))))
+        assertEquals(listOf("phone", "older"), launches.launchTargets().map { it.id })
+        assertEquals(listOf("phone"), launches.launchTargets(channel = true).map { it.id })
+    }
+
     private fun RemoteDevice.idleCopy() = RemoteDevice(id, name, platform)
 
     private val params = StartParams(
@@ -1869,14 +2141,25 @@ class RemoteDevicesTest {
         paused: Boolean = false,
         operationAction: String = action,
         operation: String = UUID.randomUUID().toString(),
+        opens: String? = if (session == null) UUID.randomUUID().toString() else null,
     ) = RemoteCommand(
         id = UUID.randomUUID().toString(), operationId = operation, operationAction = operationAction, action = action,
         sessionId = session, contentId = content, fileId = file, position = 100.0, paused = paused,
-        playbackAttemptId = if (session == null) UUID.randomUUID().toString() else null,
+        playbackAttemptId = opens,
         expiresAtMs = serverNow() + 90_000,
     )
 
-    private inner class Fixture(val test: TestScope, tv: Boolean, sampleTime: Boolean, timings: SyncTimings) {
+    private fun channelCommand(
+        action: String, channel: String, session: String? = null, opens: String? = null, operationAction: String = action,
+        operation: String = UUID.randomUUID().toString(),
+    ) = command(action, session, operationAction = operationAction, operation = operation, opens = opens)
+        .copy(contentId = null, fileId = null, position = null, channelId = channel)
+
+    private fun viewing(number: Int) = "00000000-0000-4000-8000-00000000000$number"
+
+    private fun channel(id: String) = TvChannel(id = id, number = id.removePrefix("ch-"), name = "Channel", mode = "live")
+
+    private inner class Fixture(val test: TestScope, tv: Boolean, sampleTime: Boolean, timings: SyncTimings, channels: Boolean = false) {
         /** What the viewer's watch progress was set to. */
         val saved = mutableListOf<Double>()
         val server = Server(test)
@@ -1904,8 +2187,9 @@ class RemoteDevicesTest {
             personalDataRepository = PersonalDataRepository(PersonalDataApi(HttpClient())),
             scope = test.backgroundScope,
         )
+        val identity = DefaultIdentityTransitionBarrier()
         val devices = RemoteDevices(
-            PlaybackV2Api(server.client, ApiV2Gate.Unrestricted), tokens, DefaultIdentityTransitionBarrier(),
+            PlaybackV2Api(server.client, ApiV2Gate.Unrestricted), tokens, identity,
             object : DeviceMetadataProvider {
                 override suspend fun current() = SiloDeviceMetadata("me", "Bedroom", "android-tv")
             },
@@ -1913,6 +2197,8 @@ class RemoteDevicesTest {
         )
         val player = Player(devices, test, changesSpeed = !tv)
         val opened = mutableListOf<RemoteStart>()
+        val live = LiveTv(devices, test)
+        private val foreground: Job
 
         /** A leader that has landed says so a few times. */
         fun leaderPlaysOn() = repeat(2) { again ->
@@ -1935,8 +2221,10 @@ class RemoteDevicesTest {
             }
             if (!sampleTime) server.features -= "remote_sample_time_v1"
             server.platform = if (tv) "android_tv" else "android"
-            test.backgroundScope.launch {
-                devices.foreground(tv, canOpen = { true }) { start ->
+            if (channels) server.features += "remote_channels_v1"
+            test.backgroundScope.launch { devices.channelStart.collect { if (it != null) live.take(it) } }
+            foreground = test.backgroundScope.launch {
+                devices.foreground(tv, canOpen = { true }, openChannels = { live.shows++ }) { start ->
                     opened += start
                     // Mounted, but its first frame never comes.
                     player.open(Frame(
@@ -1945,6 +2233,9 @@ class RemoteDevicesTest {
                 }
             }
         }
+
+        /** The app goes to the background. */
+        fun leave() = foreground.cancel()
 
         fun settle() { test.advanceTimeBy(1_600); test.runCurrent() }
         fun advanceTimeBy(ms: Long) { test.advanceTimeBy(ms); test.runCurrent() }
@@ -1964,6 +2255,75 @@ class RemoteDevicesTest {
         assertEquals("g", fixture.devices.state.value.roster?.self?.groupId)
         fixture.server.replies.clear()
         fixture.body()
+    }
+
+    /** A screen of a server that knows channels. Nothing plays yet. */
+    private fun withChannels(tv: Boolean = true, body: suspend Fixture.() -> Unit) = runTest {
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
+        val fixture = Fixture(this, tv, sampleTime = true, SyncTimings(), channels = true)
+        fixture.server.publish(devices = listOf(self.idleCopy().copy(channels = true), idle.copy(channels = true)))
+        fixture.devices.attach(fixture.live)
+        fixture.settle()
+        fixture.server.replies.clear()
+        fixture.body()
+    }
+
+    /** Live TV, whose picture comes [picturesAfterMs] later, or not at all. */
+    private class LiveTv(private val devices: RemoteDevices, private val test: TestScope) : RemoteChannelPlayer {
+        var shows = 0
+        var picturesAfterMs: Long? = 1_000
+        var refuses: String? = null
+        var confirmsStops = true
+        val opened = mutableListOf<String>()
+        var stops = 0
+        var goneLive = 0
+        private var opening: RemoteChannelStart? = null
+        var now: RemoteChannel? = null
+            private set
+
+        override val viewing get() = opening?.viewing ?: now?.viewing
+
+        fun take(start: RemoteChannelStart) {
+            devices.takeChannelStart(start)
+            open(start)
+        }
+
+        /** The viewer's own pick. */
+        fun watch(channel: RemoteChannel?) {
+            opening = null
+            now = channel
+            devices.report(this, channel)
+        }
+
+        override fun open(start: RemoteChannelStart) {
+            opening?.end(RemoteChannelStart.End.Refused(null))
+            opening = start
+            opened += start.channelId
+            test.backgroundScope.launch {
+                delay(picturesAfterMs ?: return@launch)
+                if (opening !== start || !start.isWanted()) return@launch
+                opening = null
+                refuses?.let { return@launch start.end(RemoteChannelStart.End.Refused(it)) }
+                now = RemoteChannel(start.viewing, start.channelId, paused = false)
+                devices.report(this@LiveTv, now)
+                start.end(RemoteChannelStart.End.Shown)
+            }
+        }
+
+        override fun giveUp(start: RemoteChannelStart) {
+            if (opening === start) opening = null
+            start.end(RemoteChannelStart.End.Refused(null))
+        }
+
+        override fun setPlaying(playing: Boolean) { watch(now?.copy(paused = !playing)) }
+        override fun goLive() { goneLive++; setPlaying(true) }
+        override suspend fun stop(): Boolean {
+            stops++
+            opening?.end(RemoteChannelStart.End.Refused(null))
+            watch(null)
+            return confirmsStops
+        }
+        override suspend fun stopped() = confirmsStops
     }
 
     private data class Frame(

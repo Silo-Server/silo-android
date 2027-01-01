@@ -12,6 +12,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -33,16 +34,19 @@ import androidx.navigation.NavHostController
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.cast.SiloCastController
+import org.siloserver.silo.android.cast.SiloCastPlay
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.navigation.SoloPlayer
 import org.siloserver.silo.android.ui.navigation.SoloPlayerWindow
 import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.android.ui.screens.cast.SiloCastReplaceDialog
+import org.siloserver.silo.android.ui.screens.cast.SiloCastTargetPickerSheet
 import org.siloserver.silo.android.ui.screens.player.MobileChannelPlayback
 import org.siloserver.silo.android.ui.screens.player.PlayerScreen
 import org.siloserver.silo.android.ui.screens.player.PlayerViewModel
@@ -60,9 +64,12 @@ import org.siloserver.silo.common.livetv.ReportScheduledPause
 import org.siloserver.silo.common.livetv.ScheduledChannelWaiting
 import org.siloserver.silo.common.livetv.StreamStatus
 import org.siloserver.silo.common.livetv.TrackPlayback
+import org.siloserver.silo.common.livetv.rememberLiveRooms
+import org.siloserver.silo.common.livetv.settledWith
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.player.video.ChannelPlaybackContext
+import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.livetv.ChannelPhase
 import org.siloserver.silo.livetv.ChannelPlay
@@ -155,6 +162,8 @@ private fun ChannelPlayer(
             onStartFailed = { transient, reason -> session.playerStartFailed(play, transient, reason) },
             onPlayback = { position, playing -> session.playerReported(play, context.onSchedule(position), playing) },
             onTransport = { viewer.scheduledLive = it },
+            onSystemPress = { viewer.rooms?.setRooms(it) == true },
+            onSystemSeek = { viewer.rooms?.takeIf { it.grouped }?.goLive() },
         )
     }
     CompositionLocalProvider(
@@ -281,16 +290,16 @@ fun LiveTvDestination(
     val silocast: SiloCastController = koinInject()
     val resources = LocalResources.current
     val context = LocalContext.current
+    val devices: RemoteDevices = koinInject()
     val stream: LiveStreamPlayer = koinViewModel()
-    val liveStops: LiveStreamCleanup = koinInject()
-    val programStops: PlaybackSessionLifecycle = koinInject()
+    val lifecycle: PlaybackSessionLifecycle = koinInject()
+    val cleanup: LiveStreamCleanup = koinInject()
+    /** A channel another device is being picked for. */
+    var playOn by remember { mutableStateOf<SiloCastPlay.Channel?>(null) }
     val handover = viewModel {
         ChannelHandover(
-            silocast, viewer, giveWay = { viewer.giveWay(stream, scheduled) },
-            settled = {
-                programStops.awaitStops()
-                liveStops.settled()
-            },
+            silocast, viewer, devices.state, tuneRooms = { silocast.tuneRooms(devices, it) },
+            giveWay = { viewer.giveWay(stream, scheduled) }, settled = { cleanup.settledWith(lifecycle) },
         )
     }
     val pass by rememberUpdatedState(requestPlay)
@@ -318,6 +327,17 @@ fun LiveTvDestination(
         }
     }
     if (viewer.channel != null) SiloCastReplaceDialog(silocast)
+    playOn?.let { play ->
+        SiloCastTargetPickerSheet(
+            play = play,
+            onDismiss = { playOn = null },
+            onLaunched = {
+                handover.cancel()
+                handover.sent(play)
+            },
+            controller = silocast,
+        )
+    }
     viewer.TrackPlayback(activePlayback)
     val store = koinInject<org.siloserver.silo.livetv.LiveTvStore>()
     // Solo video opens in a window of its own over the channel and takes the
@@ -331,6 +351,16 @@ fun LiveTvDestination(
             viewer.releaseScheduled?.invoke()
         }
     }
+    val rooms = rememberLiveRooms(
+        devices, viewer, stream, scheduled, guide, store, LocalActivity.current, requestPlay,
+        settled = { cleanup.settledWith(lifecycle) },
+        close = {
+            viewer.close()
+            stream.stop()
+            scheduled.session.close()
+            viewer.releaseScheduled?.invoke()
+        },
+    )
     val smallWindow = koinInject<SiloPictureInPictureCoordinator>()
     val smallWindowEnabled by koinInject<PlayerSettingsStore>().pictureInPictureEnabledFlow.collectAsState(initial = true)
     LiveWindow(viewer)
@@ -380,6 +410,10 @@ fun LiveTvDestination(
                         viewModel = guide,
                         onBackClick = onExit.takeIf { tabGlass == null },
                         onWatchChannel = watch,
+                        onPlayOn = { channel ->
+                            val play = silocast.pick(channel)
+                            if (play != null) guard.run { playOn = play }
+                        },
                         onOpenInLibrary = onOpenInLibrary,
                         viewer = viewer,
                         profileMenu = profileMenu,
@@ -388,6 +422,7 @@ fun LiveTvDestination(
             }
         },
         scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format) },
+        rooms = rooms,
         pictureInPicture = remember(smallWindow, smallWindowEnabled) { LivePictureInPicture(smallWindow, smallWindowEnabled) },
     )
 }

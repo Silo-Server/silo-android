@@ -162,6 +162,7 @@ fun IncomingRemotePlayback(devices: RemoteDevices) {
 
 @Composable
 fun RemoteFailure.text(): String = when {
+    "limit" in reason && channel -> stringResource(R.string.tv_live_refused_limit_title)
     // The limit says what to do about it.
     "limit" in reason -> stringResource(R.string.remote_devices_limit)
     // All screens play the same version, so another one has to be picked.
@@ -170,6 +171,7 @@ fun RemoteFailure.text(): String = when {
     reason == DECLINED && skipped.isNotEmpty() ->
         stringResourceWithNames(R.string.remote_devices_declined, nameList(skipped))
     skipped.isNotEmpty() -> stringResourceWithNames(R.string.remote_devices_skipped, nameList(skipped))
+    reason == CHANNEL_UNAVAILABLE -> stringResource(R.string.tv_player_channelGone_title)
     else -> stringResource(R.string.remote_devices_failed)
 }
 
@@ -182,6 +184,7 @@ private fun nameList(names: List<String>): String =
 internal sealed interface RemoteStatus {
     data object Moving : RemoteStatus
     data object Joining : RemoteStatus
+    data object Tuning : RemoteStatus
     data class Asking(val name: String) : RemoteStatus
     data class Failed(val failure: RemoteFailure) : RemoteStatus
 }
@@ -192,6 +195,7 @@ internal fun RemoteState.status(): RemoteStatus? = when {
     starting != null || stopping != null && rooms.joining.isEmpty() -> null
     rooms.moving -> RemoteStatus.Moving
     rooms.joining.isNotEmpty() -> RemoteStatus.Joining
+    tuning != null -> RemoteStatus.Tuning
     asking != null -> RemoteStatus.Asking(asking.device.name)
     else -> failure?.takeIf { it.everywhere }?.let(RemoteStatus::Failed)
 }
@@ -243,6 +247,7 @@ private fun StatusPill(status: RemoteStatus, tv: Boolean, dismiss: () -> Unit) {
             when (status) {
                 RemoteStatus.Moving -> stringResource(R.string.remote_devices_moving)
                 RemoteStatus.Joining -> stringResource(R.string.remote_devices_joining)
+                RemoteStatus.Tuning -> stringResource(R.string.tv_player_tuning)
                 is RemoteStatus.Asking -> stringResourceWithNames(R.string.remote_devices_asking, status.name)
                 is RemoteStatus.Failed -> status.failure.text()
             },
@@ -262,6 +267,8 @@ data class ActiveRooms(
     val rooms: List<String?>,
     /** Those a phone can control itself, the one that leads first. */
     val tvs: List<ActiveTv> = emptyList(),
+    /** What plays is this channel, and no title. */
+    val channel: RoomsChannel? = null,
 )
 
 data class ActiveTv(val name: String, val isRoku: Boolean)
@@ -275,18 +282,20 @@ internal fun RemoteState.activeRooms(session: String?): List<ActiveRooms> {
         ActiveRooms(
             source.sessionId, source.contentId, rooms.map { room -> room.name.takeIf { room.id != roster.selfId } },
             tvs = rooms.filter { it.isTv }.sortedBy { it.id != source.id }.map { ActiveTv(it.name, it.platform == "roku") },
+            channel = source.channelId?.let { RoomsChannel(it, source.channelTitle.orEmpty()) },
         )
     }
 }
 
-/** Phones and tablets that have the app open and play nothing. */
-internal fun RemoteState.launchTargets(): List<RemoteDevice> =
-    roster?.takeIf { launch }?.let { roster -> roster.devices.filter { it.idle && !it.isTv && it.id != roster.selfId } }.orEmpty()
+/** Phones and tablets that have the app open and play nothing, and can play a [channel] if that is what starts. */
+internal fun RemoteState.launchTargets(channel: Boolean = false): List<RemoteDevice> = roster?.takeIf { launch && (channels || !channel) }?.let { roster ->
+    roster.devices.filter { it.idle && !it.isTv && it.id != roster.selfId && (it.channels || !channel) }
+}.orEmpty()
 
 @Composable
-fun RemoteDevices.launchTargets(): List<RemoteDevice> {
+fun RemoteDevices.launchTargets(channel: Boolean = false): List<RemoteDevice> {
     val current = state.collectAsState()
-    return remember(current) { derivedStateOf { current.value.launchTargets() } }.value
+    return remember(current, channel) { derivedStateOf { current.value.launchTargets(channel) } }.value
 }
 
 /** Changes with the rooms, and not with every position they report. */

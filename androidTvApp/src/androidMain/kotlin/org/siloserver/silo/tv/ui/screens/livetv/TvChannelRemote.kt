@@ -14,11 +14,12 @@ import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.cast.SiloCastTrack
 import org.siloserver.silo.common.i18n.EnglishText
 import org.siloserver.silo.common.livetv.ChannelLaunch
+import org.siloserver.silo.common.livetv.LiveRooms
 import org.siloserver.silo.common.livetv.LiveSpan
-import org.siloserver.silo.common.livetv.LiveStop
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.common.livetv.StreamStatus
+import org.siloserver.silo.common.livetv.isStreamLimit
 import org.siloserver.silo.common.livetv.troubleTitle
 import org.siloserver.silo.livetv.ChannelPhase
 import org.siloserver.silo.model.livetv.TvChannel
@@ -45,6 +46,9 @@ internal class TvChannelRemote(
 ) : TvSiloCastPlayer {
     /** The library's player of a scheduled channel's program, while one is on. */
     var program: TvSiloCastPlayer? = null
+
+    /** The viewer's other devices. Play and Pause are for all rooms of a channel, which have no rewind. */
+    var rooms: LiveRooms? = null
 
     private val TvChannel.isLive: Boolean get() = mode == "live"
 
@@ -114,6 +118,9 @@ internal class TvChannelRemote(
         }
     }
 
+    /** For the viewer's other devices. */
+    fun stop() { viewer.channel?.let(::stop) }
+
     private fun stop(station: TvChannel): Boolean {
         // The library's player leaves the channel itself, once its session's stop is on the way.
         if (station.isLive || program?.handle(SiloCastControlCommand.stop()) != true) close()
@@ -129,6 +136,7 @@ internal class TvChannelRemote(
         val status = status()
         if (!canPause(station, status)) return false
         when {
+            rooms?.setRooms(playing) == true -> Unit
             station.isLive -> return stream.setPlaying(playing)
             program != null -> return program?.handle(if (playing) SiloCastControlCommand.play() else SiloCastControlCommand.pause()) == true
             status.paused == playing -> viewer.scheduledToggle?.invoke()
@@ -186,7 +194,7 @@ internal class TvChannelRemote(
         (phase == ChannelPhase.BetweenPrograms || phase == ChannelPhase.Unreachable || (phase as? ChannelPhase.StartFailed)?.retrying == true)
 
     private fun span(): LiveSpan? {
-        if (!status().hasPicture) return null
+        if (!status().hasPicture || rooms?.grouped == true) return null
         return if (viewer.channel?.isLive == true) stream.span() else viewer.scheduledSpan?.invoke()
     }
 
@@ -309,8 +317,3 @@ internal fun BindChannelRemote(
         remote.launch(channelLaunch, target) { launch, again -> viewer.launch(launch, guide, requestPlay, again) }
     }
 }
-
-private val LiveStop.isStreamLimit: Boolean
-    get() = this in setOf(
-        LiveStop.NoStreamSource, LiveStop.NoStreamServer, LiveStop.NoStreamAccount, LiveStop.NoStream, LiveStop.ConversionLimit,
-    )

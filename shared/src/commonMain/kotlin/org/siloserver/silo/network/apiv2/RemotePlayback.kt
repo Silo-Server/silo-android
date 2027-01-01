@@ -16,12 +16,20 @@ const val REMOTE_SAMPLE_TIME = "remote_sample_time_v1"
 /** This TV can refuse a `start` by itself, so an added TV is not asked first. */
 const val REMOTE_DIRECT_START = "direct_start"
 
+/** TV channels can move, play in several rooms and be controlled like titles. */
+const val REMOTE_CHANNELS = "remote_channels_v1"
+
+/** This device can play channels from commands. */
+const val REMOTE_PLAYS_CHANNELS = "channels"
+
 @Serializable
 data class RemotePresence(
     val name: String,
     val platform: String,
     @SerialName("session_id") val sessionId: String? = null,
     @SerialName("content_id") val contentId: String? = null,
+    /** The channel that plays here. [sessionId] is its viewing then, and there is no title, position or track. */
+    @SerialName("channel_id") val channelId: String? = null,
     val position: Double? = null,
     /** When [position] was read, in server time. Only for a server that offers [REMOTE_SAMPLE_TIME]. */
     @SerialName("sampled_at_ms") val sampledAtMs: Long? = null,
@@ -46,14 +54,25 @@ data class RemoteDevice(
     val paused: Boolean = false,
     @SerialName("group_id") val groupId: String? = null,
     val leader: Boolean = false,
+    /** It can play channels from commands. */
+    val channels: Boolean = false,
+    @SerialName("channel_id") val channelId: String? = null,
+    @SerialName("channel_name") val channelName: String? = null,
+    @SerialName("channel_number") val channelNumber: String? = null,
 ) {
+    /** What it plays. Two screens with the same one play the same thing. */
+    val playingId get() = channelId ?: contentId
+
+    /** "5 News", as the guide names it. */
+    val channelTitle get() = channelId?.let { listOfNotNull(channelNumber, channelName).joinToString(" ") }
+
     /** A sync reports source time at the snapshot, up to one long poll before the tap. */
     fun jumpPosition(deltaSeconds: Int, elapsedMs: Long): Double {
         val elapsed = if (paused) 0.0 else elapsedMs.coerceAtLeast(0L) / 1_000.0
         return (position + elapsed + deltaSeconds).coerceAtLeast(0.0)
     }
 
-    val idle get() = sessionId == null && contentId == null && groupId == null
+    val idle get() = sessionId == null && playingId == null && groupId == null
     val isTv get() = platform == "tvos" || platform == "android_tv" || platform == "roku"
 }
 
@@ -80,7 +99,11 @@ data class RemoteOperation(
     @SerialName("audio_track_id") val audioTrackId: String? = null,
     @SerialName("subtitle_track_id") val subtitleTrackId: String? = null,
     @SerialName("subtitles_off") val subtitlesOff: Boolean? = null,
-)
+    /** What a `launch` starts instead of a title, or a `tune` changes to. */
+    @SerialName("channel_id") val channelId: String? = null,
+) {
+    val playingId get() = channelId ?: contentId
+}
 
 @Serializable
 data class RemoteReceipt(
@@ -99,6 +122,8 @@ data class RemoteResponse(
     val position: Double? = null,
     @SerialName("sampled_at_ms") val sampledAtMs: Long? = null,
     @SerialName("session_id") val sessionId: String? = null,
+    /** Why a channel did not start. */
+    val reason: String? = null,
 )
 
 @Serializable
@@ -175,6 +200,8 @@ data class RemoteCommand(
     /** The device whose viewer asks for this, for as long as it stays signed in. Not its id in the roster. */
     @SerialName("requested_by") val requestedBy: String? = null,
     @SerialName("requested_by_name") val requestedByName: String? = null,
+    /** Set on every command for a channel. */
+    @SerialName("channel_id") val channelId: String? = null,
 ) {
     fun remainingMs(nowMs: Long): Long = expiresAtMs?.let { (it - nowMs).coerceAtLeast(0) } ?: 0
 
@@ -192,6 +219,9 @@ data class RemoteCommand(
         if (paused || !joinsGroup) return start
         return start + (nowMs - receivedMs).coerceAtLeast(0L) / 1_000.0
     }
+
+    /** The viewing this screen has on [channelId] once it follows the command. */
+    val nextViewing get() = playbackAttemptId?.takeIf(attemptUuid::matches)
 
     fun playbackStart(): RemoteStart? {
         if (action != "start" && action != "restore") return null
