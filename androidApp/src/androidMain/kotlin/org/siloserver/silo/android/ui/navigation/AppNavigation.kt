@@ -3169,6 +3169,7 @@ fun AppNavigation(
                 soloWindow != SoloPlayerWindow.FullScreen,
         )
         org.siloserver.silo.android.ui.screens.profiles.HouseholdReverifyHost()
+        org.siloserver.silo.android.ui.screens.auth.SecondFactorHost()
 
         if (!profileSwitching && currentRoute !in companionHiddenRoutes) ManagementHost(metadata.management)
 

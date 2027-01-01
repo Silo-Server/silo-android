@@ -8,6 +8,8 @@ import org.siloserver.silo.repository.AuthRepository
 import org.siloserver.silo.repository.OnboardingRepository
 import org.siloserver.silo.repository.CalendarRepository
 import org.siloserver.silo.repository.DeviceLoginRepository
+import org.siloserver.silo.repository.RecentSecondFactor
+import org.siloserver.silo.repository.secondFactorOwner
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.CollectionRepository
 import org.siloserver.silo.repository.DownloadsRepository
@@ -62,9 +64,16 @@ val repositoryModule = module {
         )
     }
     single { OnboardingRepository(get()) }
-    single { DeviceLoginRepository(get()) }
+    single {
+        RecentSecondFactor(
+            verify = get<AuthRepository>()::verifySecondFactor,
+            currentScope = get<org.siloserver.silo.network.TokenManager>()::snapshotCurrentScope,
+            ownerOf = { getOrNull<org.siloserver.silo.network.ServerRegistry>()?.secondFactorOwner(it) },
+        )
+    }
+    single { DeviceLoginRepository(get(), secondFactor = get()) }
     single { org.siloserver.silo.repository.ServerIdentityRepository(get(), get()) }
-    single { org.siloserver.silo.repository.ExternalSignInRepository(get()) }
+    single { org.siloserver.silo.repository.ExternalSignInRepository(get(), secondFactor = get()) }
     single {
         CatalogRepository(
             catalogApi = get(),

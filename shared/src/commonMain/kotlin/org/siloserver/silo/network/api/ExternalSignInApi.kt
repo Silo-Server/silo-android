@@ -285,7 +285,13 @@ class DefaultExternalSignInApi(
                 else -> problem?.code.orEmpty()
             }
             val detail = problem?.detail.orEmpty()
-            return ApiResult.Error(status, code, problem?.let { ProblemText.message(it) } ?: detail, detail)
+            return ApiResult.Error(
+                status,
+                code,
+                problem?.let { ProblemText.message(it) } ?: detail,
+                detail,
+                secondFactor = problem?.secondFactor,
+            )
         }
     }
 }

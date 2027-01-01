@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.settings
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.SiloDialog
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,6 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -30,6 +32,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.auth.openNativeSignIn
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
@@ -161,6 +165,20 @@ fun SignInSection(
             onConfirm = viewModel::onConfirmDisconnect,
             onDismiss = viewModel::onDismissDisconnect,
         )
+    }
+}
+
+/**
+ * Tells [viewModel] when the person leaves the page this is on. Its Settings
+ * model outlives the page, and an activity that is made again leaves nothing.
+ */
+@Composable
+internal fun SignInPageLeftEffect(viewModel: SignInSettingsViewModel, closed: () -> Boolean = { true }) {
+    val activity = LocalActivity.current as? LifecycleOwner
+    DisposableEffect(viewModel) {
+        onDispose {
+            if (closed() && activity?.lifecycle?.currentState != Lifecycle.State.DESTROYED) viewModel.onPageLeft()
+        }
     }
 }
 

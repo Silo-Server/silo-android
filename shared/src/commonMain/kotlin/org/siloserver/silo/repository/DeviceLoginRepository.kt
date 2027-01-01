@@ -1,6 +1,7 @@
 package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.auth.DeviceLoginCapabilityResponse
+import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
 import org.siloserver.silo.model.auth.DeviceLoginPollResponse
 import org.siloserver.silo.model.auth.DeviceLoginStartResponse
 import org.siloserver.silo.model.auth.DeviceLoginStatus
@@ -216,6 +217,8 @@ class DeviceLoginPoller(
 class DeviceLoginRepository(
     private val api: DeviceLoginApi,
     private val clock: DeviceLoginClock = DeviceLoginClock.System,
+    /** Asks for a code when approving needs one. */
+    private val secondFactor: RecentSecondFactor? = null,
 ) {
     sealed class DeviceLoginState {
         object Idle : DeviceLoginState()
@@ -351,8 +354,9 @@ class DeviceLoginRepository(
     suspend fun lookup(token: String?, code: String?) =
         api.lookupDeviceLogin(token = token, code = code)
 
-    suspend fun approve(token: String?, code: String?) =
-        api.approveDeviceLogin(token = token, code = code)
+    /** [abandoned] as in [approve] for a scope. */
+    suspend fun approve(token: String?, code: String?, abandoned: (suspend () -> Unit)? = null) =
+        approving(scope = null, abandoned) { api.approveDeviceLogin(token = token, code = code) }
 
     suspend fun deny(token: String?, code: String?) =
         api.denyDeviceLogin(token = token, code = code)
@@ -360,8 +364,28 @@ class DeviceLoginRepository(
     suspend fun lookup(scope: AuthScopeSnapshot, code: String) =
         api.lookupDeviceLoginForScope(scope, code)
 
-    suspend fun approve(scope: AuthScopeSnapshot, code: String) =
-        api.approveDeviceLoginForScope(scope, code)
+    /**
+     * [abandoned] returns when the device stopped waiting, which closes a code
+     * prompt this opened. [nearby]: this phone found the device on its own
+     * network, and the server's capability reports `nearby_approval`. Never
+     * for a typed code, a QR code or a link. On
+     * [NEARBY_NOT_KNOWN][org.siloserver.silo.model.auth.NEARBY_NOT_KNOWN] the
+     * caller approves again without it once it knows the device still waits.
+     */
+    suspend fun approve(
+        scope: AuthScopeSnapshot,
+        code: String,
+        abandoned: (suspend () -> Unit)? = null,
+        nearby: Boolean = false,
+    ) = approving(scope, abandoned) {
+        if (nearby) api.approveNearbyDeviceLoginForScope(scope, code) else api.approveDeviceLoginForScope(scope, code)
+    }
+
+    private suspend fun approving(
+        scope: AuthScopeSnapshot?,
+        abandoned: (suspend () -> Unit)? = null,
+        approve: suspend () -> ApiResult<DeviceLoginDecisionResponse>,
+    ): ApiResult<DeviceLoginDecisionResponse> = secondFactor.runWithCode(scope, abandoned, approve)
 
     suspend fun deny(scope: AuthScopeSnapshot, code: String) =
         api.denyDeviceLoginForScope(scope, code)

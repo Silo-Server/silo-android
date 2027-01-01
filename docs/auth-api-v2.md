@@ -123,6 +123,19 @@ newer push replaces one in flight. `serverResult.error` is a failure code
 `update_required`). People compare the TV's user code; `match_code` stays on
 the wire for the phone's consistency check.
 
+`CompanionPairingCoordinator` approves with `nearby: true` when the server's
+device capability reports `nearby_approval`: the phone found the TV on its own
+network and the person confirmed it there. The server then skips the code only
+if the phone's session was opened with a password, a provider or the person's
+own key, and a code for the account's current second factors was given in that
+same session. Otherwise it asks for one. `nearby` is the app's claim; the
+server can't check it. The capability is read while the code is compared, and
+an unknown, failed or late answer leaves the member out. A server that refuses
+the member (422 `unknown_field` at `body.nearby`) is asked once more without it,
+if the TV still waits. The rest of that approval leaves the member out, also
+after a code step.
+Typed codes, QR codes, links and casting never send it.
+
 Before an asynchronous session exchange, callers capture the intended server URL
 and an account identity generation under the identity transition barrier. Account
 replacement compares that generation while holding the same barrier, before
@@ -254,6 +267,40 @@ a link ticket, a link's confirmation and linking with directory credentials)
 whose access token has expired and whose refresh got that answer is not sent;
 the screen says the provider can't be reached, that the person is still
 signed in, and to try again.
+
+## Two-step sign-in
+
+The password screen reads `GET /auth/second-factor/capability` when it opens.
+A password joins that read and waits for it at most a second. `login` carries
+`second_factor: true` only when the server answered `sign_in: true`; an older
+server refuses the member. A server that never answered and then refuses with
+`local_login_disabled` may only be missing the member, so
+`AuthRepository.passwordLogin` reads again and repeats the login once with it,
+or reports a network error when there is still no answer.
+
+403 `second_factor_required` opens the code step (`SecondFactorStep`).
+`completeLoginSecondFactor` answers the challenge with a 6-digit or recovery
+code, and its tokens land like `login`'s. A wrong code (422 at `body.code`),
+429, a lost connection and a server error keep the step; `challenge_invalid`
+goes back to the password. The challenge, code and password are never saved or
+logged. An answer that comes after the person left the step signs nobody in.
+
+An action refused with 403 `recent_second_factor_required` goes through
+`RecentSecondFactor`: approving a device, casting to a TV that needs a sign-in,
+and linking or unlinking an identity. It asks for a code in a prompt that names
+the server and account, sends `verifySecondFactor`, then sends the action once
+more. The prompt belongs to what started it: it closes, or never opens, once the
+TV, the request or the screen is gone, and the action isn't repeated then.
+Canceling shows a note, not an error. Never run background work through it.
+
+While a TV's code step is open after a password, its device code keeps polling
+and the TV stays advertised, so a nearby phone can sign it in instead. The step
+says so only while the system confirms the advertisement and a code is live.
+The first session saved wins: a phone's approval closes the step, drops its
+challenge and ignores a late answer to a code already sent.
+
+Codes are sent once: the client doesn't retry these calls, and a 401 to one
+neither refreshes nor ends the open session.
 
 ## Email invitation claims
 

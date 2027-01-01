@@ -137,7 +137,7 @@ val androidModule = module {
     single {
         org.siloserver.silo.android.auth.NativeSignInCoordinator(
             store = get(),
-            completer = org.siloserver.silo.android.auth.RepositoryNativeSignInCompleter(get(), get(), get()),
+            completer = org.siloserver.silo.android.auth.RepositoryNativeSignInCompleter(get(), get(), get(), get()),
             scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
             accountChoices = org.siloserver.silo.android.auth.SharedPrefsAccountChoiceStore(get()),
         )
@@ -306,6 +306,7 @@ val androidModule = module {
             serverRegistry = get(),
             tokenManager = get(),
             deviceLoginApi = get(),
+            secondFactor = get(),
             catalogRepository = get(),
             lastTargetStore = get(),
             deviceNameProvider = {

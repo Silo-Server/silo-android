@@ -31,6 +31,8 @@ internal val SharedString.resId: Int
         SharedString.PasswordSessionCannotChange -> R.string.signIn_passwordChange_error_sessionCannotChange
         SharedString.PasswordChangeFailed -> R.string.signIn_passwordChange_error_failed
         SharedString.PasswordNotChanged -> R.string.signIn_passwordChange_error_notChanged
+        SharedString.SecondFactorCanceled -> R.string.signIn_twoStep_fresh_canceled
+        SharedString.SecondFactorNoMethod -> R.string.signIn_twoStep_noMethod
         SharedString.ProfileChooseLibrary -> R.string.profiles_access_error_chooseLibrary
         SharedString.ProfileAnyRating -> R.string.profiles_access_anyRating
         SharedString.ProfileRatingG -> R.string.newProfile_rating_g

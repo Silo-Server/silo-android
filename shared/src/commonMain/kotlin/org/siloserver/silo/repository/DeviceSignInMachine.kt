@@ -143,7 +143,7 @@ class DeviceSignInMachine(
             else -> false
         }
 
-    /** The person is here (screen came back to the foreground): renewals start their hour again. */
+    /** The person is here (the screen came back, or they typed a password): renewals start their hour again, also in a [run] under way. */
     fun noteActivity() {
         renewalBudgetStart = clock.nowMs()
     }
@@ -188,7 +188,7 @@ class DeviceSignInMachine(
         val mine = runs.updateAndGet { it.copy(current = it.current + 1) }.current
         fun superseded() = runs.value.current != mine
         fun stopped() = runs.value.let { it.current != mine || it.stopped == mine }
-        val budgetStart = renewalBudgetStart ?: clock.nowMs().also { renewalBudgetStart = it }
+        if (renewalBudgetStart == null) noteActivity()
 
         if (capability == null) capability = repository.capability(serverUrl)
         if (superseded()) return
@@ -234,7 +234,7 @@ class DeviceSignInMachine(
             if (live == null) {
                 // About an hour without the person doing anything: stop asking
                 // the server for codes nobody is looking at.
-                if (clock.nowMs() - budgetStart >= config.pauseAfterMs) {
+                if (clock.nowMs() - (renewalBudgetStart ?: clock.nowMs()) >= config.pauseAfterMs) {
                     publish(DeviceSignInState.Paused)
                     return
                 }

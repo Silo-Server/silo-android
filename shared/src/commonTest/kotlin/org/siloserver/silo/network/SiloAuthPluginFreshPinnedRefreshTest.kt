@@ -3,6 +3,7 @@ package org.siloserver.silo.network
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
 import io.ktor.client.request.post
@@ -16,6 +17,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import org.siloserver.silo.model.auth.SecondFactorAnswer
+import org.siloserver.silo.network.api.AuthApi
+import org.siloserver.silo.network.apiv2.ApiV2Gate
 
 /**
  * A pinned request marked [freshSiloAuth] (a phone approving a TV on a saved
@@ -189,6 +193,31 @@ class SiloAuthPluginFreshPinnedRefreshTest {
             }
         }
         assertEquals(listOf("/api/v2/auth/refresh"), calls.map { it.path }, "the approval never went out")
+    }
+
+    /** A 401 about a code says nothing about the session: no refresh, no second try, no sign-out. */
+    @Test
+    fun aRefusedSecondStepLeavesTheSessionAlone() = runTest {
+        val tokens = ScopeTokens(expiring = false)
+        val calls = mutableListOf<Recorded>()
+        var body = ""
+        val client = HttpClient(
+            MockEngine { request ->
+                calls += Recorded(request.url.encodedPath, request.headers[HttpHeaders.Authorization])
+                body = request.body.toByteArray().decodeToString()
+                respond("{}", HttpStatusCode.Unauthorized, headersOf(HttpHeaders.ContentType, "application/json"))
+            },
+        ) {
+            install(ContentNegotiation) { json(SiloJson) }
+            install(SiloAuthPlugin) { tokenManager = tokens }
+        }
+        val refused = AuthApi(client, ApiV2Gate.Unrestricted).verifySecondFactor(scope, SecondFactorAnswer("totp", "123456"))
+        assertEquals(401, (refused as ApiResult.Error).code)
+        assertEquals(listOf("/api/v2/account/second-factor/verify"), calls.map { it.path })
+        assertEquals("Bearer stale", calls.single().authorization)
+        assertEquals("""{"method":"totp","code":"123456"}""", body)
+        assertEquals("stale", tokens.access)
+        assertEquals("refresh-1", tokens.refresh)
     }
 
     /** One saved, non-active server ("cabin") whose token is or isn't expiring. */

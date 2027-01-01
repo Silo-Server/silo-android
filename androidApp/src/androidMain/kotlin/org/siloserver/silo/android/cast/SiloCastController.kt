@@ -82,8 +82,12 @@ import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.api.DeviceLoginApi
 import org.siloserver.silo.network.apiv2.RemoteDevice
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.RecentSecondFactor
 import org.siloserver.silo.repository.ServerIdentityRepository
+import org.siloserver.silo.repository.runWithCode
+import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.messageRes
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemoteMove
 
@@ -124,6 +128,9 @@ data class SiloCastControllerState(
     val destination: SiloCastTarget? get() = connectedTarget?.takeUnless { isAutoResuming }
     val isConnected: Boolean get() = destination != null && !isReconnecting
     val hasActiveSession: Boolean get() = destination != null
+
+    /** [error] is about something the viewer chose, not a failure: they closed the code step. */
+    val isErrorANote: Boolean get() = error == SiloCastText.Res(SecondFactorStop.Canceled.messageRes)
 
     /** The TV that plays [contentId] now. Its page leads to the Remote then, and does not offer to resume it. */
     fun playing(contentId: String?): SiloCastTarget? =
@@ -209,6 +216,8 @@ class SiloCastController(
     /** Display name of [profileId] when it is the active profile; null otherwise. */
     private val profileNameProvider: (profileId: String) -> String? = { null },
     private val serverIdentities: ServerIdentityRepository? = null,
+    /** Asks for a code when signing the TV in needs one. */
+    private val secondFactor: RecentSecondFactor? = null,
     /** Rokus added by pairing link or address, with their pairing keys. */
     private val rokuStore: SiloCastRokuStore? = null,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -604,8 +613,10 @@ class SiloCastController(
                 _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
             } catch (error: Throwable) {
                 if (isCurrentLaunch(self)) {
-                    _state.update { it.playFailedOn(target, error.castText(CommonR.string.cast_remote_error_unableToCast)) }
-                    _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
+                    val shown = _state.updateAndGet {
+                        it.playFailedOn(target, error.castText(CommonR.string.cast_remote_error_unableToCast))
+                    }
+                    if (!shown.isErrorANote) _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
                 }
             } finally {
                 detail.cancel()
@@ -1572,9 +1583,14 @@ class SiloCastController(
                         throw SiloCastFailure(CommonR.string.cast_remote_error_codeUnverified)
                     }
 
-                    deviceLoginApi
-                        .approveRemotePlaybackForScope(scope.withProfile(profileId), readyOrChallenge.userCode)
-                        .successOrThrow()
+                    val approver = scope.withProfile(profileId)
+                    // The TV refusing, a newer offer or the connection ending all complete it.
+                    val approved = secondFactor.runWithCode(approver, abandoned = { handoff.handoffReady.join() }) {
+                        deviceLoginApi.approveRemotePlaybackForScope(approver, readyOrChallenge.userCode)
+                    }
+                    // What the TV said closed the code prompt: report that, not "no code was entered".
+                    if (approved.isCodeCanceled && handoff.handoffReady.isCompleted) handoff.handoffReady.await()
+                    approved.successOrThrow()
                     // A wakeup only. The receiver still verifies approval with the server.
                     if (SiloCastFeature.HandoffApproved in tvFeatures) {
                         send(SiloCastMessage.HandoffApproved(SiloCastHandoffApproved(handoff.requestId)))
@@ -2167,9 +2183,12 @@ class SiloCastController(
     /** A TV the viewer did not pick asks for a sign-in. */
     private class SiloCastUnpickedTv : SiloCastFailure(CommonR.string.cast_remote_error_codeUnverified)
 
+    private val ApiResult<*>.isCodeCanceled: Boolean
+        get() = this is ApiResult.Error && SecondFactorStop.of(error) == SecondFactorStop.Canceled
+
     private fun <T> ApiResult<T>.successOrThrow(): T = when (this) {
         is ApiResult.Success -> data
-        is ApiResult.Error -> throw if (message.isBlank()) {
+        is ApiResult.Error -> throw SecondFactorStop.of(error)?.let { SiloCastFailure(it.messageRes) } ?: if (message.isBlank()) {
             SiloCastFailure(SiloCastText.Res(CommonR.string.cast_remote_error_serverHttp, code))
         } else {
             // Shown in the app language; the TV gets the server's own text.

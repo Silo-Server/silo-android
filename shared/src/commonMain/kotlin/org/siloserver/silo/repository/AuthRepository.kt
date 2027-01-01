@@ -1,9 +1,11 @@
 package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.auth.InvitationLookupResponse
+import kotlin.concurrent.Volatile
 import org.siloserver.silo.model.auth.InvitationClaimResult
 import org.siloserver.silo.model.auth.LoginResponse
 import org.siloserver.silo.model.auth.LoginRequest
+import org.siloserver.silo.model.auth.SecondFactorAnswer
 import org.siloserver.silo.model.auth.SetupStatusResponse
 import org.siloserver.silo.model.auth.SignupRequest
 import org.siloserver.silo.model.auth.SignupStatusResponse
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.model.auth.SESSION_NOT_SAVED
 
 /**
  * How long [AuthRepository.switchToServer] waits for the contract probe before
@@ -42,6 +45,12 @@ import kotlinx.coroutines.withTimeoutOrNull
  * in [AuthRepository.awaitContractRefreshIfUnsettled].
  */
 private const val SWITCH_PROBE_TIMEOUT_MS = 3_000L
+
+/** How long a sign-in waits to hear whether the server knows two-step sign-in before going on without it. */
+private const val SECOND_FACTOR_CAPABILITY_TIMEOUT_MS = 1_000L
+
+/** The same after a refusal that only this answer explains. */
+private const val SECOND_FACTOR_REREAD_TIMEOUT_MS = 10_000L
 
 class AuthRepository(
     private val authApi: AuthApi,
@@ -57,6 +66,14 @@ class AuthRepository(
      */
     private val backgroundScope: CoroutineScope? = null,
 ) : TemporaryPasswordAccount {
+    /** The latest read of whether [serverUrl] knows two-step sign-in; [answer] is null when it didn't say. */
+    private class SecondFactorSupport(val serverUrl: String) {
+        val answer = CompletableDeferred<Boolean?>()
+    }
+
+    @Volatile
+    private var secondFactorSupport: SecondFactorSupport? = null
+
     /**
      * Persists a successful auth response's tokens into the active server's
      * scope and unwraps the [User] — the shared tail of every path that ends
@@ -213,16 +230,86 @@ class AuthRepository(
      */
     private suspend fun authenticate(
         serverId: String? = null,
+        installationAllowed: () -> Boolean = { true },
         call: suspend (AccountSessionExpectation) -> ApiResult<LoginResponse>,
     ): ApiResult<User> {
-        val expected = tokenManager.captureAccountSessionExpectation() ?: return staleSession()
+        val expected = tokenManager.captureAccountSessionExpectation()?.copy(installationAllowed = installationAllowed)
+            ?: return staleSession()
         if (serverId != null && (expected.serverId ?: serverRegistry?.activeServerId?.value ?: serverId) != serverId) return staleSession()
         return persistSession(call(expected), expected.serverId, expected.serverUrl.takeIf { expected.serverId == null }, expected)
     }
 
     /** Signs in on [serverId], the saved server the person typed this for, as [authenticate] says. */
     suspend fun login(username: String, password: String, serverId: String? = null): ApiResult<User> = authenticate(serverId) {
-        authApi.login(LoginRequest(username, password), it.serverUrl)
+        passwordLogin(username, password, it.serverUrl)
+    }
+
+    /**
+     * Answers a [login] that asked for a code; the session is saved as
+     * [login]'s is, and only while [stillWanted] says the person is still on
+     * the step.
+     */
+    suspend fun completeSecondFactor(
+        answer: SecondFactorAnswer,
+        serverId: String? = null,
+        stillWanted: () -> Boolean = { true },
+    ): ApiResult<User> = try {
+        authenticate(serverId, stillWanted) { authApi.completeLoginSecondFactor(answer, it.serverUrl) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // The server took the code; only this device's storage can throw here.
+        ApiResult.Error(0, SESSION_NOT_SAVED, "The session could not be saved.")
+    }
+
+    /**
+     * Reads whether [serverUrl] knows two-step sign-in. A sign-in screen asks
+     * when it opens, so a password doesn't have to wait for the answer.
+     */
+    suspend fun prepareSecondFactor(serverUrl: String) {
+        readSecondFactorSupport(serverUrl)
+    }
+
+    /** Null when the server didn't say, which the next password asks again. */
+    private suspend fun readSecondFactorSupport(serverUrl: String): Boolean? {
+        val read = SecondFactorSupport(serverUrl.trimEnd('/')).also { secondFactorSupport = it }
+        return try {
+            val result = authApi.secondFactorCapability(serverUrl)
+            when {
+                result is ApiResult.Success -> result.data.signIn
+                result is ApiResult.Error && result.code == 404 -> false
+                else -> null
+            }.also(read.answer::complete)
+        } finally {
+            // Cancelled: whoever joined this read isn't left waiting.
+            read.answer.complete(null)
+        }
+    }
+
+    /**
+     * `login`, saying that this app can ask for a code when the server knows
+     * two-step sign-in. A server that doesn't, or doesn't say in time, gets
+     * the request it always got: it would refuse the member.
+     *
+     * Such a server may be refusing the missing member with
+     * `local_login_disabled`, so that is no answer about passwords until the
+     * server says whether it knows two-step sign-in.
+     */
+    private suspend fun passwordLogin(username: String, password: String, serverUrl: String): ApiResult<LoginResponse> {
+        suspend fun login(asksForCode: Boolean) =
+            authApi.login(LoginRequest(username, password, secondFactor = true.takeIf { asksForCode }), serverUrl)
+
+        val supported = withTimeoutOrNull(SECOND_FACTOR_CAPABILITY_TIMEOUT_MS) {
+            val running = secondFactorSupport?.takeIf { it.serverUrl == serverUrl.trimEnd('/') }
+            running?.answer?.await() ?: readSecondFactorSupport(serverUrl)
+        }
+        val result = login(asksForCode = supported == true)
+        if (supported != null || result !is ApiResult.Error || result.error != "local_login_disabled") return result
+        return when (withTimeoutOrNull(SECOND_FACTOR_REREAD_TIMEOUT_MS) { readSecondFactorSupport(serverUrl) }) {
+            true -> login(asksForCode = true)
+            false -> result
+            null -> ApiResult.NetworkError(IllegalStateException("The server didn't say whether it knows two-step sign-in."))
+        }
     }
 
     /**
@@ -254,7 +341,17 @@ class AuthRepository(
     }
 
     suspend fun loginForTokens(username: String, password: String, expected: AccountSessionExpectation? = null): ApiResult<LoginResponse> =
-        tokensFor(expected) { serverUrl -> authApi.login(LoginRequest(username, password), serverUrl) }
+        tokensFor(expected) { serverUrl -> passwordLogin(username, password, serverUrl) }
+
+    /** [completeSecondFactor] without saving the session; [expected] is the one the login was made under. */
+    suspend fun completeSecondFactorForTokens(
+        answer: SecondFactorAnswer,
+        expected: AccountSessionExpectation,
+    ): ApiResult<LoginResponse> = tokensFor(expected) { serverUrl -> authApi.completeLoginSecondFactor(answer, serverUrl) }
+
+    /** `verifySecondFactor`: see [RecentSecondFactor]. */
+    suspend fun verifySecondFactor(scope: AuthScopeSnapshot, answer: SecondFactorAnswer): ApiResult<Unit> =
+        authApi.verifySecondFactor(scope, answer)
 
     /**
      * [loginForTokens] for another operation that answers `login`'s token

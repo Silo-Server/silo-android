@@ -1,5 +1,12 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.repository.RecentSecondFactor
+import org.siloserver.silo.model.auth.SecondFactorChallenge
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -71,6 +78,9 @@ class DevicePairingServerChoiceTest {
             approvedAs += scope.accountId
             return ApiResult.Success(DeviceLoginDecisionResponse("approved"))
         }
+
+        /** A typed code, a QR code or a link says nothing about where the TV is. */
+        override suspend fun approveNearbyDeviceLoginForScope(scope: AuthScopeSnapshot, code: String) = error("not nearby")
 
         override suspend fun lookupDeviceLogin(token: String?, code: String?): ApiResult<DeviceLoginLookupResponse> {
             unscopedLookups++
@@ -246,5 +256,34 @@ class DevicePairingServerChoiceTest {
         vm.selectServer("b")
         assertNull(vm.uiState.value.approvingAccountId)
         assertNull(api.lookedUpAs.last())
+    }
+
+    /** A code step for a request that left the card would approve a device nobody sees any more. */
+    @Test
+    fun anotherCodeBeforeTheRefusalAsksForNoCodeAndApprovesNothing() = runTest {
+        for (leave in listOf<(DevicePairingViewModel) -> Unit>({ it.onCodeChanged("1111 2222") }, { it.selectServer("b") }, { it.viewModelScope.cancel() })) {
+            val api = ScopedApi(mapOf("48217730" to "a"))
+            val refusal = CompletableDeferred<Unit>()
+            val refusing = object : DeviceLoginApi by api {
+                override suspend fun approveDeviceLoginForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginDecisionResponse> {
+                    api.approvedOn += scope.serverId to code
+                    refusal.await()
+                    return ApiResult.Error(403, "recent_second_factor_required", "", secondFactor = SecondFactorChallenge(methods = listOf("totp")))
+                }
+            }
+            val factor = RecentSecondFactor({ _, _ -> ApiResult.Success(Unit) }, { null }, nowMillis = { 0 })
+            var asked = false
+            backgroundScope.launch(dispatcher) { factor.prompt.collect { if (it != null) asked = true } }
+            val vm = DevicePairingViewModel(DeviceLoginRepository(refusing, secondFactor = factor), null, null, servers(cabin, home))
+            vm.onCodeChanged("4821 7730"); vm.lookup(); vm.approve()
+            leave(vm)
+            refusal.complete(Unit)
+            assertEquals(false, asked)
+            assertEquals(1, api.approvedOn.size)
+            if (vm.viewModelScope.isActive) {
+                assertEquals(false, vm.uiState.value.isSubmitting)
+                assertEquals(false, vm.uiState.value.error is DevicePairingError.Server)
+            }
+        }
     }
 }

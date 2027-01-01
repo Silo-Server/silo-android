@@ -228,10 +228,26 @@ enum class PasswordLoginFailure {
 
     /** A first directory sign-in found no account and the server doesn't create one (`account_required`). */
     AccountRequired,
+
+    /** The account asks for a second step this app can't ask for. */
+    NoSecondFactorMethod,
+
+    /** None of the account's second-step codes can be checked any more. */
+    SecondFactorUnavailable,
+
+    /** The code step ended: it took too long, or there were too many wrong codes. */
+    SecondFactorEnded,
+
+    /** The server accepted the sign-in, but this device couldn't save it. */
+    NotSaved,
     Other;
 
     companion object {
         fun of(code: Int, problem: String): PasswordLoginFailure = when {
+            problem == SECOND_FACTOR_REQUIRED -> NoSecondFactorMethod
+            problem == SECOND_FACTOR_UNAVAILABLE -> SecondFactorUnavailable
+            problem == CHALLENGE_INVALID -> SecondFactorEnded
+            problem == SESSION_NOT_SAVED -> NotSaved
             problem == "local_login_disabled" -> LocalLoginDisabled
             problem == "not_permitted" -> NotPermitted
             problem == "password_expired" -> PasswordExpired

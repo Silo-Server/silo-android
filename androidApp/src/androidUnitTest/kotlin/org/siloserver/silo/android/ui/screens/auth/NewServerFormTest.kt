@@ -52,7 +52,8 @@ class NewServerFormTest {
     private val dispatcher = StandardTestDispatcher()
     private val sent = mutableListOf<String>()
     private val client = HttpClient(MockEngine { request ->
-        sent += request.url.toString()
+        // Read when the form opens; it says nothing about who signs in.
+        if (!request.url.encodedPath.endsWith("/second-factor/capability")) sent += request.url.toString()
         respondError(HttpStatusCode.Unauthorized)
     }) { install(ContentNegotiation) { json(SiloJson) } }
     private val discovery = HttpClient(MockEngine { respondError(HttpStatusCode.NotFound) }) {

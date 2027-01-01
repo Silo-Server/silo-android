@@ -7,7 +7,9 @@ import kotlinx.serialization.Serializable
 data class LoginRequest(
     val username: String,
     val password: String,
-    val provider: String? = null
+    val provider: String? = null,
+    /** This app can ask for a code. Sent only to a server that knows the member; others refuse it. */
+    @SerialName("second_factor") val secondFactor: Boolean? = null,
 )
 
 @Serializable

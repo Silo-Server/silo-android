@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -29,10 +30,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.i18n.messageRes
+import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.model.auth.DeviceCodeFormat
 import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
+import org.siloserver.silo.model.auth.NEARBY_NOT_KNOWN
 import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
@@ -335,6 +340,9 @@ sealed class CompanionPairingStatus {
         val failures: List<CompanionTargetOutcome> get() = outcomes.filterNot { it.signedIn }
     }
 
+    /** The person closed the code step, so nothing signed in. Not a failure. */
+    data class Canceled(val targetName: String) : CompanionPairingStatus()
+
     data class Failed(val targetName: String, val text: CompanionPairingText) : CompanionPairingStatus() {
         val message: String @Composable get() = text.text()
     }
@@ -346,6 +354,7 @@ sealed class CompanionPairingResult {
         val serverCount: Int,
         val failures: List<CompanionTargetOutcome> = emptyList(),
     ) : CompanionPairingResult()
+    data object Canceled : CompanionPairingResult()
     data class Failed(val text: CompanionPairingText) : CompanionPairingResult()
 }
 
@@ -356,8 +365,23 @@ interface CompanionPairingServerStore {
 /** Device-login decisions taken with one saved account's credentials ([CompanionPairingDestination.account]). */
 interface CompanionDeviceLoginApprover {
     suspend fun lookup(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginLookupResponse>
-    suspend fun approve(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse>
     suspend fun deny(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse>
+
+    /**
+     * Approves [code], closing a code prompt it opened once [abandoned]
+     * returns. [nearby] tells the server that this phone found the TV on its
+     * own network, which spares a phone that gave a code before another one;
+     * [NEARBY_NOT_KNOWN] when the server doesn't know it.
+     */
+    suspend fun approve(
+        destination: CompanionPairingDestination,
+        code: String,
+        nearby: Boolean,
+        abandoned: suspend () -> Unit,
+    ): ApiResult<DeviceLoginDecisionResponse>
+
+    /** Whether [server] takes `nearby` with an approval. False when it can't be read. */
+    suspend fun knowsNearbyApproval(server: CompanionPairingServer): Boolean = false
 
     /**
      * The account approving signs the TV in as, read from the server with
@@ -446,7 +470,12 @@ class RepositoryCompanionDeviceLoginApprover(
     override suspend fun approve(
         destination: CompanionPairingDestination,
         code: String,
-    ): ApiResult<DeviceLoginDecisionResponse> = repository.approve(destination.scope(), code)
+        nearby: Boolean,
+        abandoned: suspend () -> Unit,
+    ): ApiResult<DeviceLoginDecisionResponse> = repository.approve(destination.scope(), code, abandoned, nearby)
+
+    override suspend fun knowsNearbyApproval(server: CompanionPairingServer): Boolean =
+        repository.capability(server.url)?.nearbyApproval == true
 
     override suspend fun deny(
         destination: CompanionPairingDestination,
@@ -599,6 +628,8 @@ class CompanionPairingCoordinator(
                     selected.forEachIndexed { index, destination ->
                         val step = TargetStep(destination, position = index + 1, total = selected.size)
                         inFlight = step
+                        // Read while the TV gets its code and the person compares it, so the tap doesn't wait.
+                        val knowsNearby = async { deviceLoginApprover.knowsNearbyApproval(destination.server) }
                         val outcome = try {
                             pushAndApprove(
                                 target = target,
@@ -607,12 +638,15 @@ class CompanionPairingCoordinator(
                                 inbox = inbox,
                                 peer = peer,
                                 trust = trust,
+                                knowsNearby = knowsNearby,
                                 confirmMatch = confirmMatch,
                             )
                             CompanionTargetOutcome(destination.server.displayName, step.accountName)
                         } catch (failure: TargetFailedException) {
                             Log.w(TAG, "Companion target ${index + 1} of ${selected.size} failed: ${failure.text}")
                             CompanionTargetOutcome(destination.server.displayName, step.accountName, failure.text)
+                        } finally {
+                            knowsNearby.cancel()
                         }
                         inFlight = null
                         outcomes += outcome
@@ -673,6 +707,10 @@ class CompanionPairingCoordinator(
     private fun finish(target: CompanionPairingTarget, outcomes: List<CompanionTargetOutcome>): CompanionPairingResult {
         val signedIn = outcomes.count { it.signedIn }
         if (signedIn == 0) {
+            if (outcomes.isNotEmpty() && outcomes.all { it.failure == CODE_STEP_CANCELED }) {
+                _status.value = CompanionPairingStatus.Canceled(target.name)
+                return CompanionPairingResult.Canceled
+            }
             val message = outcomes.singleOrNull()?.failure ?: CompanionPairingText.Lines(companionSummary(outcomes))
             return fail(target, message)
         }
@@ -762,6 +800,7 @@ class CompanionPairingCoordinator(
         inbox: Channel<PairingMessage>,
         peer: PeerState,
         trust: BindingTrust,
+        knowsNearby: Deferred<Boolean>,
         confirmMatch: suspend (CompanionPairingApproval) -> Boolean,
     ) {
         val server = step.server
@@ -895,9 +934,21 @@ class CompanionPairingCoordinator(
             step.position,
             step.total,
         )
-        when (val approved = deviceLoginApprover.approve(destination, started.userCode)) {
+        val nearby = withTimeoutOrNull(NEARBY_CAPABILITY_WAIT_MS) { knowsNearby.await() } == true
+        suspend fun approve(nearby: Boolean): ApiResult<DeviceLoginDecisionResponse> {
+            ensureAttemptLive()
+            return deviceLoginApprover.approve(destination, started.userCode, nearby) { peer.awaitInterruption(server.url) }
+        }
+        var approved = approve(nearby)
+        // Without the member from here on, also after a code step.
+        if (approved is ApiResult.Error && approved.error == NEARBY_NOT_KNOWN) approved = approve(nearby = false)
+        when (approved) {
             is ApiResult.Success -> Unit
-            is ApiResult.Error -> targetFailed(approverFailure(approved, target, server, server.named(R.string.pairing_error_approveFailed)))
+            is ApiResult.Error -> {
+                // The TV leaving closes the code prompt too: say that, not "no code was entered".
+                if (SecondFactorStop.of(approved.error) == SecondFactorStop.Canceled) ensureAttemptLive()
+                targetFailed(approverFailure(approved, target, server, server.named(R.string.pairing_error_approveFailed)))
+            }
             is ApiResult.NetworkError -> targetFailed(approverFailure(approved, server))
         }
         if (step.isFirst && trust.binding == null) trust.binding = binding
@@ -1032,8 +1083,14 @@ class CompanionPairingCoordinator(
         const val FIRST_DEVICE_STARTED_TIMEOUT_MS = 90_000L
         const val NEXT_DEVICE_STARTED_TIMEOUT_MS = 30_000L
         const val SERVER_RESULT_TIMEOUT_MS = 30_000L
+
+        /** How long a confirmed approval waits for a capability read that is still under way. */
+        const val NEARBY_CAPABILITY_WAIT_MS = 1_000L
     }
 }
+
+/** [approverFailure]'s answer when the person closed the code step. */
+private val CODE_STEP_CANCELED = CompanionPairingText.Message(SecondFactorStop.Canceled.messageRes)
 
 /**
  * The phone's text for a code lookup or approval that failed, worded like
@@ -1046,7 +1103,7 @@ internal fun approverFailure(
     target: CompanionPairingTarget,
     server: CompanionPairingServer,
     otherwise: CompanionPairingText,
-): CompanionPairingText = when {
+): CompanionPairingText = SecondFactorStop.of(result.error)?.let { CompanionPairingText.Message(it.messageRes) } ?: when {
     // The app's own update notice (no request was sent): retrying can't help.
     result.code == 0 && result.error == ApiV2Gate.UPDATE_REQUIRED_ERROR -> CompanionPairingText.Message(R.string.update_body)
     result.code == 503 && result.error == SiloAuthUnavailableException.PROVIDER_UNAVAILABLE_PROBLEM ->

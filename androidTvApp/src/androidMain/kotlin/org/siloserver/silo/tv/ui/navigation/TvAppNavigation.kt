@@ -2552,6 +2552,7 @@ fun TvAppNavigation(
     )
 
     org.siloserver.silo.tv.ui.screens.profiles.TvHouseholdReverifyHost(profileRepository)
+    org.siloserver.silo.tv.ui.screens.auth.TvSecondFactorHost()
     val liveViewer by livePlayback.collectAsState()
     siloCastStandby?.takeIf { it.shouldShowOn(currentEntry?.destination?.route, liveViewer) }?.let { state ->
         TvSiloCastStandbyView(

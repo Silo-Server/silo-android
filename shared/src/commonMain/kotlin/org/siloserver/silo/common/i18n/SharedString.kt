@@ -33,6 +33,10 @@ enum class SharedString(val key: String) {
     PasswordChangeFailed("signIn.passwordChange.error.failed"),
     PasswordNotChanged("signIn.passwordChange.error.notChanged"),
 
+    // The code step before a sensitive action.
+    SecondFactorCanceled("signIn.twoStep.fresh.canceled"),
+    SecondFactorNoMethod("signIn.twoStep.noMethod"),
+
     // Profile forms and the household PIN.
     ProfileChooseLibrary("profiles.access.error.chooseLibrary"),
     ProfileAnyRating("profiles.access.anyRating"),

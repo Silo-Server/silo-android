@@ -118,6 +118,8 @@ data class DeviceLoginCapabilityResponse(
     val openedSignal: Boolean = false,
     /** The server checks a session binding on start and poll. */
     val sessionBinding: Boolean = false,
+    /** Approving takes [DeviceLoginDecisionRequest.nearby]. */
+    val nearbyApproval: Boolean = false,
 )
 
 @Serializable
@@ -125,10 +127,18 @@ data class DeviceLoginCancelResponse(
     val status: String,
 )
 
+/** The `error` of an approval whose server refuses [DeviceLoginDecisionRequest.nearby] as an unknown member; nothing was decided. */
+const val NEARBY_NOT_KNOWN = "nearby_not_known"
+
 @Serializable
 data class DeviceLoginDecisionRequest(
     val token: String? = null,
     val code: String? = null,
+    /**
+     * Approving only: this phone found the device on its own network and the
+     * person confirmed it there. Older servers refuse the member.
+     */
+    val nearby: Boolean? = null,
 )
 
 @Serializable

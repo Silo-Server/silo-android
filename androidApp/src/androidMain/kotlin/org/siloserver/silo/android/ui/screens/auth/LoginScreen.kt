@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -140,7 +141,7 @@ fun LoginScreen(
     val leave = discardingAutofill(viewModel::onLeave)
     val settleAutofill = settlingAutofill()
     val usernameFocus = remember { FocusRequester() }
-    var expandsPasswordForm by remember { mutableStateOf(false) }
+    var expandsPasswordForm by rememberSaveable { mutableStateOf(false) }
     var passwordFailures by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
@@ -215,6 +216,22 @@ fun LoginScreen(
                 }
             }
         }
+    }
+
+    val step = state.secondFactor
+    if (step != null || state.recoveryCodeUsed) {
+        if (step != null) {
+            SecondFactorScreen(
+                step = step,
+                onCodeChanged = viewModel::onSecondFactorCodeChanged,
+                onUseMethod = viewModel::onSecondFactorMethod,
+                onSubmit = viewModel::onSecondFactorSubmit,
+                onLeave = viewModel::onSecondFactorLeave,
+            )
+        } else {
+            RecoveryCodeUsedScreen(onContinue = viewModel::onRecoveryCodeUsedSeen)
+        }
+        return
     }
 
     if (state.choosingAccountProvider) {

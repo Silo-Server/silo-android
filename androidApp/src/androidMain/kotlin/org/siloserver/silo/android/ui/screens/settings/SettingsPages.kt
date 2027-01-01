@@ -989,6 +989,7 @@ fun SettingsExternalSignInScreen(
     signInViewModel: SignInSettingsViewModel = koinViewModel(),
     onBackClick: () -> Unit,
 ) {
+    SignInPageLeftEffect(signInViewModel)
     SettingsPageScaffold(
         title = stringResource(CommonR.string.settings_signIn_title),
         onBackClick = onBackClick,
@@ -1002,7 +1003,10 @@ fun SettingsExternalSignInScreen(
 @Composable
 internal fun SettingsExternalSignInPane(
     signInViewModel: SignInSettingsViewModel = koinViewModel(),
+    /** False when only the layout dropped the pane and the page is still the open one. */
+    closed: () -> Boolean = { true },
 ) {
+    SignInPageLeftEffect(signInViewModel, closed)
     SettingsSplitDetailLazyColumn {
         item(key = "external-sign-in") {
             SignInSection(viewModel = signInViewModel)

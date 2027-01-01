@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -71,6 +72,9 @@ sealed interface NativeSignInStart {
 interface NativeSignInCompleter {
     suspend fun signIn(pending: PendingNativeSignIn, code: String): ApiResult<User>
     suspend fun link(pending: PendingNativeSignIn, code: String): ApiResult<Unit>
+
+    /** [link], asking for no code any more once [abandoned] returns. */
+    suspend fun link(pending: PendingNativeSignIn, code: String, abandoned: suspend () -> Unit): ApiResult<Unit> = link(pending, code)
 }
 
 /**
@@ -114,6 +118,20 @@ class NativeSignInCoordinator(
 ) {
     private val mutex = Mutex()
     private val _result = MutableStateFlow<NativeSignInResult?>(null)
+
+    /** How often the External sign-in page has been left. Only counts up: opening it again is another visit. */
+    private val linkPageExits = MutableStateFlow(0)
+
+    /** [linkPageExits] when the pending link began; null after a restart, when the page it began on is opened again. */
+    private var linkBegunAt: Int? = null
+
+    /** What the person started on the page still finishes, but asks nobody for a code over what comes next. */
+    fun linkPageLeft() = linkPageExits.update { it + 1 }
+
+    /** For an action started on the page now: returns once the person has left it. */
+    fun untilLinkPageLeft(): suspend () -> Unit = untilLinkPageLeftSince(linkPageExits.value)
+
+    private fun untilLinkPageLeftSince(exits: Int): suspend () -> Unit = { linkPageExits.first { it != exits } }
 
     /**
      * Moves when a flow is started or discarded, under [mutex]. A redemption
@@ -223,6 +241,7 @@ class NativeSignInCoordinator(
                     loginSessionId = loginSessionId,
                 ),
             )
+            linkBegunAt = linkPageExits.value
             _result.value = null
             NativeSignInStart.Open(url)
         }
@@ -308,6 +327,7 @@ class NativeSignInCoordinator(
 
     /** [handleCallback]'s work, run inline. Returns whether the callback answered the pending flow. */
     suspend fun finish(callback: NativeSignInCallback): Boolean {
+        val untilPageLeft: suspend () -> Unit
         val (pending, generation) = mutex.withLock {
             val pending = store.load() ?: return false
             if (clock() - pending.startedAtEpochMs !in 0..NativeSignInProtocol.FLOW_LIFETIME_MS) {
@@ -318,17 +338,23 @@ class NativeSignInCoordinator(
             // The flow is spent from here on, whatever the outcome.
             store.clear()
             redeeming = pending
+            untilPageLeft = untilLinkPageLeftSince(linkBegunAt ?: linkPageExits.value)
             pending to flowGeneration
         }
         try {
-            redeem(pending, callback, generation)
+            redeem(pending, callback, generation, untilPageLeft)
         } finally {
             if (redeeming === pending) redeeming = null
         }
         return true
     }
 
-    private suspend fun redeem(pending: PendingNativeSignIn, callback: NativeSignInCallback, generation: Long) {
+    private suspend fun redeem(
+        pending: PendingNativeSignIn,
+        callback: NativeSignInCallback,
+        generation: Long,
+        untilPageLeft: suspend () -> Unit,
+    ) {
         val failure = when {
             // RFC 9207: the server names where the native start first arrived,
             // which must be the saved origin the app opened it on. A relay
@@ -359,7 +385,7 @@ class NativeSignInCoordinator(
                     is ApiResult.Error -> failed(pending, completionReason(signedIn))
                     is ApiResult.NetworkError -> failed(pending, NativeSignInMessages.networkReason(signedIn))
                 }
-                NativeSignInPurpose.Link -> when (val linked = completer.link(pending, code)) {
+                NativeSignInPurpose.Link -> when (val linked = completer.link(pending, code, untilPageLeft)) {
                     is ApiResult.Success -> NativeSignInResult.Linked(pending.serverEntryId, pending.providerName)
                     is ApiResult.Error -> failed(pending, completionReason(linked))
                     is ApiResult.NetworkError -> failed(pending, NativeSignInMessages.networkReason(linked))

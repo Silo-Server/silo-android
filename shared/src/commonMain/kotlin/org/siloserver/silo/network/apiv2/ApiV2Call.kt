@@ -76,8 +76,15 @@ internal suspend fun HttpResponse.toApiV2Error(): ApiResult.Error {
         detail = detail,
         text = PASSWORD_CHANGE_REQUIRED_TEXT.takeIf { code == PASSWORD_CHANGE_REQUIRED },
         retryAfterSeconds = retryAfterSeconds(),
+        secondFactor = problem?.secondFactor,
     )
 }
+
+/** Whether this is a 422 naming `body.<name>`, for [code] when given. The call still reads the body as a problem. */
+internal suspend fun HttpResponse.refusesBodyField(name: String, code: String? = null): Boolean =
+    status == HttpStatusCode.UnprocessableEntity &&
+        runCatching { SiloJson.decodeFromString(Problem.serializer(), bodyAsText()) }.getOrNull()
+            ?.errors.orEmpty().any { it.location == "body.$name" && (code == null || it.code == code) }
 
 /**
  * The `Retry-After` seconds of an answer. Delta-seconds only, which is what the

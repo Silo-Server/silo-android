@@ -187,7 +187,7 @@ fun SiloCastTargetPickerSheet(
         state.error?.let { error ->
             Text(
                 error.resolve(),
-                color = SiloAccent.Red,
+                color = if (state.isErrorANote) MaterialTheme.colorScheme.onSurface else SiloAccent.Red,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 8.dp),
             )

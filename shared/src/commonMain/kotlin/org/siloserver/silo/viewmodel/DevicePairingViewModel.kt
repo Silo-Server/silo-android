@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.auth.DeviceCodeFormat
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
+import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.SiloAuthUnavailableException
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -18,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -99,6 +101,9 @@ sealed interface DevicePairingError {
 
     /** The server's own explanation, or null for a generic failure. */
     data class Server(val message: String?) : DevicePairingError
+
+    /** The code step before approving ended without a code: nothing was approved. */
+    data class NotConfirmed(val stop: SecondFactorStop) : DevicePairingError
 }
 
 /** How the TV's request ended after this phone approved it. */
@@ -456,7 +461,13 @@ class DevicePairingViewModel(
         val account = current.approvingAccountId
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, error = null, completedStatus = null, followOutcome = null) }
-            val result = requestDecision(approve, token, code, server, account)
+            // Another code or server on the card: a code step for this one must not open or go on.
+            val replaced = { it: DevicePairingUiState -> it.code != current.code || it.selectedServerId != current.selectedServerId }
+            val result = requestDecision(approve, token, code, server, account) { _uiState.first(replaced) }
+            if (result is ApiResult.Error && SecondFactorStop.of(result.error) == SecondFactorStop.Canceled && replaced(_uiState.value)) {
+                _uiState.update { it.copy(isSubmitting = false) }
+                return@launch
+            }
             when (result) {
                 is ApiResult.Success -> {
                     _uiState.update {
@@ -532,12 +543,13 @@ class DevicePairingViewModel(
         code: String?,
         server: DeviceApprovalServer?,
         account: String?,
+        abandoned: suspend () -> Unit,
     ): ApiResult<org.siloserver.silo.model.auth.DeviceLoginDecisionResponse> {
         return if (token == null && code != null && server != null && servers != null) {
             val scope = servers.scope(server, account)
-            if (approve) repository.approve(scope, code) else repository.deny(scope, code)
+            if (approve) repository.approve(scope, code, abandoned) else repository.deny(scope, code)
         } else if (approve) {
-            repository.approve(token = token, code = code)
+            repository.approve(token, code, abandoned)
         } else {
             repository.deny(token = token, code = code)
         }
@@ -593,12 +605,14 @@ class DevicePairingViewModel(
             DevicePairingError.Network
         }
 
-    private fun pairingError(error: ApiResult.Error, state: DevicePairingUiState): DevicePairingError =
-        if (error.code == 503 && error.error == SiloAuthUnavailableException.PROVIDER_UNAVAILABLE_PROBLEM) {
+    private fun pairingError(error: ApiResult.Error, state: DevicePairingUiState): DevicePairingError {
+        SecondFactorStop.of(error.error)?.let { return DevicePairingError.NotConfirmed(it) }
+        return if (error.code == 503 && error.error == SiloAuthUnavailableException.PROVIDER_UNAVAILABLE_PROBLEM) {
             DevicePairingError.ProviderUnavailable
         } else {
             pairingError(error.code, error.message, state)
         }
+    }
 
     private fun pairingError(code: Int, message: String, state: DevicePairingUiState): DevicePairingError = when (code) {
         401 -> DevicePairingError.SignInFirst

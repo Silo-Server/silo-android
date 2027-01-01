@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
+import org.siloserver.silo.common.i18n.messageRes
+import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.viewmodel.DevicePairingError
@@ -176,7 +178,11 @@ fun TvPairDeviceScreen(
                 Text(
                     text = error.message(),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
+                    color = if (error == DevicePairingError.NotConfirmed(SecondFactorStop.Canceled)) {
+                        MaterialTheme.colorScheme.onBackground
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
                     textAlign = TextAlign.Center,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -328,5 +334,6 @@ private fun DevicePairingError.message(): String = when (this) {
     DevicePairingError.Canceled -> stringResource(CommonR.string.tvPair_error_canceled)
     DevicePairingError.Network -> stringResource(CommonR.string.tvPair_error_network)
     DevicePairingError.ProviderUnavailable -> stringResource(CommonR.string.tvPair_error_providerUnavailable)
+    is DevicePairingError.NotConfirmed -> stringResource(stop.messageRes)
     is DevicePairingError.Server -> message ?: stringResource(CommonR.string.tvPair_error_generic)
 }

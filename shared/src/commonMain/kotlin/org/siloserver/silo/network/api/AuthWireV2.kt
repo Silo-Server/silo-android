@@ -68,6 +68,7 @@ internal data class DeviceCapabilityV2(
     val cancel: Boolean = false,
     @SerialName("opened_signal") val openedSignal: Boolean = false,
     @SerialName("session_binding") val sessionBinding: Boolean = false,
+    @SerialName("nearby_approval") val nearbyApproval: Boolean = false,
 ) {
     fun domain() = DeviceLoginCapabilityResponse(
         remotePlaybackHandoff = state == "available" && handoff,
@@ -76,6 +77,7 @@ internal data class DeviceCapabilityV2(
         cancel = state == "available" && cancel,
         openedSignal = state == "available" && openedSignal,
         sessionBinding = state == "available" && sessionBinding,
+        nearbyApproval = state == "available" && nearbyApproval,
     )
 }
 

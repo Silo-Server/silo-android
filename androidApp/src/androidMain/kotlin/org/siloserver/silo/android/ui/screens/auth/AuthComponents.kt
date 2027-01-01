@@ -255,6 +255,8 @@ fun SiloButton(
 fun AuthErrorBanner(
     message: String,
     modifier: Modifier = Modifier,
+    /** Something the person chose, not a failure. */
+    isNote: Boolean = false,
 ) {
     Box(
         modifier = modifier
@@ -265,7 +267,7 @@ fun AuthErrorBanner(
     ) {
         Text(
             text = message,
-            color = AuthColors.Error,
+            color = if (isNote) MaterialTheme.colorScheme.onSurface else AuthColors.Error,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
         )

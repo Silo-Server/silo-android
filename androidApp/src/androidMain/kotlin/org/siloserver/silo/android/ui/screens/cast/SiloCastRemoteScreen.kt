@@ -257,6 +257,7 @@ fun SiloCastRemoteScreen(
         val playbackError = playback?.error?.takeIf { launch == null && it.isNotBlank() }
             ?.let { tvErrorText(it, state.connectedTarget?.isRoku == true) }
         val error = (playbackError ?: state.error)?.resolve()
+        val isNote = playbackError == null && state.isErrorANote
         when {
             state.isReconnecting -> RemoteStatus(
                 title = stringResource(CommonR.string.cast_reconnecting),
@@ -274,12 +275,14 @@ fun SiloCastRemoteScreen(
                 artwork = artwork,
                 transitioning = transitioning,
                 error = error,
+                isNote = isNote,
                 controller = controller,
             )
             playback != null -> RemoteStatus(
                 title = stringResourceWithNames(CommonR.string.cast_remote_connectedTo, targetName),
                 detail = stringResource(CommonR.string.cast_remote_idleHint),
                 error = error,
+                isNote = isNote,
                 action = stringResource(CommonR.string.cast_remote_minimize),
                 onClick = onBack,
             ) {
@@ -301,6 +304,7 @@ fun SiloCastRemoteScreen(
                         stringResource(CommonR.string.cast_remote_notConnected)
                     },
                     error = error,
+                    isNote = isNote,
                     busy = connecting,
                     action = if (connecting) null else stringResource(CommonR.string.cast_remote_chooseTv),
                     onClick = { showTargetPicker = true },
@@ -542,6 +546,7 @@ private fun RemoteStatus(
     title: String,
     detail: String? = null,
     error: String? = null,
+    isNote: Boolean = false,
     busy: Boolean = false,
     action: String?,
     onClick: () -> Unit,
@@ -556,9 +561,9 @@ private fun RemoteStatus(
             CircularProgressIndicator(color = RemoteOnSurface, strokeWidth = 3.dp)
         } else {
             Icon(
-                if (error == null) TvRemoteIcon else Icons.Outlined.TvOff,
+                if (error == null || isNote) TvRemoteIcon else Icons.Outlined.TvOff,
                 contentDescription = null,
-                tint = if (error == null) RemoteOnSurface else SiloAccent.Red,
+                tint = if (error == null || isNote) RemoteOnSurface else SiloAccent.Red,
                 modifier = Modifier.size(52.dp),
             )
         }
@@ -573,7 +578,7 @@ private fun RemoteStatus(
         if (!detail.isNullOrBlank()) {
             Text(detail, style = MaterialTheme.typography.bodyLarge, color = RemoteSecondary, textAlign = TextAlign.Center)
         }
-        if (!error.isNullOrBlank()) RemoteErrorBanner(error)
+        if (!error.isNullOrBlank()) RemoteErrorBanner(error, isNote)
         rooms()
         if (action != null) {
             RemoteGlassButton(onClick) { RemoteButtonLabel(action) }
@@ -582,15 +587,16 @@ private fun RemoteStatus(
 }
 
 @Composable
-private fun RemoteErrorBanner(message: String) {
+private fun RemoteErrorBanner(message: String, isNote: Boolean) {
+    val color = if (isNote) RemoteOnSurface else SiloAccent.Red
     Text(
         message,
         style = MaterialTheme.typography.bodyMedium,
-        color = SiloAccent.Red,
+        color = color,
         textAlign = TextAlign.Center,
         modifier = Modifier
             .semantics { liveRegion = LiveRegionMode.Polite }
-            .background(SiloAccent.Red.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+            .background(color.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
             .padding(horizontal = 16.dp, vertical = 12.dp),
     )
 }
@@ -632,6 +638,7 @@ private fun RemoteNowPlaying(
     artwork: SiloCastArtwork,
     transitioning: Boolean,
     error: String?,
+    isNote: Boolean,
     controller: SiloCastController,
 ) {
     val launch = state.launch
@@ -680,7 +687,7 @@ private fun RemoteNowPlaying(
                         RemoteSecondaryControls(active, state.supportsPlaybackSpeed, split, controller)
                     }
                 }
-                if (!error.isNullOrBlank()) RemoteErrorBanner(error)
+                if (!error.isNullOrBlank()) RemoteErrorBanner(error, isNote)
             }
         }
         val nowPlaying: @Composable () -> Unit = {

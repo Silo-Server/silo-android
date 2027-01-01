@@ -9,6 +9,8 @@ import java.security.SecureRandom
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.serialization.Serializable
+import org.siloserver.silo.common.i18n.messageRes
+import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.uiText
@@ -284,6 +286,12 @@ object NativeSignInMessages {
     const val NETWORK = "network"
     const val NO_BROWSER = "no_browser"
     const val RATE_LIMITED = "rate_limited"
+
+    /** The person closed the code step before connecting: nothing was sent. A note, not a failure. */
+    val CODE_NOT_ENTERED = SecondFactorStop.Canceled.code
+
+    /** The account's second step is one this app can't ask for. */
+    val NO_CODE_METHOD = SecondFactorStop.NoMethod.code
     const val UPDATE_REQUIRED = org.siloserver.silo.network.apiv2.ApiV2Gate.UPDATE_REQUIRED_ERROR
 
     /** Problem codes whose text is the same whichever operation refused. */
@@ -297,6 +305,8 @@ object NativeSignInMessages {
         ACCOUNT_REQUIRED,
         PERMISSION_DENIED,
         RATE_LIMITED,
+        CODE_NOT_ENTERED,
+        NO_CODE_METHOD,
     )
 
     fun forReason(reason: String?, providerName: String? = null): String {
@@ -318,6 +328,9 @@ object NativeSignInMessages {
             PERMISSION_DENIED ->
                 "This session can't change how the account signs in. Sign in with your own account and try again."
             RATE_LIMITED -> "Too many attempts. Wait a moment, then try again."
+            CODE_NOT_ENTERED -> "Nothing was changed, because no code was entered."
+            NO_CODE_METHOD ->
+                "This app can’t ask for the second step this account uses. Update the app, or sign in on this server’s website."
             UPDATE_REQUIRED -> "This server needs an update before this app can sign in."
             NETWORK -> "Network error. Check your connection and try again."
             NO_BROWSER -> "No browser is available to sign in with $provider."
@@ -349,6 +362,8 @@ object NativeSignInMessages {
             ACCOUNT_CHANGED -> uiText(CommonR.string.signIn_provider_accountChanged)
             PERMISSION_DENIED -> uiText(CommonR.string.signIn_provider_permissionDenied)
             RATE_LIMITED -> uiText(CommonR.string.tvSignIn_error_rateLimited)
+            CODE_NOT_ENTERED -> uiText(SecondFactorStop.Canceled.messageRes)
+            NO_CODE_METHOD -> uiText(SecondFactorStop.NoMethod.messageRes)
             UPDATE_REQUIRED -> uiText(CommonR.string.signIn_provider_updateRequired)
             NETWORK -> uiText(CommonR.string.signIn_provider_network)
             NO_BROWSER -> uiText(CommonR.string.signIn_provider_noBrowser, provider)

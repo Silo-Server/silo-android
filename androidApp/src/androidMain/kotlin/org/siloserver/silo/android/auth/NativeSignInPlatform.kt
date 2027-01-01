@@ -11,6 +11,7 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import kotlinx.serialization.json.Json
 import org.koin.android.ext.android.inject
+import kotlinx.coroutines.awaitCancellation
 import org.siloserver.silo.android.MainActivity
 import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.network.ApiResult
@@ -18,6 +19,8 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.ExternalSignInApi
 import org.siloserver.silo.repository.AuthRepository
+import org.siloserver.silo.repository.RecentSecondFactor
+import org.siloserver.silo.repository.runWithCode
 
 /**
  * Signs in through [AuthRepository] and links through [ExternalSignInApi], at
@@ -30,6 +33,8 @@ class RepositoryNativeSignInCompleter(
     private val authRepository: AuthRepository,
     private val api: ExternalSignInApi,
     private val tokenManager: TokenManager,
+    /** Asks for a code when connecting needs one. */
+    private val secondFactor: RecentSecondFactor? = null,
 ) : NativeSignInCompleter {
     /**
      * Redeems only while the saved server's login is the one the flow began
@@ -57,12 +62,14 @@ class RepositoryNativeSignInCompleter(
      * meantime; the request is pinned to the scope read before it, so a
      * sign-in that lands after the check fails it.
      */
-    override suspend fun link(pending: PendingNativeSignIn, code: String): ApiResult<Unit> {
+    override suspend fun link(pending: PendingNativeSignIn, code: String): ApiResult<Unit> = link(pending, code) { awaitCancellation() }
+
+    override suspend fun link(pending: PendingNativeSignIn, code: String, abandoned: suspend () -> Unit): ApiResult<Unit> {
         val scope = tokenManager.snapshotCurrentScope()
         if (scope == null || !scope.startedFlow(pending) || NativeSignInProtocol.origin(scope.serverUrl) != pending.startOrigin) {
             return changed()
         }
-        return api.completeLink(scope, code, pending.codeVerifier)
+        return secondFactor.runWithCode(scope, abandoned) { api.completeLink(scope, code, pending.codeVerifier) }
     }
 
     private suspend fun AuthScopeSnapshot.startedFlow(pending: PendingNativeSignIn): Boolean =
