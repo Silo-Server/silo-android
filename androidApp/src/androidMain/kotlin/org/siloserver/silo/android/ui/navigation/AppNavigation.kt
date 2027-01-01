@@ -442,6 +442,7 @@ fun AppNavigation(
     val navScope = rememberCoroutineScope()
     val profileSwitching by profileSwitchTeardown.switching.collectAsState()
     val soloPlayer: SoloPlayer = koinInject()
+    val remoteDevices: RemoteDevices = koinInject()
     // Every way to the open account's picker (Settings' Switch Profile, the
     // switcher's Manage profiles, a profile just created) runs here, so leaving
     // a tab while settings are pushed cannot cancel the switch; the teardown
@@ -453,6 +454,7 @@ fun AppNavigation(
             profileSwitchTeardown.switchProfile(endPlayback = {
                 audiobookSession.stop()?.join()
                 soloPlayer.end()
+                remoteDevices.endChannel()
             }) {
                 navController.navigate(Route.ProfileSelection.route) {
                     popUpTo(0) { inclusive = true }
@@ -1059,6 +1061,7 @@ fun AppNavigation(
             val opened = profileSwitchTeardown.openProfile(endPlayback = {
                 audiobookSession.stop()?.join()
                 soloPlayer.end()
+                remoteDevices.endChannel()
             }) {
                 if (profileAwayTracker.selectionRequired.value) return@openProfile false
                 // An upload in the open profile's name can hold its identity for minutes.
@@ -1283,7 +1286,6 @@ fun AppNavigation(
         value = tokenManager.getProfileId()
     }
 
-    val remoteDevices: RemoteDevices = koinInject()
     // Both windows: solo video over the app keeps this device in its group.
     val presence: org.siloserver.silo.android.SiloPresence = koinInject()
     LaunchedEffect(remoteDevices, presence) {

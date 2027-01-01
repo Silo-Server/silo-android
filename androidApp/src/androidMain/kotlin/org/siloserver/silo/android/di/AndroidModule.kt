@@ -2,7 +2,9 @@
 
 package org.siloserver.silo.android.di
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.siloserver.silo.android.ui.metadata.ManagementViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -675,7 +677,10 @@ val androidModule = module {
             unregisterPush = { serverId, accountId -> get<AndroidPushRegistrar>().unregisterDevice(serverId, accountId) },
             restorePush = { get<AndroidPushRegistrar>().restoreRegistration(it) },
             advisoryAgeStore = get(),
-            endPlayback = { get<org.siloserver.silo.android.ui.navigation.SoloPlayer>().end() },
+            endPlayback = {
+                get<org.siloserver.silo.android.ui.navigation.SoloPlayer>().end()
+                withContext(Dispatchers.Main) { get<org.siloserver.silo.common.remote.RemoteDevices>().endChannel() }
+            },
         )
     }
     single {
@@ -971,15 +976,18 @@ private suspend fun accountNameOn(
 }
 
 /**
- * What another account waits for before it becomes active: solo video ends and
- * pending settings are pushed, both while the account they belong to is open.
+ * What another account waits for before it becomes active: solo video and a Live
+ * TV channel end and pending settings are pushed, all while the account they
+ * belong to is open.
  */
 private fun org.koin.core.scope.Scope.beforeAccountSwitch(): suspend () -> Unit {
     val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()
     val soloPlayer = get<org.siloserver.silo.android.ui.navigation.SoloPlayer>()
+    val devices = get<org.siloserver.silo.common.remote.RemoteDevices>()
     return {
         kotlinx.coroutines.coroutineScope {
             launch { soloPlayer.end() }
+            launch(Dispatchers.Main) { kotlinx.coroutines.withTimeoutOrNull(END_CHANNEL_MS) { devices.endChannel() } }
             signOut.flushPendingSettings()
         }
     }
@@ -1000,3 +1008,6 @@ private fun org.koin.core.scope.Scope.profileCacheReset(): () -> Unit {
         cards.clear()
     }
 }
+
+/** A server that is out of reach must not hold up the switch. */
+private const val END_CHANNEL_MS = 5_000L

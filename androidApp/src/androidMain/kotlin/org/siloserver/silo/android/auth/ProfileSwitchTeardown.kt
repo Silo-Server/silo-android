@@ -23,8 +23,8 @@ import org.siloserver.silo.repository.ProfileRepository
  * Settings writes wait in the flusher's debounce for a moment, and the flusher
  * drops a write once its profile is no longer active. So the pending writes are
  * pushed first, while the profile they were made on is still the active one.
- * A playing audiobook ends then too: the server refuses its last position and
- * its stop once the profile is gone.
+ * A playing audiobook or Live TV channel ends then too: the server refuses its
+ * last position and its stop once the profile is gone.
  * Then the profile is closed, as on iPhone: whoever holds the phone at Who's
  * Watching has to choose a profile, and enter its PIN, to get back in. The
  * shell is left and the per-profile caches are dropped, or the next profile

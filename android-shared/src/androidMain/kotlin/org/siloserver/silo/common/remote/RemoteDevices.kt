@@ -632,6 +632,29 @@ class RemoteDevices(
         wake.value++
     }
 
+    /**
+     * Ends the channel here while the login it plays under still counts: the next one could not stop its stream. The
+     * other devices know by the time this returns.
+     */
+    suspend fun endChannel() {
+        channelPlayer?.stop()
+        val viewing = channel.value?.viewing ?: return
+        awaitFreed(setOf(viewing))
+        if (channel.value?.viewing == viewing) channel.value = null
+        connection?.say()
+    }
+
+    /** Returns once the server has confirmed that no stream of [viewings] is left. [beforeTry] comes before each try. */
+    private suspend fun awaitFreed(viewings: Set<String>, beforeTry: suspend () -> Unit = {}) {
+        var wait = STOP_RETRY_MS
+        while (true) {
+            beforeTry()
+            if (viewings.all { releases.released(it) }) return
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(STOP_RETRY_MAX_MS)
+        }
+    }
+
     fun takeChannelStart(start: RemoteChannelStart) { channelStarts.compareAndSet(start, null) }
 
     fun confirm(id: String, reply: RemoteAnswer) {
@@ -1284,17 +1307,6 @@ class RemoteDevices(
             return true
         }
 
-        /** Returns once the server has confirmed that no stream of [viewings] is left. [beforeTry] comes before each try. */
-        private suspend fun awaitFreed(viewings: Set<String>, beforeTry: suspend () -> Unit = {}) {
-            var wait = STOP_RETRY_MS
-            while (true) {
-                beforeTry()
-                if (viewings.all { releases.released(it) }) return
-                delay(wait)
-                wait = (wait * 2).coerceAtMost(STOP_RETRY_MAX_MS)
-            }
-        }
-
         /** The channel is back on the screen. */
         fun keeps() { parting?.cancel() }
 
@@ -1302,6 +1314,9 @@ class RemoteDevices(
             channel.value = shownChannel.value
             wake.value++
         }
+
+        /** Says once how this screen is now. */
+        suspend fun say() { api.remoteSync(scope, presence().copy(revision = exchange.revision, waitMs = 0)) }
 
         fun showAgain() {
             if (leftBehind == null) return

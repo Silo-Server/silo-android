@@ -2095,6 +2095,20 @@ class RemoteDevicesTest {
         assertTrue(last.revision > server.synced[before - 1].revision)
     }
 
+    @Test fun aChannelEndsAndTheServerKnowsBeforeItsLoginGoes() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        live.confirmsStops = false
+        val ended = async { devices.endChannel() }
+        settle()
+        assertEquals(1 to false, live.stops to ended.isCompleted)
+        assertEquals(viewing(1), server.synced.last().sessionId)
+        live.confirmsStops = true
+        advanceTimeBy(4_500)
+        assertTrue(ended.isCompleted)
+        assertNull(server.synced.last().sessionId)
+    }
+
     @Test fun anotherProfileDoesNotKeepTheChannelOfTheOneBefore() = withChannels {
         live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
         settle()
