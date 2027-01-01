@@ -2564,7 +2564,7 @@ fun TvAppNavigation(
         TvSiloCastStandbyView(
             state = state,
             onDisconnect = siloCastReceiver::disconnectRemoteControl,
-            onBack = { if (!siloCastReceiver.backFromChannelLaunch()) siloCastReceiver.disconnectRemoteControl() },
+            onBack = { if (!siloCastReceiver.backOnStandby()) siloCastReceiver.disconnectRemoteControl() },
         )
     }
     diagnosticsState.prompt
