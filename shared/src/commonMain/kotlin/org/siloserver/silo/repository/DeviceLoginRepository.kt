@@ -368,7 +368,9 @@ class DeviceLoginRepository(
      * [abandoned] returns when the device stopped waiting, which closes a code
      * prompt this opened. [nearby]: this phone found the device on its own
      * network, and the server's capability reports `nearby_approval`. Never
-     * for a typed code, a QR code or a link.
+     * for a typed code, a QR code or a link. On
+     * [NEARBY_NOT_KNOWN][org.siloserver.silo.model.auth.NEARBY_NOT_KNOWN] the
+     * caller approves again without it once it knows the device still waits.
      */
     suspend fun approve(
         scope: AuthScopeSnapshot,

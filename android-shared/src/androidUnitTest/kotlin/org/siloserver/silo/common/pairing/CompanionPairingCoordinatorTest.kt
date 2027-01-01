@@ -98,6 +98,8 @@ private class FakeCompanionApprover(
     override suspend fun approve(
         destination: CompanionPairingDestination,
         code: String,
+        nearby: Boolean,
+        abandoned: suspend () -> Unit,
     ): ApiResult<DeviceLoginDecisionResponse> {
         approvals += code
         onApprove(code)

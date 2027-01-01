@@ -37,6 +37,7 @@ import org.siloserver.silo.model.auth.SecondFactorStop
 import org.siloserver.silo.model.auth.DeviceCodeFormat
 import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
+import org.siloserver.silo.model.auth.NEARBY_NOT_KNOWN
 import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
@@ -364,20 +365,20 @@ interface CompanionPairingServerStore {
 /** Device-login decisions taken with one saved account's credentials ([CompanionPairingDestination.account]). */
 interface CompanionDeviceLoginApprover {
     suspend fun lookup(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginLookupResponse>
-    suspend fun approve(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse>
     suspend fun deny(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse>
 
     /**
-     * [approve], closing a code prompt it opened once [abandoned] returns.
-     * [nearby] tells the server that this phone found the TV on its own
-     * network, which spares a phone that gave a code before another one.
+     * Approves [code], closing a code prompt it opened once [abandoned]
+     * returns. [nearby] tells the server that this phone found the TV on its
+     * own network, which spares a phone that gave a code before another one;
+     * [NEARBY_NOT_KNOWN] when the server doesn't know it.
      */
     suspend fun approve(
         destination: CompanionPairingDestination,
         code: String,
         nearby: Boolean,
         abandoned: suspend () -> Unit,
-    ): ApiResult<DeviceLoginDecisionResponse> = approve(destination, code)
+    ): ApiResult<DeviceLoginDecisionResponse>
 
     /** Whether [server] takes `nearby` with an approval. False when it can't be read. */
     suspend fun knowsNearbyApproval(server: CompanionPairingServer): Boolean = false
@@ -465,11 +466,6 @@ class RepositoryCompanionDeviceLoginApprover(
         destination: CompanionPairingDestination,
         code: String,
     ): ApiResult<DeviceLoginLookupResponse> = repository.lookup(destination.scope(), code)
-
-    override suspend fun approve(
-        destination: CompanionPairingDestination,
-        code: String,
-    ): ApiResult<DeviceLoginDecisionResponse> = repository.approve(destination.scope(), code)
 
     override suspend fun approve(
         destination: CompanionPairingDestination,
@@ -939,8 +935,13 @@ class CompanionPairingCoordinator(
             step.total,
         )
         val nearby = withTimeoutOrNull(NEARBY_CAPABILITY_WAIT_MS) { knowsNearby.await() } == true
-        ensureAttemptLive()
-        val approved = deviceLoginApprover.approve(destination, started.userCode, nearby) { peer.awaitInterruption(server.url) }
+        suspend fun approve(nearby: Boolean): ApiResult<DeviceLoginDecisionResponse> {
+            ensureAttemptLive()
+            return deviceLoginApprover.approve(destination, started.userCode, nearby) { peer.awaitInterruption(server.url) }
+        }
+        var approved = approve(nearby)
+        // Without the member from here on, also after a code step.
+        if (approved is ApiResult.Error && approved.error == NEARBY_NOT_KNOWN) approved = approve(nearby = false)
         when (approved) {
             is ApiResult.Success -> Unit
             is ApiResult.Error -> {

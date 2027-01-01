@@ -349,7 +349,12 @@ private class FakeSiloServers {
                 )
             }
 
-        override suspend fun approve(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginDecisionResponse> =
+        override suspend fun approve(
+            destination: CompanionPairingDestination,
+            code: String,
+            nearby: Boolean,
+            abandoned: suspend () -> Unit,
+        ): ApiResult<DeviceLoginDecisionResponse> =
             synchronized(lock) {
                 val request = requests.firstOrNull { it.server == destination.server.url && it.userCode == code && !it.canceled }
                     ?: return@synchronized ApiResult.Error(404, "not_found", "not found")

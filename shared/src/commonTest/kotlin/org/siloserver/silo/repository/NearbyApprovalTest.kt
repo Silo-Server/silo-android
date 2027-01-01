@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import org.siloserver.silo.model.auth.NEARBY_NOT_KNOWN
 import org.siloserver.silo.model.auth.RECENT_SECOND_FACTOR_REQUIRED
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -25,6 +26,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 
 /** What the `nearby` member of an approval is on the wire, and what a server that doesn't know it gets. */
 class NearbyApprovalTest {
@@ -79,20 +81,12 @@ class NearbyApprovalTest {
         )
     }
 
-    /** One of several servers behind the address is still on the previous version. */
+    /** One of several servers behind the address is still on the previous version. Repeating is up to who runs the attempt. */
     @Test
-    fun aServerThatDoesNotKnowTheMemberIsAskedOnceWithoutIt() = runTest {
-        var refusals = 1
-        val repository = DeviceLoginRepository(
-            api { if ("nearby" in it) refusedMember("body.nearby", "unknown_field") else if (refusals-- > 0) codeWanted else approved },
-            secondFactor = prompts,
-        )
-        val result = async { repository.approve(home, "48217730", nearby = true) }
-        prompts.prompt.filterNotNull().first()
-        assertEquals(listOf(true, false), sent.map { "nearby" in it.second }, "then the code step, as before")
-        prompts.onCodeChanged("123456")
-        prompts.submit()
-        assertIs<ApiResult.Success<*>>(result.await())
+    fun aServerThatDoesNotKnowTheMemberIsAskedOnceAndSaysSo() = runTest {
+        val repository = DeviceLoginRepository(api { refusedMember("body.nearby", "unknown_field") }, secondFactor = prompts)
+        assertEquals(NEARBY_NOT_KNOWN, assertIs<ApiResult.Error>(repository.approve(home, "48217730", nearby = true)).error)
+        assertEquals(1, sent.size)
     }
 
     @Test
@@ -108,15 +102,14 @@ class NearbyApprovalTest {
     }
 
     @Test
-    fun otherRefusalsAreNotRepeated() = runTest {
+    fun otherRefusalsKeepTheirOwnError() = runTest {
         for (refusal in listOf(
             refusedMember("body.code", "unknown_field"),
             refusedMember("body.nearby", "invalid_type"),
             HttpStatusCode.Conflict to problem("conflict", 409),
         )) {
-            sent.clear()
-            assertIs<ApiResult.Error>(DeviceLoginRepository(api { refusal }).approve(home, "48217730", nearby = true))
-            assertEquals(1, sent.size, refusal.second)
+            val result = assertIs<ApiResult.Error>(DeviceLoginRepository(api { refusal }).approve(home, "48217730", nearby = true))
+            assertNotEquals(NEARBY_NOT_KNOWN, result.error, refusal.second)
         }
     }
 

@@ -127,6 +127,9 @@ data class DeviceLoginCancelResponse(
     val status: String,
 )
 
+/** The `error` of an approval whose server refuses [DeviceLoginDecisionRequest.nearby] as an unknown member; nothing was decided. */
+const val NEARBY_NOT_KNOWN = "nearby_not_known"
+
 @Serializable
 data class DeviceLoginDecisionRequest(
     val token: String? = null,

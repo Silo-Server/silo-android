@@ -9,6 +9,7 @@ import org.siloserver.silo.model.auth.DeviceLoginCapabilityResponse
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
 import org.siloserver.silo.model.auth.DeviceLoginStartRequest
 import org.siloserver.silo.model.auth.DeviceLoginStartResponse
+import org.siloserver.silo.model.auth.NEARBY_NOT_KNOWN
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.refusesBodyField
 import org.siloserver.silo.network.apiv2.safeApiV2Call
@@ -148,12 +149,13 @@ interface DeviceLoginApi {
      * [approveDeviceLoginForScope] for a device this phone found on its own
      * network. Only call it when the capability reports `nearby_approval`. A
      * server that doesn't know the member after all (one of several still on
-     * the previous version) is asked once more without it.
+     * the previous version) answers [NEARBY_NOT_KNOWN]: whoever runs the
+     * attempt approves without it, if the device still waits.
      */
     suspend fun approveNearbyDeviceLoginForScope(
         scope: AuthScopeSnapshot,
         code: String,
-    ): ApiResult<DeviceLoginDecisionResponse> = approveDeviceLoginForScope(scope, code)
+    ): ApiResult<DeviceLoginDecisionResponse> = unsupportedScopedDeviceLoginOperation()
 
     suspend fun approveRemotePlaybackForScope(
         scope: AuthScopeSnapshot,
@@ -345,7 +347,7 @@ class DefaultDeviceLoginApi(private val client: HttpClient, private val gate: Ap
             sendApproval(scope, DeviceLoginDecisionRequest(code = code, nearby = true))
                 .also { unknownMember = it.refusesBodyField("nearby", code = "unknown_field") }
         }
-        return if (unknownMember) approveDeviceLoginForScope(scope, code) else result
+        return if (unknownMember && result is ApiResult.Error) result.copy(error = NEARBY_NOT_KNOWN) else result
     }
 
     private suspend fun sendApproval(scope: AuthScopeSnapshot, decision: DeviceLoginDecisionRequest): HttpResponse =
