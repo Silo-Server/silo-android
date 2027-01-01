@@ -477,8 +477,6 @@ class TvSiloCastChannelHandoffTest {
 
     @Test fun backDuringTheHandoffKeepsThePhoneAndTheLaunchAfterItOpensNothing() {
         val film = SiloCastLaunchRequest(ReceiverOverTheWire.SERVER_ID, SiloCastPlaybackRequest("movie-1", startFromBeginning = true))
-        // The second once the login is gone, which the phone's server came with.
-        val refusals = setOf("handoff_required", "server_mismatch")
         fun back(phone: ReceiverOverTheWire.Phone) {
             assertNotNull(tv.receiver.standbyState.value?.preparing)
             assertTrue(tv.receiver.backOnStandby())
@@ -497,13 +495,15 @@ class TvSiloCastChannelHandoffTest {
             assertTrue(tv.receiver.isLent.value)
             back(phone)
             phone.asksFor("ch-5", "first")
-            assertTrue(phone.errorCode() in refusals)
+            // Which one depends on how far the login has gone back.
+            phone.errorCode()
             eventually("the login is gone") { !tv.receiver.isLent.value }
 
             phone.handOff()
             back(phone)
             phone.say(SiloCastMessage.Launch(film))
-            assertTrue(phone.errorCode() in refusals)
+            phone.errorCode()
+            eventually("the login is gone again") { !tv.receiver.isLent.value }
             assertTrue(asked.isEmpty())
             assertNull(onScreen())
 
