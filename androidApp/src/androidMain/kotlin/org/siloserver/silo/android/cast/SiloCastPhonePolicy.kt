@@ -105,6 +105,9 @@ sealed interface SiloCastPlay {
         /** What came of this request. It is kept for as long as somebody asks. */
         val outcome: Deferred<SiloCastChannelOutcome> get() = ended
 
+        /** Whoever asked may know that already, a moment before the Remote's state shows it. */
+        internal val isOver: Boolean get() = ended.isCompleted
+
         /** Only the first end counts. */
         internal fun end(outcome: SiloCastChannelOutcome) { ended.complete(outcome) }
 

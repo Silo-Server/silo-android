@@ -302,10 +302,11 @@ class SiloCastFollowedTvTest {
 
         // Only a TV that had been asked can be playing the channel.
         val asked = sent()
+        val connections = office.hellos
         office.drop()
         val lost = SiloCastText.Res(CommonR.string.cast_remote_error_lostTv)
         assertEquals(SiloCastChannelOutcome.Lost(lost), phone.endOf(asked))
-        phone.eventually("it is connected again") { phone.controller.state.value.let { it.isConnected && it.playsChannels == true } }
+        phone.eventually("it is connected again") { office.hellos > connections && phone.controller.state.value.let { it.isConnected && it.playsChannels == true } }
         val waits = CompletableDeferred<Unit>()
         phone.controller.freeStreamHere += { _ -> waits.complete(Unit); delay(60_000) }
         val unasked = phone.sends("ch-5")
@@ -327,7 +328,11 @@ class SiloCastFollowedTvTest {
         office.regrets = true
         // The phone has yet to take in that the TV is ready, or asks who uses it, when it reads the rest.
         for (waits in listOf(holds::isHolding, phone::identityWaits)) {
-            office.beforeReady = { waits.set(true) }
+            office.beforeReady = {
+                waits.set(true)
+                // By then the phone has sent its offer and waits for the answer.
+                Thread.sleep(200)
+            }
             val regretted = phone.sends("ch-5")
             phone.eventually("the phone reads that") { phone.controller.state.value.launch == null }
             assertIs<SiloCastChannelOutcome.Refused>(phone.endOf(regretted))
@@ -518,11 +523,7 @@ class SiloCastFollowedTvTest {
 
     @Test fun theChannelHereStopsOnceTheTvIsReadyAndBeforeTheTvOpensItsOwn() {
         office.signedIn = true
-        val phone = Phone()
-        phone.controller.connect(office.target)
-        phone.eventually("it is connected") { phone.controller.state.value.playsChannels == true }
-        office.shows("ch-1", request = null)
-        phone.eventually("a channel is on") { phone.controller.state.value.channelId == "ch-1" }
+        val phone = Phone().onAChannel()
         val asked = CompletableDeferred<Unit>()
         val answered = CompletableDeferred<Unit>()
         val frees: suspend (SiloCastPlay.Channel) -> Unit = {
@@ -555,11 +556,7 @@ class SiloCastFollowedTvTest {
 
     @Test fun aChannelLeftOnTheTvBeforeItsPictureIsNotWaitedFor() {
         office.signedIn = true
-        val phone = Phone()
-        phone.controller.connect(office.target)
-        phone.eventually("it is connected") { phone.controller.state.value.playsChannels == true }
-        office.shows("ch-1", request = null)
-        phone.eventually("a channel is on") { phone.controller.state.value.channelId == "ch-1" }
+        val phone = Phone().onAChannel()
         phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-5", "News"))
         phone.eventually("the TV is asked") { office.channels.size == 1 }
         office.takesBack(office.offers.last().requestId)
@@ -569,12 +566,8 @@ class SiloCastFollowedTvTest {
 
     @Test fun aChannelOnItsWayIsStoppedAndOneThatPlaysIsSeekedOnlyWithinWhatItKeeps() {
         office.signedIn = true
-        val phone = Phone()
+        val phone = Phone().onAChannel()
         val state = phone.controller.state
-        phone.controller.connect(office.target)
-        phone.eventually("it is connected") { state.value.playsChannels == true }
-        office.shows("ch-1", request = null)
-        phone.eventually("a channel is on") { state.value.channelId == "ch-1" }
         phone.controller.seek(40.0)
         phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-5", "News"))
         phone.eventually("the TV is asked") { office.channels.size == 1 }
@@ -1167,7 +1160,8 @@ class SiloCastFollowedTvTest {
         /** On [office], with a channel on. */
         fun onAChannel() = apply {
             controller.connect(office.target)
-            eventually("it is connected") { controller.state.value.playsChannels == true }
+            // The film it reports by itself comes first, or it would take the channel's place.
+            eventually("it is connected") { controller.state.value.let { it.playsChannels == true && it.playbackState?.sessionId == office.session } }
             office.shows("ch-1", request = null)
             eventually("a channel is on") { controller.state.value.channelId == "ch-1" }
         }
@@ -1360,10 +1354,11 @@ class SiloCastFollowedTvTest {
                 SiloCastMessage.HandoffReady(SiloCastHandoffReady(requestId, "server", "p1", "2030-01-01T00:00:00Z", signedIn, "token-$id")),
             )
             val versions = if (manners == Manners.UnknownVersion) listOf(99) else listOf(2)
+            // First: a phone that heard the hello may be told something at once.
+            if (manners != Manners.HangsUp) lines += frames
             say(SiloCastMessage.Hello(SiloCastHello(SiloCastPeerRole.Tv, name, id, "server", "Home", versions, features = SiloCastFeature.receiverFeatures)))
             if (manners == Manners.BrokenFrame) frames.writeNonsense()
             if (manners == Manners.HangsUp) return drop()
-            lines += frames
             while (true) {
                 val frame = frames.read() ?: return
                 when (val message = SiloCastMessage.decodeOrNull(json, frame.decodeToString())) {
