@@ -327,7 +327,7 @@ fun LiveTvDestination(
         val freeStream: suspend () -> Unit = {
             withContext(Dispatchers.Main.immediate) { viewer.giveWay(stream, scheduled) }
             withTimeoutOrNull(STOP_TIMEOUT_MS) {
-                programStops.awaitPendingStop()
+                programStops.awaitStops()
                 liveStops.settled()
             } ?: throw SiloCastFailure(CommonR.string.cast_remote_error_unableToCast)
         }

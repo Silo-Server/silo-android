@@ -20,6 +20,7 @@ import io.ktor.util.date.GMTDate
 import java.lang.reflect.Proxy
 import java.time.Instant
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -98,6 +99,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 /**
@@ -219,6 +221,26 @@ class AudiobookPlaceTest {
     }
 
     // ── The device ──────────────────────────────────────────────────────
+
+    /** A phone's profile may be signed out once what this returns is done. */
+    @Test
+    fun leavingBeforeTheServerStartedTheBookWaitsForThatSessionToEnd() = runBlocking {
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        server.start = { file, position ->
+            asked.complete(Unit)
+            answer.await()
+            respondPlan(file, position)
+        }
+        val player = withContext(main) { newPlayer() }
+        players += player
+        withTimeout(15_000) { asked.await() }
+
+        val stop = assertNotNull(withContext(main) { player.stopPlaybackSession() })
+        answer.complete(Unit)
+        withTimeout(15_000) { stop.join() }
+        assertEquals(1, server.stops)
+    }
 
     private suspend fun open(): AudiobookPlayerViewModel {
         server.start = { file, position -> respondPlan(file, position) }
@@ -346,6 +368,8 @@ class AudiobookPlaceTest {
         var afterDetail: (suspend () -> Unit)? = null
         var start: suspend Answer.(file: Int, position: Double) -> Unit = { _, _ -> error("not opened yet") }
         private var sessions = 0
+        var stops = 0
+            private set
 
         fun now(): Instant = Instant.now().plusMillis(clockOffsetMs)
 
@@ -419,7 +443,10 @@ class AudiobookPlaceTest {
                 }
                 path == "/api/v2/progress" -> answer.body = listing()
                 path == "/api/v2/sync/progress" -> answer.body = accept(checkNotNull(sent))
-                request.method == HttpMethod.Delete -> answer.body = """{"stop_id":${sent?.get("stop_id")},"outcome":"stopped"}"""
+                request.method == HttpMethod.Delete -> {
+                    stops++
+                    answer.body = """{"stop_id":${sent?.get("stop_id")},"outcome":"stopped"}"""
+                }
                 path.endsWith("/progress") -> answer.body = """{"outcome":"accepted"}"""
             }
             respond(

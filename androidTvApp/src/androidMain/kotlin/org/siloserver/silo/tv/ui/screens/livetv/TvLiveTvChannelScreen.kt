@@ -436,9 +436,8 @@ fun LiveTvDestination(
     val receiver = koinInject<TvSiloCastReceiver>()
     val closeOnTv = remember(viewer, receiver) { { viewer.closeOnTv(receiver::returnControlToTv) } }
     val guard = rememberTvWatchPartyPlayGuard()
-    val handBacks by receiver.handBacks.collectAsState()
-    // Until the phone's login is gone, a channel picked here would play under it.
-    val requestPlay: (() -> Unit) -> Unit = { play -> if (receiver.handBacks.value == 0) guard.requestPlay(play) }
+    val requestPlay = rememberPicksUnderOwnLogin(viewer, receiver, guard::requestPlay)
+    val isLent by receiver.isLent.collectAsState()
     TvWatchPartyPlayGuardDialog(guard)
     viewer.TrackPlayback(activePlayback)
     val stream: LiveStreamPlayer = koinViewModel()
@@ -483,7 +482,7 @@ fun LiveTvDestination(
         )
     }
     val scheduledPlayers: TvChannelPlayerStores = viewModel()
-    BindChannelRemote(remote, viewer, guide, receiver, channelLaunch, onChannelLaunchTaken, requestPlay) {
+    BindChannelRemote(remote, viewer, guide, receiver, channelLaunch, onChannelLaunchTaken, guard::requestPlay) {
         viewer.stopSessions(stream, scheduled)
         scheduledPlayers.release()
     }
@@ -523,7 +522,7 @@ fun LiveTvDestination(
         endsOnRebuild = { channelSettings.isBorrowed },
         backHandler = { enabled, action -> BackHandler(enabled, action) },
         listing = { watch ->
-            if (handBacks > 0) TvHandBackScreen() else TvLiveTvGuideScreen(
+            if (isLent) TvHandBackScreen(receiver) else TvLiveTvGuideScreen(
                 guide,
                 onBack = onExit,
                 onWatchChannel = watch,

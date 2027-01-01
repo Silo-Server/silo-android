@@ -470,7 +470,7 @@ val androidTvModule = module {
             deviceIdProvider = {
                 org.siloserver.silo.common.pairing.PairingDeviceId.stable(androidContext())
             },
-            awaitPlaybackTeardown = playbackLifecycle::awaitPendingStop,
+            awaitPlaybackTeardown = playbackLifecycle::awaitStops,
             awaitLiveTeardown = liveCleanup::settled,
             inWatchParty = {
                 get<org.siloserver.silo.repository.WatchTogetherRepository>().roomSnapshot.value != null

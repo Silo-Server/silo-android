@@ -511,6 +511,30 @@ class LiveStreamSessionTest {
         assertEquals(listOf("s1", "s2"), rig.server.stopped)
     }
 
+    /** Another channel is looked up for a phone, which can take a while. */
+    @Test
+    fun aHeldChangeStopsWhatOpensAndKeepsWhatPlayedBefore() = runTest {
+        val rig = Rig(this)
+        rig.play("news")
+        rig.server.onStart = { rig.server.ready(it, if (it.channel == "slow") "starting" else "ready") }
+        rig.watch("slow", canGoBack = true)
+        rig.session.hold()
+        runCurrent()
+        assertEquals(listOf("s2"), rig.server.stopped)
+        rig.server.beats.clear()
+        advanceTimeBy(60_000)
+        assertEquals(setOf("s1"), rig.server.beats.toSet())
+        assertEquals(listOf("s1"), rig.loads)
+
+        rig.watch("weather", canGoBack = true)
+        assertEquals("s1", rig.server.starts.last().replacing)
+        // Ready, so it has taken the place of the first. Held, it only hands that on.
+        rig.session.hold()
+        rig.watch("news")
+        assertEquals("s3", rig.server.starts.last().replacing)
+        assertEquals(listOf("s2"), rig.server.stopped)
+    }
+
     @Test
     fun goingBackDuringAStartStopsThatStart() = runTest {
         val rig = Rig(this)

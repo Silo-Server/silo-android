@@ -4,13 +4,18 @@ import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.cast.SiloCastHandoffChallenge
 import org.siloserver.silo.cast.SiloCastHandoffOffer
@@ -79,6 +84,14 @@ class RemotePlaybackIdentityManager(
     @Volatile
     var activeIdentity: ActiveIdentity? = null
         private set
+
+    private val _isLent = MutableStateFlow(false)
+
+    /**
+     * True for as long as this TV is signed in as a phone's profile: until its own login is back, which is later
+     * than [activeIdentity] is gone.
+     */
+    val isLent: StateFlow<Boolean> = _isLent.asStateFlow()
 
     fun matches(offer: SiloCastHandoffOffer, controllerDeviceId: String): Boolean {
         val active = activeIdentity ?: return false
@@ -184,7 +197,7 @@ class RemotePlaybackIdentityManager(
                             beforeActivation()
                             endLocked()
                             val generationId = UUID.randomUUID().toString()
-                            tokenManager.beginTemporaryScope(
+                            lend(
                                 TemporaryAuthScope(
                                     generationId = generationId,
                                     serverId = offer.serverId,
@@ -302,6 +315,17 @@ class RemotePlaybackIdentityManager(
             // Local credential teardown is mandatory even if the best-effort
             // server logout throws or the transport disappears mid-request.
             tokenManager.endTemporaryScope()
+            _isLent.value = false
+        }
+    }
+
+    private suspend fun lend(scope: TemporaryAuthScope) {
+        _isLent.value = true
+        try {
+            tokenManager.beginTemporaryScope(scope)
+        } catch (t: Throwable) {
+            withContext(NonCancellable) { _isLent.value = tokenManager.hasTemporaryScope() }
+            throw t
         }
     }
 

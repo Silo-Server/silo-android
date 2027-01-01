@@ -329,8 +329,7 @@ class LiveStreamPlayer(
                         Player.STATE_READY -> {
                             stall?.cancel()
                             started = true
-                            // A channel of sound alone never renders a frame.
-                            if (!player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) startSeen = true
+                            soundStarted(player)
                             if (easesBack) easeBack(player)
                             seeking = false
                             session.pictureStarted()
@@ -353,6 +352,11 @@ class LiveStreamPlayer(
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     session.setPaused(!playWhenReady)
                     if (playWhenReady) resumed(player) else stall?.cancel()
+                    publish()
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    soundStarted(player)
                     publish()
                 }
 
@@ -385,6 +389,11 @@ class LiveStreamPlayer(
                 }
             })
         }
+
+    /** A channel of sound alone never renders a frame. It is there once it plays, and not while it is paused. */
+    private fun soundStarted(player: ExoPlayer) {
+        if (player.isPlaying && !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) startSeen = true
+    }
 
     private fun resumed(player: ExoPlayer) {
         if (player.mediaItemCount == 0) return
@@ -491,7 +500,7 @@ class LiveStreamPlayer(
     ) {
         output = WeakReference(context)
         val player = player(context)
-        if (session.state.channelId == id && session.state !is LiveSessionState.Stopped) return
+        if (session.state.channelId == id && session.state !is LiveSessionState.Stopped && !session.isHeld) return
         player.stop()
         player.clearMediaItems()
         services = emptyList()
@@ -504,6 +513,9 @@ class LiveStreamPlayer(
         session.watch(id, canGoBack, startPaused) { if (clear()) api.streamClient() else null }
         begin(player, play = !startPaused)
     }
+
+    /** Stops a channel that opens, and keeps the session of the one before it. [tune] says which of them comes. */
+    internal fun hold() = session.hold()
 
     fun retry(context: Context) {
         output = WeakReference(context)

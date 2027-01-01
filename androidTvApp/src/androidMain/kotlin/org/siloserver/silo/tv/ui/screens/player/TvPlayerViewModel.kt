@@ -10152,6 +10152,8 @@ class TvPlayerViewModel(
         val subtitlePersistenceReservation =
             subtitleTransactions.reserveDurableFinalPersistence()
         exitSessionId?.let(playbackSessionManager::interruptReplanRetriesForSession)
+        // The settlement can take a while, and a phone's login must outlast the stop that follows it.
+        lifecycleTeardown.announceStop()
         subtitleTransactions.invalidateAndSettleAsync(restoreUi = false) {
             subtitlePersistenceReservation?.let(
                 subtitleTransactions::requestDurableFinalPersistence,
@@ -10168,7 +10170,7 @@ class TvPlayerViewModel(
             // deliberately delayed behind subtitle settlement — long enough for
             // a newer screen to have adopted its own session. A screen that
             // never owned one has nothing to tear down.
-            exitSessionId?.let { lifecycleTeardown.stopDetached(expectedSessionId = it) }
+            exitSessionId?.let { lifecycleTeardown.stopDetached(expectedSessionId = it) } ?: lifecycleTeardown.stopNothing()
         }
         subtitleSnapshotSettlement.reset()
         org.siloserver.silo.common.player.debug.PlaybackDebugState.screenError = null
