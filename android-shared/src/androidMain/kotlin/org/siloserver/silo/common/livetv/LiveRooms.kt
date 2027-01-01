@@ -187,15 +187,16 @@ class LiveRooms internal constructor(
 
     internal fun reports(): Flow<RemoteChannel?> = combine(
         snapshotFlow {
-            val isLeaving = viewer.gaveWay || viewer.onAir?.viewing?.id != viewer.viewing?.id
-            OnScreen(viewer.onAir, viewer.channel?.id, isLeaving || viewer.hasLetGo, viewer.scheduledStatus.paused)
+            val shown = viewer.onAir?.viewing?.id
+            val isLeaving = viewer.gaveWay || shown != viewer.viewing?.id || shown == viewer.letGo
+            OnScreen(viewer.onAir, viewer.channel?.id, isLeaving, viewer.scheduledStatus.paused)
         },
         stream.state, scheduled.state, releases.changes,
     ) { now, live, slot, _ ->
         val (station, viewing) = now.onAir ?: return@combine null
         // The next channel opens over it, and doesn't hand its stream on.
-        if (now.isLeaving && (viewer.hasLetGo || !releases.isInUse(viewing.id))) {
-            viewer.hasLetGo = true
+        if (now.isLeaving && (viewer.letGo == viewing.id || !releases.isInUse(viewing.id))) {
+            viewer.letGo = viewing.id
             return@combine null
         }
         val paused = now.channelId == station.id &&

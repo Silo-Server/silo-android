@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.viewModelScope
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -216,7 +217,7 @@ class LiveRoomsTest {
             PlaybackSessionManager(PlaybackRepository(testSequencedPlayback(http, tokens)), tokens),
             HealthApi(http), PersonalDataRepository(PersonalDataApi(http)), scope = scope,
         ),
-        releases = releases,
+        releases = releases, lasting = scope,
     )
     private val app = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     private val activity = app.get()
@@ -294,20 +295,21 @@ class LiveRoomsTest {
     private fun lastReply() = replies.last().let { it.result to it.sessionId }
     private val told get() = synced.last().sessionId
 
-    private fun viewing(number: Int) = "00000000-0000-4000-8000-00000000000$number"
+    private fun viewing(number: Int) = "00000000-0000-4000-8000-" + "$number".padStart(12, '0')
 
     @AfterTest
     fun close() {
         app.pause().stop().destroy()
         stream.stop()
         scheduled.session.close()
+        viewer.viewModelScope.cancel()
         scope.cancel()
-        // A frame that is still asked for would hold up every composition of the tests after this one.
-        rest()
         http.close()
         mediaClient.dispatcher.executorService.shutdownNow()
         mediaClient.connectionPool.evictAll()
         media.shutdown()
+        // Last: a frame that is still asked for would hold up every composition of the tests after this one.
+        rest()
     }
 
     /** The stop takes the channel away the first time it is delivered. Nothing is left to ask about its stream after that. */
@@ -368,6 +370,23 @@ class LiveRoomsTest {
         assertNull(told)
         picture()
         assertEquals(viewing(3), told)
+    }
+
+    @Test
+    fun aPictureIsToldWhateverThePlayerSaysInThatMoment() {
+        show()
+        var last = watches("a")
+        for (turn in 1..12) {
+            tunes(last, if (turn % 2 == 0) "a" else "b", viewing(turn))
+            stream.toggle()
+            // Wherever the news of it is by then.
+            repeat(turn - 1) { shadowOf(Looper.getMainLooper()).runOneTask() }
+            viewer.pictureShown(checkNotNull(viewer.channel))
+            rest()
+            last = viewing(turn)
+            assertEquals(last, told, "after $turn")
+            assertEquals("started" to last, lastReply())
+        }
     }
 
     @Test

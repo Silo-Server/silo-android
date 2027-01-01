@@ -126,7 +126,7 @@ fun rememberRoomsPicker(devices: RemoteDevices): RoomsPicker? {
         if (!open || !over) return@LaunchedEffect
         // A player that restarts is away for a moment.
         delay(CLOSE_AFTER_MS)
-        devices.closePicker()
+        devices.closeEmptyPicker()
     }
     // The player this device is about to open needs the screen.
     LaunchedEffect(state.starting != null) { if (state.starting != null) devices.closePicker() }

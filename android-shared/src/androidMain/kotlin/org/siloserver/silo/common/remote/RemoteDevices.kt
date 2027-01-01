@@ -7,7 +7,9 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -155,6 +157,10 @@ class RemotePlayer(
     val changesSpeed: Boolean
         get() = speeds != null && audio()?.let { it.path == AudioOutputPath.Pcm && !it.tunneled } != false
 }
+
+/** Also when they signed in anew since. */
+private fun AuthScopeSnapshot.hasSameViewerAs(other: AuthScopeSnapshot) =
+    serverId == other.serverId && accountId == other.accountId && profileId == other.profileId
 
 /** The server says a screen cannot play the version the others play. */
 internal const val VERSION_UNSUPPORTED = "version_unsupported"
@@ -484,6 +490,8 @@ class RemoteDevices(
     private val timings: SyncTimings = SyncTimings(),
     private val answers: RemotePermissions = RemotePermissions(),
     private val releases: RemoteChannelReleases = NoReleases,
+    /** Outlives the app's screens, for the last word to the server. */
+    private val lasting: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main),
 ) {
     private val mutable = MutableStateFlow(RemoteState())
     val state = mutable.asStateFlow()
@@ -511,6 +519,10 @@ class RemoteDevices(
     private val wake = MutableStateFlow(0L)
     private var connection: Connection? = null
     private var exchange = Exchange(-1)
+    /** The last word of the connection before, until it is said. A new connection for the same viewer speaks for itself. */
+    private var farewell: Pair<AuthScopeSnapshot, Job>? = null
+    /** What last went wrong, and when. */
+    private var latestFailure: Pair<RemoteFailure, Long>? = null
     private var answer: CompletableDeferred<RemoteAnswer>? = null
     private val remembered = MutableStateFlow(emptyList<RemotePermission>())
     /** Whose answers [remembered] holds. They can be read and taken back while Remote is out of reach. */
@@ -638,7 +650,10 @@ class RemoteDevices(
         remembered.value = answers.of(scope)
     }
 
-    fun dismissFailure() { mutable.value = mutable.value.copy(failure = null) }
+    fun dismissFailure() {
+        latestFailure = null
+        mutable.value = mutable.value.copy(failure = null)
+    }
 
     /** A restored navigation entry cannot relaunch an old command. */
     fun pendingStart(id: String): RemoteStart? {
@@ -694,6 +709,7 @@ class RemoteDevices(
                         val channels = REMOTE_CHANNELS in caps.features && openChannels != null
                         val shown = if (channels) base.copy(features = base.features.orEmpty() + REMOTE_PLAYS_CHANNELS) else base
                         val active = Connection(this, scope, shown, canOpen, isVisible, open, openChannels.takeIf { channels }, sampleTime = REMOTE_SAMPLE_TIME in caps.features)
+                        farewell?.let { (left, saying) -> if (left.hasSameViewerAs(scope)) saying.cancel() }
                         connection = active
                         active.resumeParting()
                         mutable.value = RemoteState(
@@ -709,10 +725,12 @@ class RemoteDevices(
                             polling.cancel()
                             following.cancel()
                         } finally {
+                            val isOff = active.disabled.isCompleted && !active.disabled.isCancelled
                             active.close()
                             if (connection === active) {
                                 connection = null
                                 answer = null
+                                if (!isOff) active.takeLeave()
                                 mutable.value = RemoteState()
                             }
                         }
@@ -737,6 +755,15 @@ class RemoteDevices(
     }
 
     fun closePicker() { pickerOpen.value = false }
+
+    /** Nothing plays any more. What went wrong may be why, and the viewer has yet to read it where they are now. */
+    internal fun closeEmptyPicker() {
+        closePicker()
+        // A channel that stopped here says so in its own place.
+        if (channelPlayer?.viewing != null) return dismissFailure()
+        val (failure, at) = latestFailure ?: return
+        if (failure.everywhere && SystemClock.elapsedRealtime() - at < FAILURE_RECALLED_MS) connection?.fail(failure.copy())
+    }
 
     /** Points the picker at the playback on [source]. */
     fun control(source: RemoteDevice) { connection?.change { roster -> control(source, roster) } }
@@ -1085,12 +1112,45 @@ class RemoteDevices(
             disabled.cancel()
         }
 
+        /**
+         * The app goes, or another viewer comes: this screen plays nothing, and carries out nothing it was asked for.
+         * Without this the server counts on it until its lease runs out, and the other rooms wait.
+         */
+        fun takeLeave() {
+            val left = exchange
+            val told = channel.value?.viewing
+            val unanswered = mutable.value.roster?.commands.orEmpty().filter { it.channelId != null }
+            if (told == null && unanswered.isEmpty()) return
+            val viewings = setOfNotNull(told, opening?.viewing)
+            farewell = scope to lasting.launch {
+                val freed = withTimeoutOrNull(STOP_ANSWER_MS) { awaitFreed(viewings) } != null
+                withTimeoutOrNull(FAREWELL_MS) {
+                    for (command in unanswered) {
+                        val answer = lastAnswer(command, over = if (freed) viewings else emptySet())
+                        left.answers[command.id] = answer
+                        (api.remoteRespond(scope, answer) as? ApiResult.Success)?.let { left.revision = it.data.revision }
+                    }
+                    if (!freed) return@withTimeoutOrNull
+                    if (exchange === left && channel.value?.viewing == told) channel.value = null
+                    api.remoteSync(scope, base.copy(revision = left.revision, waitMs = 0))
+                }
+            }
+        }
+
+        /** Nothing that was still asked for happens any more, except that the channels in [over] have ended. */
+        private fun lastAnswer(command: RemoteCommand, over: Set<String>): RemoteResponse {
+            val stops = command.action == "stop" || command.action == "yield"
+            return if (stops && command.sessionId in over) RemoteResponse(command.id, "ended", sessionId = command.sessionId)
+            else RemoteResponse(command.id, "failed")
+        }
+
         fun forgetTransport() {
             transportQueue.clear()
             mutable.value = mutable.value.copy(intent = null)
         }
 
-        private fun fail(failure: RemoteFailure) {
+        fun fail(failure: RemoteFailure) {
+            latestFailure = failure to SystemClock.elapsedRealtime()
             mutable.value = mutable.value.copy(failure = failure)
             work.launch {
                 delay(FAILURE_SHOWN_MS)
@@ -2447,6 +2507,9 @@ class RemoteDevices(
         const val IDLE_LOOK_MS = 1_000L
         const val LOG_MS = 5_000L
         const val FAILURE_SHOWN_MS = 8_000L
+        /** The other rooms may have to come back first, and the picker closes a moment after the last of them. */
+        const val FAILURE_RECALLED_MS = 60_000L
+        const val FAREWELL_MS = 10_000L
         const val LAUNCH_RETRY_MS = 30_000L
         const val LAUNCH_RETRY_EVERY_MS = 2_000L
         /** As long as the server remembers a group between two episodes. */

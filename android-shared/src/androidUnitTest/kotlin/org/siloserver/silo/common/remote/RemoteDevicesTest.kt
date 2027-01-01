@@ -50,6 +50,7 @@ import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.model.playback.PlaybackSessionResponse
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeAttributeKey
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionKind
@@ -2073,6 +2074,59 @@ class RemoteDevicesTest {
         assertEquals(viewing(3), live.viewing, "what the viewer picked since plays on")
     }
 
+    /** The server would count on this screen until its lease runs out, and the other rooms would wait as long. */
+    @Test fun anAppThatGoesSaysSoOnceItsStreamIsFree() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        live.picturesAfterMs = null
+        server.publish(commands = listOf(channelCommand("tune", "ch-6", session = viewing(1), opens = viewing(2))))
+        settle()
+        live.confirmsStops = false
+        val before = server.synced.size
+        leave()
+        live.watch(null)
+        settle()
+        assertEquals(0 to before, server.replies.size to server.synced.size)
+        live.confirmsStops = true
+        advanceTimeBy(4_500)
+        assertEquals("failed" to null, server.replies.single().let { it.result to it.sessionId })
+        val last = server.synced.drop(before).single()
+        assertEquals(listOf(null, null), listOf(last.sessionId, last.channelId))
+        assertTrue(last.revision > server.synced[before - 1].revision)
+    }
+
+    @Test fun anotherProfileDoesNotKeepTheChannelOfTheOneBefore() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        val before = server.synced.size
+        identity.changing(IdentityTransitionKind.PROFILE_SWITCH) { scope = scope.copy(profileId = "p2") }
+        live.watch(null)
+        settle()
+        val said = (server.syncedBy zip server.synced).drop(before)
+        assertEquals("p1" to null, said.last { it.first == "p1" }.let { it.first to it.second.sessionId })
+        assertTrue(said.none { it.first == "p2" && it.second.sessionId != null })
+    }
+
+    /** The rooms can take a while to come back before it is clear that none does, and then the picker goes. */
+    @Test fun whyNothingPlaysIsStillSaidAfterThePickerHasGone() = withChannels(tv = false) {
+        val tv = idle.copy(sessionId = "k", channelId = "ch-5", channels = true)
+        server.publish(devices = listOf(self.idleCopy(), tv))
+        settle()
+        devices.openPicker("k")
+        server.holdOperations = true
+        devices.tune(tv, channel("ch-6"))
+        settle()
+        server.finish("tune", "failed", "stream_limit_reached")
+        advanceTimeBy(9_000)
+        assertNull(devices.state.value.failure)
+        devices.closeEmptyPicker()
+        assertEquals("stream_limit_reached", devices.state.value.failure?.reason)
+        // The channel on this screen says it in its own place.
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        devices.closeEmptyPicker()
+        assertNull(devices.state.value.failure)
+    }
+
     @Test fun aChannelChangeElsewhereLeavesThePickerAlone() = withChannels(tv = false) {
         val film = leader.copy(groupId = null)
         val tv = idle.copy(sessionId = "k", channelId = "ch-5", channels = true)
@@ -2237,7 +2291,7 @@ class RemoteDevicesTest {
         /** What the viewer's watch progress was set to. */
         val saved = mutableListOf<Double>()
         val server = Server(test)
-        val scope = AuthScopeSnapshot("server", "p1", "https://fixture.example", null)
+        var scope = AuthScopeSnapshot("server", "p1", "https://fixture.example", null)
         val tokens = object : TokenManager by TokenManagerImpl() {
             override suspend fun snapshotCurrentScope() = scope
         }
@@ -2268,7 +2322,7 @@ class RemoteDevicesTest {
             object : DeviceMetadataProvider {
                 override suspend fun current() = SiloDeviceMetadata("me", "Bedroom", "android-tv")
             },
-            lifecycle, timings, releases = streams,
+            lifecycle, timings, releases = streams, lasting = test.backgroundScope,
         )
         val player = Player(devices, test, changesSpeed = !tv)
         val opened = mutableListOf<RemoteStart>()
@@ -2536,6 +2590,8 @@ class RemoteDevicesTest {
 
     private class Server(private val test: TestScope) {
         val synced = mutableListOf<RemotePresence>()
+        /** Whose each of [synced] was. */
+        val syncedBy = mutableListOf<String?>()
         val operations = mutableListOf<RemoteOperation>()
         val replies = mutableListOf<RemoteResponse>()
         val replied = MutableStateFlow(0)
@@ -2616,6 +2672,7 @@ class RemoteDevicesTest {
                         "protocol_versions":[3],"features":[${features.joinToString { "\"$it\"" }}]}""")
                     "sync" -> {
                         val presence = SiloJson.decodeFromString<RemotePresence>(body).also(synced::add)
+                        syncedBy += request.attributes[AuthScopeAttributeKey].profileId
                         check(presence.platform == platform)
                         if (presence.sessionId != null && presence.sessionId == closed) return@addHandler problem("conflict")
                         if (presence.position != null) heard += Heard(serverNow(), presence.position!!, presence.sampledAtMs ?: serverNow())

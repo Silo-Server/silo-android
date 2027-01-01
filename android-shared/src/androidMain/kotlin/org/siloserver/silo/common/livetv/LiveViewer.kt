@@ -207,8 +207,8 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     internal var onAir by mutableStateOf<OnAir?>(null)
         private set
 
-    /** [onAir] let go of its stream for the next channel. It counts again with its next picture. */
-    internal var hasLetGo by mutableStateOf(false)
+    /** The viewing that let go of its stream for the next channel. It counts again with its next picture. */
+    internal var letGo by mutableStateOf<String?>(null)
 
     /** Told when the channel that plays goes on under another viewing. */
     internal var onRenamed: ((from: String, to: String) -> Unit)? = null
@@ -508,7 +508,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         shown = station
         shownViewing = viewing
         onAir = viewing?.let { OnAir(station, it) }
-        hasLetGo = false
+        letGo = null
         comesBack = false
         endLaunch()?.onShown?.invoke()
         return true
