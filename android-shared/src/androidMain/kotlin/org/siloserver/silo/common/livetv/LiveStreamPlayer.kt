@@ -508,6 +508,17 @@ class LiveStreamPlayer(
         player.playWhenReady = !player.playWhenReady
     }
 
+    fun setPlaying(playing: Boolean) {
+        engine?.playWhenReady = playing
+    }
+
+    /** The player's own level, from 0 to 1. Null without a player. */
+    var volume: Float?
+        get() = engine?.volume
+        set(value) {
+            if (value != null) engine?.volume = value.coerceIn(0f, 1f)
+        }
+
     /** Live moves on in jumps, a segment at a time, so between them it is counted. */
     private var liveAnchor: Pair<Double, Long>? = null
 

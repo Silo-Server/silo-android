@@ -335,7 +335,8 @@ class TvChannelPlayerViewModelTest {
                             onReturnToWatchPartyLobby = {},
                             channel = TvChannelPlayback(
                                 context = channelAt(), display = ChannelDisplayMode(null), onEnded = {},
-                                onStartFailed = { _, _ -> failures++ }, onPlayback = { _, _ -> }, onPictureMoves = {}, onTransport = {},
+                                onStartFailed = { _, _, _ -> failures++ }, onPlayback = { _, _ -> }, onPictureMoves = {}, onTransport = {},
+                                onRemote = {},
                             ),
                             viewModel = rig.viewModel,
                         )

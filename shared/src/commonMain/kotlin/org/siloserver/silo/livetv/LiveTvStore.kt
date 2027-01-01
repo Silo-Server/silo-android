@@ -236,6 +236,10 @@ class LiveTvStore(
     // dispatcher: an answer from before a profile switch is dropped.
     private var generation = 0
     internal val profileGeneration: Int get() = generation
+    private val _profileChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+
+    /** Whatever was read so far is another profile's: a switch, or a phone's profile that came or went. */
+    val profileChanges: SharedFlow<Unit> = _profileChanges.asSharedFlow()
     private var capabilityServed = false
     private var capabilityProbe = 0L
     private var retryCapability = false
@@ -282,6 +286,7 @@ class LiveTvStore(
         _lineup.value = TvLineup()
         _clockOffsetMs.value = 0L
         _timeZone.value = null
+        _profileChanges.tryEmit(Unit)
     }
 
     /** Reads the capability document; a failed read keeps the previous answer. */

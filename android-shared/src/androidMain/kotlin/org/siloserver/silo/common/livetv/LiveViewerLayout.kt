@@ -186,6 +186,20 @@ internal fun stopMessage(why: LiveStop): ChannelMessage {
     }
 }
 
+/** The title of the message on the TV, for a phone that controls it. Null while the channel plays, or comes back by itself. */
+@StringRes
+fun LiveViewer.troubleTitle(live: StreamStatus, phase: ChannelPhase): Int? {
+    val stop = scheduledStop
+    val message = when {
+        channel?.mode == "live" -> liveMessage(live.live)
+        stop != null -> stopMessage(stop)
+        // Nothing is wrong between two programs.
+        phase == ChannelPhase.NothingPlaying || phase == ChannelPhase.BetweenPrograms -> null
+        else -> scheduledMessage(phase)
+    }
+    return message?.takeUnless { it.busy }?.title
+}
+
 @get:StringRes
 internal val MovedToLive.text: Int
     get() = when (this) {
@@ -296,6 +310,8 @@ fun LiveViewerLayout(
     bindTransport: @Composable ((KeyEvent) -> Boolean) -> Unit = {},
     onClosePlayer: () -> Unit = viewer::close,
     onOpenGuide: () -> Unit = { viewer.showGuide(guide) },
+    /** See [BindLiveViewer]. */
+    awaitStopped: suspend () -> Unit = {},
     pictureInPicture: LivePictureInPicture? = null,
     /** Height of the app's own bar at the bottom. The small player rests above it. */
     bottomBar: Dp = 0.dp,
@@ -692,6 +708,7 @@ fun LiveViewerLayout(
         BindLiveViewer(
             viewer, stream, api, store, scheduled, owner,
             onLeft = if (tv) guide::goTo else null,
+            awaitStopped = awaitStopped,
             inWindow = pictureInPicture?.coordinator?.isInPictureInPictureMode,
         )
         val top = if (inline) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() else 0.dp

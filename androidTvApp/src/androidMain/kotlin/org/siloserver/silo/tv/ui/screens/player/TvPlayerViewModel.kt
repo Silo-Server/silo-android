@@ -1258,6 +1258,10 @@ class TvPlayerViewModel(
     var channelFailureTransient: Boolean = true
         private set
 
+    /** The start that just failed was refused because every stream is taken. */
+    var channelHasNoStream: Boolean = false
+        private set
+
     /** The channel's position in the file, the furthest any seek may go; null for library playback. */
     private fun channelLiveSeconds(): Double? = channel?.livePositionSeconds()
 
@@ -4128,6 +4132,7 @@ class TvPlayerViewModel(
                             result.retryable,
                             result.diagnosticsCode,
                         )
+                        channelHasNoStream = refusalReason == "stream_limit_reached" || refusalReason == "transcode_limit_reached"
                         if (requestRoom != null && refusalReason != null) {
                             // The room decides whether everyone moves to
                             // another source; the error shows only if not.
@@ -4157,6 +4162,7 @@ class TvPlayerViewModel(
                             episodeSelectionHandoffLease,
                         )
                         channelFailureTransient = true
+                        channelHasNoStream = false
                         if (preserveCurrentPlaybackOnFailure) {
                             failReplacementLoad(SERVER_UNREACHABLE_MESSAGE)
                         } else if (!returnToNextUp(SERVER_UNREACHABLE_MESSAGE)) {

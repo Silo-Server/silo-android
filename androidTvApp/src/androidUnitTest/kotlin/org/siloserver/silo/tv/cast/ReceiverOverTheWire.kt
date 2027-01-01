@@ -14,14 +14,18 @@ import org.siloserver.silo.cast.SiloCastPeerRole
 import org.siloserver.silo.common.cast.SiloCastNsdAdvertiser
 import org.siloserver.silo.common.lan.SiloCastTls
 import org.siloserver.silo.common.lan.asConnection
+import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.AndroidServerRegistry
+import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManagerImpl
 
 /** A receiver on its real socket, and phones that talk to it over TLS. */
 internal class ReceiverOverTheWire(awaitPlaybackTeardown: suspend () -> Unit = {}) : Closeable {
+    /** The lineup of whoever is signed in. */
+    val channels = mutableMapOf<String, TvChannel>()
     val api = FakeRemotePlaybackApi()
     val tokens = TokenManagerImpl()
     val receiver = TvSiloCastReceiver(
@@ -33,6 +37,7 @@ internal class ReceiverOverTheWire(awaitPlaybackTeardown: suspend () -> Unit = {
         deviceNameProvider = { "TV" },
         deviceIdProvider = { "tv-device" },
         awaitPlaybackTeardown = awaitPlaybackTeardown,
+        findChannel = { id -> channels[id]?.let { ApiResult.Success(it) } ?: ApiResult.Error(404, "not_found", "") },
     )
 
     /** A phone signed in to another server than the TV's, so it needs a handoff. */
@@ -40,11 +45,12 @@ internal class ReceiverOverTheWire(awaitPlaybackTeardown: suspend () -> Unit = {
         private val serverName: String = "Home",
         private val serverUrl: String = URL,
         features: List<String>? = null,
+        deviceId: String = "phone",
     ) : Closeable {
         private val connection = SiloCastTls.connect(Socket("127.0.0.1", listeningPort()).apply { soTimeout = 15_000 }).asConnection()
 
         init {
-            say(SiloCastMessage.Hello(SiloCastHello(SiloCastPeerRole.Phone, "Phone", "phone", SERVER_ID, serverName, listOf(2), features = features)))
+            say(SiloCastMessage.Hello(SiloCastHello(SiloCastPeerRole.Phone, "Phone", deviceId, SERVER_ID, serverName, listOf(2), features = features)))
         }
 
         fun say(message: SiloCastMessage) =

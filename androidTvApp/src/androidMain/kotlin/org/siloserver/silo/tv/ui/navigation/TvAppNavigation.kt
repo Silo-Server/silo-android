@@ -31,6 +31,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +50,7 @@ import org.siloserver.silo.common.ui.marquee.MarqueeBackdrop
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.common.livetv.LiveStreamCleanup
 import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.network.ServerRegistry
@@ -630,6 +632,7 @@ fun TvAppNavigation(
     val tvSignOut: TvSignOut = koinInject()
     val profileVerificationRecovery: ProfileVerificationRecovery = koinInject()
     val playbackLifecycle: PlaybackSessionLifecycle = koinInject()
+    val liveCleanup: LiveStreamCleanup = koinInject()
     /** The profile menu's Add Profile in progress; a second press waits for it. */
     val addProfileJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
@@ -734,7 +737,10 @@ fun TvAppNavigation(
             // is a phone's live title, and its viewer is the one watching.
             if (tokenManager.hasTemporaryScope()) {
                 val claimedByRun = remotePlaybackIdentityManager.activeIdentity?.receiverRun
-                withTimeoutOrNull(CAST_PLAYBACK_TEARDOWN_TIMEOUT_MS) { playbackLifecycle.awaitPendingStop() }
+                withTimeoutOrNull(CAST_PLAYBACK_TEARDOWN_TIMEOUT_MS) {
+                    playbackLifecycle.awaitPendingStop()
+                    liveCleanup.settled()
+                }
                 if (claimedByRun != null) remotePlaybackIdentityManager.endIfNotClaimedSince(claimedByRun)
                 if (tokenManager.hasTemporaryScope()) {
                     profileAwayTracker.onSelectionHandled()
@@ -781,11 +787,25 @@ fun TvAppNavigation(
         }
     }
 
+    var channelLaunch by remember { mutableStateOf<TvSiloCastReceiver.Launch?>(null) }
     LaunchedEffect(siloCastReceiver) {
         siloCastReceiver.launchRequests.collect { launch ->
             // An expired launch, or one whose identity changed, never opens.
             if (!siloCastReceiver.confirmLaunch(launch.id)) return@collect
-            val playback = launch.request.playback
+            val playback = when (val target = launch.target) {
+                is TvSiloCastReceiver.Launch.Target.Title -> target.request.playback
+                is TvSiloCastReceiver.Launch.Target.Channel -> {
+                    channelLaunch = launch
+                    val onTop = navController.currentDestination?.route
+                    // An open channel changes in place. A player over Live TV makes way for it.
+                    if (onTop != TvRoute.LiveTv.route && !navController.popBackStack(TvRoute.LiveTv.route, inclusive = false)) {
+                        navController.navigate(TvRoute.LiveTv.route) {
+                            onTop?.takeIf { it in tvPlayerRoutes }?.let { popUpTo(it) { inclusive = true } }
+                        }
+                    }
+                    return@collect
+                }
+            }
             val destination = TvRoute.Player(
                 contentId = playback.contentId,
                 libraryId = playback.libraryId,
@@ -2245,6 +2265,8 @@ fun TvAppNavigation(
         composable(TvRoute.LiveTv.route) {
             org.siloserver.silo.tv.ui.screens.livetv.LiveTvDestination(
                 activePlayback = livePlayback,
+                channelLaunch = channelLaunch,
+                onChannelLaunchTaken = { channelLaunch = null },
                 liveNavigation = liveNavigation,
                 onNavigate = leaveGuide,
                 onExit = { navController.popBackStack() },

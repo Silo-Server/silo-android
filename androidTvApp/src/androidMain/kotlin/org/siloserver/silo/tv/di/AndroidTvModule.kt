@@ -480,6 +480,12 @@ val androidTvModule = module {
             ownProfileNameProvider = { activeProfiles.activeProfile.value?.name },
             nowPlayingMetadataLoader = SiloCastNowPlayingMetadataResolver.catalogLoader(get()),
             recordServerIdentity = { entry -> serverIdentities.identityOf(entry) },
+            findChannel = { id ->
+                // Live TV's state belongs to the main thread.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    get<org.siloserver.silo.livetv.LiveTvStore>().channel(id)
+                }
+            },
         )
     }
 
@@ -569,6 +575,7 @@ val androidTvModule = module {
         val playerSettings = get<org.siloserver.silo.common.settings.PlayerSettingsStore>()
         val playbackLifecycle = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()
         val identityManager = get<RemotePlaybackIdentityManager>()
+        val liveCleanup = get<org.siloserver.silo.common.livetv.LiveStreamCleanup>()
         org.siloserver.silo.tv.auth.TvSignOut(
             authRepository = get(),
             tokenManager = get(),
@@ -580,7 +587,10 @@ val androidTvModule = module {
                 kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
             ),
             flushPendingSettings = playerSettings::flushPendingDeviceSettings,
-            awaitPlaybackStop = playbackLifecycle::awaitPendingStop,
+            awaitPlaybackStop = {
+                playbackLifecycle.awaitPendingStop()
+                liveCleanup.settled()
+            },
             borrowedIdentity = { identityManager.activeIdentity?.generationId },
             endBorrowedIdentity = { identityManager.end(it) },
             clearProfileCaches = {
@@ -764,7 +774,12 @@ val androidTvModule = module {
     }
     viewModel {
         val registry = get<org.siloserver.silo.network.ServerRegistry>()
-        val owner = { registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } } }
+        val borrowed = get<RemotePlaybackIdentityManager>()
+        // What a phone's profile watches here stays out of the TV's own recent channels.
+        val owner = {
+            registry.activeEntry.value?.takeIf { borrowed.activeIdentity == null }
+                ?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } }
+        }
         org.siloserver.silo.tv.ui.screens.livetv.TvPlayerRows(
             store = get(),
             recentIds = org.siloserver.silo.common.livetv.DeviceRecentChannels(androidContext(), owner),

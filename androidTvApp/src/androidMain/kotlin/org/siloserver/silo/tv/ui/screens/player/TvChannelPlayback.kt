@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.player.ChannelDisplayMode
 import org.siloserver.silo.common.player.video.ChannelPlaybackContext
+import org.siloserver.silo.tv.cast.TvSiloCastPlayer
 import kotlin.math.abs
 
 /**
@@ -26,14 +27,19 @@ class TvChannelPlayback(
     val display: ChannelDisplayMode,
     /** The file played to its end. */
     val onEnded: () -> Unit,
-    /** The play did not start, or broke; [transient] when the same start may work in a moment. [reason] is for the viewer. */
-    val onStartFailed: (transient: Boolean, reason: String?) -> Unit,
+    /**
+     * The play did not start, or broke; [transient] when the same start may work in a moment. [reason] is for the viewer.
+     * [noStream]: every stream is taken.
+     */
+    val onStartFailed: (transient: Boolean, reason: String?, noStream: Boolean) -> Unit,
     /** Where the player is in the file and whether it plays, once it shows a picture. */
     val onPlayback: (positionSeconds: Double, playing: Boolean) -> Unit,
     /** The picture moves, or the viewer paused it, or it stood too long. Until then it can look like a frozen channel. */
     val onPictureMoves: () -> Unit,
     /** Hands out "go to live" while this player is mounted, null when it leaves. */
     val onTransport: (goToLive: (() -> Unit)?) -> Unit,
+    /** Hands out the player as a phone would see it in a film, null when it leaves. The channel is what phones control. */
+    val onRemote: (TvSiloCastPlayer?) -> Unit,
 )
 
 /** Reports from the player of one channel program back to its channel. */
@@ -43,12 +49,12 @@ internal fun TvChannelPlaybackEffects(channel: TvChannelPlayback, viewModel: TvP
     val state by viewModel.presentationState.collectAsState()
     LaunchedEffect(viewModel) { viewModel.channelEnded.collect { latest.onEnded() } }
     // A stream that ended short of its file is a play that failed.
-    LaunchedEffect(viewModel) { viewModel.channelBroke.collect { latest.onStartFailed(true, null) } }
+    LaunchedEffect(viewModel) { viewModel.channelBroke.collect { latest.onStartFailed(true, null, false) } }
     // A start that failed, or a play that broke and could not recover: the
     // channel screen takes over and tries again by its own rules.
     val failed = state.error != null && !state.isLoading
     val reason = state.error?.let { tvPlayerErrorText(it, state.errorRes) }
-    LaunchedEffect(failed) { if (failed) latest.onStartFailed(viewModel.channelFailureTransient, reason) }
+    LaunchedEffect(failed) { if (failed) latest.onStartFailed(viewModel.channelFailureTransient, reason, viewModel.channelHasNoStream) }
     LaunchedEffect(viewModel) {
         viewModel.playbackClock.collect { clock ->
             val current = viewModel.uiState.value

@@ -212,6 +212,7 @@ class LiveTvGuideViewModel(
             }
         }
         viewModelScope.launch { store.knownUnavailable.collect { gone -> _state.update { it.copy(notAvailable = gone) } } }
+        viewModelScope.launch { store.profileChanges.collect { forgetProfile() } }
         // `tv.guide_changed`, `tv.collections_changed` with a new revision and
         // a reconnect snapshot all arrive here: the grid on screen reads again, as the cards do by themselves.
         viewModelScope.launch { merge(store.guideReloads, store.clockSteps).collect { grid.refresh() } }
@@ -344,6 +345,23 @@ class LiveTvGuideViewModel(
         val current = filter as? GuideFilter.Collection ?: return this
         if (!lineup.loaded || lineup.collections.any { it.id == current.id }) return this
         return copy(filter = GuideFilter.All)
+    }
+
+    /**
+     * The guide can stay open while a phone's profile comes and goes on this device. What was read for one is
+     * never shown to the other.
+     */
+    private fun forgetProfile() {
+        detailJob?.cancel()
+        beforeSearch = null
+        _state.update {
+            it.copy(
+                lineup = TvLineup(), filter = GuideFilter.All, search = "", searchClears = it.searchClears + 1,
+                selection = null, notice = null, utcOffsets = TvUtcOffsets.None,
+            )
+        }
+        openLists()
+        if (onScreen) store.ensureLineup()
     }
 
     /** Words after the eighth are more than the server reads. */

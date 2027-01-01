@@ -12,6 +12,9 @@ internal object TvSiloCastReceiverPolicy {
     /** Most controllers one TV keeps connected. */
     const val MAX_CONTROLLERS = 8
 
+    /** Sent to the phone, in English like every message of the TV's. */
+    const val CHANNEL_UNAVAILABLE_MESSAGE = "This channel can't be played on the TV."
+
     /** What the admission rules need to know about a connected controller. */
     data class ControllerSummary(
         val id: String,

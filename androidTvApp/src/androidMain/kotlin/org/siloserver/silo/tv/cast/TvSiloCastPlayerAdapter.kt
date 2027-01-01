@@ -1,6 +1,32 @@
 package org.siloserver.silo.tv.cast
 
 import org.siloserver.silo.cast.SiloCastControlCommand
+import org.siloserver.silo.cast.SiloCastPlaybackState
+
+/** What is on the TV, as the phones see and control it. Called on the main thread unless it says otherwise. */
+interface TvSiloCastPlayer {
+    /** False when nothing came of it, so the phone hears that. */
+    fun handle(command: SiloCastControlCommand): Boolean
+
+    /** Null once nothing is on any more, though the screen has not let go yet. */
+    fun state(): SiloCastPlaybackState?
+
+    /**
+     * Non-null when a phone's launch must not replace this player (a Watch
+     * Party is playing): the reason, sent back to the phone as an error.
+     * Called off the main thread.
+     */
+    fun refuseLaunch(): String? = null
+
+    /** A phone's launch has no picture here yet. Called off the main thread. */
+    val isLaunching: Boolean get() = false
+
+    /** One channel gives way to another in its own player. Anything else ends first. */
+    val isChannel: Boolean get() = false
+
+    /** What a phone without `live_tv_v1` sees and controls instead. Null is a TV with nothing on. */
+    fun withoutChannel(): TvSiloCastPlayer? = this
+}
 
 class TvSiloCastPlayerAdapter(
     private val play: () -> Boolean,
@@ -21,14 +47,14 @@ class TvSiloCastPlayerAdapter(
     private val playNext: () -> Boolean,
     private val invokeAction: (String) -> Boolean = { false },
     private val allowed: (String) -> Boolean = { true },
-    /**
-     * Non-null when a phone's launch must not replace this player (a Watch
-     * Party is playing): the reason, sent back to the phone as an error.
-     * Called off the main thread.
-     */
-    val launchRefusal: () -> String? = { null },
-) {
-    fun handle(command: SiloCastControlCommand): Boolean {
+    private val launchRefusal: () -> String? = { null },
+    private val playing: () -> SiloCastPlaybackState?,
+) : TvSiloCastPlayer {
+    override fun state() = playing()
+
+    override fun refuseLaunch() = launchRefusal()
+
+    override fun handle(command: SiloCastControlCommand): Boolean {
         if (!allowed(command.name)) return false
         // Field mapping follows Apple's SiloControlCommand exactly: seek uses
         // `seconds`, quality/gravity/subtitle-position share `value`, subtitle

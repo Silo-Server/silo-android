@@ -52,9 +52,10 @@ sealed interface ChannelPhase {
 
     /**
      * The play did not start; the channel tries again by itself, or goes on with the next program.
-     * [reason] says why, in the viewer's language, when that is known.
+     * [reason] says why, in the viewer's language, when that is known. [noStream]: every stream is taken, and one
+     * may come free.
      */
-    data class StartFailed(val retrying: Boolean, val reason: String? = null) : ChannelPhase
+    data class StartFailed(val retrying: Boolean, val reason: String? = null, val noStream: Boolean = false) : ChannelPhase
 
     /** The server cannot be reached; the channel keeps trying. */
     data object Unreachable : ChannelPhase
@@ -277,12 +278,12 @@ class ChannelSession(
      * fails the same way until the schedule moves on, so it waits for the next
      * program, and never sooner than that wait.
      */
-    fun playerStartFailed(play: ChannelPlay, transient: Boolean, reason: String? = null) {
+    fun playerStartFailed(play: ChannelPlay, transient: Boolean, reason: String? = null, noStream: Boolean = false) {
         if (_state.value.play?.mountKey != play.mountKey) return
-        failStart(play.playKey, transient, reason)
+        failStart(play.playKey, transient, reason, noStream)
     }
 
-    private fun failStart(playKey: String, transient: Boolean, reason: String?) {
+    private fun failStart(playKey: String, transient: Boolean, reason: String?, noStream: Boolean) {
         if (_state.value.paused) {
             // Nobody is waiting for the picture. Play asks for a new one.
             attempt += 1
@@ -294,7 +295,7 @@ class ChannelSession(
         val failure = ChannelStartFailure(playKey, transient, now() + delayMs)
         startFailure = failure
         log("livetv_start_failed play=$playKey attempt=$attempt transient=$transient")
-        _state.update { it.copy(phase = ChannelPhase.StartFailed(retrying = transient, reason.takeUnless { transient }), play = null) }
+        _state.update { it.copy(phase = ChannelPhase.StartFailed(retrying = transient, reason.takeUnless { transient }, noStream), play = null) }
         retryJob?.cancel()
         // A refusal that stands until the schedule moves on: one tune says
         // whether the server took the slot out (its file is gone), which

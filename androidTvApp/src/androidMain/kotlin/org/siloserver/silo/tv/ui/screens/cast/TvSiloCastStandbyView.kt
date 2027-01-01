@@ -1,36 +1,38 @@
 package org.siloserver.silo.tv.ui.screens.cast
 
 import androidx.activity.compose.BackHandler
-import org.siloserver.silo.common.i18n.stringResourceWithNames
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.outlined.SettingsRemote
-import androidx.compose.material.icons.outlined.TvOff
-import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.SettingsRemote
+import androidx.compose.material.icons.outlined.TvOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,6 +43,8 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 
 /** The standby screen owns focus until the player registers. */
@@ -50,9 +54,12 @@ fun TvSiloCastStandbyView(
     onDisconnect: () -> Unit,
 ) {
     val disconnectFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { disconnectFocus.requestFocus() }
+    var hasFocus by remember { mutableStateOf(false) }
+    // The page below can ask for the focus as well, as the guide does when a phone stops its channel.
+    // OK would then start something nobody sees.
+    LaunchedEffect(hasFocus) { if (!hasFocus) disconnectFocus.requestFocus() }
     BackHandler(onBack = onDisconnect)
-    RemoteStatus(state, onDisconnect, disconnectFocus)
+    RemoteStatus(state, onDisconnect, Modifier.focusRequester(disconnectFocus).onFocusChanged { hasFocus = it.isFocused })
 }
 
 /** Never steal focus from the player or cover a recovery prompt. */
@@ -70,7 +77,7 @@ private val RemoteBlue = Color(0xFFA6CBFF)
 private fun RemoteStatus(
     state: TvSiloCastReceiver.StandbyState,
     onDisconnect: (() -> Unit)? = null,
-    disconnectFocus: FocusRequester? = null,
+    disconnect: Modifier = Modifier,
     joining: Boolean = false,
 ) {
     val preparing = state.preparing
@@ -154,8 +161,8 @@ private fun RemoteStatus(
                     textAlign = TextAlign.Center,
                 )
             }
-            if (onDisconnect != null && disconnectFocus != null) {
-                Button(onClick = onDisconnect, modifier = Modifier.focusRequester(disconnectFocus)) {
+            if (onDisconnect != null) {
+                Button(onClick = onDisconnect, modifier = disconnect) {
                     Icon(Icons.Outlined.TvOff, null, modifier = Modifier.padding(end = 8.dp).size(18.dp))
                     Text(stringResource(CommonR.string.cast_standby_disconnect))
                 }
