@@ -125,11 +125,15 @@ the wire for the phone's consistency check.
 
 `CompanionPairingCoordinator` approves with `nearby: true` when the server's
 device capability reports `nearby_approval`: the phone found the TV on its own
-network and the person confirmed it there. A phone that gave a code in its
-current session is then not asked for another. It is the app's claim; the
+network and the person confirmed it there. The server then skips the code only
+if the phone's session was opened with a password, a provider or the person's
+own key, and a code for the account's current second factors was given in that
+same session. Otherwise it asks for one. `nearby` is the app's claim; the
 server can't check it. The capability is read while the code is compared, and
 an unknown, failed or late answer leaves the member out. A server that refuses
-the member (422 `unknown_field` at `body.nearby`) is asked once more without it.
+the member (422 `unknown_field` at `body.nearby`) is asked once more without it,
+if the TV still waits. The rest of that approval leaves the member out, also
+after a code step.
 Typed codes, QR codes, links and casting never send it.
 
 Before an asynchronous session exchange, callers capture the intended server URL
