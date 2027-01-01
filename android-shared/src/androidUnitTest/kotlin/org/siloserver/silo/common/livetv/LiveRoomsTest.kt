@@ -287,8 +287,8 @@ class LiveRoomsTest {
         rest()
     }
 
-    private fun stops(viewing: String) {
-        asks(listOf(command("stop", "x", viewing)))
+    private fun stops(viewing: String): RemoteCommand = command("stop", "x", viewing).also {
+        asks(listOf(it))
         rest()
     }
 
@@ -320,15 +320,17 @@ class LiveRoomsTest {
         stopAnswers["b"] = HttpStatusCode.Unauthorized
         tunes(before, "b", viewing(2))
         assertEquals(listOf("b"), counted.values.toList())
-        stops(before)
-        rest(8)
+        val stop = stops(before)
+        rest(3)
         assertNull(viewer.channel)
-        // Asked once more, with nothing left on the screen.
-        stops(before)
+        // Delivered once more, with nothing left on the screen.
+        asks(listOf(stop))
+        rest()
         assertTrue(replies.isEmpty(), "refused is not stopped")
         stopAnswers.clear()
         rest(5)
-        assertEquals("ended" to before, lastReply())
+        assertEquals(listOf(stop.id to "ended"), replies.map { it.commandId to it.result })
+        assertEquals(before, replies.single().sessionId)
         assertTrue(counted.isEmpty())
     }
 
@@ -404,6 +406,23 @@ class LiveRoomsTest {
         assertEquals("film-1", viewer.channel?.id)
         picture()
         assertEquals(viewer.viewing?.id, told)
+    }
+
+    /** The command's channel is still looked up, and the viewer has gone on by then. */
+    @Test
+    fun aStopDuringALookupLeavesWhatTheViewerPickedMeanwhile() {
+        show()
+        val before = watches("film-1")
+        lookups["b"] = CompletableDeferred()
+        tunes(before, "b", viewing(2))
+        programsStop = false
+        viewer.watch(channel("a"), GuideUiState()) { it() }
+        rest()
+        stops(before)
+        programsStop = true
+        rest(5)
+        assertEquals("a", viewer.channel?.id)
+        assertEquals("ended" to before, lastReply())
     }
 
     /** Both commands name the channel before. The first one's has opened a stream by then. */

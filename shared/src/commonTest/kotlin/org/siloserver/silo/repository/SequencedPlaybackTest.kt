@@ -673,11 +673,22 @@ class SequencedPlaybackTest {
                 else reply("""{"type":"x","title":"","status":401,"detail":""}""", stopStatus)
         } }
         try {
-            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, Store()) { stopId }
+            lateinit var runtime: SequencedPlayback
+            val whileSaving = mutableListOf<Int>()
+            val store = object : PlaybackJournalStore {
+                private val kept = Store()
+                override suspend fun read() = kept.read()
+                override suspend fun write(entries: List<PlaybackJournalEntry>) {
+                    if (entries.any { it.attemptId == "program" && it.sessionId != null }) whileSaving += runtime.openPrograms.value.size
+                    kept.write(entries)
+                }
+            }
+            runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, store) { stopId }
             runtime.start(request().copy(playbackAttemptId = "film"))
             assertEquals(emptyList(), runtime.openPrograms.value, "a title is none of theirs")
             runtime.start(request().copy(playbackAttemptId = "program", origin = PLAYBACK_ORIGIN_TV))
             assertEquals(listOf(OpenProgram("program", "session-program", stopAsked = false)), runtime.openPrograms.value)
+            assertEquals(1, whileSaving.first(), "listed also while its session is written down")
             assertIs<ApiResult.Error>(runtime.stop("session-program"))
             runtime.stopAgain("program")
             assertEquals(listOf(OpenProgram("program", "session-program", stopAsked = true)), runtime.openPrograms.value)

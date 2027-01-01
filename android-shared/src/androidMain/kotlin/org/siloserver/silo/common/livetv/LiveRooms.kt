@@ -58,6 +58,9 @@ class LiveRooms internal constructor(
     private var opening: RemoteChannelStart? = null
     private var lookup: Job? = null
 
+    /** The viewing [opening] was asked on. */
+    private var openedFrom: String? = null
+
     private val session get() = viewer.onAir?.viewing?.id
 
     /** True when the rooms take Play or Pause. */
@@ -66,7 +69,12 @@ class LiveRooms internal constructor(
     /** As [toggle], for a button or remote that says which. */
     fun setRooms(playing: Boolean): Boolean = grouped && devices.transport(session, if (playing) "play" else "pause")
 
-    override val viewing get() = opening?.viewing ?: viewer.viewing?.id
+    override val viewing: String?
+        get() {
+            val here = viewer.viewing?.id
+            // The viewer may have gone on to something else during the lookup.
+            return opening?.viewing?.takeIf { here == openedFrom || here == it } ?: here
+        }
 
     override fun open(start: RemoteChannelStart) {
         lookup?.cancel()
@@ -77,6 +85,7 @@ class LiveRooms internal constructor(
         // What still opens for the command before shows nothing any more, whatever becomes of this one.
         viewer.holdLaunch()
         val before = viewer.viewing?.id
+        openedFrom = before
         // The viewer, or the server, can go on to something else during the lookup, and while a Watch Party is asked about.
         fun isWanted() = opening === start && start.isWanted() && viewer.viewing?.id == before
         lookup = viewer.viewModelScope.launch {

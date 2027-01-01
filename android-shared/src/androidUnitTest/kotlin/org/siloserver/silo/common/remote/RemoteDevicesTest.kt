@@ -2074,6 +2074,46 @@ class RemoteDevicesTest {
         assertEquals(viewing(3), live.viewing, "what the viewer picked since plays on")
     }
 
+    /** The server never got the first answer. It must not get another one for the same command. */
+    @Test fun anAppThatGoesRepeatsWhatItHasAnswered() = withChannels {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        server.repliesTakeMs = 60_000
+        server.publish(commands = listOf(channelCommand("stop", "ch-5", session = viewing(1))))
+        settle()
+        leave()
+        server.repliesTakeMs = 0
+        settle()
+        assertEquals(listOf("ended", "ended"), server.replies.map { it.result })
+
+        enter()
+        settle()
+        server.replies.clear()
+        server.repliesTakeMs = 60_000
+        server.publish(commands = listOf(channelCommand("offer", "ch-6", operationAction = "add")))
+        settle()
+        leave()
+        server.repliesTakeMs = 0
+        settle()
+        assertEquals(listOf("ready", "failed"), server.replies.map { it.result }, "it can't start any more")
+    }
+
+    /** Its viewer agreed, and an activity made anew doesn't ask them again. */
+    @Test fun whatAPhoneAgreedToHoldsWhenItsScreenIsMadeAnew() = withChannels(tv = false) {
+        val offer = channelCommand("offer", "ch-5", operationAction = "launch", operation = "o")
+        server.publish(commands = listOf(offer))
+        settle()
+        devices.confirm(offer.id, RemoteAnswer.Once)
+        settle()
+        leave()
+        enter()
+        settle()
+        server.publish(commands = listOf(channelCommand("start", "ch-5", opens = viewing(1), operationAction = "launch", operation = "o")))
+        settle()
+        settle()
+        assertEquals(listOf("ready", "started"), server.replies.map { it.result })
+    }
+
     /** The server would count on this screen until its lease runs out, and the other rooms would wait as long. */
     @Test fun anAppThatGoesSaysSoOnceItsStreamIsFree() = withChannels {
         live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
@@ -2252,7 +2292,7 @@ class RemoteDevicesTest {
         assertTrue(devices.tuneRooms("opens there", "ch-7", channel("ch-8")))
         assertFalse(devices.tuneRooms("another screen", "ch-1", channel("ch-8")))
         settle()
-        assertEquals(listOf(other.id, "k2", "ch-8"), server.operations.last().let { listOf(it.sourceId, it.sessionId?.let { "k2" }, it.channelId) })
+        assertEquals(listOf(other.id, "k", "ch-8"), server.operations.last().let { listOf(it.sourceId, it.sessionId, it.channelId) })
         // Its viewer picked something else there meanwhile.
         server.publish(devices = listOf(self.idleCopy(), tv, other.copy(sessionId = "k3", channelId = "ch-9", groupId = null)))
         settle()

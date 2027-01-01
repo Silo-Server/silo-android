@@ -100,6 +100,8 @@ import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.PlaybackWriteScope
 import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import org.siloserver.silo.repository.port.UserItemStatePort
+import org.siloserver.silo.cast.SiloCastControlCommand
+import org.siloserver.silo.tv.cast.TvSiloCastPlayer
 import org.siloserver.silo.tv.di.androidTvModule
 import org.siloserver.silo.tv.testing.FakePlayerSettingsStore
 import org.siloserver.silo.tv.ui.screens.livetv.TvChannelPlayerSlot
@@ -214,6 +216,32 @@ class TvChannelPlayerViewModelTest {
         } finally {
             rig.close()
         }
+    }
+
+    /** A phone that knows only the program would pause this TV alone. */
+    @Test
+    fun aPhoneThatKnowsOnlyTheProgramControlsAllRoomsAndRewindsNone() {
+        var together = true
+        val pressed = mutableListOf<Boolean>()
+        val here = mutableListOf<String>()
+        val player = object : TvSiloCastPlayer {
+            override fun handle(command: SiloCastControlCommand) = here.add(command.name)
+            override fun state() = null
+        }
+        val channel = TvChannelPlayback(
+            context = ChannelPlaybackContext(fileId = 41, maySeek = { !together }) { 2045.0 },
+            display = ChannelDisplayMode(null), onEnded = {}, onStartFailed = { _, _, _ -> }, onPlayback = { _, _ -> }, onPictureMoves = {}, onTransport = {},
+            onSystemPress = { playing -> together.also { if (it) pressed += playing } }, onSystemSeek = {}, onRemote = {},
+        )
+        val program = TvChannelProgram(player, channel, isPaused = { true })
+        val seek = SiloCastControlCommand.seek(300.0)
+        assertTrue(listOf(SiloCastControlCommand.play(), SiloCastControlCommand.pause(), SiloCastControlCommand.playPause()).all(program::handle))
+        assertEquals(listOf(true, false, true), pressed)
+        assertFalse(program.handle(seek), "the phone hears that nothing came of it")
+        assertEquals(emptyList(), here)
+        together = false
+        assertTrue(program.handle(SiloCastControlCommand.pause()) && program.handle(seek))
+        assertEquals(listOf(SiloCastControlCommand.Pause, SiloCastControlCommand.Seek), here)
     }
 
     @Test

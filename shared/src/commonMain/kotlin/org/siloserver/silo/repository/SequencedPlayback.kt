@@ -680,7 +680,7 @@ class SequencedPlayback(
             val sent = afterDependencyWait({ guard(); true }) { retryAfter ->
                 api.start(captured, entry.start, allowsLocalRoute, captureHeaders = { sentHeaders = it }, captureRetryAfter = retryAfter)
             }
-            if (sent !is ApiResult.NetworkError) {
+            fun allocatedNothing() {
                 unansweredStarts -= entry.attemptId
                 publish()
             }
@@ -689,6 +689,7 @@ class SequencedPlayback(
                     // Persist the session before decoding a renderer plan, so invalid plans can still be stopped.
                     val session = result.data["session_id"]?.jsonPrimitive?.contentOrNull
                     if (session.isNullOrBlank()) {
+                        allocatedNothing()
                         // A terminal decision without a session allocated nothing on the server. Settle the
                         // attempt so it never fences later starts, and hand the server's own reason to the
                         // caller instead of a generic decode failure.
@@ -701,7 +702,9 @@ class SequencedPlayback(
                         }
                         return@withStableIdentity failure("invalid_decision", "Playback returned no recoverable session.")
                     }
+                    // Listed without a break: as a start that is out until the session is saved.
                     save(entry.copy(sessionId = session))
+                    unansweredStarts -= entry.attemptId
                     try {
                         // The sequenced-progress contract is negotiated on /playback/capabilities;
                         // the decision's server_features lists only protocol-v3 plan features.
@@ -718,6 +721,7 @@ class SequencedPlayback(
                 }
                 // Preserve uncertain starts, including validation responses until pre-admission is proven.
                 is ApiResult.Error -> {
+                    allocatedNothing()
                     // Any refusal may mean the server changed under the cached answers (a rollback
                     // drops a feature the body was gated on), so the next start asks again.
                     cachedCapability = null

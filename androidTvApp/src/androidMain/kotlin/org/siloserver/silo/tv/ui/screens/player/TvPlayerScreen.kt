@@ -3960,7 +3960,7 @@ private fun TvSiloCastPlayerRegistration(
         // A channel stays registered from one program to the next, so it registers itself.
         val onChannel = latestChannel
         if (onChannel != null) {
-            onChannel.onRemote(adapter)
+            onChannel.onRemote(TvChannelProgram(adapter, onChannel) { viewModel.uiState.value.isPaused })
             onDispose { onChannel.onRemote(null) }
         } else {
             val registration = siloCastReceiver.registerPlayer(adapter, launchId = castLaunchId, onStaleLaunch = onStaleCastLaunch)

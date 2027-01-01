@@ -20,10 +20,11 @@ class ChannelReleases(
     private val awaitStops: suspend () -> Unit,
     private val now: () -> Long = SystemClock::elapsedRealtime,
 ) : RemoteChannelReleases {
-    /** Whose program it is, and since when nobody has reported on it. */
-    private class Owner(val viewing: String, val leftAt: Long? = null)
+    /** The viewing each program belongs to. */
+    private val owners = mutableMapOf<String, String>()
 
-    private val owners = mutableMapOf<String, Owner>()
+    /** Since when nobody has reported on a program. The server ends its session by itself after a while. */
+    private val leftAt = mutableMapOf<String, Long>()
 
     /** The scheduled channel that opened last. Every program that starts is its own until the next one opens. */
     private var scheduled: String? = null
@@ -32,11 +33,22 @@ class ChannelReleases(
     internal val changes: Flow<Unit> = combine(live.changes, programs) { _, _ -> }
 
     private fun attribute() {
-        val open = programs.value
-        owners.keys.retainAll(open.mapTo(hashSetOf()) { it.attemptId })
-        // One that is found stopped is from before this process.
-        for (program in open) if (program.attemptId !in owners && !program.stopAsked) {
-            scheduled?.let { owners[program.attemptId] = Owner(it) }
+        val listed = programs.value
+        val ids = listed.mapTo(hashSetOf()) { it.attemptId }
+        owners.keys.retainAll(ids)
+        leftAt.keys.retainAll(ids)
+        for (program in listed) {
+            scheduled?.let { owners.getOrPut(program.attemptId) { it } }
+            if (program.stopAsked) leftAt.getOrPut(program.attemptId, now)
+        }
+    }
+
+    /** The programs the server may still count. A stop that can't be sent any more, as after a change of profile, is not waited for. */
+    private fun open(): List<OpenProgram> {
+        attribute()
+        return programs.value.filter { program ->
+            val since = leftAt[program.attemptId]
+            since == null || now() - since < LiveStreamCleanup.SESSION_EXPIRES_MS
         }
     }
 
@@ -50,18 +62,12 @@ class ChannelReleases(
     internal fun renamed(from: String, to: String) {
         live.renamed(from, to)
         attribute()
-        val inUse = programs.value.filter { !it.stopAsked && owners[it.attemptId]?.viewing == from }
-        for (program in inUse) owners[program.attemptId] = Owner(to)
+        val inUse = programs.value.filter { !it.stopAsked && owners[it.attemptId] == from }
+        for (program in inUse) owners[program.attemptId] = to
         if (scheduled == from) scheduled = to
     }
 
-    private fun programsOf(viewing: String): List<OpenProgram> {
-        attribute()
-        return programs.value.filter { program ->
-            val owner = owners[program.attemptId]
-            owner?.viewing == viewing && (owner.leftAt == null || now() - owner.leftAt < LiveStreamCleanup.SESSION_EXPIRES_MS)
-        }
-    }
+    private fun programsOf(viewing: String): List<OpenProgram> = open().filter { owners[it.attemptId] == viewing }
 
     /** A stream of [viewing] plays, or is about to. */
     internal fun isInUse(viewing: String): Boolean = live.isInUse(viewing) || programsOf(viewing).any { !it.stopAsked }
@@ -75,7 +81,7 @@ class ChannelReleases(
             for (program in programsOf(viewing)) {
                 // A start that was given up has no session to stop, and may have made one.
                 if (!program.stopAsked && program.sessionId != null) continue
-                if (owners[program.attemptId]?.leftAt == null) owners[program.attemptId] = Owner(viewing, leftAt = now())
+                leftAt.getOrPut(program.attemptId, now)
                 if (program.stopAsked) stopAgain(program.attemptId)
             }
         }
@@ -85,7 +91,7 @@ class ChannelReleases(
     /** Waits for every stop under way. True when the server has confirmed them all. */
     suspend fun settled(): Boolean {
         awaitStops()
-        for (program in programs.value) if (program.stopAsked) stopAgain(program.attemptId)
-        return live.settled() && programs.value.none { it.stopAsked }
+        for (program in open()) if (program.stopAsked) stopAgain(program.attemptId)
+        return live.settled() && open().none { it.stopAsked }
     }
 }

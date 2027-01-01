@@ -465,6 +465,8 @@ private class Exchange(val generation: Long) {
     var revision = 0L
     /** Answers about channels, by command. The server asks again until it has them. */
     val answers = linkedMapOf<String, RemoteResponse>()
+    /** The operations this screen may start for, by its viewer's word or because it played before. */
+    val consent = linkedSetOf<String>()
     /** The last `tune` taken here. */
     var lastTune: Tuned? = null
     /** This phone stopped for a channel change, and starts again without being asked, until then. */
@@ -477,8 +479,14 @@ private class Exchange(val generation: Long) {
         selfId = null
         revision = 0
         answers.clear()
+        consent.clear()
         lastTune = null
         returnsUntil = 0
+    }
+
+    fun agree(operation: String) {
+        consent.add(operation)
+        if (consent.size > 16) consent.remove(consent.first())
     }
 }
 
@@ -1031,7 +1039,6 @@ class RemoteDevices(
         private var clock = newClock()
         private fun newClock() = RoomClockEstimator(maxSamples = CLOCK_SAMPLES)
         private val replies = linkedMapOf<String, RemoteResponse>()
-        private val consent = linkedSetOf<String>()
         /**
          * Episode changes this screen yielded to. Each may name another episode before one starts.
          * The value is the unattended streak that the next player continues.
@@ -1110,7 +1117,6 @@ class RemoteDevices(
             answer?.cancel()
             answer = null
             replies.clear()
-            consent.clear()
             following.clear()
             joined = null
             matching = null
@@ -1149,7 +1155,7 @@ class RemoteDevices(
                 val freed = withTimeoutOrNull(STOP_ANSWER_MS) { awaitFreed(viewings) } != null
                 withTimeoutOrNull(FAREWELL_MS) {
                     for (command in unanswered) {
-                        val answer = lastAnswer(command, over = if (freed) viewings else emptySet())
+                        val answer = left.answers[command.id]?.takeIf(::stillHolds) ?: lastAnswer(command, over = if (freed) viewings else emptySet())
                         left.answers[command.id] = answer
                         (api.remoteRespond(scope, answer) as? ApiResult.Success)?.let { left.revision = it.data.revision }
                     }
@@ -1159,6 +1165,10 @@ class RemoteDevices(
                 }
             }
         }
+
+        /** What was answered before this screen went. It starts nothing any more, and what it started has gone with it. */
+        private fun stillHolds(given: RemoteResponse): Boolean =
+            given.result != "ready" && (given.result != "started" || given.sessionId == shownChannel.value?.viewing)
 
         /** Nothing that was still asked for happens any more, except that the channels in [over] have ended. */
         private fun lastAnswer(command: RemoteCommand, over: Set<String>): RemoteResponse {
@@ -1950,14 +1960,13 @@ class RemoteDevices(
                     if (reply == RemoteAnswer.Never || reply == RemoteAnswer.Decline) return RemoteResponse(cmd.id, DECLINED)
                     if (reply == null || !live() || !canOpen() || player != null) return failed
                 }
-                consent.add(cmd.operationId)
-                if (consent.size > 16) consent.remove(consent.first())
+                exchange.agree(cmd.operationId)
                 return RemoteResponse(cmd.id, "ready")
             }
             if (cmd.channelId != null) return executeChannel(cmd, ::nowMs, ::live)
             if (cmd.action == "start" || cmd.action == "restore") {
                 val start = cmd.playbackStart()?.copy(autoAdvances = following[cmd.operationId] ?: 0) ?: return failed
-                val asked = consent.remove(cmd.operationId)
+                val asked = exchange.consent.remove(cmd.operationId)
                 val allowed = base.platform != "android" || if (cmd.followsEpisode) cmd.operationId in following else asked
                 if (!allowed) return failed
                 // Nobody asked this TV whether it is free, so it says so now.
@@ -2080,8 +2089,7 @@ class RemoteDevices(
                         // Autoplay would have counted this episode, had this screen got there first.
                         following[cmd.operationId] = autoAdvances + 1
                     } else if (cmd.action == "yield") {
-                        consent.add(cmd.operationId)
-                        if (consent.size > 16) consent.remove(consent.first())
+                        exchange.agree(cmd.operationId)
                     }
                     return RemoteResponse(cmd.id, "ended", here.position, here.serverMs, session)
                 }
@@ -2103,7 +2111,7 @@ class RemoteDevices(
             fun failed(reason: String? = null) =
                 RemoteResponse(cmd.id, "failed", sessionId = shownChannel.value?.viewing.takeIf { cmd.action == "tune" }, reason = reason)
             if (cmd.action == "start" || cmd.action == "restore") {
-                val asked = consent.remove(cmd.operationId)
+                val asked = exchange.consent.remove(cmd.operationId)
                 val returns = cmd.operationAction == "tune" && SystemClock.elapsedRealtime() < exchange.returnsUntil
                 exchange.returnsUntil = 0
                 if (base.platform == "android" && !asked && !returns) return failed()
@@ -2162,8 +2170,7 @@ class RemoteDevices(
                 // Only what played here may come back without a question.
                 if (cmd.operationAction == "tune") exchange.returnsUntil = SystemClock.elapsedRealtime() + RETURNS_WITHIN_MS
                 if (cmd.action == "yield") {
-                    consent.add(cmd.operationId)
-                    if (consent.size > 16) consent.remove(consent.first())
+                    exchange.agree(cmd.operationId)
                 }
             }
             withTimeoutOrNull(cmd.remainingMs(nowMs())) {
