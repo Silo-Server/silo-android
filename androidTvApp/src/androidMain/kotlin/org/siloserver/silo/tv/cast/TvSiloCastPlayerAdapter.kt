@@ -60,11 +60,14 @@ class TvSiloCastPlayerAdapter(
     private val invokeAction: (String) -> Boolean = { false },
     private val allowed: (String) -> Boolean = { true },
     private val launchRefusal: () -> String? = { null },
+    private val leave: () -> Unit = {},
     private val playing: () -> SiloCastPlaybackState?,
 ) : TvSiloCastPlayer {
     override fun state() = playing()
 
     override fun refuseLaunch() = launchRefusal()
+
+    override fun leaveLaunch() = leave()
 
     override fun handle(command: SiloCastControlCommand): Boolean {
         if (!allowed(command.name)) return false

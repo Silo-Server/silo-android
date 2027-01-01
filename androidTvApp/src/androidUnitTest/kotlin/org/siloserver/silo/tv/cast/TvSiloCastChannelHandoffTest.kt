@@ -155,6 +155,9 @@ class TvSiloCastChannelHandoffTest {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val now = System.currentTimeMillis()
 
+        /** The launches of films that reached navigation. */
+        val titles = CopyOnWriteArrayList<String>()
+
         /** Every tune of a channel. */
         val tuned = CopyOnWriteArrayList<String>()
         private val server = object : LiveTvApi by live {
@@ -196,7 +199,12 @@ class TvSiloCastChannelHandoffTest {
                     setContent {
                         if (!isOpen) return@setContent
                         // Navigation does this.
-                        LaunchedEffect(Unit) { tv.receiver.launchRequests.collect { if (tv.receiver.confirmLaunch(it.id)) launch = it } }
+                        LaunchedEffect(Unit) {
+                            tv.receiver.launchRequests.collect {
+                                if (!tv.receiver.confirmLaunch(it.id)) return@collect
+                                if (it.target is TvSiloCastReceiver.Launch.Target.Title) titles += it.id else launch = it
+                            }
+                        }
                         BindChannelRemote(remote, viewer, guide, tv.receiver, launch, { launch = null }, { it() }) {
                             viewer.stopSessions(stream, scheduled)
                         }
@@ -248,9 +256,15 @@ class TvSiloCastChannelHandoffTest {
         showPicture(id)
     }
 
-    private inner class Film : TvSiloCastPlayer {
-        private val registration = tv.receiver.registerPlayer(this)
+    private inner class Film(launchId: String? = null) : TvSiloCastPlayer {
+        private val registration = tv.receiver.registerPlayer(this, launchId)
         val handled = mutableListOf<String>()
+        var left = 0
+
+        override fun leaveLaunch() {
+            left++
+            registration.close()
+        }
 
         override fun handle(command: SiloCastControlCommand): Boolean {
             handled += command.name
@@ -583,6 +597,45 @@ class TvSiloCastChannelHandoffTest {
             phone.opens("ch-6", "second")
             assertFalse(tv.receiver.isStarting.value, "its player is there")
         }
+    }
+
+    /** The film of a phone is its launch until the first picture, and the player's from then on. */
+    @Test fun backClosesAPhonesFilmUntilItsFirstPicture() {
+        val film = SiloCastLaunchRequest(ReceiverOverTheWire.SERVER_ID, SiloCastPlaybackRequest("movie-1", startFromBeginning = true))
+        tv.Phone(features = knowsChannels).use { phone ->
+            fun opens(): Film {
+                val before = screen.titles.size
+                phone.handOff()
+                phone.say(SiloCastMessage.Launch(film))
+                eventually("the film opens") { screen.titles.size > before }
+                return onMain { Film(screen.titles.last()) }
+            }
+            val first = opens()
+            assertTrue(tv.receiver.isStarting.value)
+            backInThePlayer(phone)
+            assertEquals(1 to emptyList<String>(), first.left to first.handled)
+            eventually("the TV waits for the phone") { tv.receiver.standbyState.value?.let { it.preparing == null } == true }
+
+            val second = opens()
+            // It holds nobody off while it loads, as before.
+            phone.handOff()
+            backInThePlayer(phone)
+            assertEquals(1, second.left)
+
+            val third = opens()
+            onMain { tv.receiver.launchShown(screen.titles.last()) }
+            assertFalse(tv.receiver.isStarting.value)
+            assertFalse(onMain { tv.receiver.backFromLaunch() })
+            assertEquals(0, third.left)
+        }
+    }
+
+    /** Back is for the viewer's own film from the beginning. */
+    @Test fun aFilmOfTheTvIsNotAPhonesToClose() {
+        val own = onMain { Film() }
+        assertFalse(tv.receiver.isStarting.value)
+        assertFalse(onMain { tv.receiver.backFromLaunch() })
+        assertEquals(0, own.left)
     }
 
     /** Channel up twice: the phone follows the newer request, also while the TV still opens the first. */

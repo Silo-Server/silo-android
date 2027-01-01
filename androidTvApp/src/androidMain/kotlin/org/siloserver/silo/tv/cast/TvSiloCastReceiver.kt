@@ -177,7 +177,7 @@ class TvSiloCastReceiver(
 
     private val _isStarting = MutableStateFlow(false)
 
-    /** A phone is starting something, until its player is there. That may have no picture yet. */
+    /** A phone is starting something: a title until its first picture, a channel until its player is there. */
     val isStarting: StateFlow<Boolean> = _isStarting.asStateFlow()
 
     // Server changes invalidate every handshake. Back only affects active
@@ -480,6 +480,7 @@ class TvSiloCastReceiver(
         )
         activePlayer = player
         controllers.values.forEach { clearPreparing(it, refresh = false) }
+        refreshStarting()
         _standbyState.value = null
         playerStateChanged(launchId)
         advertiser.updatePlaying(true)
@@ -544,22 +545,34 @@ class TvSiloCastReceiver(
     }
 
     /**
-     * Back on the TV. It ends only what a phone starts here: the launch under way, and a handoff, which runs from the
-     * offer to the launch, shown or not. What is on stays on, or is back, and the phone stays connected. False when
-     * no phone starts anything. Then Back is for the screen it was pressed on. Asked before every screen; see
-     * [TvLaunchBackKey].
+     * Back on the TV. It ends only what a phone starts here: the launch under way, a title until its first picture,
+     * and a handoff, which runs from the offer to the launch, shown or not. What is on stays on, or is back, and the
+     * phone stays connected. False when no phone starts anything. Then Back is for the screen it was pressed on.
+     * Asked before every screen; see [TvLaunchBackKey].
      */
     @Synchronized
     fun backFromLaunch(): Boolean {
-        val launch = launchUnderWayLocked()
+        val launch = launchUnderWayLocked() ?: openingTitleLocked()
         val handingOff = handingOffLocked()
         // A phone that changes channel again has both, and follows the newer one.
         handingOff.forEach(::endHandoffLocked)
         if (launch != null) {
+            // The next press is not for a title that closes already.
+            launch.awaitsPicture = false
+            refreshStarting()
             cancelLaunch(launch.id, WENT_BACK_MESSAGE, back = true)
-            activePlayer?.onScreen?.let { player -> scope?.launch(Dispatchers.Main.immediate) { player.leaveLaunch() } }
+            // A film that a title on its way would replace goes on.
+            activePlayer?.takeIf { it.launchId == launch.id || it.onScreen.isChannel }?.onScreen
+                ?.let { player -> scope?.launch(Dispatchers.Main.immediate) { player.leaveLaunch() } }
         }
         return launch != null || handingOff.isNotEmpty()
+    }
+
+    /** The title of launch [id] has its first picture. From then on Back is for its player. */
+    @Synchronized
+    fun launchShown(id: String?) {
+        registeredLaunch?.takeIf { it.id == id }?.awaitsPicture = false
+        refreshStarting()
     }
 
     /** Back on the standby screen, with nothing starting. */
@@ -1903,6 +1916,10 @@ class TvSiloCastReceiver(
     private fun launchUnderWayLocked(): AdmittedLaunch? = pendingLaunch
         ?: registeredLaunch?.takeIf { launch -> activePlayer.let { it?.launchId == launch.id && it.onScreen.isLaunching } }
 
+    /** A phone's title that has its player and no picture yet. Back ends it, and it holds nobody off. */
+    private fun openingTitleLocked(): AdmittedLaunch? =
+        registeredLaunch?.takeIf { it.awaitsPicture && activePlayer?.launchId == it.id }
+
     /**
      * Only a phone that changes channel again goes before a launch under way: its own, for a channel. It may have
      * connected anew since, which shows only for a phone that says which one it is.
@@ -2106,7 +2123,7 @@ class TvSiloCastReceiver(
 
     /** Caller holds the receiver lock. */
     private fun refreshStarting() {
-        _isStarting.value = pendingLaunch != null || handingOffLocked().isNotEmpty()
+        _isStarting.value = pendingLaunch != null || openingTitleLocked() != null || handingOffLocked().isNotEmpty()
     }
 
     /** The phones between their offer and its launch. Caller holds the receiver lock. */
@@ -2432,6 +2449,9 @@ class TvSiloCastReceiver(
     ) {
         /** Guarded by the receiver lock. */
         var isReplaced = false
+
+        /** A title without its first picture. A channel's player knows that by itself. Guarded by the receiver lock. */
+        var awaitsPicture = !isChannel
 
         /** Reads the channel. Cancelled when the launch ends before that. */
         @Volatile
