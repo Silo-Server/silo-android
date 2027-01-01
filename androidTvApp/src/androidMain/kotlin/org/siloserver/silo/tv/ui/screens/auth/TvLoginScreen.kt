@@ -136,6 +136,7 @@ fun TvLoginScreen(
     val device by viewModel.deviceSignIn.collectAsState()
     val advertisement by viewModel.pairingAdvertisement.collectAsState()
     val pairingStatus by pairingReceiver.status.collectAsState()
+    val visibleToPhones by pairingAdvertiser.isRegistered.collectAsState()
     val usernameFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val usePasswordFocus = remember { FocusRequester() }
@@ -375,6 +376,7 @@ fun TvLoginScreen(
                 step = step,
                 serverName = displayName,
                 notices = notices,
+                canApproveOnPhone = visibleToPhones && device.status.showsCode,
                 onCodeChanged = viewModel::onSecondFactorCodeChanged,
                 onUseMethod = viewModel::onSecondFactorMethod,
                 onSubmit = viewModel::onSecondFactorSubmit,

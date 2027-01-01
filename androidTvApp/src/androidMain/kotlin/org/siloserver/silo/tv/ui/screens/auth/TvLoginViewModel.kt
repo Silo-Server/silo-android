@@ -215,6 +215,10 @@ enum class TvSignInStatus {
     Paused,
     Failed,
     UpdateRequired,
+    ;
+
+    /** A live code a phone can approve. */
+    val showsCode: Boolean get() = this == Waiting || this == Opened || this == NewCode
 }
 
 data class TvSignInCode(
@@ -381,9 +385,19 @@ class TvLoginViewModel(
         if (refused.error != SECOND_FACTOR_REQUIRED) return false
         val step = SecondFactorStep.of(refused.secondFactor)?.takeIf { it.challenge != null } ?: return false
         secondFactorExpectation = expected
+        keepDeviceCodeAlive()
         // The challenge stands in for the password from here on.
         _uiState.update { it.copy(isLoading = false, password = "", secondFactor = step) }
         return true
+    }
+
+    /** A nearby phone can answer the code step too, so its code must outlast the step, and come back if it was paused. */
+    private fun keepDeviceCodeAlive() {
+        val current = machine ?: return
+        current.noteActivity()
+        if (current.state.value != DeviceSignInState.Paused) return
+        current.restart()
+        startDeviceLogin()
     }
 
     /** Shows why a code wasn't taken, or false when the step is over. */
@@ -882,8 +896,8 @@ class TvLoginViewModel(
     override suspend fun codeForNearbyApproval(): DeviceLoginStartResponse? =
         withTimeoutOrNull(NEARBY_CODE_WAIT_MS) {
             combine(liveCode, _deviceSignIn) { code, ui -> code to ui.status }
-                .first { (code, status) -> (code != null && status in SHOWING_CODE) || status in ENDS_NEARBY_WAIT }
-                .let { (code, status) -> code.takeIf { status in SHOWING_CODE } }
+                .first { (code, status) -> (code != null && status.showsCode) || status in ENDS_NEARBY_WAIT }
+                .let { (code, status) -> code.takeIf { status.showsCode } }
         }
 
     override suspend fun nearbyApprovalOutcome(deviceCode: String): NearbySignInOutcome =
@@ -1023,7 +1037,6 @@ class TvLoginViewModel(
         /** How long a nearby phone waits for a code that is still being fetched. */
         const val NEARBY_CODE_WAIT_MS = 15_000L
 
-        val SHOWING_CODE = setOf(TvSignInStatus.Waiting, TvSignInStatus.Opened, TvSignInStatus.NewCode)
         val ENDS_NEARBY_WAIT = setOf(
             TvSignInStatus.SignedIn,
             TvSignInStatus.CouldntFinish,

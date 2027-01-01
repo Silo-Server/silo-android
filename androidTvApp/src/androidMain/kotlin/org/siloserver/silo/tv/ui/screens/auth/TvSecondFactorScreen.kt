@@ -73,6 +73,8 @@ internal fun TvSecondFactorScreen(
     step: SecondFactorStep,
     serverName: String,
     notices: @Composable () -> Unit,
+    /** A nearby phone can find this TV and sign it in now. */
+    canApproveOnPhone: Boolean,
     onCodeChanged: (String) -> Unit,
     onUseMethod: (SecondFactorMethod) -> Unit,
     onSubmit: () -> Unit,
@@ -83,7 +85,7 @@ internal fun TvSecondFactorScreen(
         copy = {
             notices()
             TvMarqueeHeadline(stringResource(CommonR.string.signIn_twoStep_title), Modifier.padding(top = 22.dp))
-            CodeForm(step, onCodeChanged, onUseMethod, onSubmit, stringResource(CommonR.string.signIn_twoStep_back), onLeave)
+            CodeForm(step, onCodeChanged, onUseMethod, onSubmit, stringResource(CommonR.string.signIn_twoStep_back), onLeave, canApproveOnPhone)
         },
         card = { ServerCard(serverName) },
     )
@@ -167,6 +169,7 @@ private fun ColumnScope.CodeForm(
     onSubmit: () -> Unit,
     leaveLabel: String,
     onLeave: () -> Unit,
+    canApproveOnPhone: Boolean = false,
 ) {
     val fieldFocus = remember { FocusRequester() }
     val submitFocus = remember { FocusRequester() }
@@ -201,6 +204,13 @@ private fun ColumnScope.CodeForm(
         TvMarqueeErrorText(
             it.text(),
             Modifier.padding(top = 9.dp).widthIn(max = 440.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+    if (canApproveOnPhone) {
+        TvMarqueeBody(
+            stringResource(CommonR.string.signIn_twoStep_approveOnPhone),
+            Modifier.padding(top = 9.dp).widthIn(max = 440.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            size = 16.sp,
         )
     }
     FlowRow(

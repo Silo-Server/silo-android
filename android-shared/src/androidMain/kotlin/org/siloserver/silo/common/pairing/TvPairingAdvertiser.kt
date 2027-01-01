@@ -10,6 +10,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.ServerSocket
@@ -53,6 +56,11 @@ class TvPairingAdvertiser(
 
     /** True between [start] and [stop]; gates restoring Advertising after a connection. */
     private val running = AtomicBoolean(false)
+
+    private val _isRegistered = MutableStateFlow(false)
+
+    /** Whether phones can find this TV now: the system confirmed the current service and it hasn't been withdrawn. */
+    val isRegistered: StateFlow<Boolean> = _isRegistered.asStateFlow()
 
     /**
      * Which [start] call owns the advertiser. Two screens use it (server setup
@@ -110,6 +118,7 @@ class TvPairingAdvertiser(
             runCatching { nsdManager.unregisterService(listener) }
         }
         registrationListener = null
+        _isRegistered.value = false
         runCatching { serverSocket?.close() }
         serverSocket = null
         scope?.cancel()
@@ -183,6 +192,7 @@ class TvPairingAdvertiser(
                 runCatching { nsdManager.unregisterService(listener) }
             }
             registrationListener = null
+            _isRegistered.value = false
         } else if (running.get() && resumesAdvertisingAfterConnection(ended)) {
             receiver.setAdvertising()
         }
@@ -214,12 +224,14 @@ class TvPairingAdvertiser(
             }
         }
         val listener = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(info: NsdServiceInfo) {}
+            override fun onServiceRegistered(info: NsdServiceInfo) = setRegistered(this, true)
             override fun onRegistrationFailed(info: NsdServiceInfo, errorCode: Int) {
                 Log.w(TAG, "pairing service registration failed: $errorCode")
+                setRegistered(this, false)
             }
             override fun onServiceUnregistered(info: NsdServiceInfo) {
                 Log.i(TAG, "pairing service unregistered")
+                setRegistered(this, false)
             }
             override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) {
                 Log.w(TAG, "pairing service unregistration failed: $errorCode")
@@ -227,6 +239,12 @@ class TvPairingAdvertiser(
         }
         registrationListener = listener
         nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, listener)
+    }
+
+    /** The system answers later and on its own thread: one about a service that was replaced since says nothing. */
+    @Synchronized
+    private fun setRegistered(listener: NsdManager.RegistrationListener, registered: Boolean) {
+        if (listener === registrationListener) _isRegistered.value = registered
     }
 
     private fun currentIdentity(): PairingDeviceIdentity {

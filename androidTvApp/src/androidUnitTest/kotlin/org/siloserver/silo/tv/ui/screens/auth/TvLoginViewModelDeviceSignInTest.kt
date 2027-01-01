@@ -174,6 +174,89 @@ class TvLoginViewModelDeviceSignInTest {
         assertEquals("qr-access", tokens.accessToken)
     }
 
+    private val requests = mutableListOf<String>()
+
+    private fun TestScope.viewModelAskingForACode(tokens: FakeTokens, api: FakeDeviceApi) =
+        viewModel(tokens, api, loginStatus = HttpStatusCode.Forbidden, loginBody = CODE_WANTED_JSON)
+
+    private fun TestScope.openCodeStep(vm: TvLoginViewModel) {
+        vm.onUsernameChanged("sam")
+        vm.onPasswordChanged("password")
+        vm.onLoginClick()
+        runCurrent()
+        // The password joins the capability read for up to a second.
+        advanceTimeBy(1_100)
+        runCurrent()
+        assertNotNull(vm.uiState.value.secondFactor)
+    }
+
+    /** The account the phone approved wins over the username typed here. */
+    @Test
+    fun aNearbyPhoneSignsInWhileTheCodeStepIsOpen() = runTest(dispatcher) {
+        val tokens = FakeTokens()
+        val api = FakeDeviceApi()
+        val vm = viewModelAskingForACode(tokens, api)
+        runCurrent()
+        openCodeStep(vm)
+        vm.onSecondFactorCodeChanged("123456")
+
+        val polls = api.polls
+        advanceTimeBy(20_000)
+        assertTrue(api.polls > polls, "the code is still polled behind the step")
+        assertTrue(vm.deviceSignIn.value.status.showsCode)
+        val code = assertNotNull(vm.codeForNearbyApproval())
+        assertEquals("dev-1", code.deviceCode, "the code from before the password")
+        var outcome: NearbySignInOutcome? = null
+        backgroundScope.launch { outcome = vm.nearbyApprovalOutcome(code.deviceCode) }
+
+        api.approveAfterPolls = api.polls + 1
+        advanceTimeBy(5_500)
+        runCurrent()
+        assertEquals(NearbySignInOutcome.SignedIn, outcome)
+        assertNull(vm.uiState.value.secondFactor, "the step and its challenge are gone")
+        vm.onSecondFactorSubmit()
+        advanceUntilIdle()
+        assertEquals("qr-access", tokens.accessToken)
+        assertEquals(1, tokens.installAttempts)
+        assertEquals("laura", vm.deviceSignIn.value.accountName)
+        assertTrue(vm.uiState.value.loginSuccess)
+        assertTrue(requests.none { it.endsWith("/login/second-factor") }, "no code is sent")
+    }
+
+    @Test
+    fun aPhoneThatDeclinesLeavesTheCodeStepButNoCodeToApprove() = runTest(dispatcher) {
+        val api = FakeDeviceApi()
+        val vm = viewModelAskingForACode(FakeTokens(), api)
+        runCurrent()
+        openCodeStep(vm)
+        api.statusFor = { "denied" }
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertNotNull(vm.uiState.value.secondFactor)
+        assertFalse(vm.deviceSignIn.value.status.showsCode)
+    }
+
+    /** Somebody who types a password is at the TV, however long it showed its code before that. */
+    @Test
+    fun openingTheCodeStepKeepsACodeForThePhone() = runTest(dispatcher) {
+        for (minutesIdle in listOf(58, 90)) {
+            val api = FakeDeviceApi()
+            val vm = viewModelAskingForACode(FakeTokens(), api)
+            runCurrent()
+            advanceTimeBy(minutesIdle * 60_000L)
+            runCurrent()
+            assertEquals(minutesIdle == 90, vm.deviceSignIn.value.status == TvSignInStatus.Paused, "idle $minutesIdle")
+            openCodeStep(vm)
+            repeat(5) {
+                advanceTimeBy(4 * 60_000L)
+                runCurrent()
+                assertTrue(vm.deviceSignIn.value.status.showsCode, "idle $minutesIdle: ${vm.deviceSignIn.value.status}")
+            }
+            vm.onStop()
+            advanceTimeBy(10_000)
+        }
+    }
+
     @Test
     fun stopStartStopDuringAPollLeavesPollingStopped() = runTest(dispatcher) {
         val api = FakeDeviceApi(pollDelayMs = 1_000L)
@@ -334,12 +417,15 @@ class TvLoginViewModelDeviceSignInTest {
         externalSignIn: ExternalSignInApi? = null,
         identityApi: ServerIdentityApi? = null,
         advertisesSignIn: Boolean = false,
+        loginBody: String = if (loginStatus == HttpStatusCode.OK) LOGIN_JSON else "{}",
     ): TvLoginViewModel {
         val client = HttpClient(MockEngine) {
             engine {
-                addHandler {
+                dispatcher = this@TvLoginViewModelDeviceSignInTest.dispatcher
+                addHandler { request ->
+                    requests += request.url.encodedPath
                     respond(
-                        if (loginStatus == HttpStatusCode.OK) LOGIN_JSON else "{}",
+                        loginBody,
                         loginStatus,
                         headersOf(HttpHeaders.ContentType, "application/json"),
                     )
@@ -540,6 +626,8 @@ class TvLoginViewModelDeviceSignInTest {
             networkSignInPath = "/api/v2/auth/network/7/sign-in",
             networkIdentity = NetworkIdentity("Alice Example", "alice@example.test"),
         )
+        const val CODE_WANTED_JSON =
+            """{"type":"https://siloserver.org/docs/api/v2/problems/second_factor_required","title":"Refused","status":403,"instance":"urn:test","second_factor":{"challenge":"c1","methods":["totp"]}}"""
         val LOGIN_JSON = """
             {"access_token":"credential-access","refresh_token":"credential-refresh","expires_in":3600,
              "user":{"id":"1","username":"jim","email":"jim@example.com","role":"user","download_allowed":true}}
