@@ -7,6 +7,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -19,6 +21,7 @@ import org.siloserver.silo.android.cast.SiloCastText
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.ChannelViewing
 import org.siloserver.silo.common.livetv.LiveViewer
+import org.siloserver.silo.common.remote.RemoteState
 import org.siloserver.silo.model.livetv.TvChannel
 
 /**
@@ -28,10 +31,13 @@ import org.siloserver.silo.model.livetv.TvChannel
 internal class ChannelHandover(
     private val silocast: SiloCastController,
     private val viewer: LiveViewer,
+    private val rooms: StateFlow<RemoteState>,
+    /** Changes the channel in every room the TV plays with. False when it plays alone. */
+    private val tuneRooms: (TvChannel) -> Boolean,
     /** Stops the channel here, which stays on the screen. */
     private val giveWay: () -> Unit,
-    /** Waits until the server answered every stop. */
-    private val settled: suspend () -> Unit,
+    /** Waits for the stops on their way. False when the server didn't answer one. */
+    private val settled: suspend () -> Boolean,
 ) : ViewModel() {
     /** What the screen has to do next. */
     sealed interface Next {
@@ -62,7 +68,7 @@ internal class ChannelHandover(
                 follow(play)
             }
         }
-        withTimeoutOrNull(STOP_TIMEOUT_MS) { settled() } ?: throw SiloCastFailure(CommonR.string.cast_remote_error_unableToCast)
+        if (withTimeoutOrNull(STOP_TIMEOUT_MS) { settled() } != true) throw SiloCastFailure(CommonR.string.cast_remote_error_unableToCast)
     }
 
     init { silocast.freeStreamHere += freeStream }
@@ -87,14 +93,33 @@ internal class ChannelHandover(
                 next = Next.Here(here)
                 return@launch
             }
-            val play = if (onTv == true) silocast.launchChannelOnConnectedTarget(station, press) else null
-            when {
-                play == null -> next = silocast.state.value.error?.let(Next::Say)
-                viewer.channel == null -> next = Next.Remote
-                // Until the TV is ready the channel here plays on.
-                else -> follow(play)
+            if (onTv == true) {
+                // This phone can be one of the rooms that change channel.
+                val playsAlong = rooms.value.isGrouped(viewer.viewing?.id)
+                if (tuneRooms(station)) {
+                    if (!playsAlong) followRooms(station)
+                    return@launch
+                }
             }
+            val play = if (onTv == true) silocast.launchChannelOnConnectedTarget(station, press) else null
+            if (play == null) next = silocast.state.value.error?.let(Next::Say) else sent(play)
         }
+    }
+
+    /** [play] is on its way to a TV. */
+    fun sent(play: SiloCastPlay.Channel) {
+        // Until the TV is ready the channel here plays on.
+        if (viewer.channel == null) next = Next.Remote else follow(play)
+    }
+
+    /** The rooms change to [station] together, and every screen of the app says so when they can't. */
+    private suspend fun followRooms(station: TvChannel) {
+        if (viewer.channel != null) {
+            val settled = rooms.first { it.tuning?.channel?.id != station.id }
+            if (settled.tuning != null || settled.failure != null) return
+            viewer.close()
+        }
+        next = Next.Remote
     }
 
     private fun follow(play: SiloCastPlay.Channel) {
@@ -137,8 +162,4 @@ internal class ChannelHandover(
         return silocast.isOfTheViewerHere(play) && viewer.viewing === viewing
     }
 
-    private companion object {
-        /** How long the server may take to answer a stop, as on a TV. */
-        const val STOP_TIMEOUT_MS = 15_000L
-    }
 }

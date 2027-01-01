@@ -10,6 +10,7 @@ import androidx.media3.common.Player
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.cast.SiloCastControlCommand
 import org.siloserver.silo.common.player.ChannelDisplayMode
 import org.siloserver.silo.common.player.video.ChannelPlaybackContext
 import org.siloserver.silo.tv.cast.TvSiloCastPlayer
@@ -38,9 +39,34 @@ class TvChannelPlayback(
     val onPictureMoves: () -> Unit,
     /** Hands out "go to live" while this player is mounted, null when it leaves. */
     val onTransport: (goToLive: (() -> Unit)?) -> Unit,
+    /** Play or Pause from a headset or the lock screen. True when the rooms that play along take it. */
+    val onSystemPress: (playing: Boolean) -> Boolean,
+    /** As [onSystemPress], for a seek. Rooms that play together stay at live. */
+    val onSystemSeek: () -> Unit,
     /** Hands out the player as a phone would see it in a film, null when it leaves. The channel is what phones control. */
     val onRemote: (TvSiloCastPlayer?) -> Unit,
 )
+
+/**
+ * The player of a channel's program for a phone that knows only the program. Rooms that play the channel together take
+ * Play and Pause, and don't rewind: they go by the channel, and not by the program's own session.
+ */
+internal class TvChannelProgram(
+    private val player: TvSiloCastPlayer,
+    private val channel: TvChannelPlayback,
+    private val isPaused: () -> Boolean,
+) : TvSiloCastPlayer by player {
+    override fun handle(command: SiloCastControlCommand): Boolean {
+        if (command.name == SiloCastControlCommand.Seek && !channel.context.maySeek()) return false
+        val taken = when (command.name) {
+            SiloCastControlCommand.Play -> channel.onSystemPress(true)
+            SiloCastControlCommand.Pause -> channel.onSystemPress(false)
+            SiloCastControlCommand.PlayPause -> channel.onSystemPress(isPaused())
+            else -> false
+        }
+        return taken || player.handle(command)
+    }
+}
 
 /** Reports from the player of one channel program back to its channel. */
 @Composable

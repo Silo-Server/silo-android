@@ -52,6 +52,8 @@ import org.siloserver.silo.tv.ui.screens.player.tvPlayingFacts
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
+import androidx.activity.compose.LocalActivity
+import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveTrack
 import org.siloserver.silo.common.livetv.LiveTvFormat
@@ -61,7 +63,9 @@ import org.siloserver.silo.common.livetv.ReportScheduledPause
 import org.siloserver.silo.common.livetv.ScheduledChannelWaiting
 import org.siloserver.silo.common.livetv.StreamStatus
 import org.siloserver.silo.common.livetv.TrackPlayback
+import org.siloserver.silo.common.livetv.LiveRooms
 import org.siloserver.silo.common.livetv.rememberChannelDisplay
+import org.siloserver.silo.common.livetv.rememberLiveRooms
 import org.siloserver.silo.common.player.ChannelDisplayMode
 import org.siloserver.silo.common.player.playbackDisplayId
 import org.siloserver.silo.common.player.video.ChannelPlaybackContext
@@ -194,7 +198,7 @@ private fun TvChannelPlayer(
     val session = viewModel.session
     val state by viewModel.state.collectAsState()
     var moves by remember(play.mountKey) { mutableStateOf(false) }
-    val context = remember(play.mountKey) { ChannelPlaybackContext(play.fileId, session::livePositionSeconds) }
+    val context = remember(play.mountKey) { ChannelPlaybackContext(play.fileId, maySeek = { viewer.rooms?.grouped != true }, session::livePositionSeconds) }
     val channel = remember(play.mountKey) {
         TvChannelPlayback(
             context = context,
@@ -204,6 +208,8 @@ private fun TvChannelPlayer(
             onPlayback = { position, playing -> session.playerReported(play, context.onSchedule(position), playing) },
             onPictureMoves = { moves = true },
             onTransport = { viewer.scheduledLive = it },
+            onSystemPress = { viewer.rooms?.setRooms(it) == true },
+            onSystemSeek = { viewer.rooms?.takeIf { it.grouped }?.goLive() },
             onRemote = { remote.program = it },
         )
     }
@@ -344,7 +350,7 @@ private fun ActivePlayerHolder.bufferedAheadSeconds(): Double? =
 
 /** What the live player tells the controls about its picture. */
 @Composable
-private fun TvLivePicture(stream: LiveStreamPlayer, picture: TvChannelPicture, sleepTimer: SleepTimerController) {
+private fun TvLivePicture(stream: LiveStreamPlayer, picture: TvChannelPicture, sleepTimer: SleepTimerController, rooms: LiveRooms) {
     val tracks by stream.audio.collectAsState()
     val captions by stream.captions.collectAsState()
     val resources = tvLabelResources()
@@ -364,7 +370,7 @@ private fun TvLivePicture(stream: LiveStreamPlayer, picture: TvChannelPicture, s
     // Off comes first. The Info row only says whether they show; Stats names them.
     val subtitlesOn = stringResource(if (captions.indexOfFirst { it.selected } > 0) R.string.options_on else R.string.options_off)
     // The timer goes on from one kind of channel to the other. Each player pauses its own picture.
-    LaunchedEffect(stream) { sleepTimer.configure { stream.pause() } }
+    LaunchedEffect(stream, rooms) { sleepTimer.configure { if (!rooms.setRooms(playing = false)) stream.pause() } }
     LaunchedEffect(picture.fillMode) { stream.resizeMode = resizeModeForVideoFillMode(picture.fillMode) }
     DisposableEffect(picture) {
         onDispose {
@@ -481,6 +487,13 @@ fun LiveTvDestination(
             },
         )
     }
+    val devices: RemoteDevices = koinInject()
+    val rooms = rememberLiveRooms(
+        devices, viewer, stream, scheduled, guide, store, LocalActivity.current, requestPlay,
+        releases = koinInject(),
+        close = remote::stop,
+    )
+    SideEffect { remote.rooms = rooms }
     val scheduledPlayers: TvChannelPlayerStores = viewModel()
     BindChannelRemote(remote, viewer, guide, receiver, channelLaunch, onChannelLaunchTaken, guard::requestPlay) {
         viewer.stopSessions(stream, scheduled)
@@ -503,7 +516,7 @@ fun LiveTvDestination(
     val recent by rows.rows.state.collectAsState()
     LaunchedEffect(viewer, recent) { viewer.earlierChannel = recent.recent.firstOrNull()?.channel }
     val isLive = viewer.channel?.mode == "live"
-    if (isLive) TvLivePicture(stream, picture, sleepTimer)
+    if (isLive) TvLivePicture(stream, picture, sleepTimer, rooms)
     LiveViewerLayout(
         requestPlay = requestPlay,
         tv = true,
@@ -520,6 +533,7 @@ fun LiveTvDestination(
         awaitStopped = receiver::awaitStopped,
         // With the activity the receiver stops, and that hands the phone's login back.
         endsOnRebuild = { channelSettings.isBorrowed },
+        rooms = rooms,
         backHandler = { enabled, action -> BackHandler(enabled, action) },
         listing = { watch ->
             if (isLent) TvHandBackScreen(receiver) else TvLiveTvGuideScreen(
@@ -540,7 +554,7 @@ fun LiveTvDestination(
             val pair = steps.video(LEGACY_TV_VIDEO_SEEK_INTERVALS)
             TvChannelControls(
                 controls = shown, picture = picture, rows = rows.rows, store = store, sleepTimer = sleepTimer,
-                skipBackSeconds = pair.backSeconds, skipForwardSeconds = pair.forwardSeconds,
+                skipBackSeconds = pair.backSeconds, skipForwardSeconds = pair.forwardSeconds, onOpenRooms = rooms.pick,
             )
         },
         tvList = { TvChannelList(it, viewer, store, guide, rows.rows, rows.tip) },

@@ -61,6 +61,7 @@ import org.siloserver.silo.common.livetv.LiveTrack
 import org.siloserver.silo.common.livetv.LiveTvControls
 import org.siloserver.silo.common.livetv.LiveTvFormat
 import org.siloserver.silo.common.player.SleepTimerController
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
@@ -144,6 +145,8 @@ internal fun TvChannelMenu(
     picture: TvChannelPicture,
     description: String?,
     sleepTimer: SleepTimerController,
+    /** Null where there is no other device. */
+    onOpenRooms: (() -> Unit)?,
     onSeek: (Double) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -243,6 +246,9 @@ internal fun TvChannelMenu(
                     }
                     HudMenuSection(stringResource(R.string.player_hud_playback)) {
                         if (picture.library == null) aspect(chapters.isEmpty())
+                        onOpenRooms?.let {
+                            HudActionRow(stringResource(R.string.remote_devices_title), icon = RoomsIcon, enabled = enabled, onClick = it)
+                        }
                         HudSleepTimerRow(sleep, sleepTimer::start, sleepTimer::cancel, enabled) { state.picker = it }
                         if (hasStats) {
                             val statsRow = remember { FocusRequester() }

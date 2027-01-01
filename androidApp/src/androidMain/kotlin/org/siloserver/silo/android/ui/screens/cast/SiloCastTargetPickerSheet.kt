@@ -52,17 +52,18 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.cast.SiloCastController
+import org.siloserver.silo.android.cast.SiloCastPlay
 import org.siloserver.silo.android.cast.isFailure
 import org.siloserver.silo.android.cast.resolve
 import org.siloserver.silo.android.ui.components.SiloGlassSheet
 import org.siloserver.silo.android.ui.theme.SiloAccent
-import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastProtocol
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cast.SiloCastTarget
 import org.siloserver.silo.common.cast.pickerNames
 import org.siloserver.silo.common.cast.singleNamed
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.livetv.LiveTvChannelTile
 import org.siloserver.silo.common.remote.ActiveRooms
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.activeRooms
@@ -79,7 +80,7 @@ import org.siloserver.silo.network.ServerRegistry
  * ("Playing now", server name, cross-server and update-required hints) and a
  * per-row connecting spinner. Rows are tappable end to end.
  *
- * With a [launchRequest] the sheet lists every discovered TV (cross-server
+ * With something to [play] the sheet lists every discovered TV (cross-server
  * casts do the v2 profile handoff); without one it filters to TVs on the
  * active server, which are the only ones controllable without a handoff.
  *
@@ -90,7 +91,7 @@ import org.siloserver.silo.network.ServerRegistry
  */
 @Composable
 fun SiloCastTargetPickerSheet(
-    launchRequest: SiloCastLaunchRequest? = null,
+    play: SiloCastPlay? = null,
     onDismiss: () -> Unit,
     onLaunched: () -> Unit = {},
     /** Shows the full remote for the TV that is connected or connecting. */
@@ -109,7 +110,7 @@ fun SiloCastTargetPickerSheet(
     var pendingConnectDeviceId by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun select(target: SiloCastTarget) {
-        if (launchRequest == null) {
+        if (play == null) {
             val here = state.connectedTarget?.deviceId == target.deviceId
             if (here || target.isPlaying && !controller.needsPairing(target)) {
                 if (!here) controller.connect(target)
@@ -122,7 +123,7 @@ fun SiloCastTargetPickerSheet(
         } else {
             // Launch mode dismisses straight into the remote — the
             // connect/handoff handshake renders there (Apple's auto-present).
-            controller.launchOnTarget(target, launchRequest)
+            controller.launchOnTarget(target, play)
             onDismiss()
             onLaunched()
         }
@@ -144,7 +145,7 @@ fun SiloCastTargetPickerSheet(
         }
     }
 
-    val displayedTargets = if (launchRequest != null) {
+    val displayedTargets = if (play != null) {
         state.targets
     } else {
         state.targets.filter {
@@ -154,10 +155,11 @@ fun SiloCastTargetPickerSheet(
 
     val names = remember(displayedTargets) { displayedTargets.pickerNames() }
     // Another TV to control is a different choice from where a title plays.
-    val playing = if (launchRequest == null) devices.activeRooms() else emptyList()
+    val playing = if (play == null) devices.activeRooms() else emptyList()
     // A phone or tablet only has to have the app open. It asks whoever holds it.
-    val phones = devices.launchTargets()
-        .takeIf { launchRequest?.playback?.fileId != null && launchRequest.serverId == activeServerId }.orEmpty()
+    val phones = devices.launchTargets(channel = play is SiloCastPlay.Channel)
+        .takeIf { play != null && play.serverId == activeServerId && (play as? SiloCastPlay.Title)?.let { it.request.playback.fileId == null } != true }
+        .orEmpty()
     val missingRoku = remember(state.targets, searchTimedOut) {
         if (searchTimedOut) controller.missingRememberedRoku() else null
     }
@@ -165,7 +167,7 @@ fun SiloCastTargetPickerSheet(
 
     SiloGlassSheet(
         title = stringResource(
-            if (launchRequest == null) CommonR.string.cast_picker_remoteControl else CommonR.string.cast_picker_playOnSiloTv,
+            if (play == null) CommonR.string.cast_picker_remoteControl else CommonR.string.cast_picker_playOnSiloTv,
         ),
         onDismiss = onDismiss,
     ) {
@@ -230,17 +232,20 @@ fun SiloCastTargetPickerSheet(
                 )
             }
         }
-        if (phones.isNotEmpty() && launchRequest != null) {
+        if (phones.isNotEmpty() && play != null) {
             SectionTitle(stringResource(CommonR.string.remote_devices_phones), Modifier.padding(top = 24.dp))
             SheetGroup(phones, { it.id }) { phone ->
                 PhoneRow(phone.name) {
-                    controller.launchOnPhone(devices, phone, launchRequest.playback)
+                    when (play) {
+                        is SiloCastPlay.Title -> controller.launchOnPhone(devices, phone, play.request.playback)
+                        is SiloCastPlay.Channel -> devices.launch(phone, play.channel)
+                    }
                     onDismiss()
                 }
             }
         }
         // Play goes to a TV until the viewer lets go of it.
-        if (launchRequest == null && state.hasActiveSession) {
+        if (play == null && state.hasActiveSession) {
             Text(
                 stringResource(CommonR.string.topBar_remote_turnOff),
                 style = MaterialTheme.typography.titleMedium,
@@ -293,7 +298,8 @@ private val SheetSecondary = Color.White.copy(alpha = 0.62f)
 /** A title that plays, with its rooms. Opens the rooms picker. */
 @Composable
 private fun PlayingRow(rooms: ActiveRooms, onOpen: () -> Unit) {
-    val artwork = rememberSiloCastArtwork(rooms.contentId)
+    val artwork = rooms.channel?.let { rememberChannelArtwork(it.id) } ?: rememberSiloCastArtwork(rooms.contentId)
+    val title = rooms.channel?.name ?: artwork.title
     val where = stringResourceWithNames(CommonR.string.cast_playingOn, rooms.names())
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -308,7 +314,9 @@ private fun PlayingRow(rooms: ActiveRooms, onOpen: () -> Unit) {
             modifier = Modifier.width(RowGlyph).aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp))
                 .background(Color.White.copy(alpha = 0.1f)),
         ) {
-            if (artwork.posterUrl.isNullOrBlank()) {
+            if (artwork.posterUrl.isNullOrBlank() && artwork.channel != null) {
+                LiveTvChannelTile(artwork.channel, RowGlyph)
+            } else if (artwork.posterUrl.isNullOrBlank()) {
                 Icon(RoomsIcon, contentDescription = null, modifier = Modifier.size(20.dp))
             } else {
                 ThumbhashImage(
@@ -322,14 +330,14 @@ private fun PlayingRow(rooms: ActiveRooms, onOpen: () -> Unit) {
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                artwork.title ?: where,
+                title ?: where,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                if (artwork.title != null) where else stringResource(CommonR.string.remote_devices_title),
+                if (title != null) where else stringResource(CommonR.string.remote_devices_title),
                 style = MaterialTheme.typography.bodyMedium,
                 color = SheetSecondary,
                 maxLines = 2,

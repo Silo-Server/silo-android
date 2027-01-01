@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.livetv
 
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Timeline
@@ -24,6 +25,7 @@ import org.junit.runner.RunWith
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER
 import org.siloserver.silo.common.di.playerModule
 import org.siloserver.silo.common.network.TestCertificate
@@ -67,6 +69,8 @@ class LiveStreamTransportTest {
             }
         } finally {
             stream.stop()
+            // The player's state is Compose state. Left waiting, the news of it holds up every composition of later tests.
+            shadowOf(Looper.getMainLooper()).idle()
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
             app.close()

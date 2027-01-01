@@ -21,6 +21,8 @@ import org.siloserver.silo.playback.selectChannelVersion
 class ChannelPlaybackContext(
     /** The file the schedule was built from, which fixes how long the slot is. */
     val fileId: Int,
+    /** False while rooms play the channel together: then it stays at live. */
+    val maySeek: () -> Boolean = { true },
     /** Seconds into [fileId] where the channel is now. */
     private val scheduledPositionSeconds: () -> Double,
 ) {
@@ -156,3 +158,7 @@ fun channelStop(
     val reachedEnd = durationSeconds <= 0.0 || positionSeconds >= durationSeconds - CHANNEL_END_MARGIN_SECONDS
     return if (reachedEnd) ChannelStop.Ended else ChannelStop.Broke
 }
+
+/** Whether the server refused a start because every stream is taken. */
+fun hasNoStream(terminalReason: String?): Boolean =
+    terminalReason == "stream_limit_reached" || terminalReason == "transcode_limit_reached"

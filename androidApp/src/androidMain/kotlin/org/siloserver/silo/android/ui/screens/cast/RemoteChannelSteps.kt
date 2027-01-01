@@ -4,36 +4,39 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.siloserver.silo.android.cast.SiloCastController
-import org.siloserver.silo.android.cast.SiloCastPress
 import org.siloserver.silo.model.livetv.TvChannel
 
 /**
- * Channel up and down on the remote, through this phone's own lineup. Quick presses add up, and the TV is asked
- * only for the channel they rest on. Stop, another pick, another TV and another viewer end what was pressed before.
+ * Channel up and down for other screens, through this phone's own lineup. Quick presses add up, and the screens are
+ * asked only for the channel they rest on. A press counts for what it was made for, [P], and for nothing after that.
  */
-internal class RemoteChannelSteps(
+internal class RemoteChannelSteps<P : Any>(
     private val scope: CoroutineScope,
     /** The channel so many places from one. */
     private val channelBeside: suspend (String, Int) -> TvChannel?,
-    private val controller: SiloCastController,
+    /** What a press now is for. Null when there is nothing. */
+    private val press: () -> P?,
+    private val stands: suspend (P) -> Boolean,
+    /** The channel that plays, or comes next. */
+    private val current: () -> String?,
+    private val tune: (TvChannel, P) -> Unit,
 ) {
     private var presses = 0
     private var stepping: Job? = null
     private var tuning: Job? = null
 
-    /** Where the presses have come to, until the TV is asked for it. */
-    private var reached: Pair<SiloCastPress, TvChannel>? = null
+    /** Where the presses have come to, until the screens are asked for it. */
+    private var reached: Pair<P, TvChannel>? = null
 
     fun step(by: Int) {
-        val press = controller.press() ?: return
+        val press = press() ?: return
         val count = ++presses
         tuning?.cancel()
         val earlier = stepping
         stepping = scope.launch {
             earlier?.join()
-            val before = reached?.takeIf { controller.stands(it.first) }?.second
-            val from = before?.id ?: controller.state.value.channelId
+            val before = reached?.takeIf { stands(it.first) }?.second
+            val from = before?.id ?: current()
             from?.let { channelBeside(it, by) }?.let { reached = press to it }
             // A later press goes on from here.
             if (count == presses) tuning = scope.launch { tuneWhenAtRest() }
@@ -44,7 +47,7 @@ internal class RemoteChannelSteps(
         delay(REST_MS)
         val (press, channel) = reached ?: return
         reached = null
-        if (controller.stands(press)) controller.launchChannelOnConnectedTarget(channel, press)
+        if (stands(press)) tune(channel, press)
     }
 
     private companion object {

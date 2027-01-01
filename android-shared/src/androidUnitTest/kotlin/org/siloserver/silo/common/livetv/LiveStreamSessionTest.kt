@@ -100,7 +100,8 @@ class LiveStreamSessionTest {
         }
         val movedToLive = mutableListOf<MovedToLive>()
         val session = LiveStreamSession(
-            test.backgroundScope, test.backgroundScope, picture, { test.currentTime }, onState = {},
+            test.backgroundScope, test.backgroundScope, { connection, id -> connection.stop(id) }, picture,
+            { test.currentTime }, onState = {},
             limits = limits,
             onMovedToLive = { movedToLive += it },
         )

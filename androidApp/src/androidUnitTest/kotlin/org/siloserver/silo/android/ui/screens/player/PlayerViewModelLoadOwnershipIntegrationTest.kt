@@ -1242,6 +1242,38 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         org.siloserver.silo.common.player.video.ChannelPlaybackContext(fileId = 41) { liveSeconds }
 
     @Test
+    fun aChannelThatRoomsPlayTogetherOnlyGoesToLiveAndSaysWhenNoStreamIsFree() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            val channel = org.siloserver.silo.common.player.video.ChannelPlaybackContext(fileId = 41, maySeek = { false }) { 2045.0 }
+            viewModel.loadContent(contentId = "movie", preferredFileId = 41, channel = channel)
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-1"))
+            viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+            val before = viewModel.uiState.value.position
+            viewModel.seekImmediate(300.0)
+            viewModel.onSeek(300.0)
+            viewModel.onSkipBy(-10.0)
+            assertEquals(before, viewModel.uiState.value.position)
+            viewModel.goToLive()
+            assertEquals(2045.0, viewModel.uiState.value.position)
+
+            viewModel.loadContent(contentId = "movie", preferredFileId = 41)
+            starter.awaitRequestCount(2)
+            starter.complete(1, VideoPlaybackStartResult.Error(
+                contentId = "movie", message = "No.", terminalReason = "stream_limit_reached", retryable = true,
+            ))
+            viewModel.awaitState { it.error != null }
+            assertTrue(viewModel.channelHasNoStream)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun aChannelLoadKeepsItsChannelThroughEveryRestart() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)

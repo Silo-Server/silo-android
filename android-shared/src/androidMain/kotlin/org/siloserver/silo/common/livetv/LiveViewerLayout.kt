@@ -59,6 +59,7 @@ import org.siloserver.silo.common.pip.SiloPictureInPicturePlaybackState
 import org.siloserver.silo.common.pip.SiloPictureInPictureSurface
 import org.siloserver.silo.common.player.DisplayModeSwitchGuard
 import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.livetv.ChannelPhase
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.livetv.OnNowProgram
@@ -316,6 +317,8 @@ fun LiveViewerLayout(
     pictureInPicture: LivePictureInPicture? = null,
     /** Height of the app's own bar at the bottom. The small player rests above it. */
     bottomBar: Dp = 0.dp,
+    /** The viewer's other devices, which may play the channel too. */
+    rooms: LiveRooms? = null,
     /** The profile's own steps back and forward, in seconds. */
     skipSeconds: () -> Pair<Double, Double> = { 10.0 to 30.0 },
     /** The TV's own controls over a channel that plays. */
@@ -416,7 +419,9 @@ fun LiveViewerLayout(
     fun isRunning() = link.isRunning?.invoke() == true
     fun toggle() {
         interaction++
-        if (!live) {
+        if (rooms?.toggle(playback().paused) == true) {
+            if (tv && !isRunning()) showPause()
+        } else if (!live) {
             viewer.scheduledToggle?.invoke()
             // Play brings them up too, as in the library player.
             if (tv && !isRunning()) showPause()
@@ -440,9 +445,19 @@ fun LiveViewerLayout(
         }
         if (doublePress.press(atMs)) pick(previous) else toggle()
     }
-    fun span(): LiveSpan? = if (live) stream.span() else viewer.scheduledSpan?.invoke()
+    /** Several rooms stay together at live, so there is nothing to move through. */
+    fun span(): LiveSpan? = when {
+        rooms?.grouped == true -> null
+        live -> stream.span()
+        else -> viewer.scheduledSpan?.invoke()
+    }
     fun goLive() {
-        if (live) stream.goLive() else viewer.scheduledLive?.invoke()
+        val roomsPlay = playback().paused && rooms?.setRooms(playing = true) == true
+        when {
+            roomsPlay -> Unit
+            live -> stream.goLive()
+            else -> viewer.scheduledLive?.invoke()
+        }
         interaction++
     }
     fun seekTo(seconds: Double) {
@@ -467,7 +482,7 @@ fun LiveViewerLayout(
             val span = span()
             tell(
                 when {
-                    live -> stream.skip(seconds)
+                    live && rooms?.grouped != true -> stream.skip(seconds)
                     span == null -> LiveSkipLimit.Unavailable
                     else -> span.limit(seconds).also { if (it == null) seekTo(span.clamped(span.position + seconds)) }
                 },
@@ -711,6 +726,7 @@ fun LiveViewerLayout(
             onLeft = if (tv) guide::goTo else null,
             awaitStopped = awaitStopped,
             endsOnRebuild = endsOnRebuild,
+            releases = rooms?.releases,
             inWindow = pictureInPicture?.coordinator?.isInPictureInPictureMode,
         )
         val top = if (inline) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() else 0.dp
@@ -996,6 +1012,9 @@ fun LiveViewerLayout(
                             }
                         }
                         if (!trouble) PauseAction(status, onToggle = { toggle() })
+                        rooms?.pick?.takeUnless { tv }?.let {
+                            LiveAction(stringResource(R.string.remote_devices_title), icon = RoomsIcon, onClick = it)
+                        }
                         if (!tv) LiveAction(stringResource(if (inline) R.string.downloads_entry_expand else R.string.cast_remote_minimize),
                             icon = if (inline) Icons.Rounded.Fullscreen else Icons.Rounded.FullscreenExit) {
                             if (inline) viewer.expanded = true else if (viewer.expanded) viewer.expanded = false else viewer.minimize(guide)

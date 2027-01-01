@@ -5,6 +5,9 @@ import org.siloserver.silo.viewmodel.LiveTvChannelViewModel
 import org.siloserver.silo.viewmodel.GuideUiState
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.common.livetv.LiveViewer
+import org.siloserver.silo.common.remote.RemoteFailure
+import org.siloserver.silo.common.remote.RemoteState
+import org.siloserver.silo.common.remote.RemoteTune
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.android.ui.screens.cast.RemoteChannelSteps
 import org.siloserver.silo.android.ui.screens.livetv.ChannelHandover
@@ -89,6 +92,7 @@ import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.network.apiv2.RemoteOperation
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.CatalogApi
@@ -206,7 +210,7 @@ class SiloCastFollowedTvTest {
         val real = Tv("bedroom", "Bedroom", session = "after")
         val phone = Phone()
         phone.finds(real)
-        phone.controller.launchOnTarget(real.target, SiloCastLaunchRequest("server", film("first")))
+        phone.controller.launchOnTarget(real.target, SiloCastPlay.Title(SiloCastLaunchRequest("server", film("first"))))
         phone.eventually("the picked TV gets its sign-in") { real.launches == listOf("first") }
         phone.finds(bedroom)
         phone.follows(office, bedroom)
@@ -214,7 +218,7 @@ class SiloCastFollowedTvTest {
         phone.looked.clear()
 
         phone.finds(real)
-        phone.controller.launchOnTarget(real.target, SiloCastLaunchRequest("server", film("next")))
+        phone.controller.launchOnTarget(real.target, SiloCastPlay.Title(SiloCastLaunchRequest("server", film("next"))))
         phone.eventually("the film starts on the picked TV") { real.launches == listOf("first", "next") }
         assertTrue(phone.isAt(real))
         assertEquals("token-bedroom", real.offers.last().resumeToken)
@@ -410,7 +414,9 @@ class SiloCastFollowedTvTest {
                 // Longer than the presses have to rest.
                 if (to == 3) delay(700)
                 TvChannel("ch-$to", "Channel")
-            }, phone.controller)
+            }, phone.controller::press, phone.controller::stands, { phone.controller.state.value.channelId }) { channel, press ->
+                phone.controller.launchChannelOnConnectedTarget(channel, press)
+            }
             steps.step(1)
             steps.step(1)
         }
@@ -442,8 +448,10 @@ class SiloCastFollowedTvTest {
         val phone = Phone().onAChannel()
         val viewer = LiveViewer()
         val store = LiveTvStore(unreachable(), unreachable(), CoroutineScope(Dispatchers.Main), { 0L }, { emptyFlow() })
+        val rooms = MutableStateFlow(RemoteState())
+        var several = false
         val handover = ChannelHandover(
-            phone.controller, viewer, giveWay = { viewer.giveWay(LiveStreamPlayer(DefaultHttpDataSource.Factory()), LiveTvChannelViewModel(store)) }, settled = {},
+            phone.controller, viewer, rooms, tuneRooms = { several }, giveWay = { viewer.giveWay(LiveStreamPlayer(DefaultHttpDataSource.Factory()), LiveTvChannelViewModel(store)) }, settled = { true },
         )
         fun eventually(what: String, condition: () -> Boolean) = phone.eventually(what) {
             shadowOf(Looper.getMainLooper()).idle()
@@ -491,6 +499,26 @@ class SiloCastFollowedTvTest {
         assertEquals(true, phone.controller.state.value.playsChannels)
         assertEquals(asked to null, office.channels.size to handover.next)
         assertEquals("ch-2" to false, viewer.channel?.id to viewer.gaveWay)
+
+        // The TV plays with other rooms, and they change channel together. This phone's own channel plays on until then.
+        several = true
+        viewer.watch(TvChannel("ch-2", "Here"), GuideUiState()) { it() }
+        val tune = RemoteTune(RemoteOperation("tune", "tune"), TvChannel("ch-5", "News"))
+        rooms.value = RemoteState(tuning = tune)
+        handover.send(tune.channel, checkNotNull(phone.controller.press())) { error("The TV plays channels.") }
+        Thread.sleep(100)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("ch-2" to null, viewer.channel?.id to handover.next)
+        rooms.value = RemoteState(failure = RemoteFailure("failed", everywhere = true))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("ch-2" to null, viewer.channel?.id to handover.next, "the app says why, and nothing stops here")
+        rooms.value = RemoteState(tuning = tune)
+        handover.send(tune.channel, checkNotNull(phone.controller.press())) { error("The TV plays channels.") }
+        Thread.sleep(100)
+        shadowOf(Looper.getMainLooper()).idle()
+        rooms.value = RemoteState()
+        eventually("the remote opens") { handover.next == ChannelHandover.Next.Remote }
+        assertEquals(asked to null, office.channels.size to viewer.channel)
     }
 
     @Test fun theChannelHereStopsOnceTheTvIsReadyAndBeforeTheTvOpensItsOwn() {
@@ -597,7 +625,7 @@ class SiloCastFollowedTvTest {
     @Test fun aPlayWaitsOnWhenThePickChangesNothing() {
         bedroom.thinks = true
         val phone = Phone()
-        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.controller.launchOnTarget(bedroom.target, SiloCastPlay.Title(SiloCastLaunchRequest("server", film("next"))))
         phone.eventually("the TV is asked") { bedroom.offers.size == 1 }
         phone.controller.connect(bedroom.target)
         Thread.sleep(300)
@@ -648,7 +676,7 @@ class SiloCastFollowedTvTest {
         val listening = CoroutineScope(Dispatchers.Default).launch(start = CoroutineStart.UNDISPATCHED) {
             phone.controller.launchFeedback.collect(heard::add)
         }
-        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.controller.launchOnTarget(bedroom.target, SiloCastPlay.Title(SiloCastLaunchRequest("server", film("next"))))
         phone.eventually("the remote says it started") { SiloCastLaunchFeedback.Started in heard }
         listening.cancel()
         assertEquals(listOf("next"), bedroom.launches)
@@ -712,7 +740,7 @@ class SiloCastFollowedTvTest {
 
     @Test fun pickingATvForAFilmCountsToo() {
         val phone = Phone()
-        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.controller.launchOnTarget(bedroom.target, SiloCastPlay.Title(SiloCastLaunchRequest("server", film("next"))))
         phone.eventually("the film starts") { bedroom.launches == listOf("next") }
         assertEquals(listOf("bedroom"), phone.approved)
     }
@@ -785,7 +813,7 @@ class SiloCastFollowedTvTest {
         store.save(SiloCastPersistedTarget("bedroom", "Bedroom", "server"))
         val phone = Phone().resumes(bedroom)
         phone.controller.connect(bedroom.target)
-        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.controller.launchOnTarget(bedroom.target, SiloCastPlay.Title(SiloCastLaunchRequest("server", film("next"))))
         phone.eventually("the film starts") { bedroom.launches == listOf("next") }
         assertEquals(listOf("bedroom"), phone.approved)
         assertEquals(1, bedroom.hellos)
@@ -793,7 +821,7 @@ class SiloCastFollowedTvTest {
 
     @Test fun somethingElseUnderTheNameAndIdOfAPickedTvIsNotThatTv() {
         val phone = Phone()
-        phone.controller.launchOnTarget(office.target, SiloCastLaunchRequest("server", film("first")))
+        phone.controller.launchOnTarget(office.target, SiloCastPlay.Title(SiloCastLaunchRequest("server", film("first"))))
         phone.eventually("the picked TV gets its sign-in") { phone.controller.state.value.playbackState?.sessionId == "before-first" }
         bedroom.film = "first"
         phone.follow(from = office, to = bedroom, session = "before-first")
@@ -1017,7 +1045,7 @@ class SiloCastFollowedTvTest {
     @Test fun aQueuedPlayDoesNotLeadBackFromTheTvPickedAfterIt() {
         val phone = Phone()
         phone.identityWaits = true
-        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.controller.launchOnTarget(bedroom.target, SiloCastPlay.Title(SiloCastLaunchRequest("server", film("next"))))
         phone.controller.connect(office.target)
         phone.eventually("the Remote is there") { phone.isAt(office) }
         phone.identityWaits = false

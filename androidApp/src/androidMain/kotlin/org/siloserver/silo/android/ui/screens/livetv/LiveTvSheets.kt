@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.LiveTvFormat
 import org.siloserver.silo.common.livetv.MarkedTitle
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.livetv.TvLineup
 import org.siloserver.silo.model.livetv.TvCollection
@@ -77,6 +78,8 @@ internal fun LiveTvProgramSheet(
     nowMs: Long,
     onDismiss: () -> Unit,
     onWatch: () -> Unit,
+    /** Picks another device to play the channel on. */
+    onPlayOn: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenInLibrary: (contentId: String) -> Unit,
 ) {
@@ -202,6 +205,11 @@ internal fun LiveTvProgramSheet(
                     Spacer(modifier = Modifier.size(8.dp))
                 }
                 Text(stringResource(CommonR.string.tv_menu_watch))
+            }
+            if (!selection.channel.cannotPlay) OutlinedButton(onClick = onPlayOn, modifier = Modifier.fillMaxWidth()) {
+                Icon(RoomsIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(stringResource(CommonR.string.remote_devices_title))
             }
             OutlinedButton(onClick = onToggleFavorite, modifier = Modifier.fillMaxWidth()) {
                 val favorite = selection.channel.favorite

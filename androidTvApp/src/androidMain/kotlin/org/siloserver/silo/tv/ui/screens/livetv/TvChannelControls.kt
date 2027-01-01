@@ -199,6 +199,8 @@ internal fun BoxScope.TvChannelControls(
     sleepTimer: SleepTimerController,
     skipBackSeconds: Int,
     skipForwardSeconds: Int,
+    /** Null where there is no other device. */
+    onOpenRooms: (() -> Unit)? = null,
 ) {
     val link = controls.link
     val actions = controls.actions
@@ -849,6 +851,7 @@ internal fun BoxScope.TvChannelControls(
             picture = picture,
             description = description,
             sleepTimer = sleepTimer,
+            onOpenRooms = onOpenRooms,
             onSeek = {
                 actions.seekTo(it)
                 moves++

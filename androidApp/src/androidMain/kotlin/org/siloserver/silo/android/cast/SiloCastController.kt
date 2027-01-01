@@ -523,9 +523,9 @@ class SiloCastController(
         return remembered.takeIf { _state.value.targets.none { it.deviceId == remembered.deviceId } }
     }
 
-    /** The viewer picked [target] to play [request]. */
-    fun launchOnTarget(target: SiloCastTarget, request: SiloCastLaunchRequest) {
-        launch(target.copy(isPicked = true), SiloCastPlay.Title(request), isPick = true)
+    /** The viewer picked [target] to play [play]. */
+    fun launchOnTarget(target: SiloCastTarget, play: SiloCastPlay) {
+        launch(target.copy(isPicked = true), play, isPick = true)
     }
 
     private fun launch(
@@ -733,6 +733,10 @@ class SiloCastController(
 
     /** What the viewer presses now for the TV they chose. Null without a TV. */
     fun press(): SiloCastPress? = _state.value.chosenTv?.let { SiloCastPress(it, viewerNow(), picks.get()) }
+
+    /** [channel] for a TV, as picked by who uses this phone now. */
+    fun pick(channel: TvChannel, owner: Deferred<AuthScopeSnapshot?> = viewerNow()): SiloCastPlay.Channel? =
+        serverRegistry.activeEntry.value?.let { SiloCastPlay.Channel(it.viewer, channel, owner) }
 
     /** Whether [press] still counts. */
     suspend fun stands(press: SiloCastPress): Boolean =
@@ -945,9 +949,8 @@ class SiloCastController(
     fun launchChannelOnConnectedTarget(channel: TvChannel, press: SiloCastPress? = null): SiloCastPlay.Channel? {
         val current = _state.value
         val target = current.destination?.takeIf { current.playsChannels != false && (press == null || press.tv == it.deviceId) } ?: return null
-        val server = serverRegistry.activeEntry.value ?: return null
         val owner = press?.owner ?: viewerNow()
-        val play = SiloCastPlay.Channel(server.viewer, channel, owner)
+        val play = pick(channel, owner) ?: return null
         val playing = current.playbackState
         val title = playing?.contentId?.takeIf { playing.channel == null && it.isNotEmpty() }
         if (title != null) {
@@ -964,6 +967,10 @@ class SiloCastController(
         }
         return play
     }
+
+    /** Puts [channel] on every screen that plays with the connected TV. False when that one plays alone. */
+    fun tuneRooms(devices: RemoteDevices, channel: TvChannel): Boolean =
+        _state.value.playbackState.let { devices.tuneRooms(it?.sessionId, it?.channel?.id, channel) }
 
     /** The user agreed to replace what the TV is playing. */
     fun confirmReplace() {

@@ -39,8 +39,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R
@@ -48,7 +50,9 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.player.PlaybackStatsContext
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.probe.LiveStreamActivity
+import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.LiveTvV2Api
+import org.siloserver.silo.network.apiv2.TvStreamApi
 import org.siloserver.silo.network.apiv2.TvHevc
 
 data class StreamStatus(
@@ -130,17 +134,97 @@ class LiveAudioTrack(val format: Format, val selected: Boolean, val select: () -
 /**
  * Where live channels end their sessions. It outlives their players, and a change of login waits for it: a stop
  * sent with the next login is refused, and the session would go on holding its stream.
+ *
+ * It also knows which session belongs to which viewing. Only the server's answer to its stop, or that it is gone,
+ * ends one.
  */
-class LiveStreamCleanup {
+class LiveStreamCleanup(private val now: () -> Long = SystemClock::elapsedRealtime) {
     private val ends = SupervisorJob()
     internal val scope = CoroutineScope(ends + Dispatchers.Main.immediate)
 
-    /** Returns once the server answered every stop asked for so far. */
-    suspend fun settled() = ends.children.toList().joinAll()
+    /** [stop] is under way. [lostAt]: the last stop, or the start, got no answer that says what became of the session. */
+    private data class Stream(
+        val viewing: String?,
+        val stop: Job? = null,
+        val lostAt: Long? = null,
+        val connection: TvStreamApi? = null,
+    ) {
+        /** Its channel has not let go of it. */
+        val inUse get() = stop == null && lostAt == null
+    }
+
+    /** By session, or by the start that has yet to name one. */
+    private val streams = MutableStateFlow<Map<String, Stream>>(emptyMap())
+
+    /** Emits when a session begins or ends. */
+    internal val changes: Flow<*> get() = streams
+
+    internal val ledger = object : LiveStreamLedger {
+        override fun starts(attempt: String, viewing: String?) = streams.update { it + (attempt to Stream(viewing)) }
+
+        override fun answered(attempt: String, session: String?) = streams.update { all ->
+            val stream = all[attempt]
+            if (stream == null) all else all - attempt + listOfNotNull(session?.let { it to Stream(stream.viewing) })
+        }
+
+        override fun unanswered(attempt: String) = change(attempt) { it.copy(lostAt = now()) }
+
+        override fun ended(session: String) = streams.update { it - session }
+    }
+
+    private fun change(id: String, change: (Stream) -> Stream) = streams.update { all -> all[id]?.let { all + (id to change(it)) } ?: all }
+
+    internal suspend fun stop(connection: TvStreamApi, id: String) {
+        val attempt = Job()
+        streams.update { it + (id to (it[id] ?: Stream(viewing = null)).copy(stop = attempt)) }
+        try {
+            val answer = connection.stop(id)
+            if (answer is ApiResult.Success || answer is ApiResult.Error && answer.code in SESSION_GONE) ledger.ended(id)
+        } finally {
+            change(id) { it.copy(stop = null, lostAt = it.lostAt ?: now(), connection = connection) }
+            attempt.complete()
+        }
+    }
+
+    /** The channel goes on under another viewing. */
+    internal fun renamed(from: String, to: String) =
+        streams.update { all -> all.mapValues { (_, it) -> if (it.viewing == from && it.inUse) it.copy(viewing = to) else it } }
+
+    private fun forgetExpired() = streams.update { all -> all.filterValues { it.lostAt == null || now() - it.lostAt < SESSION_EXPIRES_MS } }
+
+    internal fun isOpen(viewing: String): Boolean {
+        forgetExpired()
+        return streams.value.values.any { it.viewing == viewing }
+    }
+
+    internal fun isInUse(viewing: String) = streams.value.values.any { it.viewing == viewing && it.inUse }
+
+    /** Waits for the stops of [viewing] that are on their way, and sends those again that got no answer. */
+    internal suspend fun release(viewing: String) = finish { it.viewing == viewing }
+
+    private suspend fun finish(isMeant: (Stream) -> Boolean) {
+        forgetExpired()
+        for ((id, stream) in streams.value.filterValues(isMeant)) {
+            stream.stop?.join()
+            val lost = streams.value[id] ?: continue
+            if (lost.lostAt != null && lost.connection != null) stop(lost.connection, id)
+        }
+    }
+
+    /** Returns once every stop asked for so far is over: true when the server answered them all. */
+    suspend fun settled(): Boolean {
+        ends.children.toList().joinAll()
+        finish { !it.inUse }
+        return streams.value.values.all { it.inUse }
+    }
 
     companion object {
         /** A start that is given up can take 35 seconds to answer, and its session is stopped after that. */
         const val LIMIT_MS = 50_000L
+
+        /** The server ends a session nobody has reported on for as long. */
+        internal const val SESSION_EXPIRES_MS = 90_000L
+        private val SESSION_GONE = setOf(404, 410)
     }
 }
 
@@ -189,6 +273,8 @@ class LiveStreamPlayer(
     private val session = LiveStreamSession(
         scope = viewModelScope,
         cleanup = cleanup.scope,
+        ledger = cleanup.ledger,
+        end = cleanup::stop,
         picture = picture,
         now = SystemClock::elapsedRealtime,
         onState = { publish() },
@@ -232,6 +318,9 @@ class LiveStreamPlayer(
     /** The player's own way back to live, which is no seek of the viewer. */
     private var reloading = false
 
+    /** The viewer's other devices. While they play along, Play and Pause are for all of them. */
+    internal var rooms: LiveRooms? = null
+
     /** Remote buttons on TV; on a phone, the system's own controls in Picture in Picture. */
     internal fun connectRemote(context: Context) {
         if (mediaSession == null) {
@@ -244,6 +333,26 @@ class LiveStreamPlayer(
                     ).build()
 
                 override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
+
+                override fun play() {
+                    if (rooms?.setRooms(playing = true) != true) super.play()
+                }
+
+                override fun pause() {
+                    if (rooms?.setRooms(playing = false) != true) super.pause()
+                }
+
+                override fun setPlayWhenReady(playWhenReady: Boolean) {
+                    if (rooms?.setRooms(playWhenReady) != true) super.setPlayWhenReady(playWhenReady)
+                }
+
+                // Rooms that play together stay at live.
+                private fun alone(seek: () -> Unit) { if (rooms?.grouped != true) seek() }
+
+                override fun seekTo(positionMs: Long) = alone { super.seekTo(positionMs) }
+                override fun seekTo(mediaItemIndex: Int, positionMs: Long) = alone { super.seekTo(mediaItemIndex, positionMs) }
+                override fun seekBack() = alone { super.seekBack() }
+                override fun seekForward() = alone { super.seekForward() }
             }
             mediaSession = MediaSession.Builder(context.applicationContext, stream)
                 .setId(UUID.randomUUID().toString())
@@ -496,6 +605,8 @@ class LiveStreamPlayer(
         context: Context,
         canGoBack: Boolean,
         startPaused: Boolean = false,
+        /** What the other devices know this channel by, now. */
+        viewing: () -> String? = { null },
         clear: suspend () -> Boolean = { true },
     ) {
         output = WeakReference(context)
@@ -510,7 +621,7 @@ class LiveStreamPlayer(
         disableCaptions(player)
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
         // The session first: to it, a paused player that is let go would be Play on the channel before.
-        session.watch(id, canGoBack, startPaused) { if (clear()) api.streamClient() else null }
+        session.watch(id, canGoBack, startPaused, viewing) { if (clear()) api.streamClient() else null }
         begin(player, play = !startPaused)
     }
 
@@ -581,6 +692,13 @@ class LiveStreamPlayer(
         )
     }
 
+    /** As the player's own position has it. 0 where the channel can't be rewound, or nothing says. */
+    internal fun secondsBehind(): Double {
+        val player = engine ?: return 0.0
+        val window = window(player) ?: return 0.0
+        return (window.defaultPositionMs - player.currentPosition) / 1_000.0
+    }
+
     private fun window(player: ExoPlayer): Timeline.Window? {
         if (timeshiftSeconds == 0 || player.currentTimeline.isEmpty) return null
         return Timeline.Window().also { player.currentTimeline.getWindow(player.currentMediaItemIndex, it) }.takeIf { it.isSeekable }
@@ -589,7 +707,7 @@ class LiveStreamPlayer(
     /** Moves by [seconds] within what the channel keeps. Returns why it couldn't, or null. */
     fun skip(seconds: Double): LiveSkipLimit? {
         if (engine == null) return null
-        val span = span() ?: return LiveSkipLimit.Unavailable
+        val span = span()?.takeUnless { rooms?.grouped == true } ?: return LiveSkipLimit.Unavailable
         span.limit(seconds)?.let { return it }
         // A short step back from live is no way to live, however near it stays.
         if (seconds > 0) seekTo(span.position + seconds) else moveTo(span.position + seconds, span)
@@ -601,7 +719,7 @@ class LiveStreamPlayer(
      * it: the picture there is always some seconds old. A paused channel stays paused.
      */
     fun seekTo(seconds: Double) {
-        val span = span() ?: return
+        val span = span()?.takeUnless { rooms?.grouped == true } ?: return
         if (seconds >= span.live - LiveSpan.AT_LIVE) moveToLive() else moveTo(seconds, span)
     }
 

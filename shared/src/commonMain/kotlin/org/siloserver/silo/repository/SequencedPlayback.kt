@@ -5,6 +5,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -17,6 +20,7 @@ import org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE
 import org.siloserver.silo.model.playback.INTENT_V3_OPERATIONS
 import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_REGULAR
 import org.siloserver.silo.model.playback.MediaTransportBinding
+import org.siloserver.silo.model.playback.PLAYBACK_ORIGIN_TV
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
 import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackStartRequestV3
@@ -79,6 +83,15 @@ data class PlaybackJournalEntry(
      * replayed.
      */
     val routeEventTimes: Map<String, Long> = emptyMap(),
+)
+
+/** The session of a Live TV program that the server may still count. */
+data class OpenProgram(
+    val attemptId: String,
+    /** Null while the start has no answer, and for good when it got none. */
+    val sessionId: String?,
+    /** Its stop is on the way, or didn't get through. */
+    val stopAsked: Boolean,
 )
 
 /** One shared coordinator covers local, cast, candidate and orphan cleanup callers. */
@@ -158,6 +171,14 @@ class SequencedPlayback(
     @kotlin.concurrent.Volatile private var sessions: Set<String> = emptySet()
     @kotlin.concurrent.Volatile private var sessionsWithPendingReplan: Set<String> = emptySet()
     @kotlin.concurrent.Volatile private var latestAcknowledgedReplans: Map<String, AcknowledgedReplanV3> = emptyMap()
+
+    /** Attempts this process started, and those of them whose answer is still out or never came. */
+    private val started = mutableSetOf<String>()
+    private val unansweredStarts = mutableSetOf<String>()
+    private val programs = MutableStateFlow<List<OpenProgram>>(emptyList())
+
+    /** The Live TV programs this process started whose end the server has not confirmed. */
+    val openPrograms: StateFlow<List<OpenProgram>> = programs.asStateFlow()
     fun owns(sessionId: String): Boolean = sessionId in sessions
     fun hasPendingReplan(sessionId: String): Boolean = sessionId in sessionsWithPendingReplan
     fun latestAcknowledgedReplan(sessionId: String): AcknowledgedReplanV3? = latestAcknowledgedReplans[sessionId]
@@ -240,6 +261,10 @@ class SequencedPlayback(
         if (latestAcknowledgedReplans.keys.any { it !in liveSessionIds }) {
             latestAcknowledgedReplans = latestAcknowledgedReplans.filterKeys { it in liveSessionIds }
         }
+        programs.value = current.filter {
+            !it.terminal && it.attemptId in started && (it.sessionId != null || it.attemptId in unansweredStarts) &&
+                (it.start["origin"] as? JsonPrimitive)?.contentOrNull == PLAYBACK_ORIGIN_TV
+        }.map { OpenProgram(it.attemptId, it.sessionId, stopAsked = it.stop != null) }
     }
     private suspend fun save(entry: PlaybackJournalEntry) {
         val next = load().filterNot { it.attemptId == entry.attemptId } + entry
@@ -277,6 +302,8 @@ class SequencedPlayback(
         transports.remove(attemptId)
         localOnly.remove(attemptId)
         unanswered.remove(attemptId)
+        started.remove(attemptId)
+        unansweredStarts.remove(attemptId)
     }
 
     /**
@@ -647,14 +674,22 @@ class SequencedPlayback(
         expectedMetadataOwner: AuthScopeSnapshot?, allowsLocalRoute: Boolean): ApiResult<PlaybackDecisionResponseV3> =
         withStableIdentity(entry, expectedMetadataOwner, entry.profileId) { guard ->
             var sentHeaders: Map<String, String> = emptyMap()
+            started += entry.attemptId
+            unansweredStarts += entry.attemptId
+            publish()
             val sent = afterDependencyWait({ guard(); true }) { retryAfter ->
                 api.start(captured, entry.start, allowsLocalRoute, captureHeaders = { sentHeaders = it }, captureRetryAfter = retryAfter)
+            }
+            fun allocatedNothing() {
+                unansweredStarts -= entry.attemptId
+                publish()
             }
             when (val result = sent) {
                 is ApiResult.Success -> {
                     // Persist the session before decoding a renderer plan, so invalid plans can still be stopped.
                     val session = result.data["session_id"]?.jsonPrimitive?.contentOrNull
                     if (session.isNullOrBlank()) {
+                        allocatedNothing()
                         // A terminal decision without a session allocated nothing on the server. Settle the
                         // attempt so it never fences later starts, and hand the server's own reason to the
                         // caller instead of a generic decode failure.
@@ -667,7 +702,9 @@ class SequencedPlayback(
                         }
                         return@withStableIdentity failure("invalid_decision", "Playback returned no recoverable session.")
                     }
+                    // Listed without a break: as a start that is out until the session is saved.
                     save(entry.copy(sessionId = session))
+                    unansweredStarts -= entry.attemptId
                     try {
                         // The sequenced-progress contract is negotiated on /playback/capabilities;
                         // the decision's server_features lists only protocol-v3 plan features.
@@ -684,6 +721,7 @@ class SequencedPlayback(
                 }
                 // Preserve uncertain starts, including validation responses until pre-admission is proven.
                 is ApiResult.Error -> {
+                    allocatedNothing()
                     // Any refusal may mean the server changed under the cached answers (a rollback
                     // drops a feature the body was gated on), so the next start asks again.
                     cachedCapability = null
@@ -1177,6 +1215,14 @@ class SequencedPlayback(
     ): ApiResult<Unit>? = mutex.withLock {
         val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
         stopEntry(entry, finalPosition = finalPosition, finalIsPaused = finalIsPaused)
+    }
+
+    /** Sends the stop of [attemptId] once more, if it didn't get through. */
+    suspend fun stopAgain(attemptId: String) {
+        mutex.withLock {
+            val entry = load().find { it.attemptId == attemptId && it.sessionId != null && it.stop != null } ?: return
+            stopEntry(entry, attempts = 1)
+        }
     }
 
     /**

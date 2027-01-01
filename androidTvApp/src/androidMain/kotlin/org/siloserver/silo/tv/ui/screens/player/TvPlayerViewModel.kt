@@ -1274,7 +1274,7 @@ class TvPlayerViewModel(
     /** Back to where the channel is now, playing. */
     fun goToLive() {
         val live = channelLiveSeconds() ?: return
-        seekImmediate(live)
+        seekByViewer(live)
         setPausedByViewer(false)
     }
     private val resumePositionOverride: Double? = launchArgs.resumePositionOverride
@@ -4132,7 +4132,7 @@ class TvPlayerViewModel(
                             result.retryable,
                             result.diagnosticsCode,
                         )
-                        channelHasNoStream = refusalReason == "stream_limit_reached" || refusalReason == "transcode_limit_reached"
+                        channelHasNoStream = org.siloserver.silo.common.player.video.hasNoStream(refusalReason)
                         if (requestRoom != null && refusalReason != null) {
                             // The room decides whether everyone moves to
                             // another source; the error shows only if not.
@@ -5541,6 +5541,13 @@ class TvPlayerViewModel(
      * [seekWithoutViewerAction].
      */
     fun seekImmediate(positionSec: Double) {
+        if (!staysAtLive) seekByViewer(positionSec)
+    }
+
+    /** Rooms play this channel together, and none of them rewinds or skips. */
+    private val staysAtLive: Boolean get() = channel?.maySeek?.invoke() == false
+
+    private fun seekByViewer(positionSec: Double) {
         resetPassOutStreak()
         dismissNextUpOverCredits()
         seekWithoutViewerAction(positionSec)
@@ -5605,6 +5612,7 @@ class TvPlayerViewModel(
      * target. Both wait for the last press, but preview each tap immediately.
      */
     fun onSkipBy(deltaSeconds: Double): Double {
+        if (staysAtLive) return _uiState.value.position
         damageRecovery.cancelPending()
         resetPassOutStreak()
         dismissNextUpOverCredits()

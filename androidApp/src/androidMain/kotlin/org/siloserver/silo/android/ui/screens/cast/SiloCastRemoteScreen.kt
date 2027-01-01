@@ -287,6 +287,7 @@ fun SiloCastRemoteScreen(
                 transitioning = transitioning,
                 error = error,
                 controller = controller,
+                devices = devices,
             )
             playback != null -> RemoteStatus(
                 title = stringResourceWithNames(CommonR.string.cast_remote_connectedTo, targetName),
@@ -655,6 +656,7 @@ private fun RemoteNowPlaying(
     transitioning: Boolean,
     error: SiloCastText?,
     controller: SiloCastController,
+    devices: RemoteDevices,
 ) {
     val launch = state.launch
     val playback = state.playbackState
@@ -683,7 +685,15 @@ private fun RemoteNowPlaying(
         val store: LiveTvStore = koinInject()
         val lineup by store.available.collectAsState()
         val scope = rememberCoroutineScope()
-        val steps = remember(scope, store, controller) { RemoteChannelSteps(scope, store::channelBeside, controller) }
+        val steps = remember(scope, store, controller, devices) {
+            RemoteChannelSteps(
+                scope, store::channelBeside, controller::press, controller::stands,
+                current = { controller.state.value.let { devices.tuningTo(it.playbackState?.sessionId) ?: it.channelId } },
+                tune = { channel, press ->
+                    if (!controller.tuneRooms(devices, channel)) controller.launchChannelOnConnectedTarget(channel, press)
+                },
+            )
+        }
         val actions = active?.contextActions.orEmpty()
         val next = actions.firstOrNull { it.name == SiloCastContextAction.PlayNext }
         val controls: @Composable () -> Unit = {
@@ -1190,7 +1200,7 @@ private fun RemoteTransport(
     isPlaying: Boolean,
     controller: SiloCastController,
     /** Changes channel; null where the TV is not on one, or this profile has none to step through. */
-    steps: RemoteChannelSteps?,
+    steps: RemoteChannelSteps<*>?,
 ) {
     val channel = playback?.channel
     val canSeek = playback != null && (channel == null || channel.span != null)

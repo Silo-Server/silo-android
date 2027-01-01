@@ -1209,12 +1209,14 @@ fun PlayerScreen(
         val latestChannel by rememberUpdatedState(channel)
         LaunchedEffect(viewModel) { viewModel.channelEnded.collect { latestChannel.onEnded() } }
         // A stream that ended short of its file is a play that failed.
-        LaunchedEffect(viewModel) { viewModel.channelBroke.collect { latestChannel.onStartFailed(true, null) } }
+        LaunchedEffect(viewModel) { viewModel.channelBroke.collect { latestChannel.onStartFailed(true, null, false) } }
         // A start that failed, or a play that broke and could not recover:
         // the channel screen takes over and tries again by its own rules.
         val reason = uiState.error?.text()
         LaunchedEffect(uiState.error != null && !uiState.isLoading) {
-            if (uiState.error != null && !uiState.isLoading) latestChannel.onStartFailed(viewModel.channelFailureTransient, reason)
+            if (uiState.error != null && !uiState.isLoading) latestChannel.onStartFailed(
+                viewModel.channelFailureTransient, reason, viewModel.channelHasNoStream,
+            )
         }
         LaunchedEffect(viewModel) {
             viewModel.playbackClock.collect { clock ->
@@ -1608,7 +1610,9 @@ fun PlayerScreen(
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
                     if (channel != null) {
-                        viewModel.takeOutsidePlayPause(playWhenReady, provenance)
+                        if (provenance.shouldReconcile && viewModel.uiState.value.isPaused == playWhenReady &&
+                            channel.onSystemPress(playWhenReady)
+                        ) restoreCommittedPlayState() else viewModel.takeOutsidePlayPause(playWhenReady, provenance)
                         return
                     }
                     val pressed = remoteEngine.pressed(playWhenReady)
@@ -1741,7 +1745,7 @@ fun PlayerScreen(
                         oldPosition.mediaItemIndex == newPosition.mediaItemIndex &&
                         issuedSeeks.isExternal(newPositionMs)
                     ) {
-                        devices.transport(
+                        if (channel != null) channel.onSystemSeek() else devices.transport(
                             viewModel.uiState.value.sessionId, "seek",
                             viewModel.sourceSecondsForPlayerMs(newPositionMs),
                         )

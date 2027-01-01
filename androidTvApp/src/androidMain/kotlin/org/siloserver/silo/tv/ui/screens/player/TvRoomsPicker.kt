@@ -116,9 +116,13 @@ fun TvRoomsPickerHost(
         val detail = content?.let { repository.getCachedItemDetail(it) ?: (repository.getItemDetail(it) as? ApiResult.Success)?.data }
         if (detail != null) value = detail.roomsTitle()
     }
+    val channel = picker.channel
+    val heading = if (channel == null) title else {
+        TvRoomsTitle(channel.name, episode = stringResource(CommonR.string.tv_player_tuning).takeIf { channel.tuning })
+    }
     Dialog(devices::closePicker, DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(TvDialogDefaults.Scrim), contentAlignment = Alignment.Center) {
-            TvRoomsPicker(picker, title, devices, intervals.video(LEGACY_TV_VIDEO_SEEK_INTERVALS))
+            TvRoomsPicker(picker, heading, devices, intervals.video(LEGACY_TV_VIDEO_SEEK_INTERVALS))
         }
     }
 }
@@ -243,17 +247,19 @@ private fun Header(
         val episode = listOfNotNull(title.code?.text(), title.episode).joinToString(" · ")
         if (episode.isNotEmpty()) Text(episode, style = TvPlayerType.Body, maxLines = 3, overflow = TextOverflow.Ellipsis)
         val duration = devices.durationHere(source)
+        // A channel stays at live, so there is nothing to skip.
+        val skips = picker.channel == null
         LeftToRight {
             if (duration != null) Progress(devices, picker, duration)
             Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                SkipButton(forward = false, seek.backSeconds) { devices.jump(source, -seek.backSeconds) }
+                if (skips) SkipButton(forward = false, seek.backSeconds) { devices.jump(source, -seek.backSeconds) }
                 TransportButton(
                     stringResource(if (picker.paused) CommonR.string.common_play else CommonR.string.player_controls_pause),
                     onClick = { devices.toggle(source) },
                 ) {
                     Icon(if (picker.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, Modifier.size(26.dp))
                 }
-                SkipButton(forward = true, seek.forwardSeconds) { devices.jump(source, seek.forwardSeconds) }
+                if (skips) SkipButton(forward = true, seek.forwardSeconds) { devices.jump(source, seek.forwardSeconds) }
             }
         }
         Failure(devices)

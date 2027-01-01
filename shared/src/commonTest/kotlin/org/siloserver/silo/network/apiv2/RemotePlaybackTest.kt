@@ -61,6 +61,23 @@ class RemotePlaybackTest {
         assertEquals(listOf(null, listOf("Bedroom")), snapshot.operations.map { it.skipped })
     }
 
+    /** The server's own fixture, `remote_sync_channel.json`. */
+    @Test
+    fun aDeviceOnAChannelHasNoTitle() {
+        val device = SiloJson.decodeFromString<RemoteSnapshot>("""{
+          "self_id": "11111111-1111-4111-8111-111111111111", "revision": 1, "server_ms": 1800000000000,
+          "devices": [{
+            "id": "11111111-1111-4111-8111-111111111111", "name": "Office", "platform": "tvos", "leader": false,
+            "channels": true, "channel_name": "News", "channel_number": "5",
+            "session_id": "44444444-4444-4444-8444-444444444444", "channel_id": "ch-5", "position": 0, "paused": false
+          }],
+          "groups": [], "commands": [], "operations": []
+        }""").devices.single()
+        assertEquals(listOf("ch-5", "ch-5", "5 News"), listOf(device.channelId, device.playingId, device.channelTitle))
+        assertNull(device.contentId)
+        assertEquals(listOf(false, true), listOf(device.idle, device.channels))
+    }
+
     @Test
     fun aJumpFromAnyMemberUsesTheLeaderAtTapTime() {
         val follower = RemoteDevice("a", "A", "roku", "first", groupId = "rooms", position = 11.0)

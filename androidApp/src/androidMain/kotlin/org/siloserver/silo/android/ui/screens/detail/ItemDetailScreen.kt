@@ -69,6 +69,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import org.siloserver.silo.android.downloads.rememberLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.cast.SiloCastController
+import org.siloserver.silo.android.cast.SiloCastPlay
 import org.siloserver.silo.android.ui.screens.cast.SiloCastTargetPickerSheet
 import org.siloserver.silo.android.ui.screens.downloads.openDownloadTargetInExternalApp
 import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
@@ -1577,7 +1578,7 @@ fun ItemDetailScreen(
 
         (tvAction as? DetailTvAction.Pick)?.let { picker ->
             SiloCastTargetPickerSheet(
-                launchRequest = picker.request,
+                play = picker.request?.let(SiloCastPlay::Title),
                 onDismiss = { tvAction = null },
                 onLaunched = onOpenCastRemote,
                 onOpenRemote = onOpenCastRemote,

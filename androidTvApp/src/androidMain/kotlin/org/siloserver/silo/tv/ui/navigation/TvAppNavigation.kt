@@ -1118,6 +1118,7 @@ fun TvAppNavigation(
                             it != TvRoute.WatchPartyLobby.ROUTE && it != TvRoute.WatchPartyHub.ROUTE
                     } == true
                 },
+                isVisible = { remoteLifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) },
                 open = { start ->
                     navController.navigate(
                         TvRoute.Player(
@@ -1130,6 +1131,11 @@ fun TvAppNavigation(
                         ).route,
                     )
                     navController.currentBackStackEntry?.savedStateHandle?.set("remote_command", start.commandId)
+                },
+                openChannels = {
+                    if (navController.currentDestination?.route != TvRoute.LiveTv.route &&
+                        !navController.popBackStack(TvRoute.LiveTv.route, inclusive = false)
+                    ) navController.navigate(TvRoute.LiveTv.route)
                 },
             )
         }
