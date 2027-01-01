@@ -30,6 +30,7 @@ import org.siloserver.silo.model.settings.SeekIntervalPair
 import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.common.player.SiloMediaSessionBitmapLoader
 import org.siloserver.silo.livetv.LiveTvStore
+import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.common.R as CommonR
 import kotlin.math.roundToLong
@@ -48,6 +49,7 @@ class SiloCastMediaSessionService : MediaSessionService() {
     private val controller: SiloCastController by inject()
     private val catalogRepository: CatalogRepository by inject()
     private val liveTvStore: LiveTvStore by inject()
+    private val serverRegistry: ServerRegistry by inject()
     private val spoilerStore: org.siloserver.silo.common.settings.EpisodeSpoilerStore by inject()
     private val seekIntervalStore: SeekIntervalStore by inject()
 
@@ -104,8 +106,11 @@ class SiloCastMediaSessionService : MediaSessionService() {
             }
         }
         artworkJob = scope.launch {
-            kotlinx.coroutines.flow.combine(controller.state, spoilerStore.state) { remote, spoilers ->
-                remote.playbackState?.artworkKey to spoilers.prefs
+            kotlinx.coroutines.flow.combine(
+                controller.state, spoilerStore.state, serverRegistry.activeEntry,
+            ) { remote, spoilers, viewer ->
+                // What this phone may read of it belongs to the profile here, not to the TV's.
+                Triple(remote.playbackState?.artworkKey, spoilers.prefs, viewer?.let { Triple(it.id, it.accountId, it.profileId) })
             }
                 .distinctUntilChanged()
                 .collectLatest { (key, prefs) ->
@@ -124,8 +129,9 @@ class SiloCastMediaSessionService : MediaSessionService() {
                     val playing = controller.state.value.playbackState
                     val contentId = playing?.contentId
                     val channel = playing?.channel
-                    if (!contentId.isNullOrBlank()) show(resolveCastArtwork(catalogRepository, contentId, prefs))
-                    else if (channel != null) liveTvStore.followCastArtwork(channel.id, ::show)
+                    val title = if (contentId.isNullOrBlank()) null else resolveCastArtwork(catalogRepository, contentId, prefs)
+                    if (channel != null) liveTvStore.followCastArtwork(channel.id) { show(it.withTitle(title)) }
+                    else if (title != null) show(title)
                 }
         }
     }
@@ -171,8 +177,9 @@ class SiloCastMediaSessionService : MediaSessionService() {
     }
 }
 
-/** What a picture belongs to: the program a library title names, else the channel. */
-private val SiloCastPlaybackState.artworkKey: String? get() = contentId?.takeIf(String::isNotBlank) ?: channel?.id
+/** What a picture belongs to: the title, and the channel it is on. */
+private val SiloCastPlaybackState.artworkKey: String?
+    get() = listOfNotNull(channel?.id, contentId?.takeIf(String::isNotBlank)).joinToString("/").ifEmpty { null }
 
 @UnstableApi
 internal class SiloCastRemotePlayer(
@@ -268,7 +275,6 @@ internal class SiloCastRemotePlayer(
             .build()
         val commands = Player.Commands.Builder()
             .addAll(
-                Player.COMMAND_PLAY_PAUSE,
                 Player.COMMAND_STOP,
                 Player.COMMAND_RELEASE,
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
@@ -276,6 +282,7 @@ internal class SiloCastRemotePlayer(
                 Player.COMMAND_GET_METADATA,
             )
             .apply {
+                if (remote.channel?.canPause != false) add(Player.COMMAND_PLAY_PAUSE)
                 if (remote.channel == null) {
                     addAll(
                         Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,

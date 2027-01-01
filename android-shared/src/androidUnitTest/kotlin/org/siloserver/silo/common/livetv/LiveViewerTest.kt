@@ -142,20 +142,20 @@ class LiveViewerTest {
         assertEquals(first, viewer.channel)
     }
 
-    /** Any app can send a link, so it must not start a TV. */
     @Test
-    fun aLinkPlaysHereWhereAPickGoesToTheConnectedTv() = withViewer { viewer, server, store, guide ->
+    fun everyPickGoesToTheConnectedTvWhileTheChannelHerePlaysOn() = withViewer { viewer, server, store, guide ->
+        val first = TvChannel("1", "One", mode = "live")
+        viewer.watch(first, guide.state.value) { it() }
         val onTv = mutableListOf<String>()
         viewer.playElsewhere = { station, _ -> onTv += station.id }
         server.lookup = { ApiResult.Success(TvChannel(it, "Station", mode = "live")) }
-        viewer.openInitialChannel("1", store, guide) { it() }
+        viewer.watch(TvChannel("2", "Two", mode = "live"), guide.state.value) { it() }
+        viewer.followLink("3", store, guide) { it() }
         runCurrent()
-        viewer.followLink("2", store, guide) { it() }
+        viewer.step(1, { guide.state.value }, { it() }) { _, _ -> TvChannel("4", "Four", mode = "live") }
         runCurrent()
-        assertEquals("2", viewer.channel?.id)
-        assertEquals(emptyList(), onTv)
-        viewer.watch(TvChannel("3", "Three", mode = "live"), guide.state.value) { it() }
-        assertEquals(listOf("3"), onTv)
+        assertEquals(listOf("2", "3", "4"), onTv)
+        assertEquals(first, viewer.channel)
     }
 
     @Test

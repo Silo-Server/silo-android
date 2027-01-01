@@ -154,6 +154,7 @@ import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
 import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
 import org.siloserver.silo.android.ui.util.formatClockTime
+import org.siloserver.silo.android.cast.span
 import org.siloserver.silo.cast.SiloCastChannelState
 import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.common.R as CommonR
@@ -249,6 +250,8 @@ fun SiloCastRemoteScreen(
     RemoteSurface(artwork, onBack) {
         RemoteTopBar(
             playback = playback?.takeUnless { transitioning || state.isReconnecting },
+            // A channel can be stopped while it still opens.
+            canStop = !state.isReconnecting && (launch?.channel != null || !transitioning && playback?.isIdle == false),
             onMinimize = onBack,
             onChooseTv = { showTargetPicker = true },
             onStopPlayback = controller::stopPlayback,
@@ -323,18 +326,7 @@ fun SiloCastRemoteScreen(
         )
     }
 
-    state.pendingReplace?.let { pending ->
-        val replaceText = SiloCastResourceReplaceText(LocalResources.current)
-        SiloConfirmDialog(
-            title = stringResource(CommonR.string.remote_replace_title),
-            body = pending.message(replaceText),
-            confirmLabel = pending.confirmLabel(replaceText),
-            dismissLabel = stringResource(CommonR.string.common_cancel),
-            destructive = false,
-            onConfirm = controller::confirmReplace,
-            onDismiss = controller::cancelReplace,
-        )
-    }
+    SiloCastReplaceDialog(controller)
 
     if (showBatteryPrompt && !batteryExempt && state.isConnected && !showTargetPicker && state.pendingReplace == null && launch == null) {
         val dismissBatteryPrompt = {
@@ -429,9 +421,27 @@ private fun RemoteSurface(
     }
 }
 
+/** Asks before the TV's title gives way to the one picked here. */
+@Composable
+internal fun SiloCastReplaceDialog(controller: SiloCastController) {
+    val state by controller.state.collectAsState()
+    val pending = state.pendingReplace ?: return
+    val replaceText = SiloCastResourceReplaceText(LocalResources.current)
+    SiloConfirmDialog(
+        title = stringResource(CommonR.string.remote_replace_title),
+        body = pending.message(replaceText),
+        confirmLabel = pending.confirmLabel(replaceText),
+        dismissLabel = stringResource(CommonR.string.common_cancel),
+        destructive = false,
+        onConfirm = controller::confirmReplace,
+        onDismiss = controller::cancelReplace,
+    )
+}
+
 @Composable
 private fun RemoteTopBar(
     playback: SiloCastPlaybackState?,
+    canStop: Boolean,
     onMinimize: () -> Unit,
     onChooseTv: () -> Unit,
     onStopPlayback: () -> Unit,
@@ -474,7 +484,7 @@ private fun RemoteTopBar(
                         onChooseTv()
                     },
                 )
-                if (playback?.isIdle == false) {
+                if (canStop) {
                     SiloMenuItem(
                         label = stringResource(CommonR.string.cast_remote_stopPlayback),
                         icon = Icons.Filled.Stop,
@@ -929,7 +939,8 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
     val interactions = remember { MutableInteractionSource() }
     val dragging by interactions.collectIsDraggedAsState()
     // A channel's line runs from the oldest moment it keeps to live, and both move on.
-    val span = playback?.channel?.span
+    val channel = playback?.channel
+    val span = channel?.span
     val from = span?.start ?: 0.0
     val duration = if (onChannel) span?.endInclusive ?: 0.0 else playback?.duration?.coerceAtLeast(0.0) ?: 0.0
     var preview by remember { mutableStateOf<Float?>(null) }
@@ -965,13 +976,14 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
         }
     }
     val live = (preview?.toDouble() ?: time).coerceIn(from, duration.coerceAtLeast(from))
-    val behind = (duration - live).takeIf { playback?.channel?.isBehind(live) == true }
+    val behind = (duration - live).takeIf { span != null && channel.isBehind(live) }
     val position = stringResource(CommonR.string.player_progress_position)
     val elapsed = formatClockTime(live)
     val total = formatClockTime(duration)
     val positionState = when {
         !onChannel -> stringResource(CommonR.string.player_progress_positionState, elapsed, total)
         behind != null -> stringResource(CommonR.string.tv_live_atPosition, formatClockTime(behind))
+        span == null -> ""
         else -> stringResource(CommonR.string.tv_player_live)
     }
     val timestamp = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
@@ -1020,17 +1032,11 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
     }
 }
 
-/** How far back the channel goes, up to live, or null when it can't be rewound. */
-private val SiloCastChannelState.span: ClosedFloatingPointRange<Double>?
-    get() {
-        val from = seekStart ?: return null
-        val to = livePosition ?: return null
-        return (from..to).takeIf { to > from }
-    }
-
-/** Worth a way back to live, by the same measure as on the TV. */
-private fun SiloCastChannelState.isBehind(position: Double): Boolean =
-    span.let { it != null && it.endInclusive - position > if (kind == SiloCastChannelState.Live) LiveSpan.AT_LIVE else LiveSpan.SCHEDULED_LAG }
+/** Worth a way back to live, by the same measure as on the TV. Without a live position, nothing says it is there. */
+private fun SiloCastChannelState.isBehind(position: Double): Boolean {
+    val live = livePosition ?: return true
+    return live - position > if (kind == SiloCastChannelState.Live) LiveSpan.AT_LIVE else LiveSpan.SCHEDULED_LAG
+}
 
 /** Takes its place also while the channel is at live, so nothing moves when it comes and goes. */
 @Composable
@@ -1038,13 +1044,13 @@ private fun RemoteGoLive(playback: SiloCastPlaybackState?, isPlaying: Boolean, c
     val channel = playback?.channel
     val behind by produceState(false, channel, isPlaying) {
         while (true) {
-            value = channel != null && (!isPlaying && !playback.isLoading && playback.error == null || channel.isBehind(controller.displayTime()))
+            value = channel != null && !playback.isLoading && playback.error == null &&
+                (!isPlaying || channel.isBehind(controller.displayTime()))
             delay(500)
         }
     }
-    val shown = behind && channel?.canPause == true
-    Box(Modifier.alpha(if (shown) 1f else 0f).then(if (shown) Modifier else Modifier.clearAndSetSemantics {})) {
-        RemoteGlassButton(onClick = { if (shown) controller.goLive() }) {
+    Box(Modifier.alpha(if (behind) 1f else 0f).then(if (behind) Modifier else Modifier.clearAndSetSemantics {})) {
+        RemoteGlassButton(onClick = { if (behind) controller.goLive() }) {
             RemoteButtonLabel(stringResource(CommonR.string.tv_player_goLive))
         }
     }

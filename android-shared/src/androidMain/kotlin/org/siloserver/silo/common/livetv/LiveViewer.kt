@@ -290,19 +290,13 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     fun openInitialChannel(id: String?, store: LiveTvStore, guide: LiveTvGuideViewModel, requestPlay: (() -> Unit) -> Unit) {
         if (initialChannelConsumed) return
         initialChannelConsumed = true
-        open(id, store, guide, requestPlay, byLink = true)
+        open(id, store, guide, requestPlay)
     }
 
-    fun open(
-        id: String?,
-        store: LiveTvStore,
-        guide: LiveTvGuideViewModel,
-        requestPlay: (() -> Unit) -> Unit,
-        byLink: Boolean = false,
-    ) {
+    fun open(id: String?, store: LiveTvStore, guide: LiveTvGuideViewModel, requestPlay: (() -> Unit) -> Unit) {
         if (opened || channel != null) return
         opened = true
-        lookup(id, store, guide, requestPlay, byLink)
+        lookup(id, store, guide, requestPlay)
     }
 
     internal fun dismissMissingLink() {
@@ -311,7 +305,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
 
     internal fun retryLink(store: LiveTvStore, guide: LiveTvGuideViewModel, requestPlay: (() -> Unit) -> Unit) {
         val failed = linkState as? ChannelLinkState.Failed ?: return
-        lookup(failed.channelId, store, guide, requestPlay, byLink = false)
+        lookup(failed.channelId, store, guide, requestPlay)
     }
 
     /**
@@ -326,20 +320,14 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         pending = viewModelScope.launch {
             val answer = store.channel(id)
             if (!isActive) return@launch
-            if (answer is ApiResult.Success) return@launch watch(answer.data, guide.state.value, requestPlay, byLink = true)
+            if (answer is ApiResult.Success) return@launch watch(answer.data, guide.state.value, requestPlay)
             refusedSwitch = null
             lostLink = if (answer.isTvNotFound()) ChannelLinkState.Missing else ChannelLinkState.Failed(id)
             restore()
         }
     }
 
-    private fun lookup(
-        id: String?,
-        store: LiveTvStore,
-        guide: LiveTvGuideViewModel,
-        requestPlay: (() -> Unit) -> Unit,
-        byLink: Boolean,
-    ) {
+    private fun lookup(id: String?, store: LiveTvStore, guide: LiveTvGuideViewModel, requestPlay: (() -> Unit) -> Unit) {
         linkState = ChannelLinkState.Loading
         pending = viewModelScope.launch {
             val target = id ?: store.lastChannel() ?: run {
@@ -353,7 +341,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
             when {
                 store.knownUnavailable.value -> linkState = null
                 answer is ApiResult.Error && answer.error == "identity_changed" -> linkState = null
-                answer is ApiResult.Success -> watch(answer.data, guide.state.value, requestPlay, byLink)
+                answer is ApiResult.Success -> watch(answer.data, guide.state.value, requestPlay)
                 answer?.isTvNotFound() == true || (target == null && store.lineup.value.loaded) ->
                     linkState = ChannelLinkState.Missing
                 else -> linkState = ChannelLinkState.Failed(target)
@@ -361,22 +349,21 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         }
     }
 
-    /** Takes a channel the viewer picked in the app to another device, or calls `here` to play it on this one. */
+    /**
+     * Takes a channel the viewer picked to another device, or calls `here` to play it on this one. Every pick goes
+     * through it, also one in the player here. What plays here stays until the other device has the new one.
+     */
     var playElsewhere: ((TvChannel, here: () -> Unit) -> Unit)? = null
 
     // Both player types start as soon as channel changes. Keep every selection
     // behind the destination's Watch Party guard, including a resolved link.
-    fun watch(station: TvChannel, guide: GuideUiState, requestPlay: (() -> Unit) -> Unit) =
-        watch(station, guide, requestPlay, byLink = false)
-
-    /** [byLink]: another app can send a link, so it never starts a device the viewer did not ask for. */
-    private fun watch(station: TvChannel, guide: GuideUiState, requestPlay: (() -> Unit) -> Unit, byLink: Boolean) {
+    fun watch(station: TvChannel, guide: GuideUiState, requestPlay: (() -> Unit) -> Unit) {
         picks++
         cancelLookup()
-        val here = { requestPlay { select(station, guide) } }
-        val elsewhere = playElsewhere
-        if (elsewhere == null || byLink) here() else elsewhere(station, here)
+        route(station) { requestPlay { select(station, guide) } }
     }
+
+    private fun route(station: TvChannel, here: () -> Unit) = playElsewhere?.invoke(station, here) ?: here()
 
     /**
      * One press of a channel key. Each press counts from the one before it, and
@@ -398,7 +385,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
             // From a refused channel, the one that still plays can be next. Landing there does nothing, so go on.
             val next = if (nearest.id == channel?.id) beside(nearest.id, by) ?: return@launch else nearest
             // The player can be closed, or another channel picked, before the answer is here or a Watch Party is left.
-            if (asked == picks) requestPlay { if (asked == picks) select(next, guide(), settle = true) }
+            if (asked == picks) route(next) { requestPlay { if (asked == picks) select(next, guide(), settle = true) } }
         }
     }
 

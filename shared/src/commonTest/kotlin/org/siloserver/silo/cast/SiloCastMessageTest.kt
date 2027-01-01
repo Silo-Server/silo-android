@@ -234,7 +234,7 @@ class SiloCastMessageTest {
                 "role":"phone","deviceName":"Pixel 9","deviceId":"android-abc",
                 "serverId":"srv-1","serverName":"Home","supportedVersions":[2],
                 "serverIdentity":"deploy-1",
-                "features":["close_reason","resume_token","replace_confirmation","handoff_approved","context_actions_v1","command_receipt_v1"],
+                "features":["close_reason","resume_token","replace_confirmation","handoff_approved","context_actions_v1","command_receipt_v1","live_tv_v1"],
                 "passive":true
             }}
             """,

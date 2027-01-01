@@ -117,8 +117,8 @@ data class SiloCastControllerState(
     val volumeMuteOnly: Boolean = false,
     /** The connected TV cannot change speed ([SiloCastFeature.NoPlaybackSpeed], Roku). */
     val noPlaybackSpeed: Boolean = false,
-    /** The connected TV plays Live TV channels from here ([SiloCastFeature.LiveTv]). */
-    val playsChannels: Boolean = false,
+    /** The connected TV plays Live TV channels from here ([SiloCastFeature.LiveTv]). Null until it said so on this connection. */
+    val playsChannels: Boolean? = null,
     val error: SiloCastText? = null,
     val isPlaying: Boolean = playbackState?.isPlaying == true,
 ) {
@@ -135,9 +135,6 @@ data class SiloCastControllerState(
         destination?.takeIf {
             contentId != null && launch == null && playbackState?.contentId == contentId && playbackState.channel == null
         }
-
-    /** The TV a channel picked on this phone plays on. */
-    val channelDestination: SiloCastTarget? get() = destination?.takeIf { playsChannels }
 
     /** The channel on the TV, or on its way there. */
     val channelId: String? get() = launch?.let { it.channel?.channel?.id } ?: playbackState?.channel?.id?.takeIf { launch == null }
@@ -817,12 +814,36 @@ class SiloCastController(
     }
 
     /**
+     * Whether a channel picked here is the connected TV's to play, once that TV has said what it can do. Null when it
+     * was lost meanwhile: the viewer meant the TV, so nothing starts here instead.
+     */
+    suspend fun takesChannels(): Boolean? {
+        val tv = _state.value.destination ?: return false
+        fun gone(now: SiloCastControllerState) = now.destination?.deviceId != tv.deviceId
+        withTimeoutOrNull(VERSION_TIMEOUT_MS) { _state.first { gone(it) || it.playsChannels != null } }
+        return _state.value.let { if (gone(it)) null else it.playsChannels != false }
+    }
+
+    /**
+     * Waits for what becomes of [channel], just launched. True once the TV is on it or opening it. False when it
+     * stays as it is, with the reason in the state's error unless the viewer said no.
+     */
+    suspend fun awaitChannelTaken(channel: TvChannel): Boolean {
+        val now = _state.first {
+            val launch = it.launch
+            if (launch?.channel?.channel?.id == channel.id) launch.sawLoading else it.pendingReplace == null
+        }
+        if (now.isReconnecting) _state.update { it.copy(error = it.error ?: SiloCastText.Res(CommonR.string.cast_remote_error_lostTv)) }
+        return now.channelId == channel.id
+    }
+
+    /**
      * As [launchOnConnectedTarget], for a channel. False when there is no TV, or one that can't play channels from
      * here: the phone plays it then. One channel takes the place of another without a question.
      */
     fun launchChannelOnConnectedTarget(channel: TvChannel): Boolean {
         val current = _state.value
-        val target = current.channelDestination ?: return false
+        val target = current.destination?.takeIf { current.playsChannels != false } ?: return false
         val server = serverRegistry.activeEntry.value ?: return false
         val play = SiloCastPlay.Channel(server.id, channel)
         val playing = current.playbackState
@@ -1020,6 +1041,7 @@ class SiloCastController(
     fun setPlaying(playing: Boolean) {
         synchronized(volumeStateLock) {
             if (!_state.value.isConnected) return
+            if (!playing && _state.value.playbackState?.channel?.canPause == false) return
             clock.setOptimisticPlaying(playing, nowMs())
             _state.update { it.copy(isPlaying = playing) }
             sendControl(if (playing) SiloCastControlCommand.play() else SiloCastControlCommand.pause())
@@ -1029,8 +1051,11 @@ class SiloCastController(
     fun seek(seconds: Double) {
         synchronized(volumeStateLock) {
             if (!_state.value.isConnected) return
-            clock.setOptimisticTime(seconds, nowMs())
-            sendControl(SiloCastControlCommand.seek(seconds))
+            // A channel keeps only so much, and where it is now is unknown while the TV does not say.
+            val channel = _state.value.playbackState?.channel
+            val to = if (channel == null) seconds else seconds.coerceIn(channel.span ?: return)
+            clock.setOptimisticTime(to, nowMs())
+            sendControl(SiloCastControlCommand.seek(to))
         }
     }
 
@@ -1098,8 +1123,16 @@ class SiloCastController(
         }
     }
 
+    /** Also ends a channel that is still on its way: the TV may have nothing else to name yet. */
     fun stopPlayback() {
-        sendControl(SiloCastControlCommand.stop())
+        val opening = _state.value.launch?.takeIf { it.channel != null }
+        if (opening != null) {
+            val job = synchronized(launchJobLock) { launchJob.also { launchJob = null } }
+            job?.cancel(CancellationException("Stopped on the remote."))
+            waitingPlay = null
+            _state.update { if (it.launch?.id == opening.id) it.copy(launch = null, error = null) else it }
+        }
+        sendControl(SiloCastControlCommand.stop(), namesSession = opening == null)
     }
 
     fun setVolume(volume: Double) {
@@ -1292,7 +1325,7 @@ class SiloCastController(
         autoResumeJob = null
     }
 
-    private fun sendControl(command: SiloCastControlCommand, launchId: String? = null) {
+    private fun sendControl(command: SiloCastControlCommand, launchId: String? = null, namesSession: Boolean = true) {
         // Any outbound command counts as user engagement — the session is no
         // longer a passive auto-resume attachment after this.
         markEngaged()
@@ -1306,7 +1339,7 @@ class SiloCastController(
                 }
                 pendingReceipts[key] = PendingReceipt(id, launchId, command.value)
             }
-            command.copy(commandId = id, sessionId = _state.value.playbackState?.sessionId)
+            command.copy(commandId = id, sessionId = _state.value.playbackState?.sessionId?.takeIf { namesSession })
         } else command
         if (transport == null ||
             controlCommands.trySend(QueuedControlCommand(tagged, transport, launchId)).isFailure
@@ -1463,6 +1496,7 @@ class SiloCastController(
             negotiatedVersion = CompletableDeferred()
             missedHeartbeats = 0
             tvFeatures = emptySet()
+            _state.update { it.copy(playsChannels = null) }
             sessionPassive = passive
             // Before the read loop starts: the TV's hello can arrive at once,
             // and must not read an unset flag as engagement.
@@ -1777,7 +1811,7 @@ class SiloCastController(
                 if (held) reconnectAttempts = -1
                 teardownTransportLocked()
                 // Quietly: a launch already sent may still start on the TV.
-                _state.update { it.copy(isReconnecting = true, isConnecting = false, launch = null) }
+                _state.update { it.copy(isReconnecting = true, isConnecting = false, launch = null, playsChannels = null) }
                 reconnectJob = scope.launch {
                     try {
                         while (reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
@@ -2036,9 +2070,9 @@ class SiloCastController(
                 val channelLaunch = _state.value.launch?.takeIf { it.channel != null }
                 if (sessionIsAutoResumed && !remoteScreenVisible) {
                     quietDisconnect()
-                } else if (channelLaunch != null &&
-                    (channelLaunch.isSent && message.error.code !in CONTROL_ONLY_ERRORS || message.error.code == "launch_timeout")
-                ) {
+                } else if (channelLaunch != null && !channelLaunch.isSent && message.error.code == SiloCastCloseReason.LaunchTimeout) {
+                    // About an offer before this one. Its own comes back with `handoff_cancel`.
+                } else if (channelLaunch?.isSent == true && message.error.code !in CONTROL_ONLY_ERRORS) {
                     failLaunch(
                         when (message.error.code) {
                             SiloCastChannelError.Unavailable -> SiloCastText.Res(CommonR.string.tv_live_refused_unsupported_title)
@@ -2203,7 +2237,7 @@ class SiloCastController(
                     pendingReplace = null,
                     volumeMuteOnly = false,
                     noPlaybackSpeed = false,
-                    playsChannels = false,
+                    playsChannels = null,
                 )
             }
         }

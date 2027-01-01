@@ -12,6 +12,7 @@ import org.siloserver.silo.android.cast.SiloCastArtwork
 import org.siloserver.silo.android.cast.SiloCastControllerState
 import org.siloserver.silo.android.cast.followCastArtwork
 import org.siloserver.silo.android.cast.resolveCastArtwork
+import org.siloserver.silo.android.cast.withTitle
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.CatalogRepository
@@ -56,6 +57,5 @@ fun rememberSiloCastArtwork(state: SiloCastControllerState): SiloCastArtwork {
     var artwork by remember(channelId, owner) { mutableStateOf(SiloCastArtwork(isChannel = true, channel = launched)) }
     // This phone's own server, by the channel's ID. A profile that may not see it has only the TV's text.
     LaunchedEffect(channelId, owner, store) { store.followCastArtwork(channelId) { artwork = it } }
-    // The library says more of a scheduled channel's program than the listing does.
-    return if (title.posterUrl != null || title.backdropUrl != null) title.copy(channel = artwork.channel) else artwork
+    return artwork.withTitle(title)
 }

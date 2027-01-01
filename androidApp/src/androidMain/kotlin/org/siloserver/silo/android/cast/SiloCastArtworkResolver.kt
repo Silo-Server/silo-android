@@ -104,6 +104,13 @@ internal suspend fun resolveCastArtwork(
     )
 }
 
+/**
+ * This with the picture of [title], the library's own of a scheduled program, which says more than the listing. Only
+ * for a channel this profile sees: one it can't see has nothing but the TV's text.
+ */
+internal fun SiloCastArtwork.withTitle(title: SiloCastArtwork?): SiloCastArtwork =
+    if (channel == null || title?.posterUrl == null && title?.backdropUrl == null) this else title.copy(channel = channel)
+
 /** Keeps [show] up to date with what channel [channelId] has on. Ends only when cancelled. */
 internal suspend fun LiveTvStore.followCastArtwork(channelId: String, show: (SiloCastArtwork) -> Unit) {
     while (true) {

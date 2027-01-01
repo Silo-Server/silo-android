@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.serialization.json.Json
@@ -38,6 +39,7 @@ import org.siloserver.silo.cast.SiloCastChannelLaunchRequest
 import org.siloserver.silo.cast.SiloCastChannelState
 import org.siloserver.silo.cast.SiloCastCloseReason
 import org.siloserver.silo.cast.SiloCastContextAction
+import org.siloserver.silo.cast.SiloCastControlCommand
 import org.siloserver.silo.cast.SiloCastError
 import org.siloserver.silo.cast.SiloCastFeature
 import org.siloserver.silo.cast.SiloCastHandoffCancel
@@ -236,7 +238,7 @@ class SiloCastFollowedTvTest {
         val phone = Phone()
         val state = phone.controller.state
         phone.controller.connect(office.target)
-        phone.eventually("the TV says what it plays") { state.value.playbackState?.contentId == "film" && state.value.playsChannels }
+        phone.eventually("the TV says what it plays") { state.value.playbackState?.contentId == "film" && state.value.playsChannels == true }
 
         assertTrue(phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-5", "News", number = "5")))
         assertEquals("film", state.value.pendingReplace?.consent?.contentId)
@@ -262,7 +264,7 @@ class SiloCastFollowedTvTest {
         office.signedIn = true
         val phone = Phone()
         phone.controller.connect(office.target)
-        phone.eventually("it is connected") { phone.controller.state.value.playsChannels }
+        phone.eventually("it is connected") { phone.controller.state.value.playsChannels == true }
         office.shows("ch-1", request = null)
         phone.eventually("a channel is on") { phone.controller.state.value.channelId == "ch-1" }
         phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-5", "News"))
@@ -270,6 +272,43 @@ class SiloCastFollowedTvTest {
         office.takesBack(office.offers.last().requestId)
         phone.eventually("nothing is starting") { phone.controller.state.value.launch == null }
         assertEquals("ch-1", phone.controller.state.value.channelId)
+    }
+
+    @Test fun aChannelOnItsWayIsStoppedAndOneThatPlaysIsSeekedOnlyWithinWhatItKeeps() {
+        office.signedIn = true
+        val phone = Phone()
+        val state = phone.controller.state
+        phone.controller.connect(office.target)
+        phone.eventually("it is connected") { state.value.playsChannels == true }
+        office.shows("ch-1", request = null)
+        phone.eventually("a channel is on") { state.value.channelId == "ch-1" }
+        phone.controller.seek(40.0)
+        phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-5", "News"))
+        phone.eventually("the TV is asked") { office.channels.size == 1 }
+        phone.controller.stopPlayback()
+        assertNull(state.value.launch)
+        phone.eventually("the TV hears it") { office.controls.isNotEmpty() }
+        assertEquals(listOf("stop" to null), office.controls.map { it.name to it.sessionId }, "no seek, and no viewing named")
+
+        office.shows("ch-1", request = null, keeps = 30.0..60.0)
+        phone.eventually("it can be rewound") { state.value.playbackState?.channel?.livePosition == 60.0 }
+        phone.controller.seek(5.0)
+        phone.eventually("the TV seeks") { office.controls.size == 2 }
+        assertEquals(30.0, office.controls[1].seconds)
+    }
+
+    @Test fun whatATvCanPlayIsKnownAnewOnEveryConnection() {
+        office.signedIn = true
+        val phone = Phone()
+        val state = phone.controller.state
+        phone.controller.connect(office.target)
+        phone.eventually("it is connected") { state.value.playsChannels == true }
+        office.busy = true
+        office.drop()
+        phone.eventually("the connection is lost") { state.value.isReconnecting }
+        assertNull(state.value.playsChannels)
+        office.busy = false
+        assertEquals(true, runBlocking { phone.controller.takesChannels() })
     }
 
     @Test fun aPickedTvIsPickedAgainAtItsNewAddress() {
@@ -925,6 +964,7 @@ class SiloCastFollowedTvTest {
         val offers = CopyOnWriteArrayList<SiloCastHandoffOffer>()
         val launches = CopyOnWriteArrayList<String>()
         val channels = CopyOnWriteArrayList<SiloCastChannelLaunchRequest>()
+        val controls = CopyOnWriteArrayList<SiloCastControlCommand>()
         @Volatile var hellos = 0
         @Volatile var goodbyes = 0
         private val json = Json { encodeDefaults = false; ignoreUnknownKeys = true }
@@ -1047,6 +1087,7 @@ class SiloCastFollowedTvTest {
                         if (reports) say(SiloCastMessage.State(playing(film, "$session-$film")))
                     }
                     is SiloCastMessage.LaunchChannel -> channels += message.launchChannel
+                    is SiloCastMessage.Control -> controls += message.control
                     else -> Unit
                 }
             }
@@ -1062,10 +1103,13 @@ class SiloCastFollowedTvTest {
 
         fun reportAgain() = say(SiloCastMessage.State(playing(film, session)))
 
-        fun shows(channel: String, request: String?, isLoading: Boolean = false) = say(
+        fun shows(
+            channel: String, request: String?, isLoading: Boolean = false, keeps: ClosedFloatingPointRange<Double>? = null,
+        ) = say(
             SiloCastMessage.State(
                 playing("", "viewing-$channel").copy(
-                    contentId = null, isLoading = isLoading, channel = SiloCastChannelState(channel, "live", canPause = true, requestId = request),
+                    contentId = null, isLoading = isLoading,
+                    channel = SiloCastChannelState(channel, "live", canPause = true, keeps?.start, keeps?.endInclusive, request),
                 ),
             ),
         )

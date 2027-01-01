@@ -3,6 +3,7 @@ package org.siloserver.silo.android.cast
 import org.siloserver.silo.common.i18n.getStringWithNames
 import android.content.res.Resources
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.cast.SiloCastChannelState
 import org.siloserver.silo.cast.SiloCastCloseReason
 import org.siloserver.silo.cast.SiloCastContextAction
 import org.siloserver.silo.cast.SiloCastPlaybackRequest
@@ -64,6 +65,14 @@ object SiloCastClosePolicy {
         }
     }
 }
+
+/** How far back the channel goes, up to live, or null when it can't be rewound. */
+internal val SiloCastChannelState.span: ClosedFloatingPointRange<Double>?
+    get() {
+        val from = seekStart ?: return null
+        val to = livePosition ?: return null
+        return (from..to).takeIf { to > from }
+    }
 
 /** What a tap on this phone asks a TV to play. */
 sealed interface SiloCastPlay {
