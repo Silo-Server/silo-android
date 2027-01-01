@@ -1895,11 +1895,13 @@ class TvSiloCastReceiver(
 
     /**
      * Only a phone that changes channel again goes before a launch under way: its own, for a channel. It may have
-     * connected anew since.
+     * connected anew since, which shows only for a phone that says which one it is.
      */
     private fun isHeldOffLocked(session: ControllerSession, forChannel: Boolean): Boolean {
         val launch = launchUnderWayLocked() ?: return false
-        return !(forChannel && launch.isChannel && launch.controllerDeviceId == session.controllerDeviceId)
+        val device = launch.controllerDeviceId?.takeIf { it.isNotBlank() }
+        val isOwn = if (device != null) device == session.controllerDeviceId else launch.controllerId == session.id
+        return !(forChannel && launch.isChannel && isOwn)
     }
 
     /** No title is playing on, or on its way to, a phone's identity. */
