@@ -1,8 +1,13 @@
 package org.siloserver.silo.android.cast
 
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Looper
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -142,8 +147,31 @@ class SiloCastMediaSessionService : MediaSessionService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
         isStarted = true
-        if (controller.state.value.playbackState?.isIdle != false) pauseAllPlayersAndStopSelf()
+        if (controller.state.value.playbackState?.isIdle != false) {
+            passThroughForeground()
+            pauseAllPlayersAndStopSelf()
+        }
         return START_NOT_STICKY
+    }
+
+    /**
+     * What plays can end within a moment of its start. Media3's request for the foreground then reaches the system
+     * after this service has stopped, and starts it once more. The system ends the app if a service started that way
+     * stops without having been in the foreground. Media3 stops its own services like this.
+     */
+    private fun passThroughForeground() {
+        val channel = NotificationChannelCompat.Builder(
+            DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW,
+        ).setName(getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID)).build()
+        NotificationManagerCompat.from(this).createNotificationChannel(channel)
+        val notification = NotificationCompat.Builder(this, channel.id)
+            .setSmallIcon(androidx.media3.session.R.drawable.media3_notification_small_icon)
+            .build()
+        // Refused to an app in the background that was started without such a request, and not needed then.
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
