@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -125,9 +126,9 @@ class PlaybackSessionLifecycle(
     /** Session [pendingStopJob] is stopping; guarded by `pendingStopLock`. */
     private var pendingStopSessionId: String? = null
 
-    /** The stop of the last player that closed; see [PlaybackTeardownGate.announceStop]. */
+    /** The stops of the players that closed, until they end; see [PlaybackTeardownGate.announceStop]. */
     @Volatile
-    private var playerStop: Job? = null
+    private var playerStops = emptyList<Job>()
 
     /**
      * [reportPosition] runs outside the lifecycle mutex. Keep each sample and
@@ -804,19 +805,26 @@ class PlaybackSessionLifecycle(
         job.join()
     }
 
+    @Synchronized
     internal fun expectPlayerStop(stop: Job) {
-        playerStop = stop
+        playerStops = playerStops.filter { it.isActive } + stop
     }
 
     /**
-     * Waits until the closing player's stop has reached the server or failed.
+     * Waits until every closing player's stop has reached the server or failed.
      * False when none was under way, so a read made before this call already
      * had it.
      */
     suspend fun awaitPlayerExit(): Boolean {
-        val stop = playerStop?.takeIf { it.isActive } ?: return false
-        stop.join()
+        val stops = playerStops.filter { it.isActive }.ifEmpty { return false }
+        stops.joinAll()
         return true
+    }
+
+    /** As [awaitPendingStop], also for a player that closed and has yet to ask for its stop. */
+    suspend fun awaitStops() {
+        awaitPlayerExit()
+        awaitPendingStop()
     }
 
     // ---- Internal: progress reporter ----------------------------------------

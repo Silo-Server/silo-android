@@ -155,12 +155,15 @@ val repositoryModule = module {
     single {
         val settings = get<SettingsRepository>()
         val socket = get<org.siloserver.silo.network.apiv2.EventsSocketV2Api>()
+        val tokens = get<TokenManager>()
         org.siloserver.silo.livetv.LiveTvStore(
             api = get(),
             settings = object : org.siloserver.silo.livetv.LiveTvSettings {
                 override suspend fun effective(keys: List<String>) = settings.getEffectiveValues(keys)
                 override suspend fun writeLastChannel(channelId: String) =
-                    when (val result = settings.setProfileDeviceValue(
+                    // What a phone's profile watches here is not where this device goes back to.
+                    if (tokens.hasTemporaryScope()) org.siloserver.silo.network.ApiResult.Error(0, "temporary_session", "")
+                    else when (val result = settings.setProfileDeviceValue(
                         org.siloserver.silo.model.settings.SettingKeys.TV_LAST_CHANNEL,
                         kotlinx.serialization.json.JsonPrimitive(channelId),
                     )) {

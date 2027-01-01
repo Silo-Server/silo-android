@@ -31,6 +31,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -116,18 +117,17 @@ import org.siloserver.silo.tv.watchnext.WatchNextSeeder
 import org.siloserver.silo.tv.cast.RemotePlaybackIdentityManager
 import org.siloserver.silo.tv.auth.TvSignOut
 import org.siloserver.silo.tv.auth.TvSignOutResult
+import org.siloserver.silo.tv.cast.TakeBackForLaunches
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.common.profiles.ProfileSelectionPrompt
 import org.siloserver.silo.common.profiles.profileSelectionPrompt
 import org.siloserver.silo.tv.profiles.TvActiveProfileReset
 import org.siloserver.silo.common.profiles.ProfileAwayTracker
-import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.tv.ui.screens.cast.TvSiloCastStandbyView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CancellationException
@@ -154,13 +154,6 @@ internal fun tvShouldShowDiagnosticsPrompt(
 ): Boolean = currentRoute != null && currentRoute !in preMainAuthRoutes &&
     currentRoute !in TvProfilePromptPickerRoutes &&
     currentRoute != TvRoute.DiagnosticsReport.ROUTE && !diagnosticsSurfaceVisible
-
-/**
- * How long the Profile Selection return rule waits for a phone-launched
- * title's playback teardown before ending its identity. Same bound as
- * TvSiloCastReceiver's PLAYBACK_TEARDOWN_TIMEOUT_MS.
- */
-private const val CAST_PLAYBACK_TEARDOWN_TIMEOUT_MS = 15_000L
 
 /**
  * True when item detail for exactly [contentId]/[seasonNumber] is already the
@@ -629,7 +622,6 @@ fun TvAppNavigation(
     val remotePlaybackIdentityManager: RemotePlaybackIdentityManager = koinInject()
     val tvSignOut: TvSignOut = koinInject()
     val profileVerificationRecovery: ProfileVerificationRecovery = koinInject()
-    val playbackLifecycle: PlaybackSessionLifecycle = koinInject()
     /** The profile menu's Add Profile in progress; a second press waits for it. */
     val addProfileJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
@@ -734,7 +726,7 @@ fun TvAppNavigation(
             // is a phone's live title, and its viewer is the one watching.
             if (tokenManager.hasTemporaryScope()) {
                 val claimedByRun = remotePlaybackIdentityManager.activeIdentity?.receiverRun
-                withTimeoutOrNull(CAST_PLAYBACK_TEARDOWN_TIMEOUT_MS) { playbackLifecycle.awaitPendingStop() }
+                siloCastReceiver.awaitStopsBeforeLogout()
                 if (claimedByRun != null) remotePlaybackIdentityManager.endIfNotClaimedSince(claimedByRun)
                 if (tokenManager.hasTemporaryScope()) {
                     profileAwayTracker.onSelectionHandled()
@@ -781,11 +773,25 @@ fun TvAppNavigation(
         }
     }
 
+    var channelLaunch by remember { mutableStateOf<TvSiloCastReceiver.Launch?>(null) }
     LaunchedEffect(siloCastReceiver) {
         siloCastReceiver.launchRequests.collect { launch ->
             // An expired launch, or one whose identity changed, never opens.
             if (!siloCastReceiver.confirmLaunch(launch.id)) return@collect
-            val playback = launch.request.playback
+            val playback = when (val target = launch.target) {
+                is TvSiloCastReceiver.Launch.Target.Title -> target.request.playback
+                is TvSiloCastReceiver.Launch.Target.Channel -> {
+                    channelLaunch = launch
+                    val onTop = navController.currentDestination?.route
+                    // An open channel changes in place. A player over Live TV makes way for it.
+                    if (onTop != TvRoute.LiveTv.route && !navController.popBackStack(TvRoute.LiveTv.route, inclusive = false)) {
+                        navController.navigate(TvRoute.LiveTv.route) {
+                            onTop?.takeIf { it in tvPlayerRoutes }?.let { popUpTo(it) { inclusive = true } }
+                        }
+                    }
+                    return@collect
+                }
+            }
             val destination = TvRoute.Player(
                 contentId = playback.contentId,
                 libraryId = playback.libraryId,
@@ -2245,6 +2251,8 @@ fun TvAppNavigation(
         composable(TvRoute.LiveTv.route) {
             org.siloserver.silo.tv.ui.screens.livetv.LiveTvDestination(
                 activePlayback = livePlayback,
+                channelLaunch = channelLaunch,
+                onChannelLaunchTaken = { channelLaunch = null },
                 liveNavigation = liveNavigation,
                 onNavigate = leaveGuide,
                 onExit = { navController.popBackStack() },
@@ -2512,10 +2520,14 @@ fun TvAppNavigation(
     }
     }
     val membershipRepository: org.siloserver.silo.repository.PersonalDataRepository = koinInject()
+    val liveViewer by livePlayback.collectAsState()
     org.siloserver.silo.common.ui.FailedChangeToasts(membershipRepository, koinInject())
     org.siloserver.silo.common.ui.MembershipNoticeHost(
         actions = membershipRepository.memberships,
-        deferred = currentEntry?.destination?.route in tvPlayerRoutes,
+        // The dialog would take the remote from a picture.
+        deferred = currentEntry?.destination?.route.let {
+            it in tvPlayerRoutes || (it == TvRoute.LiveTv.route && liveViewer?.channel != null)
+        },
         legacyModifier = Modifier.align(androidx.compose.ui.Alignment.BottomCenter).fillMaxWidth(),
     ) { notice ->
         // OK comes first so it takes focus: a stray Select closes the notice.
@@ -2540,20 +2552,25 @@ fun TvAppNavigation(
     // Above the player, which can close or open underneath it.
     org.siloserver.silo.tv.ui.screens.player.TvRoomsPickerHost(remoteDevices)
 
+    val isPhoneStarting by siloCastReceiver.isStarting.collectAsState()
+    TakeBackForLaunches(siloCastReceiver, isPhoneStarting || liveViewer?.isLaunching == true)
+
+    val shownStandby = siloCastStandby?.takeIf { it.shouldShowOn(currentEntry?.destination?.route, liveViewer) }
     // Below the top navigation and the player's top row, above its transport.
     RemotePlaybackStatus(
         remoteDevices,
         tv = true,
         Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = 88.dp),
-        onBack = { dismiss -> BackHandler(onBack = dismiss) },
+        // The standby screen covers it, and Back is for that one then.
+        onBack = { dismiss -> BackHandler(enabled = shownStandby == null, onBack = dismiss) },
     )
 
     org.siloserver.silo.tv.ui.screens.profiles.TvHouseholdReverifyHost(profileRepository)
-    val liveViewer by livePlayback.collectAsState()
-    siloCastStandby?.takeIf { it.shouldShowOn(currentEntry?.destination?.route, liveViewer) }?.let { state ->
+    shownStandby?.let { state ->
         TvSiloCastStandbyView(
             state = state,
             onDisconnect = siloCastReceiver::disconnectRemoteControl,
+            onBack = siloCastReceiver::backOnStandby,
         )
     }
     diagnosticsState.prompt

@@ -745,6 +745,7 @@ fun TvPlayerScreen(
         castLaunchId = castLaunchId,
         onStaleCastLaunch = { staleCastLaunch = true },
         watchParty = watchParty,
+        channel = channel,
         mediaController = mediaController,
         playbackSpeed = playbackSpeed,
         subtitleDelayMs = subtitleDelayMs,
@@ -3496,6 +3497,7 @@ fun TvPlayerScreen(
             )
         }
         LaunchedEffect(castLaunchId, state.contentId, state.awaitingFirstFrame, state.error) {
+            if (!state.awaitingFirstFrame) siloCastReceiver.launchShown(castLaunchId)
             if (!state.awaitingFirstFrame || state.error != null) {
                 siloCastReceiver.playerStateChanged(castLaunchId)
             }
@@ -3812,6 +3814,7 @@ private fun TvSiloCastPlayerRegistration(
     castLaunchId: String?,
     onStaleCastLaunch: () -> Unit,
     watchParty: TvWatchPartyScreenController?,
+    channel: TvChannelPlayback?,
     mediaController: MediaController?,
     playbackSpeed: Double,
     subtitleDelayMs: Int,
@@ -3826,6 +3829,7 @@ private fun TvSiloCastPlayerRegistration(
     val latestSiloCastMediaController by rememberUpdatedState(mediaController)
     val castTracks = remember(viewModel) { TvSiloCastTracks() }
     val latestLabelResources by rememberUpdatedState(tvLabelResources())
+    val latestChannel by rememberUpdatedState(channel)
     DisposableEffect(siloCastReceiver, viewModel, contentId, castLaunchId) {
         // In a Watch Party a phone's transport is one more input: the TV
         // membership's permissions decide, so a host's phone controls the
@@ -3929,11 +3933,7 @@ private fun TvSiloCastPlayerRegistration(
             },
             // A phone's launch never silently replaces the party player.
             launchRefusal = { watchParty?.refuseLaunch() },
-        )
-        val registration = siloCastReceiver.registerPlayer(
-            adapter = adapter,
-            launchId = castLaunchId,
-            onStaleLaunch = onStaleCastLaunch,
+            leave = onStaleCastLaunch,
         ) {
             val volumeState = siloCastReceiver.resolvePlayerVolume(
                 currentVolume = latestSiloCastMediaController?.volume?.toDouble(),
@@ -3950,7 +3950,15 @@ private fun TvSiloCastPlayerRegistration(
                 labelResources = latestLabelResources,
             ).copy(contextActions = actions.visible(current.contentId, current.sessionId))
         }
-        onDispose { registration.close() }
+        // A channel stays registered from one program to the next, so it registers itself.
+        val onChannel = latestChannel
+        if (onChannel != null) {
+            onChannel.onRemote(adapter)
+            onDispose { onChannel.onRemote(null) }
+        } else {
+            val registration = siloCastReceiver.registerPlayer(adapter, launchId = castLaunchId, onStaleLaunch = onStaleCastLaunch)
+            onDispose { registration.close() }
+        }
     }
 }
 

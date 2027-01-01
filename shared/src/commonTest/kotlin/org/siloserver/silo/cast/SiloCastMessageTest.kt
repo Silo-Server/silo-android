@@ -61,6 +61,35 @@ class SiloCastMessageTest {
         )
     }
 
+    /** The examples every Silo repository builds `live_tv_v1` to. */
+    @Test
+    fun channelMessagesMatchTheSharedContract() {
+        val request = "6f1c1c0e-7a55-4a6e-9d0e-0b6f3a1f2c11"
+        val launch = SiloCastMessage.LaunchChannel(SiloCastChannelLaunchRequest("srv-1", "ch-5", request))
+        val launchFrame = """{"type":"launch_channel","v":2,"launchChannel":{"serverId":"srv-1","channelId":"ch-5","requestId":"$request"}}"""
+        assertWireEquals(launchFrame, launch)
+        assertEquals(launch, SiloCastMessage.decodeOrNull(json, launchFrame))
+
+        val stateFields = """
+            "title":"Evening News","subtitle":"5 News","isPlaying":true,"isLoading":false,"isBuffering":false,
+            "currentTime":1800.0,"duration":1812.0,"audioTracks":[],"subtitleTracks":[],"qualityOptions":[],
+            "activeQualityId":"auto","isQualitySwitching":false,"playbackSpeed":1.0,"videoGravity":"fit","hdrEnabled":false,
+            "supportsVideoGravity":false,"supportsHDRToggle":false,"volume":1.0,"isMuted":false,"hasNextEpisode":false
+        """
+        fun stateFrame(channel: String) = """{"type":"state","v":2,"state":{$stateFields,"channel":$channel}}"""
+        val playing = """{"id":"ch-5","kind":"live","canPause":true,"seekStart":12.0,"livePosition":1812.0,"requestId":"$request"}"""
+        val state = assertIs<SiloCastMessage.State>(SiloCastMessage.decodeOrNull(json, stateFrame(playing)))
+        assertEquals(SiloCastChannelState("ch-5", "live", canPause = true, seekStart = 12.0, livePosition = 1812.0, requestId = request), state.state.channel)
+        assertWireEquals(stateFrame(playing), state)
+        assertFalse(state.state.isIdle, "a live channel has no contentId")
+
+        // Opened on the TV, and it cannot seek.
+        val bare = """{"id":"ch-5","kind":"scheduled","canPause":false}"""
+        assertWireEquals(stateFrame(bare), SiloCastMessage.State(state.state.copy(channel = SiloCastChannelState("ch-5", "scheduled", canPause = false))))
+
+        assertWireEquals("""{"type":"control","v":2,"control":{"name":"go_live"}}""", SiloCastMessage.Control(SiloCastControlCommand.goLive()))
+    }
+
     @Test
     fun controlCommandsUseAppleNamesAndFields() {
         assertWireEquals(
@@ -191,7 +220,7 @@ class SiloCastMessageTest {
         assertEquals(
             setOf(
                 "hello", "handoff_offer", "handoff_challenge", "handoff_approved", "handoff_ready", "handoff_cancel",
-                "launch", "control", "command_receipt", "state", "error", "presence", "ping", "pong", "close",
+                "launch", "launch_channel", "control", "command_receipt", "state", "error", "presence", "ping", "pong", "close",
             ),
             SiloCastMessage.knownTypes,
         )

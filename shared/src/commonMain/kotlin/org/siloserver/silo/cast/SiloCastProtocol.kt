@@ -59,8 +59,23 @@ object SiloCastFeature {
     const val ContextActions = "context_actions_v1"
     const val CommandReceipt = "command_receipt_v1"
 
-    val receiverFeatures: List<String> = listOf(MultiController, CloseReason, ResumeToken, ReplaceConfirmation, Presence, HandoffApproved, ContextActions, CommandReceipt)
+    /**
+     * The TV plays Live TV channels from `launch_channel` and `go_live`; the phone understands `state.channel`.
+     * A phone without it sees a scheduled channel as the library title it plays, and a live one as an idle TV.
+     */
+    const val LiveTv = "live_tv_v1"
+
+    val receiverFeatures: List<String> = listOf(MultiController, CloseReason, ResumeToken, ReplaceConfirmation, Presence, HandoffApproved, ContextActions, CommandReceipt, LiveTv)
     val phoneFeatures: List<String> = listOf(CloseReason, ResumeToken, ReplaceConfirmation, HandoffApproved, ContextActions, CommandReceipt)
+}
+
+/** `error.code` values a TV answers `launch_channel` with, besides those of `launch`. */
+object SiloCastChannelError {
+    /** Unknown or hidden for the profile, not playable, or Live TV is off. */
+    const val Unavailable = "channel_unavailable"
+
+    /** No stream is free, whatever the limit. */
+    const val StreamLimit = "stream_limit"
 }
 
 /** Why a peer closed the session. Sent only to peers that list [SiloCastFeature.CloseReason]. */

@@ -83,6 +83,14 @@ sealed class SiloCastMessage {
         @EncodeDefault(EncodeDefault.Mode.ALWAYS) override val v: Int = SiloCastProtocol.version,
     ) : SiloCastMessage()
 
+    /** Sent only to a TV that lists [SiloCastFeature.LiveTv]. */
+    @Serializable
+    @SerialName("launch_channel")
+    data class LaunchChannel(
+        val launchChannel: SiloCastChannelLaunchRequest,
+        @EncodeDefault(EncodeDefault.Mode.ALWAYS) override val v: Int = SiloCastProtocol.version,
+    ) : SiloCastMessage()
+
     @Serializable
     @SerialName("control")
     data class Control(
@@ -234,6 +242,14 @@ data class SiloCastLaunchRequest(
     val playback: SiloCastPlaybackRequest,
 )
 
+/** [requestId] comes back in [SiloCastChannelState.requestId] once the TV is on the channel. */
+@Serializable
+data class SiloCastChannelLaunchRequest(
+    val serverId: String,
+    val channelId: String,
+    val requestId: String,
+)
+
 @Serializable
 data class SiloCastHandoffOffer(
     val requestId: String,
@@ -358,6 +374,25 @@ data class SiloCastContextAction(val id: String, val name: String, val remaining
     }
 }
 
+/** The Live TV channel on the TV. It stays while the channel loads, between programs and during an error. */
+@Serializable
+data class SiloCastChannelState(
+    val id: String,
+    /** [Scheduled] or [Live]. */
+    val kind: String,
+    val canPause: Boolean,
+    /** With [livePosition], how far the viewer can go, on the time line of `currentTime`. Both absent when they can't. */
+    val seekStart: Double? = null,
+    val livePosition: Double? = null,
+    /** The `launch_channel` that opened this viewing; absent when it was opened on the TV. */
+    val requestId: String? = null,
+) {
+    companion object {
+        const val Scheduled = "scheduled"
+        const val Live = "live"
+    }
+}
+
 @Serializable
 data class SiloCastPlaybackState(
     val contentId: String? = null,
@@ -403,7 +438,12 @@ data class SiloCastPlaybackState(
     val supportsPlaybackSpeed: Boolean? = null,
     val contextActions: List<SiloCastContextAction>? = null,
     val revision: Long? = null,
-)
+    /** Sent only to phones that list [SiloCastFeature.LiveTv]. `sessionId` then names the viewing, not a program's session. */
+    val channel: SiloCastChannelState? = null,
+) {
+    /** Nothing is on. A channel without a program is not idle. */
+    val isIdle: Boolean get() = contentId.isNullOrEmpty() && channel == null
+}
 
 /**
  * Command envelope: a [name] from Apple's closed Name enum plus the sparse
@@ -441,10 +481,13 @@ data class SiloCastControlCommand(
         const val SetMuted = "set_muted"
         const val PlayNext = "play_next"
 
+        /** Only for a TV that lists [SiloCastFeature.LiveTv]. */
+        const val GoLive = "go_live"
+
         /** Every command name this build implements. */
         val knownNames: Set<String> = setOf(
             Play, Pause, PlayPause, Seek, Stop, SelectAudioTrack, SelectSubtitleTrack, SetPlaybackSpeed,
-            SetQuality, SetVideoGravity, SetSubtitleSyncMs, SetSubtitlePosition, SetVolume, SetMuted, PlayNext, ContextAction,
+            SetQuality, SetVideoGravity, SetSubtitleSyncMs, SetSubtitlePosition, SetVolume, SetMuted, PlayNext, ContextAction, GoLive,
         )
 
         fun play(): SiloCastControlCommand = SiloCastControlCommand(name = Play)
@@ -486,6 +529,8 @@ data class SiloCastControlCommand(
             SiloCastControlCommand(name = SetMuted, enabled = muted)
 
         fun playNext(): SiloCastControlCommand = SiloCastControlCommand(name = PlayNext)
+
+        fun goLive(): SiloCastControlCommand = SiloCastControlCommand(name = GoLive)
     }
 }
 

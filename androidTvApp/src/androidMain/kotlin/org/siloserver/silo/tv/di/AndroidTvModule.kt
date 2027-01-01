@@ -470,16 +470,20 @@ val androidTvModule = module {
             deviceIdProvider = {
                 org.siloserver.silo.common.pairing.PairingDeviceId.stable(androidContext())
             },
-            awaitPlaybackTeardown = {
-                playbackLifecycle.awaitPendingStop()
-                liveCleanup.settled()
-            },
+            awaitPlaybackTeardown = playbackLifecycle::awaitStops,
+            awaitLiveTeardown = liveCleanup::settled,
             inWatchParty = {
                 get<org.siloserver.silo.repository.WatchTogetherRepository>().roomSnapshot.value != null
             },
             ownProfileNameProvider = { activeProfiles.activeProfile.value?.name },
             nowPlayingMetadataLoader = SiloCastNowPlayingMetadataResolver.catalogLoader(get()),
             recordServerIdentity = { entry -> serverIdentities.identityOf(entry) },
+            findChannel = { id ->
+                // Live TV's state belongs to the main thread.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    get<org.siloserver.silo.livetv.LiveTvStore>().channel(id)
+                }
+            },
         )
     }
 
@@ -580,7 +584,9 @@ val androidTvModule = module {
                 kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
             ),
             flushPendingSettings = playerSettings::flushPendingDeviceSettings,
-            awaitPlaybackStop = playbackLifecycle::awaitPendingStop,
+            // Bounded by itself.
+            awaitPlaybackStop = get<TvSiloCastReceiver>()::awaitStopsBeforeLogout,
+            playbackStopTimeoutMs = org.siloserver.silo.common.livetv.LiveStreamCleanup.LIMIT_MS,
             borrowedIdentity = { identityManager.activeIdentity?.generationId },
             endBorrowedIdentity = { identityManager.end(it) },
             clearProfileCaches = {
@@ -764,7 +770,12 @@ val androidTvModule = module {
     }
     viewModel {
         val registry = get<org.siloserver.silo.network.ServerRegistry>()
-        val owner = { registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } } }
+        val borrowed = get<RemotePlaybackIdentityManager>()
+        // What a phone's profile watches here stays out of the TV's own recent channels.
+        val owner = {
+            registry.activeEntry.value?.takeIf { borrowed.activeIdentity == null }
+                ?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } }
+        }
         org.siloserver.silo.tv.ui.screens.livetv.TvPlayerRows(
             store = get(),
             recentIds = org.siloserver.silo.common.livetv.DeviceRecentChannels(androidContext(), owner),
@@ -778,7 +789,16 @@ val androidTvModule = module {
             identityTransitions = get(),
         )
     }
+    single {
+        val borrowed = get<RemotePlaybackIdentityManager>()
+        org.siloserver.silo.tv.ui.screens.livetv.TvChannelSettings(
+            saved = get(),
+            borrowedLogin = { borrowed.activeIdentity?.generationId },
+            unsaved = { get(org.siloserver.silo.common.di.UnsavedPlayerSettings) },
+        )
+    }
     viewModel { params ->
+        val launch = params.get<TvPlayerLaunchArgs>()
         TvPlayerViewModel(
             videoPlaybackCoordinator = get(),
             playbackSessionManager = get(),
@@ -786,7 +806,7 @@ val androidTvModule = module {
             capabilityDetector = get(),
             // Phase 3 TV uplift dependencies (per-profile settings, intro
             // auto-skip controller, lifecycle, sleep timer).
-            playerSettingsStore = get(),
+            playerSettingsStore = if (launch.channel == null) get() else get<org.siloserver.silo.tv.ui.screens.livetv.TvChannelSettings>().current(),
             introAutoSkipController = get(),
             // A factory binding: this is a second, independent instance.
             segmentSkipController = get(),
@@ -798,7 +818,7 @@ val androidTvModule = module {
             finalPlaybackPositionWriter = get(),
             catalogRepository = get(),
             serverReachabilityMonitor = get(),
-            launchArgs = params.get<TvPlayerLaunchArgs>(),
+            launchArgs = launch,
             shuffleFeatureStore = get(),
             sectionRepository = get(),
             // The process-wide monitor (PlayerModule): the buffering-quality

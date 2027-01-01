@@ -14,6 +14,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
@@ -23,6 +24,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewModelScope
@@ -37,13 +39,13 @@ import org.siloserver.silo.common.player.PlaybackStatsSection
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.common.player.sections
-import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.livetv.PlayerRows
 import org.siloserver.silo.livetv.RecentChannelIds
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.player.trackLanguageDisplayName
+import org.siloserver.silo.tv.ui.screens.cast.TvHandBackScreen
 import org.siloserver.silo.tv.ui.screens.player.LEGACY_TV_VIDEO_SEEK_INTERVALS
 import org.siloserver.silo.tv.ui.screens.player.resizeModeForVideoFillMode
 import org.siloserver.silo.tv.ui.screens.player.tvPlayingFacts
@@ -152,6 +154,7 @@ internal fun ScheduledPicture(
     format: LiveTvFormat,
     display: ChannelDisplayMode,
     picture: TvChannelPicture,
+    remote: TvChannelRemote,
     onExit: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
@@ -159,7 +162,10 @@ internal fun ScheduledPicture(
     val play = state.play?.takeIf { state.phase == ChannelPhase.Playing && state.channelId == viewer.channel?.id }
     val activity = androidx.activity.compose.LocalActivity.current
     DisposableEffect(viewModel) {
+        // Composition is not there to remove the player while the activity is made anew.
+        viewer.releaseScheduled = { if (activity?.isChangingConfigurations == true) stores.release() }
         onDispose {
+            viewer.releaseScheduled = null
             if (activity?.isChangingConfigurations != true) stores.release()
         }
     }
@@ -170,7 +176,7 @@ internal fun ScheduledPicture(
     TvChannelPlayerSlot(
         stores, play?.mountKey,
         waiting = { ScheduledChannelWaiting(viewer, viewModel, release = {}) },
-    ) { owner -> if (play != null) TvChannelPlayer(play, owner, viewModel, viewer, format, display, picture, onExit) }
+    ) { owner -> if (play != null) TvChannelPlayer(play, owner, viewModel, viewer, format, display, picture, remote, onExit) }
 }
 
 @Composable
@@ -182,6 +188,7 @@ private fun TvChannelPlayer(
     format: LiveTvFormat,
     display: ChannelDisplayMode,
     picture: TvChannelPicture,
+    remote: TvChannelRemote,
     onExit: () -> Unit,
 ) {
     val session = viewModel.session
@@ -193,10 +200,11 @@ private fun TvChannelPlayer(
             context = context,
             display = display,
             onEnded = { session.playerEnded(play) },
-            onStartFailed = { transient, reason -> session.playerStartFailed(play, transient, reason) },
+            onStartFailed = { transient, reason, noStream -> session.playerStartFailed(play, transient, reason, noStream) },
             onPlayback = { position, playing -> session.playerReported(play, context.onSchedule(position), playing) },
             onPictureMoves = { moves = true },
             onTransport = { viewer.scheduledLive = it },
+            onRemote = { remote.program = it },
         )
     }
     // The player's view model starts loading as soon as it exists: bind the
@@ -393,6 +401,10 @@ private fun liveStats(stream: LiveStreamPlayer) = produceState(stream.stats(), s
 internal class TvPlayerRows(store: LiveTvStore, recentIds: RecentChannelIds, val tip: TvListTip) : ViewModel() {
     val rows = PlayerRows(store, recentIds, viewModelScope)
 
+    init {
+        viewModelScope.launch { store.profileChanges.collect { rows.reset() } }
+    }
+
     fun watched(channel: TvChannel) {
         rows.watched(channel.id)
         rows.refresh(channel)
@@ -407,24 +419,14 @@ internal fun LiveViewer.closeOnTv(returnControl: () -> Unit) {
     close()
 }
 
-// The approved selection updates the viewer synchronously. Hand back on
-// that same turn, before Compose disposes the scheduled player's registration.
-internal fun LiveViewer.tvPlaybackRequest(
-    guard: (() -> Unit) -> Unit,
-    returnControl: () -> Unit,
-): (() -> Unit) -> Unit = { play ->
-    guard {
-        val previous = channel
-        play()
-        if (previous != null && previous.mode != "live" && channel?.mode == "live") returnControl()
-    }
-}
-
 @Composable
 fun LiveTvDestination(
     liveNavigation: TvLiveNavigation,
     onNavigate: (TvLiveNavigation.Target) -> Unit,
     activePlayback: kotlinx.coroutines.flow.MutableStateFlow<LiveViewer?>,
+    /** A phone's launch of a channel, until this screen takes it. */
+    channelLaunch: TvSiloCastReceiver.Launch?,
+    onChannelLaunchTaken: () -> Unit,
     onExit: () -> Unit,
     onOpenInLibrary: (String) -> Unit,
 ) {
@@ -434,19 +436,11 @@ fun LiveTvDestination(
     val receiver = koinInject<TvSiloCastReceiver>()
     val closeOnTv = remember(viewer, receiver) { { viewer.closeOnTv(receiver::returnControlToTv) } }
     val guard = rememberTvWatchPartyPlayGuard()
-    val requestPlay = remember(viewer, guard, receiver) {
-        viewer.tvPlaybackRequest(guard::requestPlay, receiver::returnControlToTv)
-    }
+    val requestPlay = rememberPicksUnderOwnLogin(viewer, receiver, guard::requestPlay)
+    val isLent by receiver.isLent.collectAsState()
     TvWatchPartyPlayGuardDialog(guard)
     viewer.TrackPlayback(activePlayback)
     val stream: LiveStreamPlayer = koinViewModel()
-    DisposableEffect(receiver, viewer, stream) {
-        val screen = receiver.registerLiveScreen(current = viewer::channel) {
-            viewer.leave(guide)
-            stream.stop()
-        }
-        onDispose(screen::close)
-    }
     val store = koinInject<org.siloserver.silo.livetv.LiveTvStore>()
     val liveTvAvailable by store.available.collectAsState()
     LaunchedEffect(Unit) {
@@ -463,10 +457,35 @@ fun LiveTvDestination(
         request.details?.let(guide::selectOnNow)
     }
     val display = rememberChannelDisplay(viewer, scheduled)
-    val settings = koinInject<PlayerSettingsStore>()
+    val channelSettings = koinInject<TvChannelSettings>()
+    // A change of login comes with a change of channel.
+    val settings = remember(viewer.viewing?.id) { channelSettings.current() }
+    val currentSettings by rememberUpdatedState(settings)
     val scope = rememberCoroutineScope()
-    val picture = remember { TvChannelPicture { mode -> scope.launch { settings.setVideoGravity(mode.wireValue) } } }
+    val picture = remember { TvChannelPicture { mode -> scope.launch { currentSettings.setVideoGravity(mode.wireValue) } } }
     LaunchedEffect(settings) { settings.videoGravityFlow.collect { picture.fillMode = VideoFillMode.fromWire(it) } }
+    val context = LocalContext.current
+    val remote = remember(viewer, stream, scheduled, receiver) {
+        TvChannelRemote(
+            viewer, stream, scheduled, picture, receiver,
+            leave = { viewer.leave(guide) },
+            startAgain = {
+                when {
+                    viewer.channel?.mode == "live" -> stream.retry(context)
+                    viewer.scheduledStop != null -> viewer.retryScheduled()
+                    else -> viewer.channel?.id?.let { id ->
+                        scheduled.session.close()
+                        scheduled.session.open(id)
+                    }
+                }
+            },
+        )
+    }
+    val scheduledPlayers: TvChannelPlayerStores = viewModel()
+    BindChannelRemote(remote, viewer, guide, receiver, channelLaunch, onChannelLaunchTaken, guard::requestPlay) {
+        viewer.stopSessions(stream, scheduled)
+        scheduledPlayers.release()
+    }
     val rows: TvPlayerRows = koinViewModel()
     val sleepTimer = koinInject<SleepTimerController>()
     // It goes on from one channel to the next, and ends with the last: it must not pause a film started later.
@@ -498,9 +517,12 @@ fun LiveTvDestination(
         onExit = onExit,
         onClosePlayer = { viewer.leave(guide, close = closeOnTv) },
         onOpenGuide = { viewer.leave(guide, GuideView.FullGuide, closeOnTv) },
+        awaitStopped = receiver::awaitStopped,
+        // With the activity the receiver stops, and that hands the phone's login back.
+        endsOnRebuild = { channelSettings.isBorrowed },
         backHandler = { enabled, action -> BackHandler(enabled, action) },
         listing = { watch ->
-            TvLiveTvGuideScreen(
+            if (isLent) TvHandBackScreen(receiver) else TvLiveTvGuideScreen(
                 guide,
                 onBack = onExit,
                 onWatchChannel = watch,
@@ -508,9 +530,10 @@ fun LiveTvDestination(
                 liveNavigation = liveNavigation,
                 liveTvAvailable = liveTvAvailable,
                 onNavigate = onNavigate,
+                isCovered = receiver.standbyState.collectAsState().value != null,
             )
         },
-        scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format, display, picture, onExit = { viewer.leave(guide) }) },
+        scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format, display, picture, remote, onExit = { viewer.leave(guide) }) },
         skipSeconds = { skipSteps().let { it.backSeconds.toDouble() to it.forwardSeconds.toDouble() } },
         tvControls = { shown ->
             val steps by seekIntervals.state.collectAsState()

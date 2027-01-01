@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -249,7 +250,26 @@ internal class LiveStreamSession(
         })
     }
 
+    /** True from [hold] to the next pick. */
+    var isHeld = false
+        private set
+
+    /** The channel that opens is let go of. What played before it keeps its session, to go back to or be replaced. */
+    fun hold() {
+        val left = watch ?: return
+        watch = null
+        isHeld = true
+        picture.halt()
+        job?.cancel()
+        val connection = api ?: return
+        abandon(connection, left)
+        opening?.let { release(connection, it.id) }
+        opening = null
+        job = scope.launch { keepingAlive(connection, held) { awaitCancellation() } }
+    }
+
     fun leave() {
+        isHeld = false
         val left = watch
         watch = null
         job?.cancel()
@@ -365,6 +385,7 @@ internal class LiveStreamSession(
     private fun begin(next: Watch) {
         val left = watch
         watch = next
+        isHeld = false
         // Before the pause ends: the channel before may be waiting for Play, and this is not it.
         job?.cancel()
         api?.let { connection -> left?.let { abandon(connection, it) } }

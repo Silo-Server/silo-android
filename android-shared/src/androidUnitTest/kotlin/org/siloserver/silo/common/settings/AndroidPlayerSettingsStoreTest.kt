@@ -75,6 +75,16 @@ class AndroidPlayerSettingsStoreTest {
         } finally { client.close() }
     }
 
+    @Test
+    fun `settings under a phone's login never reach a file`() = runTest {
+        val store = AndroidPlayerSettingsStore(
+            mockContextStub(), fakeLegacyCache, { activeProfileId }, { serverUrl }, NoServerSettingsFlusher, saves = false,
+            dataStoreFactory = { _, _ -> error("It would stay on the TV after the phone is gone.") },
+        )
+        store.setVideoGravity("fill")
+        assertEquals("fill", store.videoGravityFlow.first())
+    }
+
     @get:Rule
     val tempFolder = TemporaryFolder()
 

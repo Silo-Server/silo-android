@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +111,8 @@ import org.siloserver.silo.tv.ui.focus.tvFocusSuppressed
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.delay
 import org.koin.compose.viewmodel.koinViewModel
+import kotlinx.coroutines.Job
+import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -233,10 +236,22 @@ fun TvAudiobookPlayerScreen(
     LaunchedEffect(controller, state.isPaused) {
         if (state.isPaused) viewModel.flushPosition()
     }
+    val siloCastReceiver: TvSiloCastReceiver = koinInject()
+    // Leaving ends the session before the screen is gone, which then finds nothing left to end.
+    val sessionStop = remember { mutableStateOf<Job?>(null) }
+    val leave by rememberUpdatedState {
+        exitRequested = true
+        viewModel.flushPosition()
+        sessionStop.value = viewModel.stopPlaybackSession() ?: sessionStop.value
+        onExit()
+    }
     DisposableEffect(Unit) {
+        // Back can have left already, with the server yet to answer. Leaving twice would close the screen below.
+        val registration = siloCastReceiver.registerBook { if (!exitRequested) leave() }
         onDispose {
             viewModel.flushPosition()
-            viewModel.stopPlaybackSession()
+            val stop = viewModel.stopPlaybackSession() ?: sessionStop.value
+            if (stop == null) registration.close() else stop.invokeOnCompletion { registration.close() }
         }
     }
 
@@ -343,12 +358,7 @@ fun TvAudiobookPlayerScreen(
     }
 
     // Back, Stop and the error screen's Back all leave the same way.
-    val exitPlayer: () -> Unit = {
-        exitRequested = true
-        viewModel.flushPosition()
-        viewModel.stopPlaybackSession()
-        onExit()
-    }
+    val exitPlayer: () -> Unit = { leave() }
 
     BackHandler(enabled = true) {
         if (activePanel != AudiobookPanel.None) {

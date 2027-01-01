@@ -637,6 +637,30 @@ class TvLiveTvGuideScreenTest {
         settle()
     }
 
+    /** The guide is made anew under the standby screen once a phone's login is back. Of two handlers the newer one hears of Back. */
+    @Test fun aGuideThatIsCoveredLeavesBackToWhatCoversIt() {
+        store.noteClockOffset(serverMs - System.currentTimeMillis())
+        viewModel = newViewModel(GuideView.FullGuide)
+        var isCovered by mutableStateOf(true)
+        var isGuideNext by mutableStateOf(false)
+        var onStandby = 0
+        var left = 0
+        rule.setContent {
+            backPresses = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
+            if (isCovered) BackHandler { onStandby++ }
+            if (isGuideNext) TvLiveTvGuideScreen(viewModel!!, { left++ }, {}, {}, TvLiveNavigation(), true, {}, isCovered)
+        }
+        isGuideNext = true
+        settle()
+        goBack()
+        assertEquals(1 to 0, onStandby to left)
+        isCovered = false
+        settle()
+        repeat(3) { goBack() }
+        assertEquals(1, onStandby)
+        assertTrue(left > 0, "the guide's own again")
+    }
+
     /** Counts the screens opened. One restored after the app ended is the same screen with another view model. */
     private var screen by mutableIntStateOf(0)
     private val viewer = LiveViewer()
