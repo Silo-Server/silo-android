@@ -469,6 +469,8 @@ private class Exchange(val generation: Long) {
     var lastTune: Tuned? = null
     /** This phone stopped for a channel change, and starts again without being asked, until then. */
     var returnsUntil = 0L
+    /** What last went wrong for this viewer, and when. It can name their rooms. */
+    var latestFailure: Pair<RemoteFailure, Long>? = null
 
     /** The server knows this device by another ID now, and nothing of what was before. */
     fun restart() {
@@ -521,8 +523,6 @@ class RemoteDevices(
     private var exchange = Exchange(-1)
     /** The last word of the connection before, until it is said. A new connection for the same viewer speaks for itself. */
     private var farewell: Pair<AuthScopeSnapshot, Job>? = null
-    /** What last went wrong, and when. */
-    private var latestFailure: Pair<RemoteFailure, Long>? = null
     private var answer: CompletableDeferred<RemoteAnswer>? = null
     private val remembered = MutableStateFlow(emptyList<RemotePermission>())
     /** Whose answers [remembered] holds. They can be read and taken back while Remote is out of reach. */
@@ -651,7 +651,7 @@ class RemoteDevices(
     }
 
     fun dismissFailure() {
-        latestFailure = null
+        exchange.latestFailure = null
         mutable.value = mutable.value.copy(failure = null)
     }
 
@@ -761,7 +761,7 @@ class RemoteDevices(
         closePicker()
         // A channel that stopped here says so in its own place.
         if (channelPlayer?.viewing != null) return dismissFailure()
-        val (failure, at) = latestFailure ?: return
+        val (failure, at) = exchange.latestFailure ?: return
         if (failure.everywhere && SystemClock.elapsedRealtime() - at < FAILURE_RECALLED_MS) connection?.fail(failure.copy())
     }
 
@@ -1150,7 +1150,7 @@ class RemoteDevices(
         }
 
         fun fail(failure: RemoteFailure) {
-            latestFailure = failure to SystemClock.elapsedRealtime()
+            exchange.latestFailure = failure to SystemClock.elapsedRealtime()
             mutable.value = mutable.value.copy(failure = failure)
             work.launch {
                 delay(FAILURE_SHOWN_MS)

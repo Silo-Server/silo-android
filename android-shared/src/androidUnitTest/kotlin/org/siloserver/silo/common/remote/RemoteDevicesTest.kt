@@ -2125,6 +2125,16 @@ class RemoteDevicesTest {
         live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
         devices.closeEmptyPicker()
         assertNull(devices.state.value.failure)
+        live.watch(null)
+
+        devices.tune(tv, channel("ch-6"))
+        settle()
+        server.finish("tune", "failed", "stream_limit_reached")
+        settle()
+        identity.changing(IdentityTransitionKind.PROFILE_SWITCH) { }
+        settle()
+        devices.closeEmptyPicker()
+        assertNull(devices.state.value.failure, "it is none of the next viewer's business")
     }
 
     @Test fun aChannelChangeElsewhereLeavesThePickerAlone() = withChannels(tv = false) {
