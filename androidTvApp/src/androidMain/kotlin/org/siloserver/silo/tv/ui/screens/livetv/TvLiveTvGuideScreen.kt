@@ -113,6 +113,8 @@ fun TvLiveTvGuideScreen(
     liveNavigation: TvLiveNavigation,
     liveTvAvailable: Boolean,
     onNavigate: (TvLiveNavigation.Target) -> Unit,
+    /** The standby screen lies over the guide, and Back is for that one. */
+    isCovered: Boolean = false,
 ) {
     val state by viewModel.state.collectAsState()
     val format = rememberLiveTvFormat(state.chosenTimeZone, state.utcOffsets)
@@ -190,7 +192,7 @@ fun TvLiveTvGuideScreen(
         query = ""
         focusScope.launch { searchFocus.claim() }
     }
-    BackHandler {
+    BackHandler(enabled = !isCovered) {
         when {
             denied -> onBack()
             searching -> cancelSearch()

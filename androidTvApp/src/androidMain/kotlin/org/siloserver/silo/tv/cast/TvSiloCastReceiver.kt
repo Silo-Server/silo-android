@@ -6,6 +6,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.time.Instant
 import java.util.UUID
+import kotlin.properties.Delegates.observable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -164,7 +165,7 @@ class TvSiloCastReceiver(
 
     // The one in-flight handoff. A newer offer from another controller
     // cancels it with `superseded`. Guarded by the receiver lock.
-    private var pendingHandoff: PendingHandoff? = null
+    private var pendingHandoff: PendingHandoff? by observable(null) { _, _, _ -> refreshStarting() }
 
     // Who may reuse the active borrowed identity without a new approval: the
     // connection whose handoff installed it, or whoever presents the resume
@@ -173,6 +174,11 @@ class TvSiloCastReceiver(
 
     private val _standbyState = MutableStateFlow<StandbyState?>(null)
     val standbyState: StateFlow<StandbyState?> = _standbyState.asStateFlow()
+
+    private val _isStarting = MutableStateFlow(false)
+
+    /** A phone is starting something, until its player is there. That may have no picture yet. */
+    val isStarting: StateFlow<Boolean> = _isStarting.asStateFlow()
 
     // Server changes invalidate every handshake. Back only affects active
     // controllers, which we cannot identify until the peer sends its hello.
@@ -187,7 +193,7 @@ class TvSiloCastReceiver(
     // The admitted launch on its way to the player, until its player registers
     // or the launch expires. Non-null holds off other launches and handoffs;
     // cleanup clears it only for its own launch.
-    private var pendingLaunch: AdmittedLaunch? = null
+    private var pendingLaunch: AdmittedLaunch? by observable(null) { _, _, _ -> refreshStarting() }
     private val openingLock = Mutex()
     // The launch whose player registered last. Its player registers again when
     // its screen is recreated (an activity restart), which is allowed only
@@ -369,6 +375,7 @@ class TvSiloCastReceiver(
         issuedIdentity = null
         controllers.values.toList().forEach { it.close() }
         controllers.clear()
+        refreshStarting()
         _standbyState.value = null
         runCatching { serverSocket?.close() }
         serverSocket = null
@@ -539,12 +546,13 @@ class TvSiloCastReceiver(
     /**
      * Back on the TV. It ends only what a phone starts here: the launch under way, and a handoff, which runs from the
      * offer to the launch, shown or not. What is on stays on, or is back, and the phone stays connected. False when
-     * no phone starts anything. Then Back is for the screen it was pressed on.
+     * no phone starts anything. Then Back is for the screen it was pressed on. Asked before every screen; see
+     * [TvLaunchBackKey].
      */
     @Synchronized
     fun backFromLaunch(): Boolean {
         val launch = launchUnderWayLocked()
-        val handingOff = controllers.values.filter { it.preparing != null || it.id == pendingHandoff?.controllerId }
+        val handingOff = handingOffLocked()
         // A phone that changes channel again has both, and follows the newer one.
         handingOff.forEach(::endHandoffLocked)
         if (launch != null) {
@@ -554,10 +562,11 @@ class TvSiloCastReceiver(
         return launch != null || handingOff.isNotEmpty()
     }
 
-    /** Back on the standby screen, as [backFromLaunch]. */
-    fun backOnStandby(): Boolean = backFromLaunch() ||
-        // The player has just taken over from the screen that Back was for.
-        activePlayer != null
+    /** Back on the standby screen, with nothing starting. */
+    fun backOnStandby() {
+        // Or else the player has just taken over from the screen that Back was for.
+        if (activePlayer == null) disconnectRemoteControl()
+    }
 
     /** Caller holds the receiver lock. A launch that still arrives after it opens nothing. */
     private fun endHandoffLocked(session: ControllerSession) {
@@ -2091,8 +2100,18 @@ class TvSiloCastReceiver(
         session.preparingClearJob = null
         if (session.preparing == null) return
         session.preparing = null
+        refreshStarting()
         if (refresh) refreshStandbyState()
     }
+
+    /** Caller holds the receiver lock. */
+    private fun refreshStarting() {
+        _isStarting.value = pendingLaunch != null || handingOffLocked().isNotEmpty()
+    }
+
+    /** The phones between their offer and its launch. Caller holds the receiver lock. */
+    private fun handingOffLocked(): List<ControllerSession> =
+        controllers.values.filter { it.preparing != null || it.id == pendingHandoff?.controllerId }
 
     /**
      * The standby screen shows while nothing is on screen and an authorized,
@@ -2102,6 +2121,7 @@ class TvSiloCastReceiver(
      */
     @Synchronized
     private fun refreshStandbyState() {
+        refreshStarting()
         if (activePlayer != null) {
             _standbyState.value = null
             return

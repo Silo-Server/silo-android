@@ -440,8 +440,7 @@ class TvSiloCastChannelHandoffTest {
         }
     }
 
-    /** Back, on the standby screen or in the player, whichever is there. */
-    private fun backDuringALaunch() = assertTrue(onMain { if (screen.viewer.channel == null) tv.receiver.backOnStandby() else tv.receiver.backFromLaunch() })
+    private fun backDuringALaunch() = assertTrue(onMain { tv.receiver.backFromLaunch() })
 
     @Test fun backEndsAChannelThatIsOpeningAndKeepsThePhone() {
         tv.Phone(features = knowsChannels).use { phone ->
@@ -457,7 +456,7 @@ class TvSiloCastChannelHandoffTest {
             backDuringALaunch()
             assertEquals("controller_cancelled", phone.cancelled().reason)
             eventually("the TV waits for the phone") { screen.viewer.channel == null && tv.receiver.standbyState.value?.let { it.preparing == null } == true }
-            assertFalse(tv.receiver.backOnStandby(), "Back disconnects again")
+            assertFalse(tv.receiver.backFromLaunch(), "Back disconnects again")
 
             // With a channel on, that one goes on.
             phone.opens("ch-6", "third")
@@ -480,9 +479,9 @@ class TvSiloCastChannelHandoffTest {
         val film = SiloCastLaunchRequest(ReceiverOverTheWire.SERVER_ID, SiloCastPlaybackRequest("movie-1", startFromBeginning = true))
         fun back(phone: ReceiverOverTheWire.Phone) {
             assertNotNull(tv.receiver.standbyState.value?.preparing)
-            assertTrue(tv.receiver.backOnStandby())
+            assertTrue(tv.receiver.backFromLaunch())
             assertEquals("controller_cancelled", phone.cancelled().reason)
-            assertFalse(tv.receiver.backOnStandby(), "Back disconnects again")
+            assertFalse(tv.receiver.backFromLaunch(), "Back disconnects again")
         }
         tv.Phone(features = knowsChannels).use { phone ->
             tv.api.pollStatus = "pending"
@@ -562,6 +561,30 @@ class TvSiloCastChannelHandoffTest {
         }
     }
 
+    /** The film stops for the phone's channel, which takes a moment. Nothing opens after Back, and Back was still the launch's. */
+    @Test fun backWhileTheFilmClosesForAChannelEndsTheChannel() {
+        onMain { Film() }
+        val stopped = CompletableDeferred<Unit>()
+        liveStopped.set(stopped)
+        tv.Phone(features = knowsChannels).use { phone ->
+            assertFalse(tv.receiver.isStarting.value)
+            phone.offer { it.copy(profileId = "profile-1", replaceConfirmed = true, replacingContentId = "movie-1") }
+            eventually("the film makes way") { "film stopped tv" in timeline }
+            assertTrue(tv.receiver.isStarting.value)
+            stopped.complete(Unit)
+            phone.await<SiloCastMessage.HandoffReady>()
+            assertTrue(tv.receiver.isStarting.value, "the launch comes next")
+            backInThePlayer(phone)
+            eventually("that is over") { !tv.receiver.isStarting.value }
+            phone.asksFor("ch-5", "late")
+            phone.errorCode()
+            assertNull(onScreen())
+
+            phone.opens("ch-6", "second")
+            assertFalse(tv.receiver.isStarting.value, "its player is there")
+        }
+    }
+
     /** Channel up twice: the phone follows the newer request, also while the TV still opens the first. */
     @Test fun backEndsAChannelAndTheOfferOfTheNextOne() {
         tv.Phone(features = knowsChannels).use { phone ->
@@ -570,7 +593,7 @@ class TvSiloCastChannelHandoffTest {
             phone.await<SiloCastMessage.HandoffReady>()
             backDuringALaunch()
             assertEquals(setOf("request", "newer"), setOf(phone.cancelled().requestId, phone.cancelled().requestId))
-            assertFalse(tv.receiver.backOnStandby(), "Back disconnects again")
+            assertFalse(tv.receiver.backFromLaunch(), "Back disconnects again")
         }
     }
 
