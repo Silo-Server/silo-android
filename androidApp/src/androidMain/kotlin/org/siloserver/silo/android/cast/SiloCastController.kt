@@ -2066,7 +2066,7 @@ class SiloCastController(
                 val offer = lastOffer?.takeIf {
                     it.first == cancel.requestId && pendingHandoff?.takeIf { now -> now.requestId == cancel.requestId }?.handoffReady?.isCompleted != false
                 }
-                if (offer != null && _state.value.launch?.channel != null) {
+                if (offer != null) {
                     failLaunch(
                         cancel.message?.let(SiloCastText::Verbatim) ?: SiloCastText.Res(CommonR.string.cast_remote_error_setupCancelled),
                         offer.second,

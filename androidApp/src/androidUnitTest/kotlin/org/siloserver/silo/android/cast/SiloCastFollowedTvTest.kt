@@ -331,6 +331,14 @@ class SiloCastFollowedTvTest {
             Thread.sleep(200)
             assertEquals(0 to 0, stopped to office.channels.size)
         }
+        // So is one about a film.
+        office.beforeReady = { holds.isHolding = true }
+        assertTrue(phone.controller.launchOnConnectedTarget(film("first")))
+        phone.eventually("the phone reads that") { phone.controller.state.value.launch == null }
+        holds.isHolding = false
+        Thread.sleep(200)
+        assertTrue(office.launches.isEmpty())
+        assertTrue(phone.controller.state.value.isConnected)
     }
 
     /** While it holds, what one coroutine wakes up waits, and only what comes from outside goes on. */
