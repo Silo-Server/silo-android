@@ -473,6 +473,23 @@ private class Exchange(val generation: Long) {
     var returnsUntil = 0L
     /** What last went wrong for this viewer, and when. It can name their rooms. */
     var latestFailure: Pair<RemoteFailure, Long>? = null
+    /** When this screen went, until it is back. */
+    var goneSince: Long? = null
+        private set
+
+    /** The server may send a `start` that this screen would carry out without asking anybody. */
+    val expectsStart get() = consent.isNotEmpty() || SystemClock.elapsedRealtime() < returnsUntil
+
+    fun goes() { goneSince = SystemClock.elapsedRealtime() }
+
+    /** An activity made anew goes on. An app that had really gone opens nothing by itself. */
+    fun comesBack() {
+        val since = goneSince ?: return
+        goneSince = null
+        if (SystemClock.elapsedRealtime() - since < REBUILT_WITHIN_MS) return
+        consent.clear()
+        returnsUntil = 0
+    }
 
     /** The server knows this device by another ID now, and nothing of what was before. */
     fun restart() {
@@ -487,6 +504,11 @@ private class Exchange(val generation: Long) {
     fun agree(operation: String) {
         consent.add(operation)
         if (consent.size > 16) consent.remove(consent.first())
+    }
+
+    companion object {
+        /** As long as an activity takes to be made anew, with some to spare. */
+        const val REBUILT_WITHIN_MS = 2_000L
     }
 }
 
@@ -713,6 +735,7 @@ class RemoteDevices(
                 channel.value = null
             }
             if (generation != exchange.generation) exchange = Exchange(generation)
+            exchange.comesBack()
             channelStarts.value = null
             if (retained?.first != generation) retained = null
             answersOf = null
@@ -1149,8 +1172,11 @@ class RemoteDevices(
             val left = exchange
             val told = channel.value?.viewing
             val unanswered = mutable.value.roster?.commands.orEmpty().filter { it.channelId != null }
-            if (told == null && unanswered.isEmpty()) return
+            // After the `stop` of a channel change comes a `start`.
+            val startComes = playedHere() == null && (left.expectsStart || unanswered.any { it.action == "stop" && it.operationAction == "tune" })
+            if (told == null && unanswered.isEmpty() && !startComes) return
             val viewings = setOfNotNull(told, opening?.viewing)
+            left.goes()
             farewell = scope to lasting.launch {
                 val freed = withTimeoutOrNull(STOP_ANSWER_MS) { awaitFreed(viewings) } != null
                 withTimeoutOrNull(FAREWELL_MS) {
@@ -1162,6 +1188,26 @@ class RemoteDevices(
                     if (!freed) return@withTimeoutOrNull
                     if (exchange === left && channel.value?.viewing == told) channel.value = null
                     api.remoteSync(scope, base.copy(revision = left.revision, waitMs = 0))
+                    if (startComes) refuseStarts(left)
+                }
+            }
+        }
+
+        /** The app has gone between the `stop` and the `start` of a channel change, and the other rooms wait for its answer. */
+        private suspend fun refuseStarts(left: Exchange) {
+            delay(Exchange.REBUILT_WITHIN_MS)
+            // An activity made anew carries out the start.
+            if (left.goneSince == null) return
+            while (true) {
+                val result = api.remoteSync(scope, base.copy(revision = left.revision, waitMs = FAREWELL_MS.toInt()))
+                if (result !is ApiResult.Success) {
+                    delay(UNREACHED_MS)
+                    continue
+                }
+                left.revision = result.data.revision
+                for (command in result.data.commands.filter { it.action == "start" || it.action == "restore" }) {
+                    val answer = left.answers.getOrPut(command.id) { RemoteResponse(command.id, "failed") }
+                    (api.remoteRespond(scope, answer) as? ApiResult.Success)?.let { left.revision = it.data.revision }
                 }
             }
         }

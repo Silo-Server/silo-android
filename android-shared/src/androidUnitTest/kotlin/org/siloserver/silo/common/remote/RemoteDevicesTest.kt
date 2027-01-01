@@ -2114,6 +2114,50 @@ class RemoteDevicesTest {
         assertEquals(listOf("ready", "started"), server.replies.map { it.result })
     }
 
+    /** The screen goes off between the `stop` and the `start` of a change that another device made. */
+    @Test fun anAppThatGoesDuringAChannelChangeSaysSoAndOpensNothingLater() {
+        fun changed(reached: Boolean) = withChannels(tv = false) {
+            live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+            settle()
+            server.publish(commands = listOf(channelCommand("stop", "ch-5", session = viewing(1), operationAction = "tune")))
+            settle()
+            leave()
+            server.offline = !reached
+            val start = channelCommand("start", "ch-6", opens = viewing(2), operationAction = "tune")
+            server.publish(commands = listOf(start))
+            advanceTimeBy(8_000)
+            assertEquals(if (reached) listOf("ended", "failed") else listOf("ended"), server.replies.map { it.result })
+            advanceTimeBy(20_000)
+            server.offline = false
+            // Without an answer the server still waits for one.
+            if (reached) server.publish(commands = listOf(start.copy(id = "later")))
+            val before = server.replies.size
+            enter()
+            settle()
+            settle()
+            assertEquals(listOf("failed"), server.replies.drop(before).map { it.result })
+            assertEquals(emptyList(), live.opened)
+        }
+        changed(reached = true)
+        changed(reached = false)
+    }
+
+    /** A rotation is no reason to leave the other rooms. */
+    @Test fun aScreenMadeAnewDuringAChannelChangeGoesOn() = withChannels(tv = false) {
+        live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
+        settle()
+        server.publish(commands = listOf(channelCommand("stop", "ch-5", session = viewing(1), operationAction = "tune")))
+        settle()
+        // It is back soon, and the server takes longer than that to answer.
+        server.networkMs = 3_000
+        leave()
+        advanceTimeBy(1_000)
+        enter()
+        server.publish(commands = listOf(channelCommand("start", "ch-6", opens = viewing(2), operationAction = "tune")))
+        repeat(10) { settle() }
+        assertEquals(listOf("ended", "started"), server.replies.map { it.result })
+    }
+
     /** The server would count on this screen until its lease runs out, and the other rooms would wait as long. */
     @Test fun anAppThatGoesSaysSoOnceItsStreamIsFree() = withChannels {
         live.watch(RemoteChannel(viewing(1), "ch-5", paused = false))
