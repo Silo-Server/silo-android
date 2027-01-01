@@ -409,6 +409,10 @@ class SiloCastController(
     @Volatile
     private var lastOffer: Pair<String, String>? = null
 
+    /** The TV took an offer back whose launch was on its way already. It answers that one too, until the next is sent. */
+    @Volatile
+    private var answersCancelledLaunch = false
+
     /**
      * [rokuStore]'s records, read once here (one small value from the
      * already-open encrypted preferences) so a dial never races the load,
@@ -587,6 +591,7 @@ class SiloCastController(
                     val isSent = send(launch) {
                         // It may have waited behind another frame for a while.
                         requireSameViewer(viewer)
+                        answersCancelledLaunch = false
                         // Mark the launch before the write. A fast TV can answer before
                         // the sending coroutine resumes, especially on a same-title reload.
                         _state.update {
@@ -653,7 +658,7 @@ class SiloCastController(
                     // The TV turned this handoff down (another device's play
                     // superseded it, a watch party is on); the session stays.
                     _state.update { it.playFailedOn(target, error.text) }
-                    _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
+                    signalFailure(error.text)
                 }
             } catch (error: SiloCastUnpickedTv) {
                 connectionMutex.withLock {
@@ -797,7 +802,11 @@ class SiloCastController(
             if (!failed) return@update it
             it.playFailed(message ?: it.error)
         }
-        if (failed) _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
+        if (failed) signalFailure(message)
+    }
+
+    private fun signalFailure(error: SiloCastText?) {
+        if (error?.isFailure != false) _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
     }
 
     /** The launched item's detail: its display title, and a Roku launch's subtitle ordinal. */
@@ -2080,13 +2089,15 @@ class SiloCastController(
             }
             is SiloCastMessage.HandoffCancel -> {
                 val cancel = message.handoffCancel
+                val cancelled = CancelledOnTv.takeIf { cancel.reason == SiloCastHandoffCancelReason.ControllerCancelled }
                 // The TV said that it is ready, which this phone may still be taking in, and changed its mind.
                 val offer = lastOffer?.takeIf {
                     it.first == cancel.requestId && pendingHandoff?.takeIf { now -> now.requestId == cancel.requestId }?.handoffReady?.isCompleted != false
                 }
                 if (offer != null) {
+                    answersCancelledLaunch = _state.value.launch?.let { it.id == offer.second && it.isSent } == true
                     failLaunch(
-                        cancel.message?.let(SiloCastText::Verbatim) ?: SiloCastText.Res(CommonR.string.cast_remote_error_setupCancelled),
+                        cancelled ?: cancel.message?.let(SiloCastText::Verbatim) ?: SiloCastText.Res(CommonR.string.cast_remote_error_setupCancelled),
                         offer.second,
                     )
                 }
@@ -2094,7 +2105,7 @@ class SiloCastController(
                     val error = SiloCastHandoffRefusal(
                         reason = cancel.reason,
                         nowPlaying = cancel.nowPlaying,
-                        text = cancel.message?.let { message ->
+                        text = cancelled ?: cancel.message?.let { message ->
                             when (cancel.reason) {
                                 SiloCastHandoffCancelReason.HandoffFailed, SiloCastHandoffCancelReason.ServerUnreachable ->
                                     tvErrorText(message, _state.value.connectedTarget?.isRoku == true, it.serverUrl)
@@ -2223,6 +2234,9 @@ class SiloCastController(
                 val channelLaunch = launch?.takeIf { it.channel != null }
                 if (sessionIsAutoResumed && !remoteScreenVisible) {
                     quietDisconnect()
+                } else if (answersCancelledLaunch && message.error.code in LATE_LAUNCH_ERRORS) {
+                    // The viewer knows already that it was cancelled.
+                    answersCancelledLaunch = false
                 } else if (launch != null && !launch.isSent && message.error.code in LAUNCH_ERRORS) {
                     // About a launch before this one, whose own answer to its offer is `handoff_cancel`.
                     launch.channel?.earlierMayPlay = false
@@ -2366,6 +2380,7 @@ class SiloCastController(
         heartbeatJob = null
         pendingHandoff?.cancel()
         pendingHandoff = null
+        answersCancelledLaunch = false
         negotiatedVersion.cancel()
         tvFeatures = emptySet()
         // An error from this stream says nothing about the next one's goodbye.
@@ -2493,6 +2508,9 @@ class SiloCastController(
 
         /** Those that answer a launch, and never its offer. */
         val LAUNCH_ERRORS = setOf(SiloCastCloseReason.LaunchTimeout, SiloCastChannelError.Unavailable, SiloCastChannelError.StreamLimit)
+
+        /** Those with which a TV turns down a launch that comes after it took the offer back. */
+        val LATE_LAUNCH_ERRORS = LAUNCH_ERRORS + setOf("handoff_required", SiloCastHandoffCancelReason.LaunchPending, "launch_failed")
 
         /** Those that never answer the launch of a channel. */
         val CONTROL_ONLY_ERRORS = setOf("command_failed", "rate_limited")
