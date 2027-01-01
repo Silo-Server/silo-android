@@ -1,7 +1,6 @@
 package org.siloserver.silo.android.cast
 
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Looper
 import androidx.core.app.NotificationChannelCompat
@@ -169,7 +168,7 @@ class SiloCastMediaSessionService : MediaSessionService() {
             .build()
         // Refused to an app in the background that was started without such a request, and not needed then.
         runCatching {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            startForeground(NOTIFICATION_ID, notification)
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
     }
