@@ -54,7 +54,9 @@ internal class TvLaunchBackCallback(
         val isNeeded = isStarting || isTaken
         if (isNeeded == isRegistered) return
         isRegistered = isNeeded
-        if (isNeeded) dispatcher.registerOnBackInvokedCallback(PRIORITY, this) else dispatcher.unregisterOnBackInvokedCallback(this)
+        // The handlers of the screens have the default priority.
+        if (isNeeded) dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, this)
+        else dispatcher.unregisterOnBackInvokedCallback(this)
     }
 
     override fun onBackStarted(backEvent: BackEvent) { isTaken = endLaunch() }
@@ -70,11 +72,6 @@ internal class TvLaunchBackCallback(
     private fun end() {
         isTaken = false
         update()
-    }
-
-    private companion object {
-        /** Before everything in this window. */
-        const val PRIORITY = OnBackInvokedDispatcher.PRIORITY_OVERLAY + 1
     }
 }
 

@@ -47,7 +47,7 @@ class TvLaunchBackTest {
         var registered: OnBackInvokedCallback? = null
         val dispatcher = object : OnBackInvokedDispatcher {
             override fun registerOnBackInvokedCallback(priority: Int, callback: OnBackInvokedCallback) {
-                assertTrue(priority > OnBackInvokedDispatcher.PRIORITY_OVERLAY)
+                assertTrue(priority > OnBackInvokedDispatcher.PRIORITY_DEFAULT)
                 registered = callback
             }
             override fun unregisterOnBackInvokedCallback(callback: OnBackInvokedCallback) { registered = null }
