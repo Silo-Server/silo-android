@@ -528,7 +528,7 @@ fun LiveTvDestination(
         scheduled = scheduled,
         owner = LocalLifecycleOwner.current,
         onExit = onExit,
-        onClosePlayer = { if (!receiver.backFromLaunch()) viewer.leave(guide, close = closeOnTv) },
+        onClosePlayer = { viewer.leave(guide, close = closeOnTv) },
         onOpenGuide = { viewer.leave(guide, GuideView.FullGuide, closeOnTv) },
         awaitStopped = receiver::awaitStopped,
         // With the activity the receiver stops, and that hands the phone's login back.
@@ -544,6 +544,7 @@ fun LiveTvDestination(
                 liveNavigation = liveNavigation,
                 liveTvAvailable = liveTvAvailable,
                 onNavigate = onNavigate,
+                isCovered = receiver.standbyState.collectAsState().value != null,
             )
         },
         scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format, display, picture, remote, onExit = { viewer.leave(guide) }) },

@@ -139,6 +139,8 @@ import org.siloserver.silo.android.cast.SiloCastArtwork
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.cast.SiloCastControllerState
 import org.siloserver.silo.android.cast.SiloCastResourceReplaceText
+import org.siloserver.silo.android.cast.SiloCastText
+import org.siloserver.silo.android.cast.isFailure
 import org.siloserver.silo.android.cast.resolve
 import org.siloserver.silo.android.cast.tvErrorText
 import org.siloserver.silo.android.ui.components.LeftToRight
@@ -266,7 +268,7 @@ fun SiloCastRemoteScreen(
         }
         val playbackError = playback?.error?.takeIf { launch == null && it.isNotBlank() }
             ?.let { tvErrorText(it, state.connectedTarget?.isRoku == true) }
-        val error = (playbackError ?: state.error)?.resolve()
+        val error = playbackError ?: state.error
         when {
             state.isReconnecting -> RemoteStatus(
                 title = stringResource(CommonR.string.cast_reconnecting),
@@ -559,7 +561,7 @@ private fun RemoteTopBar(
 private fun RemoteStatus(
     title: String,
     detail: String? = null,
-    error: String? = null,
+    error: SiloCastText? = null,
     busy: Boolean = false,
     action: String?,
     onClick: () -> Unit,
@@ -573,10 +575,11 @@ private fun RemoteStatus(
         if (busy) {
             CircularProgressIndicator(color = RemoteOnSurface, strokeWidth = 3.dp)
         } else {
+            val failed = error?.isFailure == true
             Icon(
-                if (error == null) TvRemoteIcon else Icons.Outlined.TvOff,
+                if (failed) Icons.Outlined.TvOff else TvRemoteIcon,
                 contentDescription = null,
-                tint = if (error == null) RemoteOnSurface else SiloAccent.Red,
+                tint = if (failed) SiloAccent.Red else RemoteOnSurface,
                 modifier = Modifier.size(52.dp),
             )
         }
@@ -591,7 +594,7 @@ private fun RemoteStatus(
         if (!detail.isNullOrBlank()) {
             Text(detail, style = MaterialTheme.typography.bodyLarge, color = RemoteSecondary, textAlign = TextAlign.Center)
         }
-        if (!error.isNullOrBlank()) RemoteErrorBanner(error)
+        if (error != null) RemoteErrorBanner(error)
         rooms()
         if (action != null) {
             RemoteGlassButton(onClick) { RemoteButtonLabel(action) }
@@ -600,15 +603,17 @@ private fun RemoteStatus(
 }
 
 @Composable
-private fun RemoteErrorBanner(message: String) {
+private fun RemoteErrorBanner(error: SiloCastText) {
+    val message = error.resolve().ifBlank { return }
+    val color = if (error.isFailure) SiloAccent.Red else RemoteOnSurface
     Text(
         message,
         style = MaterialTheme.typography.bodyMedium,
-        color = SiloAccent.Red,
+        color = color,
         textAlign = TextAlign.Center,
         modifier = Modifier
             .semantics { liveRegion = LiveRegionMode.Polite }
-            .background(SiloAccent.Red.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+            .background(color.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
             .padding(horizontal = 16.dp, vertical = 12.dp),
     )
 }
@@ -649,7 +654,7 @@ private fun RemoteNowPlaying(
     state: SiloCastControllerState,
     artwork: SiloCastArtwork,
     transitioning: Boolean,
-    error: String?,
+    error: SiloCastText?,
     controller: SiloCastController,
     devices: RemoteDevices,
 ) {
@@ -718,7 +723,7 @@ private fun RemoteNowPlaying(
                         RemoteSecondaryControls(active, state.supportsPlaybackSpeed, split, controller)
                     }
                 }
-                if (!error.isNullOrBlank()) RemoteErrorBanner(error)
+                if (error != null) RemoteErrorBanner(error)
             }
         }
         val nowPlaying: @Composable () -> Unit = {

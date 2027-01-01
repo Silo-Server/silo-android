@@ -40,6 +40,12 @@ sealed interface SiloCastText {
     }
 }
 
+/** The viewer went back, stopped it or chose something else on the TV. In words of this phone's language, whatever the TV says. */
+internal val CancelledOnTv = SiloCastText.Res(CommonR.string.cast_remote_error_cancelledOnTv)
+
+/** Not for what the viewer did themself. */
+internal val SiloCastText.isFailure: Boolean get() = this != CancelledOnTv
+
 @Composable
 fun SiloCastText.resolve(): String {
     return resolve(LocalResources.current)

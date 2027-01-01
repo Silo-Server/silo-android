@@ -117,6 +117,7 @@ import org.siloserver.silo.tv.watchnext.WatchNextSeeder
 import org.siloserver.silo.tv.cast.RemotePlaybackIdentityManager
 import org.siloserver.silo.tv.auth.TvSignOut
 import org.siloserver.silo.tv.auth.TvSignOutResult
+import org.siloserver.silo.tv.cast.TakeBackForLaunches
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.common.profiles.ProfileSelectionPrompt
@@ -2557,6 +2558,9 @@ fun TvAppNavigation(
     // Above the player, which can close or open underneath it.
     org.siloserver.silo.tv.ui.screens.player.TvRoomsPickerHost(remoteDevices)
 
+    val isPhoneStarting by siloCastReceiver.isStarting.collectAsState()
+    TakeBackForLaunches(siloCastReceiver, isPhoneStarting || liveViewer?.isLaunching == true)
+
     val shownStandby = siloCastStandby?.takeIf { it.shouldShowOn(currentEntry?.destination?.route, liveViewer) }
     // Below the top navigation and the player's top row, above its transport.
     RemotePlaybackStatus(
@@ -2572,7 +2576,7 @@ fun TvAppNavigation(
         TvSiloCastStandbyView(
             state = state,
             onDisconnect = siloCastReceiver::disconnectRemoteControl,
-            onBack = { if (!siloCastReceiver.backOnStandby()) siloCastReceiver.disconnectRemoteControl() },
+            onBack = siloCastReceiver::backOnStandby,
         )
     }
     diagnosticsState.prompt

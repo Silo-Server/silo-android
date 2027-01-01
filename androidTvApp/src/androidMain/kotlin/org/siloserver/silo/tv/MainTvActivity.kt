@@ -67,6 +67,7 @@ import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.SectionRepository
 import org.siloserver.silo.repository.port.HomeCachePort
+import org.siloserver.silo.tv.cast.TvLaunchBackKey
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
@@ -108,6 +109,8 @@ class MainTvActivity : ComponentActivity() {
     // the navigation Composable can consume it once the auth chain has landed
     // the user on Main — see [handleIntent] and the collector in TvAppNavigation.
     private val pendingDeepLink: MutableStateFlow<Uri?> by inject(named("pendingDeepLink"))
+
+    private val launchBackKey = TvLaunchBackKey { get<TvSiloCastReceiver>(TvSiloCastReceiver::class.java).backFromLaunch() }
 
     companion object {
         // The startup splash plays once per process (a genuine cold launch). It
@@ -394,7 +397,7 @@ class MainTvActivity : ComponentActivity() {
         } else {
             event
         }
-        if (TvPlayerRemoteKeyBridge.dispatch(translatedEvent)) return true
+        if (launchBackKey.handle(translatedEvent) || TvPlayerRemoteKeyBridge.dispatch(translatedEvent)) return true
         return super.dispatchKeyEvent(translatedEvent)
     }
 

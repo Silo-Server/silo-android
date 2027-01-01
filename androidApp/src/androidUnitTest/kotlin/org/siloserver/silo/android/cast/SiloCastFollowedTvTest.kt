@@ -335,7 +335,7 @@ class SiloCastFollowedTvTest {
             }
             val regretted = phone.sends("ch-5")
             phone.eventually("the phone reads that") { phone.controller.state.value.launch == null }
-            assertIs<SiloCastChannelOutcome.Refused>(phone.endOf(regretted))
+            assertEquals(cancelledOnTv, assertIs<SiloCastChannelOutcome.Refused>(phone.endOf(regretted)).why)
             waits.set(false)
             Thread.sleep(200)
             assertEquals(0 to 0, stopped to office.channels.size)
@@ -682,6 +682,48 @@ class SiloCastFollowedTvTest {
         assertEquals(listOf("next"), bedroom.launches)
         assertEquals(3, bedroom.hellos)
         assertFalse(SiloCastLaunchFeedback.Failed in heard, "$heard")
+    }
+
+    /** The phone says so in its own language, whatever the TV's words, and without the signal of a failure. */
+    @Test fun aPlayCancelledOnTheTvIsNoFailure() {
+        bedroom.thinks = true
+        val phone = Phone()
+        phone.controller.connect(bedroom.target)
+        phone.eventually("it connects") { phone.controller.state.value.playbackState != null }
+        val heard = CopyOnWriteArrayList<SiloCastLaunchFeedback>()
+        val listening = CoroutineScope(Dispatchers.Default).launch(start = CoroutineStart.UNDISPATCHED) {
+            phone.controller.launchFeedback.collect(heard::add)
+        }
+        phone.plays("next")
+        phone.eventually("the TV is asked") { bedroom.offers.size == 1 }
+        bedroom.takesBack(bedroom.offers.last().requestId)
+        phone.eventually("the viewer hears why") { phone.controller.state.value.let { it.launch == null && it.error == cancelledOnTv } }
+        bedroom.thinks = false
+
+        bedroom.failsWith = "No room."
+        phone.plays("next")
+        phone.eventually("that one is a failure") { SiloCastLaunchFeedback.Failed in heard }
+        listening.cancel()
+        assertEquals(SiloCastText.Verbatim("No room."), phone.controller.state.value.error)
+        assertEquals(1, heard.count { it == SiloCastLaunchFeedback.Failed })
+    }
+
+    /** It was on its way when the viewer pressed Back, and the TV turns it down after it took the offer back. */
+    @Test fun theAnswerToALaunchThatWasCancelledSaysNothingNew() {
+        office.signedIn = true
+        val phone = Phone().onAChannel()
+        phone.sends("ch-5")
+        phone.eventually("the TV is asked") { office.channels.size == 1 }
+        office.takesBack(office.offers.last().requestId)
+        office.refuses("handoff_required")
+        phone.eventually("the viewer hears why") { phone.controller.state.value.let { it.launch == null && it.error != null } }
+        Thread.sleep(300)
+        assertEquals(cancelledOnTv, phone.controller.state.value.error)
+
+        phone.sends("ch-6")
+        phone.eventually("the TV is asked again") { office.channels.size == 2 }
+        office.refuses("handoff_required")
+        phone.eventually("that one has an answer of its own") { phone.controller.state.value.error == SiloCastText.Verbatim("No.") }
     }
 
     @Test fun aPlayAlsoEndsWhenTheViewersOtherChoiceCannotBeReached() {
@@ -1123,6 +1165,8 @@ class SiloCastFollowedTvTest {
         assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), shownFor("This TV can't reach fixture.example."))
         assertEquals(SiloCastText.Verbatim("This TV can't reach Home."), shownFor("This TV can't reach Home."))
     }
+
+    private val cancelledOnTv = SiloCastText.Res(CommonR.string.cast_remote_error_cancelledOnTv)
 
     private fun film(id: String) = SiloCastPlaybackRequest(contentId = id, startFromBeginning = true)
 
