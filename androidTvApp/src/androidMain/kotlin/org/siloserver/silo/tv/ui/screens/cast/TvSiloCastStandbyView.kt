@@ -3,6 +3,7 @@ package org.siloserver.silo.tv.ui.screens.cast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +62,19 @@ fun TvSiloCastStandbyView(
     LaunchedEffect(hasFocus) { if (!hasFocus) disconnectFocus.requestFocus() }
     BackHandler(onBack = onDisconnect)
     RemoteStatus(state, onDisconnect, Modifier.focusRequester(disconnectFocus).onFocusChanged { hasFocus = it.isFocused })
+}
+
+/** Instead of the guide for the moment until the phone's profile, whose guide it is, is signed out. Nothing can be picked. */
+@Composable
+internal fun TvHandBackScreen() {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    BackHandler { }
+    val loading = stringResource(CommonR.string.common_loading)
+    Box(
+        Modifier.fillMaxSize().background(Color.Black).focusRequester(focus).focusable().semantics { contentDescription = loading },
+        contentAlignment = Alignment.Center,
+    ) { RemoteLaunchIndicator(Modifier.size(96.dp), RemoteBlue) }
 }
 
 /** Never steal focus from the player or cover a recovery prompt. */

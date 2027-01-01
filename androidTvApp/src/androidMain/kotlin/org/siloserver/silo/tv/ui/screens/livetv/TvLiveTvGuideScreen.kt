@@ -169,9 +169,10 @@ fun TvLiveTvGuideScreen(
     var listHasFocus by remember { mutableStateOf(false) }
     val searchFocus = remember { TvFocusClaim() }
     var filtersOpen by remember(denied) { mutableStateOf(false) }
-    var searching by rememberSaveable { mutableStateOf(state.search.isNotEmpty()) }
+    // The guide keeps the words while a channel is open. Another profile's are gone with its guide.
+    var searching by remember(state.searchClears) { mutableStateOf(state.search.isNotEmpty()) }
     val searchField = remember { TvFocusClaim() }
-    var query by rememberSaveable { mutableStateOf(state.search) }
+    var query by remember(state.searchClears) { mutableStateOf(state.search) }
     // Back from the player with a search open, the viewer returns to its results and not to the field.
     val searchedBefore = remember { searching }
     var entry by remember { mutableIntStateOf(1) }

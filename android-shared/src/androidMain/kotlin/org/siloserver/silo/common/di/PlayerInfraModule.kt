@@ -29,6 +29,7 @@ import org.siloserver.silo.common.settings.DefaultServerSettingsFlusher
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.LibraryPlaybackPrefsStore
 import org.siloserver.silo.common.settings.OverlayPrefsStore
+import org.siloserver.silo.common.settings.NoServerSettingsFlusher
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.ServerDrivenConfigRefresher
 import org.siloserver.silo.common.settings.SeekIntervalStore
@@ -70,6 +71,8 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import org.koin.android.ext.koin.androidContext
+import org.koin.core.qualifier.named
+import org.koin.core.scope.Scope
 import org.koin.dsl.binds
 import org.koin.dsl.module
 
@@ -85,6 +88,39 @@ private fun ServerRegistry.openProfileChanges(): Flow<Boolean> = activeEntry
     .distinctUntilChanged()
     .drop(1)
     .map { (_, _, profileId) -> !profileId.isNullOrBlank() && activeAccount.value?.needsSignIn != true }
+
+/** The settings of whoever is signed in, read and changed like the saved ones, and gone with this store. */
+val UnsavedPlayerSettings = named("unsavedPlayerSettings")
+
+private fun Scope.playerSettingsStore(saves: Boolean): PlayerSettingsStore {
+    val registry = get<ServerRegistry>()
+    val profileChangeSignal = registry.activeEntry
+        .map { it?.accountId to it?.profileId }
+        .distinctUntilChanged()
+        .map { Unit }
+    val serverChangeSignal = registry.activeEntry
+        .map { it?.url }
+        .distinctUntilChanged()
+        .map { Unit }
+    return AndroidPlayerSettingsStore(
+        context = androidContext(),
+        legacyCache = get(),
+        getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
+        getServerUrl = { get<TokenManager>().getServerUrl() },
+        getAuthScope = { get<TokenManager>().snapshotCurrentScope() },
+        serverSettingsFlusher = if (saves) get() else NoServerSettingsFlusher,
+        profileChangeSignal = profileChangeSignal,
+        serverChangeSignal = serverChangeSignal,
+        settingsRepository = get<SettingsRepository>(),
+        // Reuse the same device id the rest of the app sends to the
+        // server so settings scope stays in lockstep with what the
+        // server records as `device_id` for each override.
+        getDeviceId = { get<DeviceMetadataProvider>().current()?.id },
+        contractRevision = get(),
+        getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
+        saves = saves,
+    )
+}
 
 /**
  * Phase 0 player infrastructure DI module.
@@ -370,34 +406,8 @@ val playerInfraModule = module {
     // and the current server URL via TokenManager — both of which the auth
     // flow keeps up to date (TokenManager.setServerUrl on connect, profile id
     // saved on profile selection).
-    single<PlayerSettingsStore> {
-        val registry = get<ServerRegistry>()
-        val profileChangeSignal = registry.activeEntry
-            .map { it?.accountId to it?.profileId }
-            .distinctUntilChanged()
-            .map { Unit }
-        val serverChangeSignal = registry.activeEntry
-            .map { it?.url }
-            .distinctUntilChanged()
-            .map { Unit }
-        AndroidPlayerSettingsStore(
-            context = androidContext(),
-            legacyCache = get(),
-            getActiveProfileId = { get<ProfileRepository>().getActiveProfileId() },
-            getServerUrl = { get<TokenManager>().getServerUrl() },
-            getAuthScope = { get<TokenManager>().snapshotCurrentScope() },
-            serverSettingsFlusher = get(),
-            profileChangeSignal = profileChangeSignal,
-            serverChangeSignal = serverChangeSignal,
-            settingsRepository = get<SettingsRepository>(),
-            // Reuse the same device id the rest of the app sends to the
-            // server so settings scope stays in lockstep with what the
-            // server records as `device_id` for each override.
-            getDeviceId = { get<DeviceMetadataProvider>().current()?.id },
-            contractRevision = get(),
-            getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
-        )
-    }
+    single<PlayerSettingsStore> { playerSettingsStore(saves = true) }
+    factory<PlayerSettingsStore>(UnsavedPlayerSettings) { playerSettingsStore(saves = false) }
 
     single<LibraryPlaybackPrefsStore> {
         DefaultLibraryPlaybackPrefsStore(

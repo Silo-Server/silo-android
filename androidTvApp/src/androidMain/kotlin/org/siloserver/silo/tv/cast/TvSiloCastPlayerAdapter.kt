@@ -24,6 +24,15 @@ interface TvSiloCastPlayer {
     /** One channel gives way to another in its own player. Anything else ends first. */
     val isChannel: Boolean get() = false
 
+    /** The name of the channel that is on, for a phone that doesn't know channels. */
+    val channelName: String? get() = null
+
+    /** A newer launch of a channel is being looked up. What still opens here no longer counts. */
+    fun holdLaunch() = Unit
+
+    /** Nothing comes of the newer launch. What was on before both comes [back], unless the viewer chose something here. */
+    fun endHeldLaunch(back: Boolean) = Unit
+
     /** What a phone without `live_tv_v1` sees and controls instead. Null is a TV with nothing on. */
     fun withoutChannel(): TvSiloCastPlayer? = this
 }

@@ -470,10 +470,8 @@ val androidTvModule = module {
             deviceIdProvider = {
                 org.siloserver.silo.common.pairing.PairingDeviceId.stable(androidContext())
             },
-            awaitPlaybackTeardown = {
-                playbackLifecycle.awaitPendingStop()
-                liveCleanup.settled()
-            },
+            awaitPlaybackTeardown = playbackLifecycle::awaitPendingStop,
+            awaitLiveTeardown = liveCleanup::settled,
             inWatchParty = {
                 get<org.siloserver.silo.repository.WatchTogetherRepository>().roomSnapshot.value != null
             },
@@ -575,7 +573,6 @@ val androidTvModule = module {
         val playerSettings = get<org.siloserver.silo.common.settings.PlayerSettingsStore>()
         val playbackLifecycle = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()
         val identityManager = get<RemotePlaybackIdentityManager>()
-        val liveCleanup = get<org.siloserver.silo.common.livetv.LiveStreamCleanup>()
         org.siloserver.silo.tv.auth.TvSignOut(
             authRepository = get(),
             tokenManager = get(),
@@ -587,10 +584,9 @@ val androidTvModule = module {
                 kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
             ),
             flushPendingSettings = playerSettings::flushPendingDeviceSettings,
-            awaitPlaybackStop = {
-                playbackLifecycle.awaitPendingStop()
-                liveCleanup.settled()
-            },
+            // Bounded by itself.
+            awaitPlaybackStop = get<TvSiloCastReceiver>()::awaitStopsBeforeLogout,
+            playbackStopTimeoutMs = org.siloserver.silo.common.livetv.LiveStreamCleanup.LIMIT_MS,
             borrowedIdentity = { identityManager.activeIdentity?.generationId },
             endBorrowedIdentity = { identityManager.end(it) },
             clearProfileCaches = {
@@ -793,7 +789,16 @@ val androidTvModule = module {
             identityTransitions = get(),
         )
     }
+    single {
+        val borrowed = get<RemotePlaybackIdentityManager>()
+        org.siloserver.silo.tv.ui.screens.livetv.TvChannelSettings(
+            saved = get(),
+            borrowedLogin = { borrowed.activeIdentity?.generationId },
+            unsaved = { get(org.siloserver.silo.common.di.UnsavedPlayerSettings) },
+        )
+    }
     viewModel { params ->
+        val launch = params.get<TvPlayerLaunchArgs>()
         TvPlayerViewModel(
             videoPlaybackCoordinator = get(),
             playbackSessionManager = get(),
@@ -801,7 +806,7 @@ val androidTvModule = module {
             capabilityDetector = get(),
             // Phase 3 TV uplift dependencies (per-profile settings, intro
             // auto-skip controller, lifecycle, sleep timer).
-            playerSettingsStore = get(),
+            playerSettingsStore = if (launch.channel == null) get() else get<org.siloserver.silo.tv.ui.screens.livetv.TvChannelSettings>().current(),
             introAutoSkipController = get(),
             // A factory binding: this is a second, independent instance.
             segmentSkipController = get(),
@@ -813,7 +818,7 @@ val androidTvModule = module {
             finalPlaybackPositionWriter = get(),
             catalogRepository = get(),
             serverReachabilityMonitor = get(),
-            launchArgs = params.get<TvPlayerLaunchArgs>(),
+            launchArgs = launch,
             shuffleFeatureStore = get(),
             sectionRepository = get(),
             // The process-wide monitor (PlayerModule): the buffering-quality

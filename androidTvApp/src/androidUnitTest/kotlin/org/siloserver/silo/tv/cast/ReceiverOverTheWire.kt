@@ -23,21 +23,31 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManagerImpl
 
 /** A receiver on its real socket, and phones that talk to it over TLS. */
-internal class ReceiverOverTheWire(awaitPlaybackTeardown: suspend () -> Unit = {}) : Closeable {
+internal class ReceiverOverTheWire(
+    awaitPlaybackTeardown: suspend () -> Unit = {},
+    awaitLiveTeardown: suspend () -> Unit = {},
+    /** Runs before a channel is read, with its ID. */
+    beforeLookup: suspend (String) -> Unit = {},
+) : Closeable {
     /** The lineup of whoever is signed in. */
     val channels = mutableMapOf<String, TvChannel>()
+    val identity = DefaultIdentityTransitionBarrier()
     val api = FakeRemotePlaybackApi()
     val tokens = TokenManagerImpl()
     val receiver = TvSiloCastReceiver(
         advertiser = SiloCastNsdAdvertiser(RuntimeEnvironment.getApplication(), { "TV" }, { "tv-device" }),
         serverRegistry = registry(ServerEntry(id = "tv-server", url = "https://tv.example.test", fetchedName = "TV server")),
         tokenManager = tokens,
-        identityTransitions = DefaultIdentityTransitionBarrier(),
+        identityTransitions = identity,
         identityManager = RemotePlaybackIdentityManager(api, tokens, deviceNameProvider = { "TV" }),
         deviceNameProvider = { "TV" },
         deviceIdProvider = { "tv-device" },
         awaitPlaybackTeardown = awaitPlaybackTeardown,
-        findChannel = { id -> channels[id]?.let { ApiResult.Success(it) } ?: ApiResult.Error(404, "not_found", "") },
+        awaitLiveTeardown = awaitLiveTeardown,
+        findChannel = { id ->
+            beforeLookup(id)
+            channels[id]?.let { ApiResult.Success(it) } ?: ApiResult.Error(404, "not_found", "")
+        },
     )
 
     /** A phone signed in to another server than the TV's, so it needs a handoff. */

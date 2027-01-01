@@ -71,6 +71,8 @@ class AndroidPlayerSettingsStore(
     private val contractRevision: SettingsContractRevision? = null,
     /** The active saved account; each account's profiles keep their own files. */
     private val getActiveAccountId: suspend () -> String? = DefaultNullStringProvider,
+    /** False keeps what is read or changed for as long as this store, and never in a file. */
+    private val saves: Boolean = true,
     private val dataStoreFactory: (accountId: String?, profileId: String) -> DataStore<Preferences> = { accountId, profileId ->
         PreferenceDataStoreFactory.create(
             produceFile = { context.preferencesDataStoreFile(fileNameFor(accountId, profileId)) },
@@ -144,7 +146,7 @@ class AndroidPlayerSettingsStore(
 
     private fun storeFor(scope: Scope): DataStore<Preferences> =
         synchronized(storeCache) {
-            storeCache.getOrPut(scope.storeName) { dataStoreFactory(scope.accountId, scope.profileId) }
+            storeCache.getOrPut(scope.storeName) { if (saves) dataStoreFactory(scope.accountId, scope.profileId) else MemoryPreferences() }
         }
 
     private suspend fun ensureMigrated(scope: Scope, store: DataStore<Preferences>, isCurrent: suspend () -> Boolean = { true }) {
