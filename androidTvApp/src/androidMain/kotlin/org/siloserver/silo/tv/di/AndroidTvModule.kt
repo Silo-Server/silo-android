@@ -459,6 +459,7 @@ val androidTvModule = module {
         val playbackLifecycle = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()
         val activeProfiles = get<org.siloserver.silo.model.profile.ActiveProfileStore>()
         val serverIdentities = get<org.siloserver.silo.repository.ServerIdentityRepository>()
+        val liveCleanup = get<org.siloserver.silo.common.livetv.LiveStreamCleanup>()
         TvSiloCastReceiver(
             advertiser = get(),
             serverRegistry = get(),
@@ -469,7 +470,10 @@ val androidTvModule = module {
             deviceIdProvider = {
                 org.siloserver.silo.common.pairing.PairingDeviceId.stable(androidContext())
             },
-            awaitPlaybackTeardown = playbackLifecycle::awaitPendingStop,
+            awaitPlaybackTeardown = {
+                playbackLifecycle.awaitPendingStop()
+                liveCleanup.settled()
+            },
             inWatchParty = {
                 get<org.siloserver.silo.repository.WatchTogetherRepository>().roomSnapshot.value != null
             },

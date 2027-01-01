@@ -192,13 +192,10 @@ internal fun tvIsAlreadyShowingItemDetail(
 /** Destinations that own an active playback session. */
 private val tvPlayerRoutes = setOf(TvRoute.Player.ROUTE, TvRoute.AudiobookPlayer.ROUTE)
 
-// Between scheduled programs the current media player unregisters, but the
-// viewer still owns the screen and the remote can select another station.
-internal fun TvSiloCastReceiver.StandbyState.shouldShowOn(route: String?, viewer: LiveViewer?): Boolean {
-    if (preparing != null || route != TvRoute.LiveTv.route) return true
-    val station = viewer?.channel ?: return true
-    return station.mode == "live"
-}
+// A channel has the screen for as long as it is open. No media player is registered for a source channel,
+// nor between the programs of a scheduled one.
+internal fun TvSiloCastReceiver.StandbyState.shouldShowOn(route: String?, viewer: LiveViewer?): Boolean =
+    preparing != null || route != TvRoute.LiveTv.route || viewer?.channel == null
 
 /**
  * What to do with a playback request given what is already on top.

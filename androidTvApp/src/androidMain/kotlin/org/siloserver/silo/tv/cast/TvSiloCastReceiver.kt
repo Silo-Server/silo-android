@@ -53,6 +53,7 @@ import org.siloserver.silo.common.cast.SiloCastFrameBuffer
 import org.siloserver.silo.common.cast.SiloCastNsdAdvertiser
 import org.siloserver.silo.common.lan.SiloCastTls
 import org.siloserver.silo.common.lan.SiloCastTlsSession
+import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.ServerRegistry
@@ -170,6 +171,10 @@ class TvSiloCastReceiver(
 
     @Volatile
     private var activePlayer: ActivePlayer? = null
+
+    /** See [registerLiveScreen]. */
+    @Volatile
+    private var liveScreen: LiveScreen? = null
     private val volumeTracker = SiloCastVolumeTracker()
     private val launchRequestChannel = Channel<Launch>(capacity = 1)
     val launchRequests: Flow<Launch> = launchRequestChannel.receiveAsFlow()
@@ -446,6 +451,17 @@ class TvSiloCastReceiver(
             // After the slot is cleared: a handoff waiting on this checks it next.
             player.unregistered.complete(Unit)
         }
+    }
+
+    /**
+     * Registers the Live TV screen. A source channel has no registered player, so without this a handoff would
+     * take the TV's login from under it, and nobody would be asked. [current] is the open channel, if any, and
+     * [stop] closes it before it returns.
+     */
+    fun registerLiveScreen(current: () -> TvChannel?, stop: () -> Unit): Closeable {
+        val screen = LiveScreen(current, stop)
+        liveScreen = screen
+        return Closeable { if (liveScreen === screen) liveScreen = null }
     }
 
     /**
@@ -1234,7 +1250,7 @@ class TvSiloCastReceiver(
     }
 
     /**
-     * Stops the registered player and waits for its server session to close.
+     * Stops the registered player or the open channel and waits for its server session to close.
      * An approved handoff runs this just before it installs the phone's
      * identity, including for a title the TV started under its own account:
      * the player's stop rides on the identity it started under, so after the
@@ -1243,21 +1259,29 @@ class TvSiloCastReceiver(
      * own identity cleanup until the swap is done.
      */
     private suspend fun stopPlayerBeforeIdentitySwap() {
-        val player = activePlayer ?: return
-        withContext(Dispatchers.Main.immediate) {
-            player.adapter.handle(SiloCastControlCommand(name = SiloCastControlCommand.Stop))
+        val player = activePlayer
+        // A scheduled channel closes with its player. Between programs it has none.
+        val channel = liveScreen?.takeIf { player == null && channelOnScreen() != null }
+        if (player != null || channel != null) withContext(Dispatchers.Main.immediate) {
+            player?.adapter?.handle(SiloCastControlCommand(name = SiloCastControlCommand.Stop))
+            channel?.stop?.invoke()
         }
         val tornDown = withTimeoutOrNull(PLAYBACK_TEARDOWN_TIMEOUT_MS) {
             // The exit queues the session stop before the route unregisters.
-            player.unregistered.await()
+            player?.unregistered?.await()
             awaitPlaybackTeardown()
         } != null
         // The player or its session stop outlived the teardown limit, or
         // something started playing meanwhile; swapping the identity now would
         // strand that session.
-        if (!tornDown || activePlayer != null) {
+        if (!tornDown || activePlayer != null || channelOnScreen() != null) {
             throw RemotePlaybackHandoffException("The TV is still playing. Try again.")
         }
+    }
+
+    private suspend fun channelOnScreen(): TvChannel? {
+        val screen = liveScreen ?: return null
+        return withContext(Dispatchers.Main.immediate) { screen.current() }
     }
 
     /** The handoff refused just before it would stop what plays; see [titleNeedingConsent]. */
@@ -1268,7 +1292,7 @@ class TvSiloCastReceiver(
      * handoff may go ahead (see [TvSiloCastReceiverPolicy.needsReplaceConfirmation]).
      */
     private suspend fun titleNeedingConsent(session: ControllerSession, offer: SiloCastHandoffOffer): SiloCastNowPlayingSummary? {
-        val titleOnScreen = synchronized(this) { activePlayer != null || pendingLaunch != null }
+        val titleOnScreen = synchronized(this) { activePlayer != null || pendingLaunch != null } || channelOnScreen() != null
         if (!titleOnScreen || !session.supports(SiloCastFeature.ReplaceConfirmation)) return null
         val nowPlaying = nowPlayingSummary()
         val needsConsent = TvSiloCastReceiverPolicy.needsReplaceConfirmation(
@@ -1303,11 +1327,12 @@ class TvSiloCastReceiver(
 
     private suspend fun nowPlayingSummary(): SiloCastNowPlayingSummary {
         val state = withContext(Dispatchers.Main.immediate) { activePlayer?.stateProvider?.invoke() }
+        val channel = if (state == null) channelOnScreen() else null
         val identity = identityManager.activeIdentity
         val startedByPhone = identity != null && activePlayer?.identityGeneration == identity.generationId
         return SiloCastNowPlayingSummary(
-            contentId = state?.contentId?.takeIf { it.isNotEmpty() },
-            title = state?.title?.takeIf { it.isNotBlank() } ?: "a title",
+            contentId = state?.contentId?.takeIf { it.isNotEmpty() } ?: channel?.id,
+            title = state?.title?.takeIf { it.isNotBlank() } ?: channel?.name?.takeIf { it.isNotBlank() } ?: "a title",
             subtitle = state?.subtitle?.takeIf { it.isNotBlank() },
             // Under a borrowed identity only its own name is right; a phone
             // that sent none leaves it null ("Someone"), never the TV's profile.
@@ -2041,6 +2066,9 @@ class TvSiloCastReceiver(
         val serverId: String?,
         val serverIdentity: String?,
     )
+
+    /** The Live TV screen: the channel it has open now, if any, and how to close it. */
+    private class LiveScreen(val current: () -> TvChannel?, val stop: () -> Unit)
 
     private data class ActivePlayer(
         val adapter: TvSiloCastPlayerAdapter,

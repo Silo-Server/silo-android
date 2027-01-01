@@ -75,8 +75,9 @@ val playerModule = module {
     }
 
     single { LiveStreamActivity() }
+    single { org.siloserver.silo.common.livetv.LiveStreamCleanup() }
     viewModel {
-        LiveStreamPlayer(get(PLAYER_HTTP_DATA_SOURCE_FACTORY_QUALIFIER), get()) { context ->
+        LiveStreamPlayer(get(PLAYER_HTTP_DATA_SOURCE_FACTORY_QUALIFIER), get(), get()) { context ->
             liveHevc(context, get(), get())
         }
     }
