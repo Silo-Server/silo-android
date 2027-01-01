@@ -537,29 +537,31 @@ class TvSiloCastReceiver(
     }
 
     /**
-     * Back on the TV. While a phone's channel opens, that ends the launch and what was on before is back; the phone
-     * stays connected. False without such a launch.
-     */
-    fun backFromChannelLaunch(): Boolean {
-        val id = synchronized(this) { launchUnderWayLocked()?.takeIf { it.isChannel }?.id } ?: return false
-        cancelLaunch(id, WENT_BACK_MESSAGE, back = true)
-        return true
-    }
-
-    /**
-     * Back on the standby screen. It ends what the TV prepares for a phone, which stays connected: a launch on its
-     * way, or the handoff before it, and then a launch that still arrives opens nothing. False when it prepares nothing.
+     * Back on the TV. It ends only what a phone starts here: the launch under way, and a handoff, which runs from the
+     * offer to the launch, shown or not. What is on stays on, or is back, and the phone stays connected. False when
+     * no phone starts anything. Then Back is for the screen it was pressed on.
      */
     @Synchronized
-    fun backOnStandby(): Boolean {
-        // The player has just taken over from the screen that Back was for.
-        if (activePlayer != null) return true
-        pendingLaunch?.let {
-            cancelLaunch(it.id, WENT_BACK_MESSAGE, back = true)
-            return true
+    fun backFromLaunch(): Boolean {
+        val launch = launchUnderWayLocked()
+        val handingOff = controllers.values.filter { it.preparing != null || it.id == pendingHandoff?.controllerId }
+        // A phone that changes channel again has both, and follows the newer one.
+        handingOff.forEach(::endHandoffLocked)
+        if (launch != null) {
+            cancelLaunch(launch.id, WENT_BACK_MESSAGE, back = true)
+            activePlayer?.onScreen?.let { player -> scope?.launch(Dispatchers.Main.immediate) { player.leaveLaunch() } }
         }
-        val session = preparingSessionLocked() ?: return false
-        val handoff = session.handoff ?: return false
+        return launch != null || handingOff.isNotEmpty()
+    }
+
+    /** Back on the standby screen, as [backFromLaunch]. */
+    fun backOnStandby(): Boolean = backFromLaunch() ||
+        // The player has just taken over from the screen that Back was for.
+        activePlayer != null
+
+    /** Caller holds the receiver lock. A launch that still arrives after it opens nothing. */
+    private fun endHandoffLocked(session: ControllerSession) {
+        val handoff = session.handoff ?: return
         if (pendingHandoff === handoff) pendingHandoff = null
         handoff.job?.cancel()
         session.readyGeneration = null
@@ -576,7 +578,6 @@ class TvSiloCastReceiver(
                     ?.let { scheduleIdentityEnd(it.generationId, delayMs = 0) }
             }
         }
-        return true
     }
 
     private fun cancelLaunch(id: String, message: String, back: Boolean) = endLaunch(id, back) { launch ->

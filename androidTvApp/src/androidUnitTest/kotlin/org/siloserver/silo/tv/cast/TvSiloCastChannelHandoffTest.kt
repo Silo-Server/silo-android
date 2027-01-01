@@ -43,6 +43,7 @@ import org.siloserver.silo.cast.SiloCastChannelLaunchRequest
 import org.siloserver.silo.cast.SiloCastControlCommand
 import org.siloserver.silo.cast.SiloCastFeature
 import org.siloserver.silo.cast.SiloCastHandoffCancel
+import org.siloserver.silo.cast.SiloCastHandoffOffer
 import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastMessage
 import org.siloserver.silo.cast.SiloCastPlaybackRequest
@@ -440,7 +441,7 @@ class TvSiloCastChannelHandoffTest {
     }
 
     /** Back, on the standby screen or in the player, whichever is there. */
-    private fun backDuringALaunch() = assertTrue(onMain { if (screen.viewer.channel == null) tv.receiver.backOnStandby() else screen.remote.backFromLaunch() })
+    private fun backDuringALaunch() = assertTrue(onMain { if (screen.viewer.channel == null) tv.receiver.backOnStandby() else tv.receiver.backFromLaunch() })
 
     @Test fun backEndsAChannelThatIsOpeningAndKeepsThePhone() {
         tv.Phone(features = knowsChannels).use { phone ->
@@ -471,7 +472,7 @@ class TvSiloCastChannelHandoffTest {
             backDuringALaunch()
             assertEquals("controller_cancelled", phone.cancelled().reason)
             eventually("ch-6 is back") { screen.opens("ch-6") }
-            assertFalse(tv.receiver.backFromChannelLaunch())
+            assertFalse(tv.receiver.backFromLaunch())
         }
     }
 
@@ -513,6 +514,63 @@ class TvSiloCastChannelHandoffTest {
             Thread.sleep(200)
             back(phone)
             phone.opens("ch-5", "second")
+        }
+    }
+
+    /** In the player. The next one is for the player itself. */
+    private fun backInThePlayer(phone: ReceiverOverTheWire.Phone, request: String = "request") {
+        assertTrue(onMain { tv.receiver.backFromLaunch() })
+        assertEquals("controller_cancelled" to request, phone.cancelled().let { it.reason to it.requestId })
+        assertFalse(onMain { tv.receiver.backFromLaunch() }, "the next one is for the player")
+    }
+
+    @Test fun backDuringAHandoffLeavesTheChannelThatIsOn() {
+        val consent = { offer: SiloCastHandoffOffer -> offer.copy(replaceConfirmed = true, replacingContentId = "ch-5") }
+        watchOnTheTv("ch-5")
+        val own = viewing()
+        tv.Phone(features = knowsChannels).use { phone ->
+            tv.api.pollStatus = "pending"
+            phone.offer(consent)
+            phone.await<SiloCastMessage.HandoffChallenge>()
+            backInThePlayer(phone)
+            tv.api.pollStatus = "approved"
+            assertEquals("ch-5" to own, onScreen() to viewing())
+
+            // The phone's own channel is on. The TV is ready at once for the next one.
+            phone.offer(consent)
+            phone.await<SiloCastMessage.HandoffReady>()
+            phone.opens("ch-6", "first")
+            val first = viewing()
+            phone.handOff()
+            backInThePlayer(phone)
+            phone.asksFor("ch-7", "late")
+            assertEquals("handoff_required", phone.errorCode())
+            assertEquals("ch-6" to first, onScreen() to viewing())
+            assertFalse("ch-7" in asked)
+            phone.opens("ch-7", "second")
+        }
+    }
+
+    @Test fun backDuringAHandoffLeavesTheFilmThatIsOn() {
+        val film = onMain { Film() }
+        tv.Phone(features = knowsChannels).use { phone ->
+            tv.api.pollStatus = "pending"
+            phone.offer { it.copy(replaceConfirmed = true, replacingContentId = "movie-1") }
+            phone.await<SiloCastMessage.HandoffChallenge>()
+            backInThePlayer(phone)
+            assertEquals(emptyList(), film.handled)
+        }
+    }
+
+    /** Channel up twice: the phone follows the newer request, also while the TV still opens the first. */
+    @Test fun backEndsAChannelAndTheOfferOfTheNextOne() {
+        tv.Phone(features = knowsChannels).use { phone ->
+            phone.waitsFor("ch-5", "first")
+            phone.offer { it.copy(requestId = "newer") }
+            phone.await<SiloCastMessage.HandoffReady>()
+            backDuringALaunch()
+            assertEquals(setOf("request", "newer"), setOf(phone.cancelled().requestId, phone.cancelled().requestId))
+            assertFalse(tv.receiver.backOnStandby(), "Back disconnects again")
         }
     }
 
