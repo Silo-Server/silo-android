@@ -159,6 +159,10 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     internal var pausedWhenLeft = false
         private set
 
+    /** Another device took the channel over, or is about to. */
+    var gaveWay by mutableStateOf(false)
+        private set
+
     /** The app went away while the channel was in its small window. */
     internal var leftFromWindow = false
         private set
@@ -537,9 +541,27 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
 
     internal fun leftApp(fromWindow: Boolean, paused: Boolean) {
         away = true
-        pausedWhenLeft = paused
+        if (!gaveWay) pausedWhenLeft = paused
         leftFromWindow = fromWindow
         scheduledStatus = StreamStatus()
+    }
+
+    /**
+     * Another device is about to play a channel, and the account may have one stream only. The one here stops and
+     * stays on the screen, until [takeBack] starts it again or the viewer closes it.
+     */
+    fun giveWay(stream: LiveStreamPlayer, scheduled: LiveTvChannelViewModel) {
+        val station = channel ?: return
+        if (gaveWay) return
+        if (!away) pausedWhenLeft = (if (station.mode == "live") stream.state.value else scheduledStatus).paused
+        gaveWay = true
+        scheduledStatus = StreamStatus()
+        stopSessions(stream, scheduled)
+        releaseScheduled?.invoke()
+    }
+
+    fun takeBack() {
+        gaveWay = false
     }
 
     internal fun returnedToApp() {
@@ -553,6 +575,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         shownWhileHeld = false
         request?.let(::beginLaunch)
         settling = settle
+        gaveWay = false
         pausedWhenLeft = false
         countStepsFrom(null)
         refusedSwitch = null
@@ -624,6 +647,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         scheduledStop = null
         liveStopped = false
         away = false
+        gaveWay = false
         leftFromWindow = false
         listChoice = null
         listStart = null
@@ -796,9 +820,9 @@ fun BindLiveViewer(
 ) {
     val station = viewer.channel
     val context = LocalContext.current
-    LaunchedEffect(station?.id, viewer.away, viewer.scheduledStop, viewer.liveStopped) {
+    LaunchedEffect(station?.id, viewer.away, viewer.gaveWay, viewer.scheduledStop, viewer.liveStopped) {
         // The picture was stopped as the app left, or after ten minutes of trying.
-        if (viewer.away || viewer.scheduledStop != null) return@LaunchedEffect
+        if (viewer.away || viewer.gaveWay || viewer.scheduledStop != null) return@LaunchedEffect
         if (station != null && viewer.settling) delay(SETTLE_MS)
         if (station?.mode == "live") {
             viewer.stopScheduled(scheduled)

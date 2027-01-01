@@ -57,6 +57,9 @@ class SiloCastMediaSessionService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var mediaSessionBitmapLoader: SiloMediaSessionBitmapLoader? = null
     private lateinit var scope: CoroutineScope
+
+    /** A start reached this service. One that stops before that still owes the system a notification, and it ends the app. */
+    private var isStarted = false
     private var stateJob: Job? = null
     private var artworkJob: Job? = null
     private var seekIntervalJob: Job? = null
@@ -93,9 +96,7 @@ class SiloCastMediaSessionService : MediaSessionService() {
                     targetName = state.connectedTarget?.name,
                     artworkUrl = artworkUrl.takeIf { playback?.artworkKey == artworkContentId },
                 )
-                if (playback?.isIdle != false) {
-                    pauseAllPlayersAndStopSelf()
-                }
+                if (isStarted && playback?.isIdle != false) pauseAllPlayersAndStopSelf()
             }
         }
         // Notification / headset seek increments follow the profile-wide video
@@ -140,6 +141,8 @@ class SiloCastMediaSessionService : MediaSessionService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        isStarted = true
+        if (controller.state.value.playbackState?.isIdle != false) pauseAllPlayersAndStopSelf()
         return START_NOT_STICKY
     }
 

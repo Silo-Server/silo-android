@@ -19,6 +19,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -258,6 +259,41 @@ class SiloCastFollowedTvTest {
         office.refuses("stream_limit")
         phone.eventually("the phone says why") { state.value.launch == null }
         assertEquals(SiloCastText.Res(CommonR.string.tv_live_refused_limit_title), state.value.error)
+    }
+
+    @Test fun theChannelHereStopsOnceTheTvIsReadyAndBeforeTheTvOpensItsOwn() {
+        office.signedIn = true
+        val phone = Phone()
+        phone.controller.connect(office.target)
+        phone.eventually("it is connected") { phone.controller.state.value.playsChannels == true }
+        office.shows("ch-1", request = null)
+        phone.eventually("a channel is on") { phone.controller.state.value.channelId == "ch-1" }
+        val asked = CompletableDeferred<Unit>()
+        val answered = CompletableDeferred<Unit>()
+        phone.controller.freeStreamHere = {
+            asked.complete(Unit)
+            answered.await()
+        }
+        val sports = TvChannel("ch-5", "Sports")
+        phone.controller.launchChannelOnConnectedTarget(sports)
+        phone.eventually("the stream here ends") { asked.isCompleted }
+        assertEquals(1, office.offers.size, "the TV has agreed by then")
+        assertEquals(0, office.channels.size, "and has yet to be asked for the channel")
+        answered.complete(Unit)
+        phone.eventually("the TV is asked") { office.channels.size == 1 }
+        office.refuses("stream_limit")
+        assertEquals(SiloCastController.ChannelLaunch.Refused, runBlocking { phone.controller.awaitChannel(sports) })
+
+        phone.controller.freeStreamHere = { throw SiloCastFailure(CommonR.string.cast_remote_error_unableToCast) }
+        phone.controller.launchChannelOnConnectedTarget(sports)
+        assertEquals(SiloCastController.ChannelLaunch.Refused, runBlocking { phone.controller.awaitChannel(sports) })
+        assertEquals(1, office.channels.size, "no stream is free for it")
+
+        phone.controller.freeStreamHere = { phone.scope = phone.scope.copy(profileId = "p2", identityGeneration = 1) }
+        phone.controller.launchChannelOnConnectedTarget(sports)
+        assertEquals(SiloCastController.ChannelLaunch.Refused, runBlocking { phone.controller.awaitChannel(sports) })
+        assertEquals(SiloCastText.Res(CommonR.string.cast_remote_error_serverChanged), phone.controller.state.value.error)
+        assertEquals(1, office.channels.size, "another profile did not pick it")
     }
 
     @Test fun aChannelLeftOnTheTvBeforeItsPictureIsNotWaitedFor() {

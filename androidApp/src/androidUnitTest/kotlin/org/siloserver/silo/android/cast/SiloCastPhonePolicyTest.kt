@@ -11,18 +11,19 @@ import org.siloserver.silo.common.cast.SiloCastTarget
 /** The phone's rules for a TV that keeps several controllers (silo-apple SiloControlPhonePolicy). */
 class SiloCastPhonePolicyTest {
     @Test
-    fun resumeTokensBelongToOneTvServerAndProfile() {
+    fun resumeTokensBelongToOneTvServerAccountAndProfile() {
         val tokens = SiloCastResumeTokens { lhs, rhs -> lhs == rhs }
-        tokens.store("tok-1", tvId = "tv-1", serverId = "srv-1", profileId = "alex")
-        assertEquals("tok-1", tokens.token("tv-1", "srv-1", "alex"))
-        assertNull(tokens.token("tv-2", "srv-1", "alex"))
-        assertNull(tokens.token("tv-1", "srv-2", "alex"))
-        assertNull(tokens.token("tv-1", "srv-1", "sam"))
+        tokens.store("tok-1", tvId = "tv-1", serverId = "srv-1", accountId = "a", profileId = "alex")
+        assertEquals("tok-1", tokens.token("tv-1", "srv-1", "a", "alex"))
+        assertNull(tokens.token("tv-2", "srv-1", "a", "alex"))
+        assertNull(tokens.token("tv-1", "srv-2", "a", "alex"))
+        assertNull(tokens.token("tv-1", "srv-1", "a", "sam"))
+        assertNull("another account can have a profile with the same id", tokens.token("tv-1", "srv-1", "b", "alex"))
 
         // A ready without a token (older TV, or a reused identity) keeps the last one.
-        tokens.store(null, tvId = "tv-1", serverId = "srv-1", profileId = "alex")
-        tokens.store("", tvId = "tv-1", serverId = "srv-1", profileId = "alex")
-        assertEquals("tok-1", tokens.token("tv-1", "srv-1", "alex"))
+        tokens.store(null, tvId = "tv-1", serverId = "srv-1", accountId = "a", profileId = "alex")
+        tokens.store("", tvId = "tv-1", serverId = "srv-1", accountId = "a", profileId = "alex")
+        assertEquals("tok-1", tokens.token("tv-1", "srv-1", "a", "alex"))
     }
 
     private val target = SiloCastTarget(deviceId = "tv-1", name = "Living Room", host = "10.0.0.2", port = 4711, version = 2)

@@ -13,7 +13,9 @@ import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastNowPlayingSummary
 import org.siloserver.silo.common.cast.SiloCastTarget
+import org.siloserver.silo.network.AuthScopeSnapshot
 import java.util.UUID
+import kotlinx.coroutines.Deferred
 
 /**
  * A Roku takes `launch` track indexes as the values `/api/v2/playback/start`
@@ -114,6 +116,8 @@ data class SiloCastPendingReplace(
     val prompt: SiloCastReplaceReason,
     /** Consent sent with the launch once the user agrees. */
     val consent: SiloCastReplaceConsent,
+    /** Who picked it. Nobody else can agree to it. */
+    val owner: Deferred<AuthScopeSnapshot?>? = null,
 ) {
     fun message(text: SiloCastReplaceText): String = when (prompt) {
         is SiloCastReplaceReason.FromTv ->
@@ -216,21 +220,21 @@ object SiloCastReplacePrompt {
 class SiloCastResumeTokens(
     private val serverIdsMatch: (String?, String?) -> Boolean,
 ) {
-    private data class Entry(val serverId: String, val profileId: String, val token: String)
+    private data class Entry(val serverId: String, val accountId: String?, val profileId: String, val token: String)
 
     private val entries = mutableMapOf<String, Entry>()
 
     @Synchronized
-    fun token(tvId: String, serverId: String, profileId: String): String? {
+    fun token(tvId: String, serverId: String, accountId: String?, profileId: String): String? {
         val entry = entries[tvId] ?: return null
-        if (!serverIdsMatch(entry.serverId, serverId) || entry.profileId != profileId) return null
+        if (!serverIdsMatch(entry.serverId, serverId) || entry.accountId != accountId || entry.profileId != profileId) return null
         return entry.token
     }
 
     @Synchronized
-    fun store(token: String?, tvId: String, serverId: String, profileId: String) {
+    fun store(token: String?, tvId: String, serverId: String, accountId: String?, profileId: String) {
         if (token.isNullOrEmpty()) return
-        entries[tvId] = Entry(serverId, profileId, token)
+        entries[tvId] = Entry(serverId, accountId, profileId, token)
     }
 }
 

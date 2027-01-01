@@ -33,11 +33,16 @@ import androidx.navigation.NavHostController
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.cast.SiloCastController
+import org.siloserver.silo.android.cast.SiloCastFailure
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.navigation.SoloPlayer
@@ -49,6 +54,7 @@ import org.siloserver.silo.android.ui.screens.player.PlayerScreen
 import org.siloserver.silo.android.ui.screens.player.PlayerViewModel
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.LivePictureInPicture
+import org.siloserver.silo.common.livetv.LiveStreamCleanup
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveTrack
 import org.siloserver.silo.common.livetv.LiveTvFormat
@@ -59,6 +65,7 @@ import org.siloserver.silo.common.livetv.ScheduledChannelWaiting
 import org.siloserver.silo.common.livetv.StreamStatus
 import org.siloserver.silo.common.livetv.TrackPlayback
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
+import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.player.video.ChannelPlaybackContext
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.livetv.ChannelPhase
@@ -66,6 +73,7 @@ import org.siloserver.silo.livetv.ChannelPlay
 import org.siloserver.silo.livetv.GuideView
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.livetv.TvHomeRow
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.viewmodel.GuideFilter
 import org.siloserver.silo.viewmodel.LiveTvChannelViewModel
 import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
@@ -233,6 +241,9 @@ internal fun channelPlaybackRequest(
     }
 }
 
+/** How long the server may take to answer a stop, as on a TV. */
+private const val STOP_TIMEOUT_MS = 15_000L
+
 private const val HOME_SOURCE_KEY = "tvHomeSource"
 private const val HOME_FILTER_KEY = "tvHomeFilter"
 private const val HOME_CHANNEL_KEY = "tvHomeChannel"
@@ -279,31 +290,55 @@ fun LiveTvDestination(
     val silocast: SiloCastController = koinInject()
     val resources = LocalResources.current
     val context = LocalContext.current
+    val stream: LiveStreamPlayer = koinViewModel()
+    val liveStops: LiveStreamCleanup = koinInject()
+    val programStops: PlaybackSessionLifecycle = koinInject()
     DisposableEffect(viewer, silocast, guard, navController, resources) {
         var sending: Job? = null
         fun remote() {
             viewer.close()
             navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true }
         }
-        suspend fun send(station: TvChannel, here: () -> Unit) {
+        suspend fun send(station: TvChannel, owner: Deferred<AuthScopeSnapshot?>, here: () -> Unit) {
             val onTv = silocast.takesChannels()
-            if (onTv == false || onTv == true && !silocast.launchChannelOnConnectedTarget(station)) return here()
-            if (onTv == true && viewer.channel == null) return remote()
-            // The channel that plays here goes on until the TV has the new one.
-            if (onTv == true && silocast.awaitChannelTaken(station)) return remote()
+            if (onTv == false) return here()
+            if (onTv == true && silocast.launchChannelOnConnectedTarget(station, owner)) {
+                if (viewer.channel == null) return remote()
+                // Until the TV is ready the channel here plays on, and it comes back when the TV doesn't open the new one.
+                val became = silocast.awaitChannel(station)
+                when {
+                    viewer.channel == null -> Unit
+                    became == SiloCastController.ChannelLaunch.Playing -> return remote()
+                    became == SiloCastController.ChannelLaunch.Refused -> viewer.takeBack()
+                    viewer.gaveWay -> viewer.close()
+                }
+            }
             silocast.state.value.error?.let { Toast.makeText(context, it.resolve(resources), Toast.LENGTH_LONG).show() }
         }
         viewer.playElsewhere = { station, here ->
             sending?.cancel()
             // A Watch Party is asked about first, as for a title.
             if (silocast.state.value.destination == null) here()
-            else guard.run { sending = scope.launch { send(station, here) } }
+            else {
+                val owner = silocast.viewerNow()
+                guard.run { sending = scope.launch { send(station, owner, here) } }
+            }
         }
-        onDispose { viewer.playElsewhere = null }
+        val freeStream: suspend () -> Unit = {
+            withContext(Dispatchers.Main.immediate) { viewer.giveWay(stream, scheduled) }
+            withTimeoutOrNull(STOP_TIMEOUT_MS) {
+                programStops.awaitPendingStop()
+                liveStops.settled()
+            } ?: throw SiloCastFailure(CommonR.string.cast_remote_error_unableToCast)
+        }
+        silocast.freeStreamHere = freeStream
+        onDispose {
+            viewer.playElsewhere = null
+            if (silocast.freeStreamHere === freeStream) silocast.freeStreamHere = null
+        }
     }
     if (viewer.channel != null) SiloCastReplaceDialog(silocast)
     viewer.TrackPlayback(activePlayback)
-    val stream: LiveStreamPlayer = koinViewModel()
     val store = koinInject<org.siloserver.silo.livetv.LiveTvStore>()
     // Solo video opens in a window of its own over the channel and takes the
     // playback engine. Composition rests while that window covers this one.
