@@ -301,8 +301,9 @@ class LiveRoomsTest {
         app.pause().stop().destroy()
         stream.stop()
         scheduled.session.close()
-        rest()
         scope.cancel()
+        // A frame that is still asked for would hold up every composition of the tests after this one.
+        rest()
         http.close()
         mediaClient.dispatcher.executorService.shutdownNow()
         mediaClient.connectionPool.evictAll()
