@@ -515,7 +515,7 @@ fun LiveTvDestination(
         scheduled = scheduled,
         owner = LocalLifecycleOwner.current,
         onExit = onExit,
-        onClosePlayer = { viewer.leave(guide, close = closeOnTv) },
+        onClosePlayer = { if (!remote.backFromLaunch()) viewer.leave(guide, close = closeOnTv) },
         onOpenGuide = { viewer.leave(guide, GuideView.FullGuide, closeOnTv) },
         awaitStopped = receiver::awaitStopped,
         // With the activity the receiver stops, and that hands the phone's login back.

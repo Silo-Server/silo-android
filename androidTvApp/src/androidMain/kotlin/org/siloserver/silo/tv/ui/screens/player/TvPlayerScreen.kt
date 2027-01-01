@@ -829,9 +829,12 @@ fun TvPlayerScreen(
     // the TV lets go first, so the screen they return to is not covered by
     // the "Ready for <phone>" standby. A phone's Stop exits without this, and
     // a Back during that exit's fade must not drop the phone either.
+    // While a phone's channel is on its way to take this player's place, Back only ends that.
     val leavePlayerOnTv = {
-        if (!exitRequested) siloCastReceiver.returnControlToTv()
-        stopPlaybackAndExit()
+        if (exitRequested || !siloCastReceiver.backFromChannelLaunch()) {
+            if (!exitRequested) siloCastReceiver.returnControlToTv()
+            stopPlaybackAndExit()
+        }
     }
     if (channel != null) TvChannelPlaybackEffects(channel, viewModel, sessionPlayer)
     val latestOnPlayOnDeckItem by rememberUpdatedState(onPlayOnDeckItem)

@@ -534,6 +534,16 @@ class TvSiloCastReceiver(
         return true
     }
 
+    /**
+     * Back on the TV. While a phone's channel opens, that ends the launch and what was on before is back; the phone
+     * stays connected. False without such a launch.
+     */
+    fun backFromChannelLaunch(): Boolean {
+        val id = synchronized(this) { launchUnderWayLocked()?.takeIf { it.isChannel }?.id } ?: return false
+        cancelChannelLaunch(id, "The viewer went back on the TV.", back = true)
+        return true
+    }
+
     private fun cancelChannelLaunch(id: String, message: String, back: Boolean) = endChannelLaunch(id, back) { launch ->
         launch.offerRequestId?.let {
             SiloCastMessage.HandoffCancel(SiloCastHandoffCancel(it, SiloCastHandoffCancelReason.ControllerCancelled, message))
@@ -553,6 +563,8 @@ class TvSiloCastReceiver(
         // Its phone asked for another channel meanwhile, and follows only that.
         val sender = controllers[launch.controllerId]?.takeUnless { launch.isReplaced }
         if (sender != null && answer != null) scope?.launch { runCatching { sender.send(answer) } }
+        // Its phone may have left meanwhile, and no player gives back what it lent.
+        if (activePlayer == null) endUnattendedIdentity(launch.controllerDeviceId)
         val onScreen = activePlayer?.onScreen?.takeIf { releases } ?: return
         scope?.launch(Dispatchers.Main.immediate) { onScreen.endHeldLaunch(back) }
     }
@@ -1373,6 +1385,7 @@ class TvSiloCastReceiver(
             preparing = session.preparing ?: StandbyState.Preparing(null, isSwitching = activePlayer != null),
             controllerName = session.controllerDeviceName,
             controllerId = session.id,
+            controllerDeviceId = session.controllerDeviceId,
             offerRequestId = session.offerRequestId,
             isChannel = channel != null,
         )
@@ -1839,10 +1852,13 @@ class TvSiloCastReceiver(
     private fun launchUnderWayLocked(): AdmittedLaunch? = pendingLaunch
         ?: registeredLaunch?.takeIf { launch -> activePlayer.let { it?.launchId == launch.id && it.onScreen.isLaunching } }
 
-    /** Only a phone that changes channel again goes before a launch under way: its own, for a channel. */
+    /**
+     * Only a phone that changes channel again goes before a launch under way: its own, for a channel. It may have
+     * connected anew since.
+     */
     private fun isHeldOffLocked(session: ControllerSession, forChannel: Boolean): Boolean {
         val launch = launchUnderWayLocked() ?: return false
-        return !(forChannel && launch.isChannel && launch.controllerId == session.id)
+        return !(forChannel && launch.isChannel && launch.controllerDeviceId == session.controllerDeviceId)
     }
 
     /** No title is playing on, or on its way to, a phone's identity. */
@@ -2338,6 +2354,7 @@ class TvSiloCastReceiver(
         val preparing: StandbyState.Preparing,
         val controllerName: String?,
         val controllerId: String,
+        val controllerDeviceId: String?,
         /** The offer before it, by which its phone knows a cancel. */
         val offerRequestId: String?,
         val isChannel: Boolean,
