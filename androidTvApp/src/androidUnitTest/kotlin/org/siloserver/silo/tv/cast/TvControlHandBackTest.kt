@@ -49,7 +49,7 @@ class TvControlHandBackTest {
     }
 
     @Test
-    fun scheduledGapsKeepTheWaitingControlsVisibleUntilTheViewerCloses() {
+    fun anOpenChannelIsNeverCoveredByTheWaitingPhone() {
         val viewer = LiveViewer()
         val standby = TvSiloCastReceiver.StandbyState("Phone", "Server")
         val preparing = standby.copy(preparing = TvSiloCastReceiver.StandbyState.Preparing("Film"))
@@ -69,7 +69,7 @@ class TvControlHandBackTest {
         viewer.close() // A phone Stop lets its standby take over again.
         assertTrue(standby.shouldShowOn(route, viewer))
         viewer.watch(TvChannel("7", "Seven", mode = "live"), GuideUiState(), request)
-        assertTrue(standby.shouldShowOn(TvRoute.LiveTv.route, viewer))
+        assertFalse(standby.shouldShowOn(route, viewer))
     }
 
     @Test
@@ -89,8 +89,9 @@ class TvControlHandBackTest {
         viewer.closeOnTv { error("must keep the controller") }
         assertFalse(policy.reject("phone", false, policy.generation))
         viewer.watch(station.copy(mode = "live"), GuideUiState()) { it() }
-        viewer.closeOnTv { error("this stream never registered for SiloCast") }
+        viewer.closeOnTv { policy.takeControl(listOf("phone")) }
         assertNull(viewer.channel)
+        assertTrue(policy.reject("phone", false, policy.generation))
     }
 
     @Test

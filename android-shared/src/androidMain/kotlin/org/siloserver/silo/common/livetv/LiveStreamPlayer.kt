@@ -41,6 +41,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -124,12 +125,25 @@ data class LiveSpan(
 /** A sound track of a live channel. The app that shows it names it. */
 class LiveAudioTrack(val format: Format, val selected: Boolean, val select: () -> Unit)
 
+/**
+ * Where live channels end their sessions. It outlives their players, and a change of login waits for it: a stop
+ * sent with the next login is refused, and the session would go on holding its stream.
+ */
+class LiveStreamCleanup {
+    private val ends = SupervisorJob()
+    internal val scope = CoroutineScope(ends + Dispatchers.Main.immediate)
+
+    /** Returns once the server answered every stop asked for so far. */
+    suspend fun settled() = ends.children.toList().joinAll()
+}
+
 /** One live player per Live TV destination. Resizing its surface never opens another session. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class LiveStreamPlayer(
     private val transport: HttpDataSource.Factory,
     /** Speed tests wait while a channel opens or plays: one would take the bandwidth the picture needs. */
     private val liveActivity: LiveStreamActivity = LiveStreamActivity(),
+    private val cleanup: LiveStreamCleanup = LiveStreamCleanup(),
     private val hevc: suspend (Context) -> TvHevc? = { null },
 ) : ViewModel() {
     private var output = WeakReference<Context>(null)
@@ -167,7 +181,7 @@ class LiveStreamPlayer(
     }
     private val session = LiveStreamSession(
         scope = viewModelScope,
-        cleanup = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        cleanup = cleanup.scope,
         picture = picture,
         now = SystemClock::elapsedRealtime,
         onState = { publish() },

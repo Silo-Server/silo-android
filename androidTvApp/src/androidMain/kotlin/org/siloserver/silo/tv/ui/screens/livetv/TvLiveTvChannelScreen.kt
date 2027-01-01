@@ -399,11 +399,11 @@ internal class TvPlayerRows(store: LiveTvStore, recentIds: RecentChannelIds, val
     }
 }
 
-// Only the scheduled player registers with SiloCast. A phone Stop, session
+// A connected phone would cover the guide the viewer goes back to. A phone Stop, session
 // failure or lifecycle teardown closes without this and keeps the phone.
 internal fun LiveViewer.closeOnTv(returnControl: () -> Unit) {
-    val station = channel ?: return
-    if (station.mode != "live") returnControl()
+    if (channel == null) return
+    returnControl()
     close()
 }
 
@@ -440,6 +440,13 @@ fun LiveTvDestination(
     TvWatchPartyPlayGuardDialog(guard)
     viewer.TrackPlayback(activePlayback)
     val stream: LiveStreamPlayer = koinViewModel()
+    DisposableEffect(receiver, viewer, stream) {
+        val screen = receiver.registerLiveScreen(current = viewer::channel) {
+            viewer.leave(guide)
+            stream.stop()
+        }
+        onDispose(screen::close)
+    }
     val store = koinInject<org.siloserver.silo.livetv.LiveTvStore>()
     val liveTvAvailable by store.available.collectAsState()
     LaunchedEffect(Unit) {
