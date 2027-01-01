@@ -9,7 +9,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.cast.SiloCastArtwork
+import org.siloserver.silo.android.cast.SiloCastControllerState
+import org.siloserver.silo.android.cast.followCastArtwork
 import org.siloserver.silo.android.cast.resolveCastArtwork
+import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.CatalogRepository
 
@@ -38,4 +41,21 @@ fun rememberSiloCastArtwork(contentId: String?): SiloCastArtwork {
         }
     }
     return artwork
+}
+
+/** The artwork of what is on the TV or on its way there: a title, or a channel with what it shows now. */
+@Composable
+fun rememberSiloCastArtwork(state: SiloCastControllerState): SiloCastArtwork {
+    val channelId = state.channelId
+    val title = rememberSiloCastArtwork(if (state.launch != null) state.launch.contentId else state.playbackState?.contentId)
+    if (channelId == null) return title
+    val store: LiveTvStore = koinInject()
+    val active by koinInject<ServerRegistry>().activeEntry.collectAsState()
+    val owner = active?.let { Triple(it.id, it.accountId, it.profileId) }
+    val launched = state.launch?.channel?.channel
+    var artwork by remember(channelId, owner) { mutableStateOf(SiloCastArtwork(isChannel = true, channel = launched)) }
+    // This phone's own server, by the channel's ID. A profile that may not see it has only the TV's text.
+    LaunchedEffect(channelId, owner, store) { store.followCastArtwork(channelId) { artwork = it } }
+    // The library says more of a scheduled channel's program than the listing does.
+    return if (title.posterUrl != null || title.backdropUrl != null) title.copy(channel = artwork.channel) else artwork
 }

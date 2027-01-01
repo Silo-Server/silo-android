@@ -45,6 +45,8 @@ import org.siloserver.silo.common.livetv.LivePictureInPicture
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveTrack
 import org.siloserver.silo.common.livetv.LiveTvFormat
+import org.siloserver.silo.android.cast.SiloCastController
+import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.common.livetv.LiveViewerLayout
 import org.siloserver.silo.common.livetv.ReportScheduledPause
@@ -268,6 +270,25 @@ fun LiveTvDestination(
             }
         },
     )
+    val silocast: SiloCastController = koinInject()
+    DisposableEffect(viewer, silocast, guard, navController) {
+        viewer.playElsewhere = { station, here ->
+            if (silocast.state.value.channelDestination == null) {
+                here()
+            } else {
+                // A Watch Party is asked about first, as for a title.
+                guard.run {
+                    if (silocast.launchChannelOnConnectedTarget(station)) {
+                        viewer.close()
+                        navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true }
+                    } else {
+                        here()
+                    }
+                }
+            }
+        }
+        onDispose { viewer.playElsewhere = null }
+    }
     viewer.TrackPlayback(activePlayback)
     val stream: LiveStreamPlayer = koinViewModel()
     val store = koinInject<org.siloserver.silo.livetv.LiveTvStore>()

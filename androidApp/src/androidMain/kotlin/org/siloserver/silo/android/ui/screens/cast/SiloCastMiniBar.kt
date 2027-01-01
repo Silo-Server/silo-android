@@ -64,6 +64,7 @@ import org.siloserver.silo.android.ui.navigation.barBottomMargin
 import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.livetv.LiveTvChannelTile
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.remote.names
@@ -95,12 +96,11 @@ fun SiloCastMiniBar(
     val state by controller.state.collectAsState()
     val placement = if (inline) MiniBarPlacement.Inline else MiniBarPlacement.Capsule
     val content: @Composable () -> Unit = {
-        val contentId = state.launch?.contentId ?: state.playbackState?.contentId
         CastBarRow(
             state = state,
             controller = controller,
             devices = devices,
-            artwork = sharedArtwork ?: rememberSiloCastArtwork(contentId),
+            artwork = sharedArtwork ?: rememberSiloCastArtwork(state),
             placement = placement,
             onOpenRemote = onOpenRemote,
             modifier = if (drawsCard) Modifier else modifier,
@@ -141,7 +141,7 @@ private fun CastBarRow(
     modifier: Modifier,
 ) {
     val inline = placement == MiniBarPlacement.Inline
-    val playback = state.playbackState?.takeUnless { it.contentId.isNullOrBlank() }
+    val playback = state.playbackState?.takeUnless { it.isIdle }
     val launch = state.launch
     val targetName = launch?.targetName?.takeIf { it.isNotBlank() }
         ?: state.connectedTarget?.pickerTitle?.takeIf { it.isNotBlank() }
@@ -243,7 +243,7 @@ private fun CastBarRow(
                 playback != null -> {
                     // Send the action shown, even if another controller just changed playback.
                     val playing = state.isPlaying
-                    IconButton(onClick = { controller.setPlaying(!playing) }) {
+                    IconButton(enabled = playback.channel?.canPause != false, onClick = { controller.setPlaying(!playing) }) {
                         Icon(
                             if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             contentDescription = stringResource(
@@ -280,6 +280,8 @@ private fun MiniBarThumb(artwork: SiloCastArtwork, placement: MiniBarPlacement) 
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+        } else if (artwork.channel != null) {
+            LiveTvChannelTile(artwork.channel, placement.posterWidth)
         } else {
             Icon(
                 Icons.Outlined.Tv,

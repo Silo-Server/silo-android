@@ -142,6 +142,22 @@ class LiveViewerTest {
         assertEquals(first, viewer.channel)
     }
 
+    /** Any app can send a link, so it must not start a TV. */
+    @Test
+    fun aLinkPlaysHereWhereAPickGoesToTheConnectedTv() = withViewer { viewer, server, store, guide ->
+        val onTv = mutableListOf<String>()
+        viewer.playElsewhere = { station, _ -> onTv += station.id }
+        server.lookup = { ApiResult.Success(TvChannel(it, "Station", mode = "live")) }
+        viewer.openInitialChannel("1", store, guide) { it() }
+        runCurrent()
+        viewer.followLink("2", store, guide) { it() }
+        runCurrent()
+        assertEquals("2", viewer.channel?.id)
+        assertEquals(emptyList(), onTv)
+        viewer.watch(TvChannel("3", "Three", mode = "live"), guide.state.value) { it() }
+        assertEquals(listOf("3"), onTv)
+    }
+
     @Test
     fun aLinkToTheChannelThatPlaysOnlyBringsItUp() = withViewer { viewer, server, store, guide ->
         val first = TvChannel("1", "One", mode = "live")

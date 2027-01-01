@@ -42,6 +42,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import org.siloserver.silo.cast.SiloCastChannelError
+import org.siloserver.silo.cast.SiloCastChannelLaunchRequest
 import org.siloserver.silo.cast.SiloCastCloseReason
 import org.siloserver.silo.cast.SiloCastContextAction
 import org.siloserver.silo.cast.SiloCastControlCommand
@@ -71,6 +73,7 @@ import org.siloserver.silo.common.cast.SiloCastTransport
 import org.siloserver.silo.common.cast.singleNamed
 import org.siloserver.silo.common.lan.SiloCastConnection
 import org.siloserver.silo.common.lan.SiloCastSealed
+import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
@@ -114,6 +117,8 @@ data class SiloCastControllerState(
     val volumeMuteOnly: Boolean = false,
     /** The connected TV cannot change speed ([SiloCastFeature.NoPlaybackSpeed], Roku). */
     val noPlaybackSpeed: Boolean = false,
+    /** The connected TV plays Live TV channels from here ([SiloCastFeature.LiveTv]). */
+    val playsChannels: Boolean = false,
     val error: SiloCastText? = null,
     val isPlaying: Boolean = playbackState?.isPlaying == true,
 ) {
@@ -127,10 +132,19 @@ data class SiloCastControllerState(
 
     /** The TV that plays [contentId] now. Its page leads to the Remote then, and does not offer to resume it. */
     fun playing(contentId: String?): SiloCastTarget? =
-        destination?.takeIf { contentId != null && launch == null && playbackState?.contentId == contentId }
+        destination?.takeIf {
+            contentId != null && launch == null && playbackState?.contentId == contentId && playbackState.channel == null
+        }
+
+    /** The TV a channel picked on this phone plays on. */
+    val channelDestination: SiloCastTarget? get() = destination?.takeIf { playsChannels }
+
+    /** The channel on the TV, or on its way there. */
+    val channelId: String? get() = launch?.let { it.channel?.channel?.id } ?: playbackState?.channel?.id?.takeIf { launch == null }
 }
 
 data class SiloCastPendingLaunch(
+    /** Blank for a channel, and for a next episode until the TV names it. */
     val contentId: String,
     /** The launch frame is on the wire; only the TV's state after that counts. */
     val isSent: Boolean = false,
@@ -142,6 +156,8 @@ data class SiloCastPendingLaunch(
     val replacingSessionId: String? = null,
     val replacingError: String? = null,
     val sawLoading: Boolean = false,
+    /** Set for a channel, which the TV confirms by the request and not by what is on it. */
+    val channel: SiloCastPlay.Channel? = null,
     val id: String = UUID.randomUUID().toString(),
 ) {
     val isSwitching: Boolean get() = !replacingContentId.isNullOrBlank()
@@ -149,6 +165,13 @@ data class SiloCastPendingLaunch(
     /** A stale tick, including one for a title we are restarting, cannot confirm a launch. */
     internal fun reconcile(next: SiloCastPlaybackState): SiloCastPendingLaunch? {
         if (!isSent) return this
+        if (channel != null) {
+            if (next.channel?.requestId != channel.requestId) return this
+            if (next.error.isNullOrBlank() && next.isLoading) return copy(sawLoading = true)
+            return null
+        }
+        // A scheduled channel can be showing the very title.
+        if (next.channel != null) return this
         // Handoff can echo the mounted player's failure before a retry starts.
         if (!sawLoading && next.contentId == replacingContentId && next.sessionId == replacingSessionId &&
             !next.error.isNullOrBlank() && next.error == replacingError
@@ -339,7 +362,7 @@ class SiloCastController(
     /** A Play of [owner]'s that its TV does not have yet. */
     private class WaitingPlay(
         val target: SiloCastTarget,
-        val request: SiloCastLaunchRequest,
+        val play: SiloCastPlay,
         val consent: SiloCastReplaceConsent?,
         val owner: Deferred<AuthScopeSnapshot?>,
     )
@@ -363,6 +386,10 @@ class SiloCastController(
     private var negotiatedVersion = CompletableDeferred<Int>()
     @Volatile
     private var pendingHandoff: PendingHandoff? = null
+
+    /** The last offer and the launch it was for. The TV can take it back after it was ready. */
+    @Volatile
+    private var lastOffer: Pair<String, String>? = null
 
     /**
      * [rokuStore]'s records, read once here (one small value from the
@@ -476,12 +503,12 @@ class SiloCastController(
 
     /** The viewer picked [target] to play [request]. */
     fun launchOnTarget(target: SiloCastTarget, request: SiloCastLaunchRequest) {
-        launch(target.copy(isPicked = true), request, isPick = true)
+        launch(target.copy(isPicked = true), SiloCastPlay.Title(request), isPick = true)
     }
 
     private fun launch(
         target: SiloCastTarget,
-        request: SiloCastLaunchRequest,
+        play: SiloCastPlay,
         replaceConsent: SiloCastReplaceConsent? = null,
         isPick: Boolean = false,
         /** Who pressed Play, if that was earlier. */
@@ -490,19 +517,23 @@ class SiloCastController(
         val generation = intentGeneration.incrementAndGet()
         cancelAutoResumeProbe()
         val previousItem = _state.value.takeIf { it.connectedTarget?.deviceId == target.deviceId }?.playbackState
+        val channel = play as? SiloCastPlay.Channel
         val pending = SiloCastPendingLaunch(
-            contentId = request.playback.contentId,
+            contentId = (play as? SiloCastPlay.Title)?.request?.playback?.contentId.orEmpty(),
             targetName = target.pickerTitle,
-            replacingContentId = previousItem?.contentId,
+            title = channel?.channel?.numberedName,
+            replacingContentId = previousItem?.playingId,
             replacingSessionId = previousItem?.sessionId,
+            channel = channel,
         )
         val disconnectsAtTap = disconnectCount()
         val scopeAtTap = owner ?: scope.async { tokenManager.snapshotCurrentScope() }
-        val play = WaitingPlay(target, request, replaceConsent, scopeAtTap)
-        waitingPlay = play
+        val waiting = WaitingPlay(target, play, replaceConsent, scopeAtTap)
+        waitingPlay = waiting
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val self = currentCoroutineContext()[Job] ?: return@launch
             val detail = async {
+                if (channel != null) return@async null
                 val viewer = scopeAtTap.await()
                 val item = launchDetail(pending.contentId)
                 if (viewer?.isSameIdentityAs(tokenManager.snapshotCurrentScope()) != true) return@async null
@@ -517,14 +548,19 @@ class SiloCastController(
                     val viewer = scopeAtTap.await()
                     ensureConnected(
                         target, allowCrossServer = true, disconnectsAtStart = disconnectsAtTap, launchId = pending.id, isPick = isPick,
-                        stillWanted = { waitingPlay === play },
+                        stillWanted = { waitingPlay === waiting },
                     )
                     markEngaged()
                     if (viewer?.isSameIdentityAs(tokenManager.snapshotCurrentScope()) != true) {
                         throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
                     }
-                    val isPicked = prepareRemoteIdentity(request, pending.id, replaceConsent)
-                    val launch = launchFor(target, request, detail)
+                    val isPicked = prepareRemoteIdentity(play, pending.id, replaceConsent)
+                    val launch = when (play) {
+                        is SiloCastPlay.Title -> SiloCastMessage.Launch(launchFor(target, play.request, detail))
+                        is SiloCastPlay.Channel -> SiloCastMessage.LaunchChannel(
+                            SiloCastChannelLaunchRequest(play.serverId, play.channel.id, play.requestId),
+                        )
+                    }
                     if (!viewer.isSameIdentityAs(tokenManager.snapshotCurrentScope())) {
                         throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
                     }
@@ -534,7 +570,7 @@ class SiloCastController(
                         if (it.launch?.id == pending.id) {
                             it.copy(launch = it.launch.copy(
                                 isSent = true,
-                                replacingContentId = it.playbackState?.contentId,
+                                replacingContentId = it.playbackState?.playingId,
                                 replacingSessionId = it.playbackState?.sessionId,
                                 replacingError = it.playbackState?.error,
                             ))
@@ -543,7 +579,7 @@ class SiloCastController(
                     currentCoroutineContext().ensureActive()
                     if (_state.value.launch?.id != pending.id) return@launch
                     waitingPlay = null
-                    send(SiloCastMessage.Launch(launch))
+                    send(launch)
                     // A cross-server handoff changes the TV's advertised
                     // server after the socket was opened. Persist the actual
                     // remote session scope, not the target's stale discovery
@@ -553,7 +589,7 @@ class SiloCastController(
                         SiloCastPersistedTarget(
                             deviceId = target.deviceId,
                             name = target.name,
-                            serverId = request.serverId,
+                            serverId = play.serverId,
                             isRoku = target.isRoku,
                             followed = !isPicked,
                         ),
@@ -578,7 +614,7 @@ class SiloCastController(
                             isConnecting = false,
                             connectingDeviceId = null,
                             launch = null,
-                            pendingReplace = SiloCastReplacePrompt.fromTv(target, request, error.nowPlaying, error.text),
+                            pendingReplace = SiloCastReplacePrompt.fromTv(target, play, error.nowPlaying, error.text),
                         )
                     }
                 } else {
@@ -629,7 +665,9 @@ class SiloCastController(
 
     /** Metadata can change mid-launch, so the timeout follows its id. */
     private suspend fun awaitLaunch(id: String) {
-        val ended = withTimeoutOrNull(LAUNCH_START_TIMEOUT_MS) { _state.first { it.launch?.id != id } }
+        // The TV answers for a channel whatever comes of it, which a slow source can take most of a minute for.
+        val limit = if (_state.value.launch?.channel != null) CHANNEL_START_TIMEOUT_MS else LAUNCH_START_TIMEOUT_MS
+        val ended = withTimeoutOrNull(limit) { _state.first { it.launch?.id != id } }
         if (ended == null) failLaunch(SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart), id)
     }
 
@@ -758,9 +796,9 @@ class SiloCastController(
             _state.update { it.copy(error = SiloCastText.Res(CommonR.string.cast_remote_error_chooseServer)) }
             return true
         }
-        val request = SiloCastLaunchRequest(serverId = server.id, playback = playback)
+        val play = SiloCastPlay.Title(SiloCastLaunchRequest(serverId = server.id, playback = playback))
         val playing = current.playbackState
-        val playingContentId = playing?.contentId
+        val playingContentId = playing?.playingId
         if (playing != null && playingContentId != null &&
             SiloCastReplacePrompt.replacesPlayingTitle(playingContentId, playback.contentId)
         ) {
@@ -768,13 +806,34 @@ class SiloCastController(
             // same title (a Resume of what is on) goes straight through.
             _state.update {
                 it.copy(
-                    pendingReplace = SiloCastReplacePrompt.beforeSending(target, request, playingContentId, playing.title),
+                    pendingReplace = SiloCastReplacePrompt.beforeSending(target, play, playingContentId, playing.title),
                     error = null,
                 )
             }
             return true
         }
-        launch(target, request)
+        launch(target, play)
+        return true
+    }
+
+    /**
+     * As [launchOnConnectedTarget], for a channel. False when there is no TV, or one that can't play channels from
+     * here: the phone plays it then. One channel takes the place of another without a question.
+     */
+    fun launchChannelOnConnectedTarget(channel: TvChannel): Boolean {
+        val current = _state.value
+        val target = current.channelDestination ?: return false
+        val server = serverRegistry.activeEntry.value ?: return false
+        val play = SiloCastPlay.Channel(server.id, channel)
+        val playing = current.playbackState
+        val title = playing?.contentId?.takeIf { playing.channel == null && it.isNotEmpty() }
+        if (title != null) {
+            _state.update {
+                it.copy(pendingReplace = SiloCastReplacePrompt.beforeSending(target, play, title, playing.title), error = null)
+            }
+        } else {
+            launch(target, play)
+        }
         return true
     }
 
@@ -786,7 +845,7 @@ class SiloCastController(
             it.copy(pendingReplace = null)
         }
         val choice = pending ?: return
-        launch(choice.target, choice.request, choice.consent)
+        launch(choice.target, choice.play, choice.consent)
     }
 
     fun cancelReplace() {
@@ -811,7 +870,7 @@ class SiloCastController(
                 ensureConnected(pick, disconnectsAtStart = disconnectsAtTap, isPick = true)
                 if (play == null || _state.value.launch != null || generation != intentGeneration.get()) return@runCatching
                 if (!goesAlong) sayItDidNotStart()
-                else if (waitingPlay === play) launch(pick, play.request, play.consent, owner = play.owner)
+                else if (waitingPlay === play) launch(pick, play.play, play.consent, owner = play.owner)
             }
                 .onFailure { error ->
                     if (error !is CancellationException) {
@@ -1029,6 +1088,16 @@ class SiloCastController(
         scope.launch { awaitLaunch(pending.id) }
     }
 
+    /** Back to live and playing, from a pause too. */
+    fun goLive() {
+        if (!_state.value.isConnected || _state.value.playbackState?.channel == null) return
+        synchronized(volumeStateLock) {
+            clock.setOptimisticPlaying(true, nowMs())
+            _state.update { it.copy(isPlaying = true) }
+            sendControl(SiloCastControlCommand.goLive())
+        }
+    }
+
     fun stopPlayback() {
         sendControl(SiloCastControlCommand.stop())
     }
@@ -1072,7 +1141,7 @@ class SiloCastController(
                 !_state.value.isConnected ||
                 !appInForeground ||
                 !remoteScreenVisible ||
-                playback.contentId.isNullOrEmpty()
+                playback.isIdle
             ) {
                 return false
             }
@@ -1123,7 +1192,7 @@ class SiloCastController(
             _state.value.isConnected &&
             appInForeground &&
             remoteScreenVisible &&
-            !_state.value.playbackState?.contentId.isNullOrEmpty()
+            _state.value.playbackState?.isIdle == false
 
     fun setVideoGravity(value: String) {
         sendControl(SiloCastControlCommand.setVideoGravity(value))
@@ -1499,16 +1568,18 @@ class SiloCastController(
 
     /** Returns whether the viewer had picked the TV that is ready now. */
     private suspend fun prepareRemoteIdentity(
-        request: SiloCastLaunchRequest,
+        play: SiloCastPlay,
         launchId: String,
         replaceConsent: SiloCastReplaceConsent?,
     ): Boolean {
         val version = awaitHandoffStep(VERSION_TIMEOUT_MS, CommonR.string.cast_remote_error_noResponse) { negotiatedVersion.await() }
-        if (version != SiloCastProtocol.version) throw SiloCastFailure(CommonR.string.cast_remote_error_updateBoth)
+        if (version != SiloCastProtocol.version || play is SiloCastPlay.Channel && SiloCastFeature.LiveTv !in tvFeatures) {
+            throw SiloCastFailure(CommonR.string.cast_remote_error_updateBoth)
+        }
 
         val server = serverRegistry.activeEntry.value
             ?: throw SiloCastFailure(CommonR.string.cast_remote_error_chooseServer)
-        if (server.id != request.serverId) throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
+        if (server.id != play.serverId) throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
         val profileId = tokenManager.getProfileId()?.takeIf { it.isNotBlank() }
             ?: throw SiloCastFailure(CommonR.string.cast_remote_error_chooseProfile)
         val scope = tokenManager.snapshotCurrentScope()
@@ -1517,6 +1588,7 @@ class SiloCastController(
 
         val handoff = PendingHandoff(requestId = UUID.randomUUID().toString(), serverUrl = server.url)
         pendingHandoff = handoff
+        lastOffer = handoff.requestId to launchId
         var challenge: SiloCastHandoffChallenge? = null
         try {
             // What this connection leads to counts, not what was asked for. Closing it ends the handoff.
@@ -1810,6 +1882,7 @@ class SiloCastController(
                     it.copy(
                         volumeMuteOnly = SiloCastFeature.VolumeMuteOnly in tvFeatures,
                         noPlaybackSpeed = SiloCastFeature.NoPlaybackSpeed in tvFeatures,
+                        playsChannels = SiloCastFeature.LiveTv in tvFeatures,
                     )
                 }
                 negotiatedVersion.complete(version)
@@ -1829,6 +1902,13 @@ class SiloCastController(
             }
             is SiloCastMessage.HandoffCancel -> {
                 val cancel = message.handoffCancel
+                val offer = lastOffer?.takeIf { it.first == cancel.requestId && pendingHandoff?.requestId != cancel.requestId }
+                if (offer != null && _state.value.launch?.channel != null) {
+                    failLaunch(
+                        cancel.message?.let(SiloCastText::Verbatim) ?: SiloCastText.Res(CommonR.string.cast_remote_error_setupCancelled),
+                        offer.second,
+                    )
+                }
                 pendingHandoff?.takeIf { cancel.requestId == it.requestId }?.let {
                     val error = SiloCastHandoffRefusal(
                         reason = cancel.reason,
@@ -1887,7 +1967,7 @@ class SiloCastController(
                     if (controlTransport?.connection !== source || _state.value.connectedTarget == null) return
                     if (!feedback.accept(message.state.revision)) return
                 }
-                val isIdle = message.state.contentId.isNullOrEmpty()
+                val isIdle = message.state.isIdle
                 if (sessionIsAutoResumed && isIdle && !remoteScreenVisible) {
                     // The user never engaged with this silently-resumed
                     // session; holding it open against an idle TV would flip
@@ -1953,8 +2033,20 @@ class SiloCastController(
                 if (started) _launchFeedback.tryEmit(SiloCastLaunchFeedback.Started)
             }
             is SiloCastMessage.Error -> {
+                val channelLaunch = _state.value.launch?.takeIf { it.channel != null }
                 if (sessionIsAutoResumed && !remoteScreenVisible) {
                     quietDisconnect()
+                } else if (channelLaunch != null &&
+                    (channelLaunch.isSent && message.error.code !in CONTROL_ONLY_ERRORS || message.error.code == "launch_timeout")
+                ) {
+                    failLaunch(
+                        when (message.error.code) {
+                            SiloCastChannelError.Unavailable -> SiloCastText.Res(CommonR.string.tv_live_refused_unsupported_title)
+                            SiloCastChannelError.StreamLimit -> SiloCastText.Res(CommonR.string.tv_live_refused_limit_title)
+                            else -> SiloCastText.Verbatim(message.error.message)
+                        },
+                        channelLaunch.id,
+                    )
                 } else if (_state.value.launch?.isSent == true && (message.error.code !in CONTROL_REPLY_ERRORS || _state.value.launch?.isNextEpisode == true)) {
                     failLaunch(SiloCastText.Verbatim(message.error.message))
                 } else {
@@ -2111,6 +2203,7 @@ class SiloCastController(
                     pendingReplace = null,
                     volumeMuteOnly = false,
                     noPlaybackSpeed = false,
+                    playsChannels = false,
                 )
             }
         }
@@ -2190,8 +2283,14 @@ class SiloCastController(
         const val READY_TIMEOUT_MS = 35_000L
         const val ROKU_TRACKS_DETAIL_WAIT_MS = 5_000L
         const val LAUNCH_START_TIMEOUT_MS = 30_000L
+
+        /** Longer than a TV waits before it gives up. */
+        const val CHANNEL_START_TIMEOUT_MS = 90_000L
         /** TV errors that answer a control command rather than a launch. */
         val CONTROL_REPLY_ERRORS = setOf("player_not_ready", "command_failed", "rate_limited")
+
+        /** Those that never answer the launch of a channel. */
+        val CONTROL_ONLY_ERRORS = setOf("command_failed", "rate_limited")
         const val HEARTBEAT_INTERVAL_MS = 3_000L
         const val MAX_MISSED_HEARTBEATS = 3
         const val MAX_RECONNECT_ATTEMPTS = 5

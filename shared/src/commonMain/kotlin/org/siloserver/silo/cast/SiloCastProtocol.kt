@@ -66,7 +66,7 @@ object SiloCastFeature {
     const val LiveTv = "live_tv_v1"
 
     val receiverFeatures: List<String> = listOf(MultiController, CloseReason, ResumeToken, ReplaceConfirmation, Presence, HandoffApproved, ContextActions, CommandReceipt, LiveTv)
-    val phoneFeatures: List<String> = listOf(CloseReason, ResumeToken, ReplaceConfirmation, HandoffApproved, ContextActions, CommandReceipt)
+    val phoneFeatures: List<String> = listOf(CloseReason, ResumeToken, ReplaceConfirmation, HandoffApproved, ContextActions, CommandReceipt, LiveTv)
 }
 
 /** `error.code` values a TV answers `launch_channel` with, besides those of `launch`. */

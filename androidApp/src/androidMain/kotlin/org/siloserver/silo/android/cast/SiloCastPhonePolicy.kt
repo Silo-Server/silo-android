@@ -7,10 +7,12 @@ import org.siloserver.silo.cast.SiloCastCloseReason
 import org.siloserver.silo.cast.SiloCastContextAction
 import org.siloserver.silo.cast.SiloCastPlaybackRequest
 import org.siloserver.silo.model.catalog.FileVersion
+import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastNowPlayingSummary
 import org.siloserver.silo.common.cast.SiloCastTarget
+import java.util.UUID
 
 /**
  * A Roku takes `launch` track indexes as the values `/api/v2/playback/start`
@@ -63,6 +65,25 @@ object SiloCastClosePolicy {
     }
 }
 
+/** What a tap on this phone asks a TV to play. */
+sealed interface SiloCastPlay {
+    val serverId: String
+
+    data class Title(val request: SiloCastLaunchRequest) : SiloCastPlay {
+        override val serverId get() = request.serverId
+    }
+
+    /** The TV's state carries [requestId] once it is on the channel. */
+    data class Channel(
+        override val serverId: String,
+        val channel: TvChannel,
+        val requestId: String = UUID.randomUUID().toString(),
+    ) : SiloCastPlay
+}
+
+/** "5 News", as the TV names it. */
+val TvChannel.numberedName: String get() = listOfNotNull(number, name).joinToString(" ")
+
 /**
  * The user's agreement to replace one particular title on the TV, carried from
  * the prompt to the offer's `replacingContentId`.
@@ -80,7 +101,7 @@ data class SiloCastReplaceConsent(
  */
 data class SiloCastPendingReplace(
     val target: SiloCastTarget,
-    val request: SiloCastLaunchRequest,
+    val play: SiloCastPlay,
     val prompt: SiloCastReplaceReason,
     /** Consent sent with the launch once the user agrees. */
     val consent: SiloCastReplaceConsent,
@@ -135,12 +156,12 @@ object SiloCastReplacePrompt {
     /** The TV refused the handoff because another profile's title is on screen. */
     fun fromTv(
         target: SiloCastTarget,
-        request: SiloCastLaunchRequest,
+        play: SiloCastPlay,
         nowPlaying: SiloCastNowPlayingSummary?,
         fallbackMessage: SiloCastText?,
     ): SiloCastPendingReplace = SiloCastPendingReplace(
         target = target,
-        request = request,
+        play = play,
         prompt = SiloCastReplaceReason.FromTv(nowPlaying, fallbackMessage),
         consent = SiloCastReplaceConsent(contentId = nowPlaying?.contentId),
     )
@@ -148,12 +169,12 @@ object SiloCastReplacePrompt {
     /** The phone is about to send a different title to a TV that is playing one. */
     fun beforeSending(
         target: SiloCastTarget,
-        request: SiloCastLaunchRequest,
+        play: SiloCastPlay,
         currentContentId: String,
         currentTitle: String,
     ): SiloCastPendingReplace = SiloCastPendingReplace(
         target = target,
-        request = request,
+        play = play,
         prompt = SiloCastReplaceReason.BeforeSending(currentTitle),
         consent = SiloCastReplaceConsent(contentId = currentContentId),
     )

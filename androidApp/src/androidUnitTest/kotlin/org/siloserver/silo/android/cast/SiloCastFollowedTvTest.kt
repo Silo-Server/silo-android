@@ -34,6 +34,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.siloserver.silo.cast.SiloCastChannelLaunchRequest
+import org.siloserver.silo.cast.SiloCastChannelState
 import org.siloserver.silo.cast.SiloCastCloseReason
 import org.siloserver.silo.cast.SiloCastContextAction
 import org.siloserver.silo.cast.SiloCastError
@@ -60,6 +62,7 @@ import org.siloserver.silo.common.lan.SiloCastTls
 import org.siloserver.silo.common.remote.RemoteMove
 import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
+import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -226,6 +229,47 @@ class SiloCastFollowedTvTest {
         assertEquals(office.id, phone.controller.state.value.playing("film")?.deviceId)
         assertNull(phone.controller.state.value.playing("another film"))
         assertNull(phone.controller.state.value.playing(null))
+    }
+
+    @Test fun aChannelStartsWhenTheTvNamesItsRequestAndOnlyAFilmIsAskedAbout() {
+        office.signedIn = true
+        val phone = Phone()
+        val state = phone.controller.state
+        phone.controller.connect(office.target)
+        phone.eventually("the TV says what it plays") { state.value.playbackState?.contentId == "film" && state.value.playsChannels }
+
+        assertTrue(phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-5", "News", number = "5")))
+        assertEquals("film", state.value.pendingReplace?.consent?.contentId)
+        phone.controller.confirmReplace()
+        phone.eventually("the TV is asked for the channel") { office.channels.size == 1 }
+        assertEquals("ch-5", state.value.channelId)
+        office.shows("ch-5", request = "another phone's")
+        office.shows("ch-5", office.channels[0].requestId, isLoading = true)
+        phone.eventually("it loads") { state.value.launch?.sawLoading == true }
+        office.shows("ch-5", office.channels[0].requestId)
+        phone.eventually("the channel is on") { state.value.launch == null }
+        assertEquals("ch-5", state.value.channelId)
+
+        phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-6", "Sports"))
+        assertNull(state.value.pendingReplace, "one channel takes the place of another")
+        phone.eventually("the TV is asked for that one") { office.channels.size == 2 }
+        office.refuses("stream_limit")
+        phone.eventually("the phone says why") { state.value.launch == null }
+        assertEquals(SiloCastText.Res(CommonR.string.tv_live_refused_limit_title), state.value.error)
+    }
+
+    @Test fun aChannelLeftOnTheTvBeforeItsPictureIsNotWaitedFor() {
+        office.signedIn = true
+        val phone = Phone()
+        phone.controller.connect(office.target)
+        phone.eventually("it is connected") { phone.controller.state.value.playsChannels }
+        office.shows("ch-1", request = null)
+        phone.eventually("a channel is on") { phone.controller.state.value.channelId == "ch-1" }
+        phone.controller.launchChannelOnConnectedTarget(TvChannel("ch-5", "News"))
+        phone.eventually("the TV is asked") { office.channels.size == 1 }
+        office.takesBack(office.offers.last().requestId)
+        phone.eventually("nothing is starting") { phone.controller.state.value.launch == null }
+        assertEquals("ch-1", phone.controller.state.value.channelId)
     }
 
     @Test fun aPickedTvIsPickedAgainAtItsNewAddress() {
@@ -880,6 +924,7 @@ class SiloCastFollowedTvTest {
         @Volatile var cancelled = false
         val offers = CopyOnWriteArrayList<SiloCastHandoffOffer>()
         val launches = CopyOnWriteArrayList<String>()
+        val channels = CopyOnWriteArrayList<SiloCastChannelLaunchRequest>()
         @Volatile var hellos = 0
         @Volatile var goodbyes = 0
         private val json = Json { encodeDefaults = false; ignoreUnknownKeys = true }
@@ -1001,6 +1046,7 @@ class SiloCastFollowedTvTest {
                         launches += film
                         if (reports) say(SiloCastMessage.State(playing(film, "$session-$film")))
                     }
+                    is SiloCastMessage.LaunchChannel -> channels += message.launchChannel
                     else -> Unit
                 }
             }
@@ -1015,6 +1061,19 @@ class SiloCastFollowedTvTest {
         )
 
         fun reportAgain() = say(SiloCastMessage.State(playing(film, session)))
+
+        fun shows(channel: String, request: String?, isLoading: Boolean = false) = say(
+            SiloCastMessage.State(
+                playing("", "viewing-$channel").copy(
+                    contentId = null, isLoading = isLoading, channel = SiloCastChannelState(channel, "live", canPause = true, requestId = request),
+                ),
+            ),
+        )
+
+        fun refuses(code: String) = say(SiloCastMessage.Error(SiloCastError(code, "No.")))
+
+        fun takesBack(offer: String) =
+            say(SiloCastMessage.HandoffCancel(SiloCastHandoffCancel(offer, SiloCastHandoffCancelReason.ControllerCancelled, "Gone.")))
 
         fun complains(text: String) = say(SiloCastMessage.Error(SiloCastError("launch_failed", text)))
 
