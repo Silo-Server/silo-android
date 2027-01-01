@@ -123,6 +123,15 @@ newer push replaces one in flight. `serverResult.error` is a failure code
 `update_required`). People compare the TV's user code; `match_code` stays on
 the wire for the phone's consistency check.
 
+`CompanionPairingCoordinator` approves with `nearby: true` when the server's
+device capability reports `nearby_approval`: the phone found the TV on its own
+network and the person confirmed it there. A phone that gave a code in its
+current session is then not asked for another. It is the app's claim; the
+server can't check it. The capability is read while the code is compared, and
+an unknown, failed or late answer leaves the member out. A server that refuses
+the member (422 `unknown_field` at `body.nearby`) is asked once more without it.
+Typed codes, QR codes, links and casting never send it.
+
 Before an asynchronous session exchange, callers capture the intended server URL
 and an account identity generation under the identity transition barrier. Account
 replacement compares that generation while holding the same barrier, before
@@ -279,6 +288,12 @@ the server and account, sends `verifySecondFactor`, then sends the action once
 more. The prompt belongs to what started it: it closes, or never opens, once the
 TV, the request or the screen is gone, and the action isn't repeated then.
 Canceling shows a note, not an error. Never run background work through it.
+
+While a TV's code step is open after a password, its device code keeps polling
+and the TV stays advertised, so a nearby phone can sign it in instead. The step
+says so only while the system confirms the advertisement and a code is live.
+The first session saved wins: a phone's approval closes the step, drops its
+challenge and ignores a late answer to a code already sent.
 
 Codes are sent once: the client doesn't retry these calls, and a 401 to one
 neither refreshes nor ends the open session.
