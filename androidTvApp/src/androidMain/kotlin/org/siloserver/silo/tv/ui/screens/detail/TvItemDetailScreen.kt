@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import org.siloserver.silo.common.episodegaps.EpisodeGapRail
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
@@ -151,6 +152,7 @@ import org.siloserver.silo.model.catalog.RatingScore
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.takesRating
 import org.siloserver.silo.model.catalog.VersionChapter
+import org.siloserver.silo.model.catalog.editionName
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
@@ -189,6 +191,7 @@ import org.siloserver.silo.tv.ui.screens.watchparty.tvWatchPartyItem
 import org.siloserver.silo.watchtogether.WatchPartyDestination
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
+import org.siloserver.silo.tv.ui.theme.tvTextGrowth
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
 import org.siloserver.silo.playback.detailPlaybackFileId
 import org.siloserver.silo.playback.detailStartOverFileId
@@ -645,6 +648,14 @@ private fun TvDetailContent(
     val seriesPrimaryViewportActive = remember(detail.contentId) { mutableStateOf(false) }
     var seriesPrimaryFocusGeneration by remember(detail.contentId) { mutableStateOf(0) }
     var seriesHeroHeightPx by remember(detail.contentId) { mutableStateOf(0) }
+    // Large text makes the hero taller, which pushes the episode rail down. The
+    // page rests this much lower while the rail has focus, and at its top while
+    // the hero does.
+    val seriesTextGrowthPx = if (detail.type == "series") {
+        with(LocalDensity.current) { seriesHeroTextGrowth().roundToPx() }
+    } else {
+        0
+    }
     val detailContext = LocalContext.current
 
     val episodeRailFocus = remember { FocusRequester() }
@@ -800,7 +811,14 @@ private fun TvDetailContent(
         val change = seriesErrorHeightPx - shownSeriesErrorHeightPx.intValue
         shownSeriesErrorHeightPx.intValue = seriesErrorHeightPx
         if (change != 0 && listState.firstVisibleItemIndex == 0) {
-            listState.animateScrollBy(change.toFloat(), DetailAnchorScrollSpec)
+            // With large text this can interrupt the scroll down to the rail,
+            // so finish that one too instead of adding to where it stopped.
+            val distance = if (seriesPrimaryViewportActive.value && seriesTextGrowthPx > 0) {
+                seriesErrorHeightPx + seriesTextGrowthPx - listState.firstVisibleItemScrollOffset
+            } else {
+                change
+            }
+            listState.animateScrollBy(distance.toFloat(), DetailAnchorScrollSpec)
         }
     }
 
@@ -1014,6 +1032,7 @@ private fun TvDetailContent(
             } ?: episode.runtime,
             // The episode's own scores, and none until its detail loads (tvOS heroRatings).
             ratings = activeSeriesPlaybackDetail?.titleRatings().orEmpty(),
+            edition = activeSeriesPlaybackDetail?.editionName(activeSeriesSelectedVersion),
         )
     } ?: TvDetailMetadata.factsLine(
         resources = resources,
@@ -1254,7 +1273,12 @@ private fun TvDetailContent(
                         modifier = Modifier
                             .onSizeChanged { seriesHeroHeightPx = it.height }
                             .onFocusChanged { focusState ->
+                                val gainedFocus = focusState.hasFocus && !heroHasFocus.value
                                 heroHasFocus.value = focusState.hasFocus
+                                if (gainedFocus && seriesTextGrowthPx > 0) {
+                                    seriesPrimaryViewportActive.value = false
+                                    coroutineScope.launch { listState.animateScrollToItemPaced(0) }
+                                }
                             },
                     ) {
                     if (isAudiobook) {
@@ -1530,7 +1554,10 @@ private fun TvDetailContent(
                                                         seriesPrimaryViewportActive.value &&
                                                         seriesPrimaryFocusGeneration == generation
                                                     ) {
-                                                        listState.animateSeriesPrimaryViewport(seriesHeroHeightPx, seriesErrorHeightPx)
+                                                        listState.animateSeriesPrimaryViewport(
+                                                            seriesHeroHeightPx,
+                                                            seriesErrorHeightPx + seriesTextGrowthPx,
+                                                        )
                                                     }
                                                 }
                                             }
@@ -2031,25 +2058,31 @@ private fun TvDetailPlaybackSelectionSummary(
         if (!transitioning) previousValues = resolvedValues
     }
 
+    val growth = tvTextGrowth()
+    // Larger text makes the row wider than the text column above it; the space
+    // beside it is free, up to the edge of the screen.
+    val widthGrowth = growth.coerceAtMost(TV_PLAYBACK_SUMMARY_MAX_WIDTH_GROWTH)
     Row(
-        modifier = Modifier.height(TV_PLAYBACK_SUMMARY_HEIGHT),
+        modifier = Modifier
+            .wrapContentWidth(Alignment.Start, unbounded = true)
+            .height(TV_PLAYBACK_SUMMARY_HEIGHT * growth),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         TvPlaybackSummaryItem(
             label = stringResource(CommonR.string.detail_readout_version),
             value = displayedValues.first,
-            itemWidth = TV_PLAYBACK_VERSION_ITEM_WIDTH,
+            itemWidth = TV_PLAYBACK_VERSION_ITEM_WIDTH * widthGrowth,
         )
         TvPlaybackSummaryItem(
             label = stringResource(CommonR.string.detail_readout_audio),
             value = displayedValues.second,
-            itemWidth = TV_PLAYBACK_AUDIO_ITEM_WIDTH,
+            itemWidth = TV_PLAYBACK_AUDIO_ITEM_WIDTH * widthGrowth,
         )
         TvPlaybackSummaryItem(
             label = stringResource(CommonR.string.detail_readout_subtitles),
             value = displayedValues.third,
-            itemWidth = TV_PLAYBACK_SUBTITLE_ITEM_WIDTH,
+            itemWidth = TV_PLAYBACK_SUBTITLE_ITEM_WIDTH * widthGrowth,
         )
     }
 }
@@ -2118,10 +2151,15 @@ private fun TvPlaybackSummarySkeleton(modifier: Modifier = Modifier) {
     )
 }
 
-private val TV_PLAYBACK_SUMMARY_HEIGHT = 22.dp
+internal val TV_PLAYBACK_SUMMARY_HEIGHT = 22.dp
 private val TV_PLAYBACK_VERSION_ITEM_WIDTH = 156.5.dp
 private val TV_PLAYBACK_AUDIO_ITEM_WIDTH = 182.dp
 private val TV_PLAYBACK_SUBTITLE_ITEM_WIDTH = 169.dp
+private const val TV_PLAYBACK_SUMMARY_MAX_WIDTH_GROWTH = 1.6f
+
+/** The Series Play pill's 170dp: its padding and icon, which keep their size, and its label, which grows. */
+private val SERIES_PLAY_FIXED_WIDTH = 81.dp
+private val SERIES_PLAY_LABEL_WIDTH = 89.dp
 
 /** The first three cast names, for the series "Starring …" credit. */
 internal fun seriesStarringNames(detail: ItemDetail): String? {
@@ -2480,7 +2518,7 @@ private fun HeroActionRow(
                             detail.type != "series" -> Modifier
                             EpisodeLabel.labelsByAirDate(detail.episodeLabels) -> Modifier.widthIn(min = 170.dp)
                             nextUp?.let(EpisodeRange::isMultiEpisode) == true -> Modifier.widthIn(min = 170.dp)
-                            else -> Modifier.width(170.dp)
+                            else -> Modifier.width(SERIES_PLAY_FIXED_WIDTH + SERIES_PLAY_LABEL_WIDTH * tvTextGrowth())
                         }.rememberHeroAction(focus, focus.play),
                         focusRequester = focus.play,
                     )
@@ -3815,11 +3853,13 @@ private suspend fun LazyListState.animateScrollToItemPaced(index: Int) {
  * snap that otherwise appears when the hero item has already been disposed.
  * This page has two vertical list items (hero + body), so the measured hero
  * height plus the body's current offset gives the exact distance back to the
- * top, or to [restOffsetPx] while a failed season's message is showing.
+ * top, or to [restOffsetPx] while large text or a failed season's message
+ * pushes the rail down.
  */
 private suspend fun LazyListState.animateSeriesPrimaryViewport(heroHeightPx: Int, restOffsetPx: Int) {
+    // Not laid out yet, as when Back returns to a rail further down.
     if (heroHeightPx <= 0) {
-        animateScrollToItemPaced(0)
+        animateScrollToItem(0, restOffsetPx)
         return
     }
     val distance = when (firstVisibleItemIndex) {

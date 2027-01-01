@@ -210,7 +210,7 @@ class DefaultAdvisoryAgeStore private constructor(
             val detail = when (result) {
                 is ApiResult.Success -> null
                 is ApiResult.Error -> result.message.ifBlank { null }
-                is ApiResult.NetworkError -> result.exception.message
+                is ApiResult.NetworkError -> null
             }
             val failed = result !is ApiResult.Success
             val snapshot = synchronized(lock) {

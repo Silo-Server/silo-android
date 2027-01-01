@@ -24,6 +24,9 @@ import org.siloserver.silo.model.ebook.isKindleConvertibleExternal
 import org.siloserver.silo.model.ebook.localBookmarkAnnotation
 import org.siloserver.silo.model.ebook.promotedForKindleConversion
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.NETWORK_ERROR_MESSAGE
+import org.siloserver.silo.network.REQUEST_TIMEOUT_MESSAGE
+import org.siloserver.silo.network.errorMessage
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.EbookReaderRepository
@@ -76,7 +79,7 @@ data class ReaderUiState(
     val isSyncing: Boolean = false,
     /** Catalog message for the bottom chrome; resolved in [ReaderShell]. */
     @StringRes val syncError: Int? = null,
-    /** English, or server/exception text; show it with [errorText]. */
+    /** English, or the server's text; show it with [errorText]. */
     val error: String? = null,
 ) {
     /** Catalog id for [error] when the view model wrote it, else null. */
@@ -97,6 +100,8 @@ internal object ReaderErrors {
         NO_SUPPORTED_FILE -> CommonR.string.reader_error_noSupportedFile
         DOWNLOAD_FOR_EXTERNAL -> CommonR.string.reader_error_downloadForExternal
         UNSUPPORTED_FORMAT -> CommonR.string.reader_error_unsupportedFormat
+        NETWORK_ERROR_MESSAGE -> CommonR.string.catalog_error_network
+        REQUEST_TIMEOUT_MESSAGE -> CommonR.string.catalog_error_timeout
         else -> null
     }
 }
@@ -223,7 +228,7 @@ class ReaderViewModel(
                     }
                 }
                 is ApiResult.Error -> loadOfflineOnly(error = r.message)
-                is ApiResult.NetworkError -> loadOfflineOnly(error = r.exception.message)
+                is ApiResult.NetworkError -> loadOfflineOnly(error = r.errorMessage(NETWORK_ERROR_MESSAGE))
             }
         }
     }

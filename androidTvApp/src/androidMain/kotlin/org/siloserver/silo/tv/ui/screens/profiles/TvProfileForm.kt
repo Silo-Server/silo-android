@@ -536,10 +536,10 @@ fun TvProfileForm(
                         ProfileTextField.Name -> callbacks.onNameChanged(text.trim())
                         ProfileTextField.Pin -> {
                             // Entering a PIN implies the profile should be
-                            // PIN-protected. A blank confirmation is a no-op on
-                            // the enabled flag: on edit that means "leave blank
-                            // to keep" the existing PIN; the Remove action is the
-                            // deliberate way to turn a PIN off.
+                            // PIN-protected. A blank confirmation never turns it
+                            // on: on edit it keeps a stored PIN, and without one
+                            // it turns a typed PIN off again. Remove is the
+                            // deliberate way to turn a stored PIN off.
                             val digits = text.filter(Char::isDigit).take(4)
                             callbacks.onPinChanged(digits)
                             if (digits.isNotBlank()) {
@@ -622,7 +622,7 @@ private fun TvProfileTilePreview(
     hasPin: Boolean,
     isChild: Boolean,
 ) {
-    val avatarText = remember(avatar, name) { profileAvatarDisplayText(avatar, name) }
+    val avatarText = profileAvatarDisplayText(avatar, name)
     val avatarImage = rememberProfileAvatarImage(avatar)
     val shape = RoundedCornerShape(18.dp)
     val tint = remember(name, avatar) { profilePreviewTint("$name-${avatar.avatar}") }

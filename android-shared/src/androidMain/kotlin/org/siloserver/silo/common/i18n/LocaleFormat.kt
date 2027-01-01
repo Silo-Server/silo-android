@@ -301,6 +301,14 @@ fun currentNumberLocale(): Locale {
     return LocaleFormat.numberLocale()
 }
 
+/** [LocaleFormat.interfaceLocale] for a composable; see [currentFormatLocale]. */
+@Composable
+@ReadOnlyComposable
+fun currentInterfaceLocale(): Locale {
+    LocalConfiguration.current
+    return LocaleFormat.interfaceLocale()
+}
+
 /**
  * [LocaleFormat.locale] for a composable. Reading the configuration makes
  * the caller recompose after an in-place language change; pass the result

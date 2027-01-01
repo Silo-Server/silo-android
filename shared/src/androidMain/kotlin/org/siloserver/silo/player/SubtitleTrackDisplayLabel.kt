@@ -125,7 +125,7 @@ fun subtitleTrackLabelParts(
     isHearingImpaired: Boolean = false,
 ): SubtitleTrackLabelParts {
     val cleanRaw = rawLabel?.trim().takeUnless { it.isNullOrBlank() }
-    val labelWithoutProvider = cleanRaw?.replace(providerSuffix, "")?.trim()
+    val labelWithoutProvider = cleanRaw?.let(::subtitleLabelWithoutProvider)
     val inferredLanguage = languageCodeFor(language) ?: inferLanguageCode(labelWithoutProvider)
     val languageName = languageDisplayName(inferredLanguage, languageLocale)
     // Server labels name the language in English ("English SDH").
@@ -174,6 +174,16 @@ fun titleWithoutSdhWords(title: String?): String? =
         ?.replace(Regex(""" (?=\.)"""), "")
         ?.trim(' ', '-', '·', ',', '/', '|', ':')
         ?.takeIf { it.isNotEmpty() }
+
+/**
+ * Whether a server label names a subtitle that a user uploaded. The server
+ * gives uploads the same "downloaded" source as provider downloads, so only
+ * the "(upload)" that ends the label tells them apart.
+ */
+fun isUploadedSubtitleLabel(rawLabel: String?): Boolean = providerIdentifier(rawLabel) == "upload"
+
+/** A server label without the provider that ends it: "Fansub (upload)" reads "Fansub". */
+fun subtitleLabelWithoutProvider(rawLabel: String): String = rawLabel.replace(providerSuffix, "").trim()
 
 private fun providerIdentifier(rawLabel: String?): String? =
     rawLabel?.let { providerSuffix.find(it)?.groupValues?.getOrNull(1) }
@@ -247,7 +257,7 @@ private fun meaningfulDescriptor(
  * of one, so "Spanish [Latinoamericano] (Forced)" is a title.
  */
 fun isSubtitleReleaseName(title: String): Boolean {
-    val name = title.replace(providerSuffix, "").trim()
+    val name = subtitleLabelWithoutProvider(title)
     return looksLikeReleaseName(title) ||
         looksLikeReleaseName(name) ||
         fileLikeSubtitleExtensions.containsMatchIn(title) ||

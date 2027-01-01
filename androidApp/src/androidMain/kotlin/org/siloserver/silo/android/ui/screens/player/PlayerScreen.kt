@@ -193,6 +193,7 @@ import org.siloserver.silo.android.cast.SiloCastButton
 import org.siloserver.silo.android.cast.SiloCastOverlay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -476,6 +477,7 @@ fun PlayerScreen(
     val castState = if (inRoom || channel != null) NoCastInWatchParty else liveCastState
     val castScope = rememberCoroutineScope()
     var wasCasting by remember { mutableStateOf(false) }
+    var castHandOffs by remember { mutableIntStateOf(0) }
     val tabletopPaneLayout = remember(tabletopPosture, playerRootBounds, density.density) {
         val posture = tabletopPosture ?: return@remember null
         val rootBounds = playerRootBounds ?: return@remember null
@@ -1004,21 +1006,39 @@ fun PlayerScreen(
     // (idempotent — castState.fileId flips to the staged file, ending the loop).
     LaunchedEffect(castState.isConnected, castState.fileId, uiState.mediaFileId) {
         val fileId = uiState.mediaFileId
-        if (castState.isConnected && fileId != null && castState.fileId != fileId) {
+        if (castState.isConnected && fileId != null && !castState.hasFile(fileId)) {
             // prepareGoogleCastMedia is single-flight, so this may resolve to
             // the same spec the cast-button path is already staging — recheck
             // the LIVE cast state before loading to avoid a duplicate load.
             val spec = viewModel.prepareGoogleCastMedia()
-            if (spec != null && castManager.castState.value.fileId != spec.fileId) {
+            if (spec != null && !castManager.castState.value.hasFile(spec.fileId)) {
                 castManager.prepareMedia(spec)
+            }
+        }
+    }
+
+    // The receiver plays the title now, so this phone's own session for it ends.
+    // Collected, because composition stops while the phone is locked.
+    LaunchedEffect(sessionPlayer, videoBackend, inRoom) {
+        if (inRoom) return@LaunchedEffect
+        combine(castManager.castState, viewModel.uiState) { cast, state ->
+            state.mediaFileId?.takeIf {
+                cast.isConnected && cast.isLoaded && cast.hasFile(it) && viewModel.canHandOffToCast(state, it)
+            }
+        }.distinctUntilChanged().collect { fileId ->
+            if (fileId != null && viewModel.handOffToCast(fileId)) {
+                castHandOffs++
+                clearFailedSessionStream(sessionPlayer, videoBackend?.activeMountInstanceId)
             }
         }
     }
 
     // Cast connect/disconnect → pause/resume local Media3. On connect, pause
     // locally (the dongle is now the surface). On disconnect, resume where the
-    // remote left off (Fix 6: getLastPosition).
-    LaunchedEffect(castState.isConnected) {
+    // remote left off (Fix 6: getLastPosition), in a new session when the
+    // receiver's load ended the one here. Also after a handoff: a cast can start
+    // and end between two frames, and composition then never saw it.
+    LaunchedEffect(castState.isConnected, castHandOffs) {
         viewModel.castOwnsPlayback = castState.isConnected
         if (castState.isConnected && !wasCasting) {
             wasCasting = true
@@ -1032,6 +1052,8 @@ fun PlayerScreen(
                     controller.pause()
                 }
             }
+        } else if (!castState.isConnected && viewModel.resumeAfterCast(castManager.getLastPosition())) {
+            wasCasting = false
         } else if (!castState.isConnected && wasCasting) {
             wasCasting = false
             val resumeAt = castManager.getLastPosition()

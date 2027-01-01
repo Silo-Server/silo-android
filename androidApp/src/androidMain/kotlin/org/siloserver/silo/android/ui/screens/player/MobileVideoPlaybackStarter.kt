@@ -46,6 +46,9 @@ import org.siloserver.silo.model.playback.videoQualityPreference
 import org.siloserver.silo.model.playback.withCarriedSeriesTrackChoices
 import org.siloserver.silo.model.playback.matching
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.NETWORK_ERROR_MESSAGE
+import org.siloserver.silo.network.REQUEST_TIMEOUT_MESSAGE
+import org.siloserver.silo.network.errorMessage
 import org.siloserver.silo.playback.orNullIfBlank
 import org.siloserver.silo.playback.resolveCatalogSubtitlePreferenceOrdinal
 import org.siloserver.silo.playback.selectPlaybackVersion
@@ -254,7 +257,7 @@ internal class MobileVideoPlaybackStarter(
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
-                    MobilePlayerStartErrors.NETWORK_PREFIX + r.exception.message,
+                    MobilePlayerStartErrors.network(r),
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
                 )
@@ -533,7 +536,7 @@ internal class MobileVideoPlaybackStarter(
                     if (r.exception is org.siloserver.silo.common.player.DirectPlanNotOpenedException) {
                         SERVER_TERMINAL_FALLBACK_MESSAGE
                     } else {
-                        MobilePlayerStartErrors.NETWORK_PREFIX + r.exception.message
+                        MobilePlayerStartErrors.network(r)
                     },
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
@@ -698,16 +701,11 @@ internal class MobileVideoPlaybackStarter(
                 // resolve for this item; the columns stay only as the fallback
                 // for a server too old to send them.
                 //
-                // Blank is normalized to null on every rung, matching the audio
-                // language above. A canonical row holding JSON null (the
-                // contract's spelling of "no preference") unmarshals to "" on
-                // the server and arrives here as a present-but-empty string, and
-                // `resolveMobileAutoSubtitleSelection` reads a non-null blank
-                // language as an explicit "subtitles off" — so passing it
-                // through would turn auto-selection off for a user who never
-                // chose a language.
-                preferredTextLanguage = watchDetail.effectiveSubtitleLanguage.orNullIfBlank()
-                    ?: activeProfile?.subtitleLanguage.orNullIfBlank(),
+                // An empty language is the viewer's own None (the server omits one
+                // nobody ever set), so the profile's language must not replace it.
+                preferredTextLanguage = (watchDetail.effectiveSubtitleLanguage ?: activeProfile?.subtitleLanguage)
+                    .orNullIfBlank(),
+                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles
@@ -735,7 +733,7 @@ internal class MobileVideoPlaybackStarter(
         } catch (e: Exception) {
             stopAllocatedButUnpublishedSession(allocatedButUnpublishedSessionId, lifecycleAdopted)
             Log.e(TAG, "Error loading content", e)
-            failure(request.contentId, MobilePlayerStartErrors.UNEXPECTED_PREFIX + e.message, e, PlaybackDiagnosticsCode.UNEXPECTED)
+            failure(request.contentId, MobilePlayerStartErrors.PLAYBACK_FAILED, e, PlaybackDiagnosticsCode.UNEXPECTED)
         }
     }
 
@@ -762,8 +760,8 @@ internal class MobileVideoPlaybackStarter(
         directUnavailable: Boolean = false,
         retryable: Boolean = true,
     ): VideoPlaybackStartResult.Error {
-        // Log the throwable here instead of stashing it on the (unread) result —
-        // the message already carries the human-facing detail.
+        // Log the throwable here: the message leaves its detail out, since the
+        // screen shows the message.
         if (cause != null) Log.w(TAG, "Playback start failed: $message", cause)
         return VideoPlaybackStartResult.Error(
             contentId = contentId,
@@ -813,10 +811,9 @@ internal object MobilePlayerStartErrors {
     const val WATCH_PARTY_VERSION_MISMATCH = "The server offered a different version than the Watch Party's."
     const val SUPERSEDED = "Playback start was superseded."
     const val VIEWER_CHANGED_DURING_ADOPTION = "The metadata viewer changed during playback adoption."
+    const val PLAYBACK_FAILED = "Playback failed. Please try again."
     const val LOAD_FAILED_PREFIX = "Failed to load content: "
-    const val NETWORK_PREFIX = "Network error: "
     const val START_FAILED_PREFIX = "Failed to start playback: "
-    const val UNEXPECTED_PREFIX = "Unexpected error: "
 
     private val fixed = mapOf(
         METADATA_NEEDS_PROFILE to CommonR.string.player_error_metadataNeedsProfile,
@@ -831,17 +828,21 @@ internal object MobilePlayerStartErrors {
         SUPERSEDED to CommonR.string.player_error_superseded,
         SERVER_TERMINAL_FALLBACK_MESSAGE to CommonR.string.player_error_playbackUnavailable,
         VIEWER_CHANGED_DURING_ADOPTION to CommonR.string.player_error_viewerChangedDuringAdoption,
+        PLAYBACK_FAILED to CommonR.string.player_error_playbackFailed,
+        NETWORK_ERROR_MESSAGE to CommonR.string.catalog_error_network,
+        REQUEST_TIMEOUT_MESSAGE to CommonR.string.catalog_error_timeout,
     )
     private val prefixed = listOf(
         LOAD_FAILED_PREFIX to CommonR.string.player_error_loadFailed,
-        NETWORK_PREFIX to CommonR.string.player_error_network,
         START_FAILED_PREFIX to CommonR.string.player_error_startFailed,
-        UNEXPECTED_PREFIX to CommonR.string.player_error_unexpected,
     )
 
     /** What [error] says behind [prefix], with the code first when the viewer changed during the request. */
     fun failed(prefix: String, error: ApiResult.Error): String =
         (if (error.error == "identity_changed") IDENTITY_CHANGED else "") + prefix + error.message
+
+    /** What a start says when the server didn't answer; the exception's message names its address and stays in the logs. */
+    fun network(error: ApiResult.NetworkError): String = error.errorMessage(PLAYBACK_FAILED)
 
     /** The start failed over who is watching, or a newer start replaced it: no other file would do better. */
     fun concernsViewer(text: String): Boolean =

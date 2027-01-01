@@ -2,7 +2,6 @@ package org.siloserver.silo.tv.ui.screens.collections
 
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.detailedErrorText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
@@ -140,7 +139,7 @@ class TvCollectionDetailViewModel(
                     if (r.isExpiredCursor) continuation = null
                     showError(r.errorText(CommonR.string.collections_error_loadFailed), firstPage = reset)
                 }
-                is ApiResult.NetworkError -> showError(r.detailedErrorText(), firstPage = reset)
+                is ApiResult.NetworkError -> showError(r.errorText(), firstPage = reset)
             }
         }
     }

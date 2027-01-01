@@ -40,7 +40,7 @@ class TvChannelPlayback(
 @Composable
 internal fun TvChannelPlaybackEffects(channel: TvChannelPlayback, viewModel: TvPlayerViewModel, player: Player?) {
     val latest by rememberUpdatedState(channel)
-    val state by viewModel.uiState.collectAsState()
+    val state by viewModel.presentationState.collectAsState()
     LaunchedEffect(viewModel) { viewModel.channelEnded.collect { latest.onEnded() } }
     // A stream that ended short of its file is a play that failed.
     LaunchedEffect(viewModel) { viewModel.channelBroke.collect { latest.onStartFailed(true, null) } }

@@ -142,7 +142,7 @@ fun TvPersonDetailScreen(
 }
 
 @Composable
-private fun TvPersonDetailContent(
+internal fun TvPersonDetailContent(
     person: Person,
     state: TvPersonDetailUiState,
     onFilterSelected: (TvPersonMediaFilter) -> Unit,
@@ -254,7 +254,13 @@ private fun TvPersonDetailContent(
                 onOpenItemDetail(contentId)
             },
             onLoadMore = onLoadMore,
-            restoreItemIndex = restoration.requesterItemIndex,
+            // Only while returning: the grid sends entry focus to this card, and a
+            // first visit belongs on the chips.
+            restoreItemIndex = if (restoration.isReturning && !restoration.completed) {
+                restoration.requesterItemIndex
+            } else {
+                -1
+            },
             restoreItemFocusRequester = restoreItemFocusRequester,
             onRestoreRequesterAttached = restoration::onRequesterAttached,
             onItemFocusedAtIndex = { item, index, focused ->

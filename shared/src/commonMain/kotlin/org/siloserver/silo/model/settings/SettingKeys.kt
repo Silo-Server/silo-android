@@ -24,7 +24,7 @@ data class SettingPresentation(
 )
 
 object SettingKeys {
-    const val REVISION = 39
+    const val REVISION = 40
 
     /** Blur unwatched episode images */
     const val CATALOG_HIDE_UNWATCHED_EPISODE_IMAGES = "catalog.hide_unwatched_episode_images"
@@ -90,6 +90,8 @@ object SettingKeys {
     const val PLAYBACK_SUBTITLE_APPEARANCE = "playback.subtitle_appearance"
     /** Subtitle brightness */
     const val PLAYBACK_SUBTITLE_BRIGHTNESS = "playback.subtitle_brightness"
+    /** Fallback subtitle language */
+    const val PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE = "playback.subtitle_fallback_language"
     /** Preferred subtitle language */
     const val PLAYBACK_SUBTITLE_LANGUAGE = "playback.subtitle_language"
     /** Subtitles */
@@ -228,6 +230,7 @@ object SettingKeys {
         PLAYBACK_SHOW_MARKER_SOURCE,
         PLAYBACK_SUBTITLE_APPEARANCE,
         PLAYBACK_SUBTITLE_BRIGHTNESS,
+        PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE,
         PLAYBACK_SUBTITLE_LANGUAGE,
         PLAYBACK_SUBTITLE_MODE,
         PLAYER_AUDIO_SYNC_MS,
@@ -538,6 +541,10 @@ object SettingPresentationMetadata {
         SettingKeys.PLAYBACK_AUDIO_LANGUAGE to SettingPresentation(
             suggestedOptions = "playback_audio_languages",
             unsetLabel = "Original language",
+        ),
+        SettingKeys.PLAYBACK_SUBTITLE_FALLBACK_LANGUAGE to SettingPresentation(
+            suggestedOptions = "playback_subtitle_languages",
+            unsetLabel = "None",
         ),
         SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to SettingPresentation(
             suggestedOptions = "playback_subtitle_languages",

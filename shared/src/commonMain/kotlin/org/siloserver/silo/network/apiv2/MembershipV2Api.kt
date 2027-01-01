@@ -7,6 +7,8 @@ import io.ktor.http.contentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -18,6 +20,18 @@ import org.siloserver.silo.network.*
 data class MembershipEntryV2(
     @SerialName("item_id") val itemId: String,
     @SerialName("added_at") val addedAt: String,
+)
+
+/** `GET /api/v2/favorites/{item_id}/membership` and its watchlist twin: 200 either way. */
+@Serializable
+private data class PersonalListMembershipV2(
+    @SerialName("item_id") val itemId: String,
+    @SerialName("is_member") val isMember: Boolean,
+)
+
+@Serializable
+private data class PersonalListCapabilityV2(
+    @SerialName("membership_supported") val membershipSupported: Boolean,
 )
 
 /** `GET /api/v2/not-interested/{item_id}`: one Not interested mark. */
@@ -43,6 +57,14 @@ class MembershipV2Api(
     private val gate: ApiV2Gate,
     private val tokenManager: TokenManager? = null,
 ) {
+    private val discovery = Mutex()
+
+    /** Whether each server, by ID, answers the membership reads. Holds only answers a server gave. */
+    private val membershipReads = mutableMapOf<String, Boolean>()
+
+    suspend fun isFavorite(itemId: String, scope: AuthScopeSnapshot) = isMember("favorites", itemId, scope)
+    suspend fun isOnWatchlist(itemId: String, scope: AuthScopeSnapshot) = isMember("watchlist", itemId, scope)
+
     suspend fun favorite(itemId: String, scope: AuthScopeSnapshot? = null) =
         read<MembershipEntryV2>("favorites", itemId, scope) { it.itemId }
 
@@ -102,6 +124,51 @@ class MembershipV2Api(
         read<NotInterestedEntryV2>(NOT_INTERESTED, itemId, scope) { it.itemId }
     suspend fun markNotInterested(itemId: String, scope: AuthScopeSnapshot) = write(NOT_INTERESTED, itemId, true, scope)
     suspend fun clearNotInterested(itemId: String, scope: AuthScopeSnapshot) = write(NOT_INTERESTED, itemId, false, scope)
+
+    /**
+     * Whether the item is in favorites or on the watchlist, for a page that shows it.
+     *
+     * The entry read answers 404 for "not on the list". Security tools in
+     * front of a server can take a few of those for probing and ban the
+     * viewer's address, so it is only for servers without the membership read.
+     */
+    private suspend fun isMember(list: String, itemId: String, scope: AuthScopeSnapshot): ApiResult<Boolean> {
+        val support = servesMembershipReads(scope)
+        if (support !is ApiResult.Success) return support
+        if (!support.data) {
+            return read<MembershipEntryV2>(list, itemId, scope) { it.itemId }.map { it != null }
+        }
+        return ownedV2Call<PersonalListMembershipV2, Boolean>(
+            gate, tokenManager, scope, OwnerPolicy.IDENTITY, HttpStatusCode.OK, {
+                client.get("/api/v2/$list/${itemId.encodeURLPathPart()}/membership") {
+                    authScope(scope)
+                    requireSiloAuth()
+                }
+            },
+        ) { membership ->
+            require(membership.itemId == itemId) { "The membership response names a different item." }
+            membership.isMember
+        }
+    }
+
+    private suspend fun servesMembershipReads(scope: AuthScopeSnapshot): ApiResult<Boolean> = discovery.withLock {
+        membershipReads[scope.serverId]?.let { return@withLock ApiResult.Success(it) }
+        val answer = ownedV2Call<PersonalListCapabilityV2, Boolean>(
+            gate, tokenManager, scope, OwnerPolicy.IDENTITY, HttpStatusCode.OK, {
+                client.get("/api/v2/capabilities/personal-lists") {
+                    authScope(scope)
+                    requireSiloAuth()
+                }
+            },
+        ) { it.membershipSupported }
+        val serves = when {
+            answer is ApiResult.Success -> answer.data
+            answer is ApiResult.Error && answer.code == 404 -> false
+            else -> return@withLock answer
+        }
+        membershipReads[scope.serverId] = serves
+        ApiResult.Success(serves)
+    }
 
     /** One entry of [list]; null when the item is not on it. */
     private suspend inline fun <reified T : Any> read(

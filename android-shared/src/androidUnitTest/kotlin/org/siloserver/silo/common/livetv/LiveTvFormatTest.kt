@@ -54,6 +54,18 @@ class LiveTvFormatTest {
     }
 
     @Test
+    fun aRangeNamesItsZoneOnlyWhereThatIsNotTheDevices() {
+        val eight = ms("2026-01-02T20:00:00Z")
+        fun range(f: LiveTvFormat, start: Long = eight) = f.zonedTimeRange(start, start + 3_600_000).plain()
+        assertEquals("8:00 PM – 9:00 PM", range(LiveTvFormat(resources, ZoneId.of("UTC"), Locale.US)))
+        assertEquals("9:00 PM – 10:00 PM CET", range(format("Europe/Berlin", "Europe/Berlin")))
+        val unknown = LiveTvFormat(resources, ZoneId.of("UTC"), Locale.US, "Mars/Olympus_Mons", offsets("2026-01-02T17:00:00Z" to -12600))
+        assertEquals("4:30 PM – 5:30 PM GMT-3:30", range(unknown))
+        // An hour that comes twice: without its zone the program would end when it starts.
+        assertEquals("2:30 AM CEST – 2:30 AM CET", range(format("Europe/Berlin", "Europe/Berlin"), ms("2026-10-25T00:30:00Z")))
+    }
+
+    @Test
     fun anOffsetChangeInsideTheWindowMovesTimesAndDaysFromItsInstantOn() {
         val change = "2026-03-29T01:00:00Z"
         val f = format("UTC", "Europe/Berlin", offsets("2026-03-28T22:00:00Z" to 3600, change to 7200))
@@ -145,5 +157,23 @@ class LiveTvFormatTest {
         // A gap has only its own times.
         val gap = GuideCell("1:1", windowStart, windowStart + 600_000, TvGuideCell("2026-01-02T18:00:00Z", "2026-01-02T18:10:00Z", TvGuideCell.STATUS_UNAVAILABLE))
         assertEquals(windowStart to windowStart + 600_000, f.programBounds(gap))
+    }
+
+    @Test
+    fun aRangeNamesTheZoneWhereItIsNotTheDevicesOrChangesUnderIt() {
+        val start = ms("2026-01-02T18:00:00Z")
+        val end = ms("2026-01-02T19:00:00Z")
+        val device = LiveTvFormat(resources, ZoneId.systemDefault(), Locale.US, null)
+        assertEquals(device.timeRange(start, end), device.zonedTimeRange(start, end))
+
+        // A zone no device knows goes by the server's offset.
+        val unknown = LiveTvFormat(resources, ZoneId.of("UTC"), Locale.US, "Mars/Olympus_Mons", offsets("2026-01-02T17:00:00Z" to -12600))
+        assertEquals("2:30 PM – 3:30 PM GMT-3:30", unknown.zonedTimeRange(start, end).plain())
+
+        // Clocks go back: an hour's program ends when it began.
+        val back = "2026-10-25T01:00:00Z"
+        val f = format("UTC", "Europe/Berlin", offsets("2026-10-24T22:00:00Z" to 7200, back to 3600))
+        val (from, to) = f.zonedTimeRange(ms(back) - 30 * 60_000, ms(back) + 30 * 60_000).plain().split(" – ")
+        assertTrue(from.startsWith("2:30 AM ") && to.startsWith("2:30 AM ") && from != to, "$from, $to")
     }
 }

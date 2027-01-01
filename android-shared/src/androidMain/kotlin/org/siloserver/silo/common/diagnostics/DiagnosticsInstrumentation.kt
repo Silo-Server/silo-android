@@ -54,6 +54,19 @@ object DiagnosticsNetworkLogger : NetworkDiagnosticsObserver {
         )
     }
 
+    override fun failed(method: String, rawPath: String, errorCode: String) {
+        SiloLog.w(
+            category = DiagnosticsLogCategory.NETWORK,
+            tag = "HttpClient",
+            message = "request failed",
+            attributes = mapOf(
+                "method" to SiloLogAttribute.Text(method.uppercase().take(12)),
+                "path" to SiloLogAttribute.Text(safeDiagnosticsNetworkPath(rawPath)),
+                "error_code" to SiloLogAttribute.Text(errorCode),
+            ),
+        )
+    }
+
     override fun authRefresh(state: String) {
         val message = when (state) {
             "required" -> "token refresh required"

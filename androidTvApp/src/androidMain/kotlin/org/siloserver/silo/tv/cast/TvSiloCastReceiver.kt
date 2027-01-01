@@ -1036,6 +1036,13 @@ class TvSiloCastReceiver(
                     runCatching { sendReplaceConfirmationRequired(session, offer.requestId, refusal.nowPlaying) }
                 }
             } catch (t: Throwable) {
+                val failure = t as? RemotePlaybackHandoffException
+                // Types only: a network error's message names the server's address.
+                val types = generateSequence(if (failure != null) failure.cause else t) { it.cause }
+                    .take(MAX_LOGGED_CAUSES).map { it.javaClass.simpleName }
+                DiagnosticsCastLogger.warning(
+                    "TV cast handoff failed: " + (listOfNotNull(failure?.logged) + types).joinToString(" < "),
+                )
                 clearPreparing(session, expected = pending.preparing)
                 // Readiness was granted but `handoff_ready` never reached the
                 // phone: hand back the generation this attempt granted (a
@@ -1058,7 +1065,7 @@ class TvSiloCastReceiver(
                         session,
                         offer.requestId,
                         SiloCastHandoffCancelReason.HandoffFailed,
-                        t.message ?: "Remote playback handoff failed.",
+                        failure?.message ?: "Remote playback handoff failed.",
                     )
                 }
             }
@@ -1106,7 +1113,7 @@ class TvSiloCastReceiver(
         // after prepare() returned, the handoff fails and the phone hears it.
         val resumeToken = identityManager.whileActive(generation) {
             synchronized(this@TvSiloCastReceiver) { grantReadiness(session, generation) }
-        } ?: error("The TV switched to another profile. Try again.")
+        } ?: throw RemotePlaybackHandoffException("The TV switched to another profile. Try again.")
         onGranted(generation)
         DiagnosticsCastLogger.event("TV cast handoff authorized")
         refreshAdvertisement()
@@ -1248,7 +1255,9 @@ class TvSiloCastReceiver(
         // The player or its session stop outlived the teardown limit, or
         // something started playing meanwhile; swapping the identity now would
         // strand that session.
-        check(tornDown && activePlayer == null) { "The TV is still playing. Try again." }
+        if (!tornDown || activePlayer != null) {
+            throw RemotePlaybackHandoffException("The TV is still playing. Try again.")
+        }
     }
 
     /** The handoff refused just before it would stop what plays; see [titleNeedingConsent]. */
@@ -1682,7 +1691,7 @@ class TvSiloCastReceiver(
                 session.ownIdentityApproval = RemotePlaybackOwnIdentityPolicy.Approval(own, identityRevision)
             }
             true
-        } ?: error("The TV switched to another profile. Try again.")
+        } ?: throw RemotePlaybackHandoffException("The TV switched to another profile. Try again.")
         if (!accepted) return null
         return SiloCastHandoffReady(
             requestId = offer.requestId,
@@ -2059,6 +2068,7 @@ class TvSiloCastReceiver(
         const val IDENTITY_IDLE_MS = 10 * 60_000L
         const val PREPARING_AFTER_READY_MS = 20_000L
         const val OWN_IDENTITY_SESSION_MS = 24 * 60 * 60 * 1_000L
+        const val MAX_LOGGED_CAUSES = 5
         const val MAX_PREPARING_TITLE_LENGTH = 120
     }
 }

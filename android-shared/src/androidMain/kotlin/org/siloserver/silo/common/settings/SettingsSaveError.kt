@@ -7,7 +7,7 @@ import org.siloserver.silo.common.R
 /**
  * A settings change the server didn't save, shown under its setting until the
  * next save. [text] words it in the app's language; a [detail] is the
- * server's or the network's own words and is shown as given.
+ * server's own words and is shown as given.
  */
 sealed interface SettingsSaveError {
     /** Title art didn't save. [identityChanged]: the account or profile changed while it was saving. */

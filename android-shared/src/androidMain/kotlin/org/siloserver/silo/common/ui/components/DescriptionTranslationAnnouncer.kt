@@ -2,12 +2,14 @@ package org.siloserver.silo.common.ui.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -28,7 +30,9 @@ import org.siloserver.silo.common.R
  * cleared again so they don't become an extra stop between the page's controls.
  *
  * It sits above its siblings: Compose hides a node from TalkBack when a list
- * drawn over it covers it, as the page would.
+ * drawn over it covers it, as the page would. For the same reason it has to
+ * stay tiny: the TV page stretches its children to fill the screen, and a
+ * stretched announcer would hide the whole page from TalkBack.
  */
 @Composable
 fun DescriptionTranslationAnnouncer(contentId: String, translating: Boolean, translated: Boolean) {
@@ -49,6 +53,7 @@ fun DescriptionTranslationAnnouncer(contentId: String, translating: Boolean, tra
     Box(
         Modifier
             .zIndex(1f)
+            .wrapContentSize(Alignment.TopStart)
             .size(1.dp)
             .semantics {
                 liveRegion = LiveRegionMode.Polite

@@ -41,7 +41,13 @@ data class JournaledSettingWrite(
     /** The device value such a clear replaced before it was sent. */
     val replacedValue: String? = null,
     val held: Boolean = false,
+    /** Its place among the writes that are sent together. */
+    val group: SettingWriteGroup? = null,
 )
+
+/** Writes with the same [id] are sent together, or in order of [position] where the server can't do that. */
+@Serializable
+data class SettingWriteGroup(val id: String, val position: Int)
 
 /** `AccountLocalData` deletes a signed-out account's lists by the account id in their names, and calls [retainAccounts]. */
 class SharedPreferencesSettingsWriteJournal(context: Context) : SettingsWriteJournal {

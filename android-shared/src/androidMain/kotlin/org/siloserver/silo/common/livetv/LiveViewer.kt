@@ -49,11 +49,13 @@ import org.siloserver.silo.livetv.OnNowProgram
 import org.siloserver.silo.livetv.find
 import org.siloserver.silo.livetv.nowAndNext
 import org.siloserver.silo.model.livetv.TvChannel
+import org.siloserver.silo.model.livetv.TvProgramKind
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.LiveTvV2Api
 import org.siloserver.silo.network.apiv2.isTvNotFound
 import org.siloserver.silo.util.parseRfc3339ToEpochMillis
 import org.siloserver.silo.util.wallClockMillis
+import org.siloserver.silo.viewmodel.GuideFilter
 import org.siloserver.silo.viewmodel.GuideUiState
 import org.siloserver.silo.viewmodel.LiveTvChannelViewModel
 import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
@@ -73,11 +75,17 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         private set
     var docked by mutableStateOf(false)
         private set
+
+    /** The full player is up, or a channel is about to open in it. The small player and the guide leave room for the app's own bars. */
+    val fillsScreen: Boolean get() = (channel != null && !docked) || linkState == ChannelLinkState.Loading
     var expanded by mutableStateOf(false)
     var drawer by mutableStateOf(false)
-    // Keep the TV directory's scope through a tune, independently of the guide's filters.
-    internal var drawerFilter: ChannelFilter? = null
-    internal var drawerQuery = ""
+    /** What the TV's list was narrowed to. It stays so until the viewer leaves the player. */
+    var listChoice: LiveListChoice? = null
+
+    /** The channel the TV's list opens at, when that is not the one playing. */
+    var listStart: String? = null
+    var listOpener = LiveListOpener.Button
     var returnToPlayer by mutableStateOf(false)
         private set
     var refreshRequest by mutableIntStateOf(0)
@@ -86,6 +94,16 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     var audio by mutableStateOf<List<LiveTrack>>(emptyList())
     var subtitles by mutableStateOf<List<LiveTrack>>(emptyList())
     var seek: ((Double) -> Unit)? = null
+
+    /** Where the viewer is in a scheduled channel's program and how far they can go; null without a picture. */
+    var scheduledSpan: (() -> LiveSpan?)? = null
+    var scheduledSeek: ((Double) -> Unit)? = null
+
+    /** Told of each channel that shows a picture. */
+    var onPictureShown: ((TvChannel) -> Unit)? = null
+
+    /** The channel to go back to that was watched before this player opened. */
+    var earlierChannel by mutableStateOf<TvChannel?>(null)
     var scheduledToggle: (() -> Unit)? = null
     var scheduledLive: (() -> Unit)? = null
 
@@ -118,6 +136,17 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
 
     /** The live channel stopped and says why. It stays so until the viewer picks a channel or tries again. */
     internal var liveStopped by mutableStateOf(false)
+
+    /**
+     * Where a second quick press of Play/Pause goes: the channel watched before this one. While a channel
+     * tunes, that is the one that showed a picture last.
+     */
+    internal var previousChannel: TvChannel? = null
+        get() = listOf(shown, field, earlierChannel).firstOrNull { it != null && it.id != channel?.id }
+        private set
+
+    /** The channel list was opened over the bare picture, where closing it returns. */
+    internal var drawerOverPicture = false
 
     /** The last channel that showed a picture, to go back to when a change is refused. */
     private var shown: TvChannel? = null
@@ -262,7 +291,11 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     }
 
     internal fun pictureShown(station: TvChannel) {
-        if (channel?.id == station.id) shown = station
+        if (channel?.id != station.id) return
+        val before = shown
+        if (before != null && before.id != station.id) previousChannel = before
+        shown = station
+        onPictureShown?.invoke(station)
     }
 
     /** A channel that stopped, or was refused when the viewer came back to it, is none to go back to. */
@@ -331,6 +364,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         }
         if (docked || launchView == null) launchView = guide.view
         drawer = false
+        listStart = null
         docked = false
         returnToPlayer = false
     }
@@ -373,6 +407,8 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         opened = false
         channel = null
         shown = null
+        // The recent channels know better once another one is opened.
+        previousChannel = null
         countStepsFrom(null)
         refusedSwitch = null
         lostLink = null
@@ -380,8 +416,8 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         liveStopped = false
         away = false
         leftFromWindow = false
-        drawerFilter = null
-        drawerQuery = ""
+        listChoice = null
+        listStart = null
         launchView = null
         docked = false
         returnToPlayer = false
@@ -470,6 +506,17 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         )
     }
 }
+
+/** What opened the TV's channel list. Only the button leaves the shortcut to learn. */
+enum class LiveListOpener { Button, Hold, Card }
+
+/** What the TV's channel list shows: the recent channels, or those [filter] and [search] keep. [kind] narrows any of them. */
+data class LiveListChoice(
+    val filter: GuideFilter,
+    val search: String? = null,
+    val recent: Boolean = false,
+    val kind: TvProgramKind? = null,
+)
 
 /** Only the destination with a tuned channel can defer a pending profile prompt. */
 @Composable

@@ -13,8 +13,6 @@ enum class SharedString(val key: String) {
     // Requests the server didn't answer.
     NetworkError("catalog.error.network"),
     NetworkErrorPleaseCheck("catalog.error.networkPleaseCheck"),
-    NetworkErrorDetail("catalog.error.networkDetail"),
-    NetworkErrorUnknown("catalog.error.networkUnknown"),
     RequestTimeout("catalog.error.timeout"),
     ServerErrorTryAgain("error.internal_error"),
     ServerUpdateRequired("update.body"),
@@ -82,7 +80,6 @@ enum class SharedString(val key: String) {
     RowLoadFailed("rowPage.loadFailed"),
     RowSignedOut("rowPage.signedOut"),
     PersonalListLoadFailed("personal.error.loadFailed"),
-    HistoryLoadFailed("personal.history.error.loadFailed"),
     HistoryExpired("personal.history.error.expired"),
     HistoryInvalidPagination("personal.history.error.invalidPagination"),
 
@@ -313,6 +310,7 @@ enum class SharedString(val key: String) {
     LanguageUnset("settings.languageUnset"),
     AudioLanguageUnset("settingsManifest.playback.audio_language.unsetLabel"),
     SubtitleLanguageUnset("settingsManifest.playback.subtitle_language.unsetLabel"),
+    SubtitleFallbackLanguageUnset("settingsManifest.playback.subtitle_fallback_language.unsetLabel"),
     MetadataLanguageUnset("settingsManifest.catalog.metadata_language.unsetLabel"),
     AppLanguageUnset("settingsManifest.ui.app_language.unsetLabel"),
 

@@ -142,6 +142,7 @@ import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.domain.player.settlingFalseEdges
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.domain.player.MarkerKind
 import org.siloserver.silo.domain.player.MarkerTimeline
@@ -188,6 +189,7 @@ import org.siloserver.silo.model.playback.videoQualityPreference
 import org.siloserver.silo.model.playback.deliveredAs
 import org.siloserver.silo.model.playback.playsAs
 import org.siloserver.silo.playback.LiveSubtitleCoordinator
+import org.siloserver.silo.playback.PlaybackChapterThumbnail
 import org.siloserver.silo.playback.PlaybackMarkersUpdate
 import org.siloserver.silo.playback.RemoteCommandNotice
 import org.siloserver.silo.playback.PlaybackSubtitleReady
@@ -216,8 +218,10 @@ import org.siloserver.silo.model.subtitles.SubtitleResult
 import org.siloserver.silo.model.subtitles.SubtitleSearchRequest
 import org.siloserver.silo.model.subtitles.SubtitleTranslateRequest
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.NETWORK_ERROR_MESSAGE
+import org.siloserver.silo.network.REQUEST_TIMEOUT_MESSAGE
 import org.siloserver.silo.network.errorMessage
-import org.siloserver.silo.playback.nextEpisodeAfter
+import org.siloserver.silo.playback.episodesAfter
 import org.siloserver.silo.playback.canonicalSubtitleLanguage
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 import org.siloserver.silo.repository.SubtitlesRepository
@@ -280,6 +284,9 @@ internal const val TV_SUBTITLE_LOG_TAG = "TvSubtitle"
  * afterwards.
  */
 private const val PLAYBACK_PAUSE_GRACE_MS = 1_500L
+
+/** The addresses of chapter pictures are good for fifteen minutes. */
+private const val CHAPTER_PICTURES_FRESH_MS = 10 * 60_000L
 
 /** Reduced to the fields that can identify the track across index spaces. */
 internal fun PlayerTrackEntry.toMountedAudioTrack(): MountedAudioTrack = MountedAudioTrack(
@@ -637,6 +644,7 @@ internal fun resolveTvAutoSubtitleIdentity(
      * mounted selection when unknown.
      */
     intendedAudioLanguage: String? = null,
+    fallbackLanguage: String? = null,
 ): SubtitleIdentity {
     val context = AutoSubtitleContext(
         preferredLanguage = preferredLanguage,
@@ -645,6 +653,7 @@ internal fun resolveTvAutoSubtitleIdentity(
         audioLanguage = intendedAudioLanguage?.takeIf { it.isNotBlank() }
             ?: audioTracks.firstOrNull { it.isSelected }?.language,
         trackSignature = trackSignature,
+        fallbackLanguage = fallbackLanguage,
     )
     if (subtitleRows.isNotEmpty()) {
         val winner = resolveAutoSubtitle(
@@ -746,16 +755,20 @@ private fun PlayerTrackEntry.toMountedSubtitleTrack(): MountedSubtitleTrack =
     )
 
 /**
- * How the video surface scales to fill the player area. Session-scoped
- * (resets to [Fit] on each new playback) — matches tvOS behavior.
+ * How the video surface scales to fill the player area. One saved choice for
+ * films and channels, as on tvOS. [wireValue] is the setting's own name for it.
  */
-enum class VideoFillMode {
+enum class VideoFillMode(val wireValue: String) {
     /** Letterbox: preserve aspect ratio, may show bars. Default. */
-    Fit,
+    Fit("fit"),
     /** Zoom: preserve aspect ratio, fill screen, may crop edges. */
-    Zoom,
+    Zoom("fill"),
     /** Stretch: fill screen ignoring aspect ratio (matches phone "Stretch"). */
-    Stretch,
+    Stretch("stretch");
+
+    companion object {
+        fun fromWire(value: String): VideoFillMode = entries.firstOrNull { it.wireValue == value } ?: Fit
+    }
 }
 
 /** The in-player notice for an AI subtitle job that failed out of sight. */
@@ -766,7 +779,7 @@ internal fun aiFailureNotice(message: String): String = TvPlayerErrors.AI_SUBTIT
  * model and [TvVideoPlaybackStarter]). State keeps the English, which the
  * logs, the adb debug hook and source tests read; [res] and [prefixed] map it
  * to the catalog when the screen shows it (see `tvPlayerMessageText`). Text
- * from the server or the shared module has no entry and shows as it is.
+ * from the server has no entry and shows as it is.
  */
 /** A catalog string for one exact [message] held in [TvPlayerViewModel.UiState.error]. */
 data class TvPlayerErrorRes(val message: String, @StringRes val res: Int)
@@ -799,9 +812,7 @@ internal object TvPlayerErrors {
     const val SUPERSEDED = "Playback start was superseded."
     const val VIEWER_CHANGED_DURING_ADOPTION = "The metadata viewer changed during playback adoption."
     const val LOAD_FAILED_PREFIX = "Failed to load content: "
-    const val NETWORK_PREFIX = "Network error: "
     const val START_FAILED_PREFIX = "Failed to start playback: "
-    const val UNEXPECTED_PREFIX = "Unexpected error: "
 
     // Notices (the remote-message toast).
     const val AI_SUBTITLES_FAILED_PREFIX = "AI subtitles failed. "
@@ -853,8 +864,13 @@ internal object TvPlayerErrors {
         PROCESSING_IN_BACKGROUND -> CommonR.string.player_subtitleTools_processingInBackground
         // The shared terminal fallback, for paths that keep only the English (a replacement-load toast).
         SERVER_TERMINAL_FALLBACK_MESSAGE -> CommonR.string.player_error_playbackUnavailable
+        NETWORK_ERROR_MESSAGE -> CommonR.string.catalog_error_network
+        REQUEST_TIMEOUT_MESSAGE -> CommonR.string.catalog_error_timeout
         else -> null
     }
+
+    /** What a start says when the server didn't answer; the exception's message names its address and stays in the logs. */
+    fun network(error: ApiResult.NetworkError): String = error.errorMessage(PLAYBACK_FAILED)
 
     /** A message built as a fixed prefix and a detail: the catalog id for it and the detail. */
     fun prefixed(english: String): Pair<Int, String>? {
@@ -864,9 +880,7 @@ internal object TvPlayerErrors {
 
     private val PREFIXES = mapOf(
         LOAD_FAILED_PREFIX to CommonR.string.player_error_loadFailed,
-        NETWORK_PREFIX to CommonR.string.player_error_network,
         START_FAILED_PREFIX to CommonR.string.player_error_startFailed,
-        UNEXPECTED_PREFIX to CommonR.string.player_error_unexpected,
         AI_SUBTITLES_FAILED_PREFIX to CommonR.string.player_notice_aiSubtitlesFailed,
     )
 }
@@ -881,6 +895,9 @@ data class RemoteMessage(
     /** A remote command's titled notice, shown instead of [text]. */
     val notice: RemoteCommandNotice? = null,
 )
+
+/** How many of the next episodes the player's row offers. */
+private const val UPCOMING_EPISODES = 10
 
 /** The resolved next episode for auto-advance / "Up next". */
 data class NextEpisodeState(
@@ -902,6 +919,9 @@ data class NextEpisodeState(
     val isUnwatched: Boolean = true,
     /** False for a shuffled movie, which has no season or episode line. */
     val isEpisode: Boolean = true,
+    /** The last episode its video plays, when that is more than one. */
+    val episodeNumberEnd: Int? = null,
+    val stillThumbhash: String? = null,
 )
 
 /** What Up Next says while it has no [NextEpisodeState]. */
@@ -1386,6 +1406,9 @@ class TvPlayerViewModel(
     private var playIntentRevision: Long
         get() = playIntents.value
         set(value) { playIntents.value = value }
+
+    /** Names the pause that stands now, whoever asked for it, and is null while nothing is paused. */
+    val pausedWith: Long? get() = playIntentRevision.takeIf { _uiState.value.isPaused }
     private val loadOwners = TvPlayerLoadOwnerRegistry()
 
     /**
@@ -1427,7 +1450,7 @@ class TvPlayerViewModel(
 
     /** Same-route retries spent on transient network errors; reset once playback progresses. */
     private var transientNetworkRetries = 0
-    private val quickSkipAccumulator = QuickSkipAccumulator()
+    private val quickSkipAccumulator = QuickSkipAccumulator(TV_SKIP_BURST_MS)
     private val seekPresentationGuard = PendingSeekPresentationGuard()
     private var quickSkipCommitJob: Job? = null
     private var quickSkipOriginMs: Long = 0L
@@ -1665,6 +1688,8 @@ class TvPlayerViewModel(
         val hudOpen: Boolean = false,
         val preferredAudioLanguage: String? = null,
         val preferredTextLanguage: String? = null,
+        /** Tried when no subtitle is in [preferredTextLanguage]. */
+        val fallbackTextLanguage: String? = null,
         val preferredSubtitleMode: String? = null,
         val showForcedSubtitles: Boolean = true,
         /** The series' remembered subtitle track, from the watch detail. */
@@ -1695,6 +1720,8 @@ class TvPlayerViewModel(
         /** The playing episode's air date from /watch, YYYY-MM-DD. */
         val episodeAirDate: String? = null,
         val nextEpisode: NextEpisodeState? = null,
+        /** The episodes after the playing one, in order. The first is [nextEpisode], except in a shuffle. */
+        val upcomingEpisodes: List<NextEpisodeState> = emptyList(),
         val nextUpLookup: TvNextUpLookup = TvNextUpLookup.NothingNext,
         /**
          * The series or movie Up Next may call finished: playback reached its
@@ -2810,6 +2837,11 @@ class TvPlayerViewModel(
                 .distinctUntilChanged()
                 .collect { (mediaFileId, syncKeys) -> subtitleSync.bind(mediaFileId, syncKeys) }
         }
+        viewModelScope.launch {
+            playerSettingsStore.videoGravityFlow.collect { gravity ->
+                _uiState.update { it.copy(videoFillMode = VideoFillMode.fromWire(gravity)) }
+            }
+        }
         // Up Next follows Auto-play while it shows, whether the viewer changes
         // it there, in the player's settings or on another device.
         viewModelScope.launch {
@@ -3283,7 +3315,7 @@ class TvPlayerViewModel(
                 duration = duration,
                 serverDuration = duration,
                 subtitleUrls = subtitleUrls,
-                chapters = if (isChannelPlayback) emptyList() else version?.chapters.orEmpty(),
+                chapters = version?.chapters.orEmpty(),
                 startPosition = remountPosition.playerPositionSeconds,
                 position = remountPosition.sourcePositionSeconds,
             )
@@ -3969,6 +4001,7 @@ class TvPlayerViewModel(
                                 subtitleUrls = hydratedSubtitleUrls,
                                 preferredAudioLanguage = result.preferredAudioLanguage,
                                 preferredTextLanguage = result.preferredTextLanguage,
+                                fallbackTextLanguage = result.fallbackTextLanguage,
                                 preferredSubtitleMode = result.preferredSubtitleMode,
                                 showForcedSubtitles = result.showForcedSubtitles,
                                 preferredSubtitleTrackSignature = result.preferredSubtitleTrackSignature,
@@ -4616,7 +4649,7 @@ class TvPlayerViewModel(
                                 subtitleUrls = effectiveSubtitleUrls,
                                 committedSubtitleIdentity = returnedSubtitleIdentity,
                                 localSubtitleMountIdentity = null,
-                                chapters = if (isChannelPlayback) emptyList() else effectiveVersion?.chapters.orEmpty().ifEmpty {
+                                chapters = effectiveVersion?.chapters.orEmpty().ifEmpty {
                                     if (effectiveFileId == fileId) state.chapters else emptyList()
                                 },
                                 startPosition = remountPosition.playerPositionSeconds,
@@ -5041,6 +5074,9 @@ class TvPlayerViewModel(
         )
     }
 
+    /** The title's time at the mounted player's [playerSeconds]. */
+    fun titlePosition(playerSeconds: Double): Double = _uiState.value.titlePosition(playerSeconds)
+
     /** The title's time at the mounted player's [playerSeconds], never past the length the server gave. */
     private fun UiState.titlePosition(playerSeconds: Double): Double {
         val position = playbackPlan?.timeline?.sourcePositionForPlayer(playerSeconds) ?: playerSeconds
@@ -5082,6 +5118,7 @@ class TvPlayerViewModel(
             _uiState.update {
                 it.copy(
                     nextEpisode = null,
+                    upcomingEpisodes = emptyList(),
                     showNextUp = false,
                     isNextUpTransitioning = false,
                     nextUpVideoEnded = false,
@@ -6240,7 +6277,7 @@ class TvPlayerViewModel(
         reachedCreditsOrEnd = false
         pendingApproachingEndVideoEnded = null
         episodeSelectionHandoffSlot.invalidate()
-        _uiState.update { it.copy(contentId = newContentId, nextEpisode = null, isLoading = true) }
+        _uiState.update { it.copy(contentId = newContentId, nextEpisode = null, upcomingEpisodes = emptyList(), isLoading = true) }
     }
 
     /** A room seek. Maps onto the mounted stream or re-anchors; never user intent. */
@@ -6560,6 +6597,42 @@ class TvPlayerViewModel(
             val version = detail.versions.firstOrNull { it.fileId == fileId } ?: return@launch
             applyUpdatedMarkers(version.intro, version.credits,
                 version.recap, version.preview, version.markerSegments)
+            chapterPicturesReadAt = SystemClock.elapsedRealtime()
+            adoptChapterPictures(fileId, version.chapters.orEmpty())
+        }
+    }
+
+    /** When the addresses of the chapters' pictures were read. They run out after a quarter of an hour. */
+    private var chapterPicturesReadAt = SystemClock.elapsedRealtime()
+
+    /** A `chapter_thumbnail_ready` event: the server makes these pictures once a title plays. */
+    fun applyChapterThumbnail(ready: PlaybackChapterThumbnail) = adoptChapterPictures(
+        ready.fileId,
+        listOf(VersionChapter(index = ready.chapterIndex, thumbnailUrl = ready.url, thumbnailThumbhash = ready.thumbhash)),
+    )
+
+    /** Before the chapters come on screen. */
+    fun renewChapterPictures() {
+        val state = _uiState.value
+        if (state.chapters.isEmpty() || SystemClock.elapsedRealtime() - chapterPicturesReadAt < CHAPTER_PICTURES_FRESH_MS) return
+        state.sessionId?.let(::reconcileMarkers)
+    }
+
+    /** Only the pictures: chapters that came with the file stay as they are. */
+    private fun adoptChapterPictures(fileId: Int, from: List<VersionChapter>) {
+        val pictures = from.filter { !it.thumbnailUrl.isNullOrBlank() }.associateBy { it.index }
+        if (pictures.isEmpty()) return
+        fun List<VersionChapter>.withPictures() = map { chapter ->
+            pictures[chapter.index]?.let {
+                chapter.copy(thumbnailUrl = it.thumbnailUrl, thumbnailThumbhash = it.thumbnailThumbhash)
+            } ?: chapter
+        }
+        _uiState.update { state ->
+            state.copy(
+                chapters = if (state.mediaFileId == fileId) state.chapters.withPictures() else state.chapters,
+                // A replan takes the chapters from here again.
+                fileVersions = state.fileVersions.map { if (it.fileId == fileId) it.copy(chapters = it.chapters?.withPictures()) else it },
+            )
         }
     }
 
@@ -6704,24 +6777,28 @@ class TvPlayerViewModel(
                 ?.minByOrNull { it.seasonNumber }
                 ?.let { episodesOf(it.seasonNumber) }
                 ?.let { pool += it }
-            val next = nextEpisodeAfter(pool, curSeason, curEpisode)
+            val upcoming = episodesAfter(pool, curSeason, curEpisode, UPCOMING_EPISODES).map { next ->
+                NextEpisodeState(
+                    contentId = next.contentId,
+                    seasonNumber = next.seasonNumber,
+                    episodeNumber = next.episodeNumber,
+                    episodeNumberEnd = EpisodeRange.end(next),
+                    title = next.title,
+                    stillUrl = next.stillUrl,
+                    stillThumbhash = next.stillThumbhash,
+                    stillIsEpisodeStill = next.stillIsEpisodeStill,
+                    overview = next.overview,
+                    seriesTitle = state.seriesTitle,
+                    episodeLabels = state.episodeLabels,
+                    airDate = next.airDate,
+                    runtimeMinutes = next.runtime,
+                    isUnwatched = org.siloserver.silo.model.settings.EpisodeSpoilers.isUnwatched(next.userData),
+                )
+            }
+            val nextState = upcoming.firstOrNull()
                 ?: return@launch endWithout(if (allLive) TvNextUpLookup.NothingNext else TvNextUpLookup.Failed)
-            val nextState = NextEpisodeState(
-                contentId = next.contentId,
-                seasonNumber = next.seasonNumber,
-                episodeNumber = next.episodeNumber,
-                title = next.title,
-                stillUrl = next.stillUrl,
-                stillIsEpisodeStill = next.stillIsEpisodeStill,
-                overview = next.overview,
-                seriesTitle = state.seriesTitle,
-                episodeLabels = state.episodeLabels,
-                airDate = next.airDate,
-                runtimeMinutes = next.runtime,
-                isUnwatched = org.siloserver.silo.model.settings.EpisodeSpoilers.isUnwatched(next.userData),
-            )
             _uiState.update {
-                if (it.contentId != forContentId) it else it.copy(nextEpisode = nextState)
+                if (it.contentId != forContentId) it else it.copy(nextEpisode = nextState, upcomingEpisodes = upcoming)
             }
             if (_uiState.value.contentId != forContentId) return@launch
             // If the credits/end point already fired while we were still
@@ -6863,19 +6940,15 @@ class TvPlayerViewModel(
         commitApproachingEnd(next, videoEnded)
     }
 
-    /**
-     * Whether an Up Next control has anything to show right now.
-     *
-     * Shared with the automatic path deliberately: a manual button that can
-     * appear when the automatic trigger would find nothing is a button that
-     * does nothing when pressed.
-     */
-    fun canShowNextUpNow(): Boolean {
+    /** Whether the button row has a next title to lead to. */
+    fun offersNextButton(): Boolean {
         // The room owns what plays next; Play Now could never advance.
         if (roomId != null) return false
         val state = _uiState.value
-        // A shuffle replaces the series order: no sequential next episode.
-        return state.nextEpisode != null && !state.showNextUp && state.shuffle == null
+        val next = state.nextEpisode ?: return false
+        // Only an episode has a next one to name. In a shuffle of films the
+        // button leads to where the viewer can pick another or stop.
+        return !state.showNextUp && (next.isEpisode || state.shuffle != null)
     }
 
     /**
@@ -7440,6 +7513,7 @@ class TvPlayerViewModel(
                 episodeNumber = pick.episodeNumber,
                 title = pick.title,
                 stillUrl = pick.stillUrl,
+                stillThumbhash = pick.stillThumbhash,
                 overview = pick.overview,
                 seriesTitle = pick.seriesTitle,
                 episodeLabels = pick.episodeLabels,
@@ -7544,7 +7618,7 @@ class TvPlayerViewModel(
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
         shuffle.stopInBackground()
-        _uiState.update { it.copy(shuffle = null, nextEpisode = null, nextUpCountdownSeconds = null) }
+        _uiState.update { it.copy(shuffle = null, nextEpisode = null, upcomingEpisodes = emptyList(), nextUpCountdownSeconds = null) }
     }
 
     private fun showShuffleMessage(message: String) {
@@ -7745,6 +7819,7 @@ class TvPlayerViewModel(
             subtitleMode = state.preferredSubtitleMode,
             showForced = state.showForcedSubtitles,
             trackSignature = state.preferredSubtitleTrackSignature,
+            fallbackLanguage = state.fallbackTextLanguage,
             intendedAudioLanguage = state.desiredAudioOrdinal
                 ?.let { catalogAudioTracks(state).getOrNull(it) }
                 ?.language,
@@ -8254,21 +8329,30 @@ class TvPlayerViewModel(
     }
 
     /** Start scrubbing from [originSec], or the playback position when null. */
+    private var scrubMoved = false
+
     fun beginScrub(originSec: Double? = null) {
+        scrubMoved = false
         _uiState.update {
             it.copy(isScrubbing = true, scrubPreviewSec = originSec ?: it.position, showControls = true)
         }
     }
 
     fun updateScrubPreview(sec: Double) {
+        scrubMoved = true
         _uiState.update {
             it.copy(scrubPreviewSec = clampTvScrubPreview(sec, it.duration))
         }
     }
 
-    fun commitScrub(): Double {
+    /**
+     * The place picked, or null when the viewer never moved from where the
+     * picking began. A party or group has gone on meanwhile, and a seek back to
+     * there would rewind everybody.
+     */
+    fun commitScrub(): Double? {
         resetPassOutStreak()
-        val target = _uiState.value.scrubPreviewSec
+        val target = _uiState.value.scrubPreviewSec.takeIf { scrubMoved }
         _uiState.update { it.copy(isScrubbing = false) }
         return target
     }
@@ -8327,6 +8411,7 @@ class TvPlayerViewModel(
 
     fun onVideoFillModeChanged(mode: VideoFillMode) {
         _uiState.update { it.copy(videoFillMode = mode) }
+        viewModelScope.launch { playerSettingsStore.setVideoGravity(mode.wireValue) }
     }
 
     /**
@@ -10160,6 +10245,9 @@ internal fun resolveTvPlaybackExitSnapshot(
         },
     )
 }
+
+/** Skip presses this close together land once. The first still jumps at once. Apple TV uses the same. */
+internal const val TV_SKIP_BURST_MS = 350L
 
 data class PlaybackClock(
     val position: Double,

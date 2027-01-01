@@ -13,8 +13,19 @@ interface ProfileSettingsQueue {
      */
     suspend fun save(key: String, value: String, clearDevice: Boolean, owner: AuthScopeSnapshot): Save
 
+    /**
+     * [save] for several settings at once, in this order. They are sent
+     * together, also when they wait, so the server stores all of them or none.
+     * A server that can't do that gets them one after the other. A newer change
+     * to one of them that waits replaces only that one, and goes out with the rest.
+     */
+    suspend fun saveTogether(values: Map<String, String>, clearDevice: Boolean, owner: AuthScopeSnapshot): Save
+
     /** The values [owner]'s profile has changed for [keys] and not saved yet. */
     fun unsavedValues(owner: AuthScopeSnapshot, keys: Collection<String>): Map<String, String>
+
+    /** Whether [owner]'s server has the setting [key], or null while that is unknown. */
+    suspend fun stores(owner: AuthScopeSnapshot, key: String): Boolean?
 
     enum class Save {
         SAVED,

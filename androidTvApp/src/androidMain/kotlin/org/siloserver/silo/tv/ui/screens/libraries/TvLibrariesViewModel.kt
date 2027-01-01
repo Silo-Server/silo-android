@@ -2,7 +2,6 @@ package org.siloserver.silo.tv.ui.screens.libraries
 
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.detailedErrorText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.personal.UserLibrary
@@ -147,7 +146,7 @@ class TvLibrariesViewModel(
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            error = result.detailedErrorText(),
+                            error = result.errorText(),
                         )
                     }
                 }

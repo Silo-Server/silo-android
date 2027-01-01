@@ -1,12 +1,14 @@
 package org.siloserver.silo.android.ui.screens.livetv
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,12 +39,9 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LiveTv
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -92,15 +93,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlin.math.roundToInt
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.SiloTopBar
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
+import org.siloserver.silo.android.ui.navigation.LocalBottomNavScrolledToTop
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
+import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.FollowList
+import org.siloserver.silo.common.livetv.GuideGlide
 import org.siloserver.silo.common.livetv.LiveFilterMenu
 import org.siloserver.silo.common.livetv.LivePlaceholder
 import org.siloserver.silo.common.livetv.LiveSearch
@@ -111,11 +119,12 @@ import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.common.livetv.MarkedTitle
 import org.siloserver.silo.common.livetv.channelFilters
 import org.siloserver.silo.common.livetv.detailCell
+import org.siloserver.silo.common.livetv.glideToTop
+import org.siloserver.silo.common.livetv.prepareGlide
 import org.siloserver.silo.common.livetv.rememberLiveTvFormat
 import org.siloserver.silo.common.livetv.rowsOnScreen
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.livetv.GUIDE_STEP_MS
-import org.siloserver.silo.livetv.GUIDE_SHIFT_MS
 import org.siloserver.silo.livetv.GuideBlock
 import org.siloserver.silo.livetv.GuideCell
 import org.siloserver.silo.livetv.GuideRow
@@ -123,6 +132,7 @@ import org.siloserver.silo.livetv.GuideView
 import org.siloserver.silo.livetv.ListWindow
 import org.siloserver.silo.livetv.clampGuideView
 import org.siloserver.silo.livetv.guideBlocks
+import org.siloserver.silo.livetv.guideGlideLimit
 import org.siloserver.silo.livetv.guideNowViewStart
 import org.siloserver.silo.model.livetv.ProgramMark
 import org.siloserver.silo.model.livetv.TvChannel
@@ -151,14 +161,24 @@ private val BaseRowHeight = 66.dp
 @Composable
 fun LiveTvGuideScreen(
     viewModel: LiveTvGuideViewModel,
-    onBackClick: () -> Unit,
+    /** Null in the Live tab, which has nothing to go back to. */
+    onBackClick: (() -> Unit)?,
     onWatchChannel: (channelId: String) -> Unit,
     onOpenInLibrary: (contentId: String) -> Unit,
     viewer: LiveViewer,
+    /** The profile button at the end of the header, in the Live tab. */
+    profileMenu: (@Composable () -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsState()
     val format = rememberLiveTvFormat(state.chosenTimeZone, state.utcOffsets)
     val place = rememberGuideScroll(state)
+    val shownList: ScrollableState = if (state.view == GuideView.OnNow) place.onNow else place.rows
+    ReportBottomNavPageTop(shownList)
+    val showTabBar = LocalBottomNavScrolledToTop.current
+    LaunchedEffect(state.view) { if (!shownList.canScrollBackward) showTabBar() }
+    OnTabReselected {
+        if (state.view == GuideView.OnNow) place.onNow.animateScrollToItem(0) else viewModel.resetGuide()
+    }
     val filters = channelFilters(state.lineup)
     var searching by rememberSaveable { mutableStateOf(state.search.isNotEmpty()) }
     var query by rememberSaveable { mutableStateOf(state.search) }
@@ -174,6 +194,16 @@ fun LiveTvGuideScreen(
         timeBeforeSearch = place.time.value
         place.time.value = null
         searching = true
+    }
+    // Can be asked for while the player hides the guide, with the search saved.
+    var searchClears by rememberSaveable { mutableIntStateOf(state.searchClears) }
+    LaunchedEffect(state.searchClears) {
+        if (state.searchClears > searchClears) {
+            query = ""
+            searching = false
+            timeBeforeSearch = null
+        }
+        searchClears = state.searchClears
     }
     fun cancelSearch() {
         query = ""
@@ -213,8 +243,11 @@ fun LiveTvGuideScreen(
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding()) {
         val scale = LocalDensity.current.fontScale
         val titleReserve = 64.dp * scale
-        val filtersBelowTitle = maxWidth < 112.dp + titleReserve + 112.dp * scale
-        val filterWidth = if (filtersBelowTitle) maxWidth - 80.dp else minOf(196.dp, maxWidth - 112.dp - titleReserve)
+        val onBack = if (viewer.returnToPlayer) viewer::restore else onBackClick
+        // The header's margins, search, and Back or the profile button.
+        val buttons = if (onBack != null && profileMenu != null) 160.dp else 112.dp
+        val filtersBelowTitle = maxWidth < buttons + titleReserve + 112.dp * scale
+        val filterWidth = if (filtersBelowTitle) maxWidth - 80.dp else minOf(196.dp, maxWidth - buttons - titleReserve)
         val showFilters = !state.notAvailable && (!searching || state.filter != GuideFilter.All)
         @Composable fun Filters() {
             LiveFilterMenu(
@@ -233,9 +266,10 @@ fun LiveTvGuideScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             SiloTopBar(
                 title = stringResource(CommonR.string.tv_title),
-                onBackClick = if (viewer.returnToPlayer) viewer::restore else onBackClick,
+                onBackClick = onBack,
                 actions = {
                     if (showFilters && !filtersBelowTitle) Filters()
+                    if (profileMenu != null) Box(Modifier.padding(end = 12.dp)) { profileMenu() }
                 },
             )
             if (showFilters && filtersBelowTitle) {
@@ -250,7 +284,11 @@ fun LiveTvGuideScreen(
                     icon = Icons.Outlined.LiveTv,
                 )
                 else -> {
-                    ViewSwitch(state.view, viewModel::setView)
+                    ViewSwitch(state.view) {
+                        // The guide starts over: closing the search does not go back to an earlier place.
+                        if (it == GuideView.FullGuide) timeBeforeSearch = null
+                        viewModel.setView(it)
+                    }
                     GuideZone(format, Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
                     if (searching) Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
                         LiveSearch(query, { query = it }, false, ::cancelSearch, takeFocus = !searchedBefore)
@@ -272,7 +310,7 @@ fun LiveTvGuideScreen(
                 }
             }
         }
-        if (!collectionsOpen) SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        if (!collectionsOpen) SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = LocalBottomChromeInset.current))
     }
 
     state.selection?.let { selection ->
@@ -327,7 +365,25 @@ internal class GuideScroll(
     val rows: androidx.compose.foundation.lazy.LazyListState,
     /** The time the viewer scrolled to; null at Now, which moves with the clock. */
     val time: androidx.compose.runtime.MutableState<Long?>,
-)
+    gliding: androidx.compose.runtime.MutableState<Boolean>,
+) {
+    /** The guide starts over: the grid is on its way to the first channel and to Now. */
+    var gliding by gliding
+
+    /** How much time the grid shows at once. */
+    var viewMs = 0L
+
+    /** Before the first rows are laid out: rows and hours farther away are not held any more. */
+    fun startGlide(nowMs: Long) {
+        rows.prepareGlide()
+        time.value = time.value?.let {
+            val end = guideNowViewStart(nowMs)
+            val limit = guideGlideLimit(viewMs)
+            it.coerceIn(end - limit, end + limit)
+        }
+        gliding = true
+    }
+}
 
 @Composable
 private fun rememberGuideScroll(state: GuideUiState): GuideScroll {
@@ -341,8 +397,11 @@ private fun rememberGuideScroll(state: GuideUiState): GuideScroll {
         nowRequests = state.nowRequests
     }
     FollowList(state.onNow?.move, onNow)
-    FollowList(state.guide?.move, rows)
-    return remember(onNow, rows, time) { GuideScroll(onNow, rows, time) }
+    // Saved, so that a screen made anew on the way still arrives.
+    val gliding = rememberSaveable { mutableStateOf(false) }
+    val place = remember(onNow, rows, time, gliding) { GuideScroll(onNow, rows, time, gliding) }
+    FollowList(state.guide?.move, rows) { place.startGlide(serverNow(state.clockOffsetMs)) }
+    return place
 }
 
 @Composable
@@ -369,11 +428,9 @@ private fun GuideContent(
                     guide = guide,
                     clockOffsetMs = state.clockOffsetMs,
                     format = format,
-                    listState = place.rows,
                     playingId = playingId,
-                    time = place.time,
+                    place = place,
                     onLook = viewModel::lookAtGrid,
-                    onNow = viewModel::showNow,
                     onDetails = viewModel::select,
                     onSelect = { channel, cell ->
                         val now = serverNow(state.clockOffsetMs)
@@ -481,26 +538,26 @@ internal fun EmptyGuide(state: GuideUiState, viewModel: LiveTvGuideViewModel) {
 @Composable
 private fun GuideGrid(
     guide: ListWindow<GuideRow>,
-    time: androidx.compose.runtime.MutableState<Long?>,
+    place: GuideScroll,
     /** The rows and the time on screen. */
     onLook: (first: Int, last: Int, fromMs: Long, toMs: Long) -> Unit,
-    onNow: () -> Unit,
     clockOffsetMs: Long,
     format: LiveTvFormat,
-    listState: androidx.compose.foundation.lazy.LazyListState,
     playingId: String?,
     onSelect: (TvChannel, GuideCell) -> Unit,
     onDetails: (TvChannel, GuideCell) -> Unit,
     onWatchChannel: (String) -> Unit,
 ) {
+    val listState = place.rows
+    val time = place.time
     val density = LocalDensity.current
     // Rows grow with the font size, so two lines of large text still fit.
     val rowHeight = BaseRowHeight * density.fontScale.coerceIn(1f, 1.7f)
-    // The time picker stacks Now above the clock. Let both text lines grow
-    // with accessibility settings and start the marker at their actual edge.
+    // A label stacks the day under the time. Let both text lines grow with
+    // accessibility settings and start the marker at their actual edge.
     val typography = MaterialTheme.typography
     val rulerHeight = with(density) {
-        maxOf(48.dp, typography.labelLarge.lineHeight.toDp() + typography.labelSmall.lineHeight.toDp() + 10.dp)
+        maxOf(48.dp, typography.labelSmall.lineHeight.toDp() * 2 + 10.dp)
     }
     val nowMs = rememberServerNow(clockOffsetMs)
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -510,6 +567,7 @@ private fun GuideGrid(
         val minuteWidth = with(density) { (viewportPx / 60).coerceIn(5.6.dp.toPx(), 6.dp.toPx()) }
         val pxPerMs = minOf(minuteWidth * density.fontScale.coerceIn(1f, 1.7f), viewportPx / 30) / 60_000f
         val viewMs = (viewportPx / pxPerMs).toLong()
+        SideEffect { place.viewMs = viewMs }
         // The time at the left edge of every row. It is an instant, not a
         // place in the hours that happen to be loaded: other hours arrive, and
         // the half hour turns, without anything on screen moving.
@@ -521,8 +579,29 @@ private fun GuideGrid(
             time.value = after
             (before - after) * pxPerMs
         }
+        LaunchedEffect(place.gliding) {
+            if (!place.gliding) return@LaunchedEffect
+            try {
+                coroutineScope {
+                    launch { listState.glideToTop() }
+                    // Takes over from a fling through the hours. A finger takes over from it.
+                    if (time.value != null) launch {
+                        scrollable.scroll {
+                            val end = guideNowViewStart(clock)
+                            val from = edgeMs() - end
+                            animate(1f, 0f, animationSpec = GuideGlide) { left, _ -> time.value = end + (from * left).toLong() }
+                            time.value = null
+                        }
+                    }
+                }
+            } finally {
+                place.gliding = false
+            }
+        }
         LaunchedEffect(listState, edgeMs, viewMs) {
-            snapshotFlow { listState.rowsOnScreen?.let { it to edgeMs().floorDiv(LOOK_STEP_MS) * LOOK_STEP_MS } }
+            // The hours a glide passes are not read: it is at Now in a moment.
+            fun lookMs() = if (place.gliding) guideNowViewStart(clock) else edgeMs()
+            snapshotFlow { listState.rowsOnScreen?.let { it to lookMs().floorDiv(LOOK_STEP_MS) * LOOK_STEP_MS } }
                 .filterNotNull()
                 .distinctUntilChanged()
                 .collect { (rows, fromMs) -> onLook(rows.first, rows.last, fromMs, fromMs + viewMs + LOOK_STEP_MS) }
@@ -553,10 +632,8 @@ private fun GuideGrid(
                     } else drawContent()
                 },
         ) {
-            Ruler(edgeMs, viewMs, pxPerMs, nowMs, format, rulerHeight) { direction ->
-                if (direction == 0) onNow() else time.value = clampGuideView(edgeMs() + direction * GUIDE_SHIFT_MS, viewMs, nowMs)
-            }
-            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+            Ruler(edgeMs, viewMs, pxPerMs, nowMs, format, rulerHeight)
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp + LocalBottomChromeInset.current)) {
                 items(guide.total) { index ->
                     val row = guide[index]
                     val dimmed = row?.channel?.cannotPlay == true
@@ -609,8 +686,6 @@ private fun Ruler(
     nowMs: Long,
     format: LiveTvFormat,
     rulerHeight: Dp,
-    /** Earlier (-1), Now (0) or Later (1). */
-    onChooseTime: (Int) -> Unit,
 ) {
     val ticks by remember(edgeMs, viewMs) {
         derivedStateOf {
@@ -619,29 +694,7 @@ private fun Ruler(
         }
     }
     Row(modifier = Modifier.fillMaxWidth().height(rulerHeight), verticalAlignment = Alignment.CenterVertically) {
-        var open by remember { mutableStateOf(false) }
-        Box(Modifier.width(ChannelColumnWidth)) {
-            TextButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 6.dp)) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(CommonR.string.tv_guide_now), style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                        Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
-                    }
-                    Text(format.time(nowMs), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                }
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                Text(
-                    stringResource(CommonR.string.tv_guide_zoneNamed, format.zoneName()),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                listOf(CommonR.string.tv_guide_earlier, CommonR.string.tv_guide_now, CommonR.string.tv_guide_later)
-                    .forEachIndexed { index, label ->
-                        DropdownMenuItem(text = { Text(stringResource(label)) }, onClick = { open = false; onChooseTime(index - 1) })
-                    }
-            }
-        }
+        Spacer(Modifier.width(ChannelColumnWidth))
         // Times on the ruler are read with each cell; the ruler itself is decoration for TalkBack.
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds().semantics(mergeDescendants = true) { }) {
             val labelLimit = constraints.maxWidth.toFloat()

@@ -328,7 +328,7 @@ internal fun TopBarGlassButton(
 
 /** A capsule of the header's glass around [content]. */
 @Composable
-private fun TopBarGlassPill(
+internal fun TopBarGlassPill(
     glass: HazeState?,
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit,
@@ -373,19 +373,39 @@ fun TabTopBarActions(
             }
             TopBarRemoteControlButton(remoteControl)
         }
-        var profileMenuOpen by rememberSaveable { mutableStateOf(false) }
-        // The menu opens over the circle, and its rounded corner would leave an edge of it showing.
-        TopBarGlassPill(glass, Modifier.graphicsLayer { alpha = if (profileMenuOpen) 0f else 1f }) {
-            TopBarProfileMenu(
-                expanded = profileMenuOpen,
-                onExpandedChange = { profileMenuOpen = it },
-                activeProfile = activeProfile,
-                onRequestsClick = onRequestsClick,
-                onWatchPartyClick = onWatchPartyClick,
-                onSettingsClick = onSettingsClick,
-                onSignOutClick = onSignOutClick,
-            )
-        }
+        TopBarProfileButton(
+            glass = glass,
+            activeProfile = activeProfile,
+            onRequestsClick = onRequestsClick,
+            onWatchPartyClick = onWatchPartyClick,
+            onSettingsClick = onSettingsClick,
+            onSignOutClick = onSignOutClick,
+        )
+    }
+}
+
+/** The profile picture in its glass circle, which opens the profile menu. */
+@Composable
+fun TopBarProfileButton(
+    glass: HazeState?,
+    activeProfile: Profile?,
+    onRequestsClick: (() -> Unit)?,
+    onWatchPartyClick: (() -> Unit)?,
+    onSettingsClick: () -> Unit,
+    onSignOutClick: (removeServer: Boolean) -> Unit,
+) {
+    var profileMenuOpen by rememberSaveable { mutableStateOf(false) }
+    // The menu opens over the circle, and its rounded corner would leave an edge of it showing.
+    TopBarGlassPill(glass, Modifier.graphicsLayer { alpha = if (profileMenuOpen) 0f else 1f }) {
+        TopBarProfileMenu(
+            expanded = profileMenuOpen,
+            onExpandedChange = { profileMenuOpen = it },
+            activeProfile = activeProfile,
+            onRequestsClick = onRequestsClick,
+            onWatchPartyClick = onWatchPartyClick,
+            onSettingsClick = onSettingsClick,
+            onSignOutClick = onSignOutClick,
+        )
     }
 }
 

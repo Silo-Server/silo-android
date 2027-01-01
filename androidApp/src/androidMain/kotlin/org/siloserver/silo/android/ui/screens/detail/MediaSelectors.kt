@@ -63,6 +63,7 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.editionLabel
 import org.siloserver.silo.model.catalog.playbackEditions
 import org.siloserver.silo.model.catalog.hasEditionChoices
+import org.siloserver.silo.model.catalog.showsEdition
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.PlaybackVariant
@@ -245,23 +246,23 @@ fun PlaybackSelectorDivider() {
 }
 
 /**
- * Loading state with the exact same three 44dp rows, or pills, as [PlaybackSelectorCard].
+ * Loading state with the same 44dp rows, or pills, as [PlaybackSelectorCard]:
+ * three, or four [withEdition].
  * Keeping the complete card mounted while a newly centred episode hydrates
  * prevents the season controls and episode rail from moving vertically.
  */
 @Composable
-fun PlaybackSelectorSkeleton(modifier: Modifier = Modifier) {
-    val labelWidths = listOf(52.dp, 42.dp, 64.dp)
-    val valueWidths = listOf(128.dp, 154.dp, 48.dp)
+fun PlaybackSelectorSkeleton(modifier: Modifier = Modifier, withEdition: Boolean = false) {
+    val rows = listOfNotNull((52.dp to 96.dp).takeIf { withEdition }, 52.dp to 128.dp, 42.dp to 154.dp, 64.dp to 48.dp)
 
     val loading = stringResource(CommonR.string.detail_playbackOptionsLoading)
     val pills = LocalPlaybackSelectorPills.current
     PlaybackSelectorCard(modifier = modifier.semantics { contentDescription = loading }) {
         if (pills) {
-            repeat(3) { SelectorSkeletonShape(width = 120.dp, height = SelectorPillHeight, shape = PillShape) }
+            repeat(rows.size) { SelectorSkeletonShape(width = 120.dp, height = SelectorPillHeight, shape = PillShape) }
             return@PlaybackSelectorCard
         }
-        repeat(3) { index ->
+        rows.forEachIndexed { index, (labelWidth, valueWidth) ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -271,11 +272,11 @@ fun PlaybackSelectorSkeleton(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SelectorSkeletonShape(width = 13.dp, height = 13.dp)
-                SelectorSkeletonShape(width = labelWidths[index], height = 12.dp)
+                SelectorSkeletonShape(width = labelWidth, height = 12.dp)
                 Spacer(modifier = Modifier.weight(1f))
-                SelectorSkeletonShape(width = valueWidths[index], height = 12.dp)
+                SelectorSkeletonShape(width = valueWidth, height = 12.dp)
             }
-            if (index < 2) PlaybackSelectorDivider()
+            if (index < rows.lastIndex) PlaybackSelectorDivider()
         }
     }
 }
@@ -303,18 +304,14 @@ fun EditionVersionSelectorRows(
 ) {
     val selectedVersion = detail.versions.getOrNull(selectedVersionIndex)
     val editions = playbackEditions(detail.versions, detail.playbackVariants)
-    val showEditions = editions.hasEditionChoices()
+    val hasChoices = editions.hasEditionChoices()
     val currentEdition = editions.firstOrNull { selectedVersion?.fileId in it.fileIds }
         ?: editions.firstOrNull()
-    val versions = if (showEditions) currentEdition?.versions.orEmpty() else detail.versions
+    val versions = if (hasChoices) currentEdition?.versions.orEmpty() else detail.versions
     val resources = localizedResources()
 
-    if (showEditions) {
-        TrackSelectorRow(
-            icon = Icons.Outlined.Layers,
-            label = stringResource(CommonR.string.detail_edition),
-            value = currentEdition?.label.orEmpty(),
-        ) { close ->
+    if (editions.showsEdition()) {
+        val editionMenu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
             editions.forEach { edition ->
                 SiloMenuItem(
                     label = edition.label,
@@ -327,6 +324,12 @@ fun EditionVersionSelectorRows(
                 )
             }
         }
+        TrackSelectorRow(
+            icon = Icons.Outlined.Layers,
+            label = stringResource(CommonR.string.detail_edition),
+            value = currentEdition?.label.orEmpty(),
+            menu = editionMenu.takeIf { hasChoices },
+        )
         PlaybackSelectorDivider()
     }
     val versionMenu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
@@ -589,7 +592,8 @@ internal fun subtitleAutoContext(
     selectedAudioIndex: Int?,
     profile: Profile?,
 ): AutoSubtitleContext? {
-    val language = detail.effectiveSubtitleLanguage.orNullIfBlank()
+    // Empty is the viewer's own None, which the profile's language must not replace.
+    val language = detail.effectiveSubtitleLanguage
     val mode = detail.effectiveSubtitleMode.orNullIfBlank()
     val showForced = detail.effectiveShowForcedSubtitles
     if (profile == null && (language == null || mode == null || showForced == null)) return null
@@ -597,11 +601,12 @@ internal fun subtitleAutoContext(
     val audio = (selectedAudioIndex ?: version?.effectiveAudioTrackIndex)?.let(audioTracks::getOrNull)
     if (audio == null && audioTracks.distinctBy { it.language }.size > 1) return null
     return AutoSubtitleContext(
-        preferredLanguage = language ?: profile?.subtitleLanguage.orNullIfBlank(),
+        preferredLanguage = (language ?: profile?.subtitleLanguage).orNullIfBlank(),
         mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
         showForced = showForced ?: profile?.showForcedSubtitles ?: true,
         audioLanguage = (audio ?: audioTracks.firstOrNull())?.language,
         trackSignature = detail.effectiveSubtitleTrackSignature,
+        fallbackLanguage = detail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
     )
 }
 

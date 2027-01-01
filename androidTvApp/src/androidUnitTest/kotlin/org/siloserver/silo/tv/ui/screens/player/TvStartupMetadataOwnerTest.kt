@@ -37,6 +37,8 @@ class TvStartupMetadataOwnerTest {
     @Test fun finalSnapshotCancellationRollsBackActualAdoption() = runTest { scenario("cancel") }
     @Test fun finalOwnerChangeProtectsNewerAdoption() = runTest { scenario("newer") }
 
+    @Test fun anUnreachableServerIsReportedWithoutItsAddress() = runTest { scenario("unreachable") }
+
     // A renewal re-reads the saved settings, so only a quality picked in the
     // player (or named by the route) is carried in the renewal parameters.
     @Test fun aRenewalCarriesNoQualityThatCameFromTheSettings() = runTest {
@@ -116,6 +118,7 @@ class TvStartupMetadataOwnerTest {
                     path == "/api/v2/watch/item" -> {
                         reads++
                         assertEquals(original, req.attributes[AuthScopeAttributeKey])
+                        if (stage == "unreachable") throw java.net.ConnectException("Failed to connect to /203.0.113.7:8080")
                         if (stage == "watch") tokens.metadataOwner = original.copy(profileToken = "new")
                         """{"content_id":"item","type":"movie","title":"Title","versions":[{"file_id":"41","duration_seconds":120}]}"""
                     }
@@ -225,7 +228,12 @@ class TvStartupMetadataOwnerTest {
                     // Only a library play may write where a title resumes.
                     assertEquals(channel == null, (field("lastStartParams") as StartParams).writesProgress)
                     assertEquals(emptyList(), stops)
-                } else { assertIs<VideoPlaybackStartResult.Error>(result); assertEquals(0, starts); assertEquals(emptyList(), stops) }
+                } else {
+                    assertIs<VideoPlaybackStartResult.Error>(result); assertEquals(0, starts); assertEquals(emptyList(), stops)
+                    if (stage == "unreachable") {
+                        assertEquals("Network error. Check your connection.", context.resources.tvPlayerMessage(result.message))
+                    }
+                }
             }
             assertEquals(1, reads)
         } finally { client.close() }

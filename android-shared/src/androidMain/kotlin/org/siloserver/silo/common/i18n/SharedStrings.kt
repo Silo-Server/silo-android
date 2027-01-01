@@ -14,8 +14,6 @@ internal val SharedString.resId: Int
     get() = when (this) {
         SharedString.NetworkError -> R.string.catalog_error_network
         SharedString.NetworkErrorPleaseCheck -> R.string.catalog_error_networkPleaseCheck
-        SharedString.NetworkErrorDetail -> R.string.catalog_error_networkDetail
-        SharedString.NetworkErrorUnknown -> R.string.catalog_error_networkUnknown
         SharedString.RequestTimeout -> R.string.catalog_error_timeout
         SharedString.ServerErrorTryAgain -> R.string.error_internal_error
         SharedString.ServerUpdateRequired -> R.string.update_body
@@ -73,7 +71,6 @@ internal val SharedString.resId: Int
         SharedString.RowLoadFailed -> R.string.rowPage_loadFailed
         SharedString.RowSignedOut -> R.string.rowPage_signedOut
         SharedString.PersonalListLoadFailed -> R.string.personal_error_loadFailed
-        SharedString.HistoryLoadFailed -> R.string.personal_history_error_loadFailed
         SharedString.HistoryExpired -> R.string.personal_history_error_expired
         SharedString.HistoryInvalidPagination -> R.string.personal_history_error_invalidPagination
         SharedString.NotificationsRefreshFailed -> R.string.notifications_error_refresh
@@ -292,6 +289,7 @@ internal val SharedString.resId: Int
         SharedString.LanguageUnset -> R.string.settings_languageUnset
         SharedString.AudioLanguageUnset -> R.string.settingsManifest_playback_audio_language_unsetLabel
         SharedString.SubtitleLanguageUnset -> R.string.settingsManifest_playback_subtitle_language_unsetLabel
+        SharedString.SubtitleFallbackLanguageUnset -> R.string.settingsManifest_playback_subtitle_fallback_language_unsetLabel
         SharedString.MetadataLanguageUnset -> R.string.settingsManifest_catalog_metadata_language_unsetLabel
         SharedString.AppLanguageUnset -> R.string.settingsManifest_ui_app_language_unsetLabel
         SharedString.FilterDecade -> R.string.filters_decade

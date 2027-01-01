@@ -11,6 +11,7 @@ import org.siloserver.silo.model.catalog.DisplayRating
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.catalog.editionName
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
 import org.siloserver.silo.model.catalog.titleRatings
@@ -93,11 +94,13 @@ internal object TvDetailMetadata {
         runtimeMinutes: Int = episode.runtime,
         ratings: List<DisplayRating> = emptyList(),
         zone: ZoneId = ZoneId.systemDefault(),
+        edition: String? = null,
     ): List<TvHeroFactToken> = buildList {
         abbreviatedDate(episode.airDate, zone)?.let {
             add(TvHeroFactToken.TextToken(it))
         }
         runtimeLabel(resources, runtimeMinutes)?.let { add(TvHeroFactToken.TextToken(it)) }
+        edition?.let { add(TvHeroFactToken.TextToken(it, truncates = true)) }
         EpisodeRange.countOrNull(episode)?.let { add(TvHeroFactToken.EpisodeCount(it)) }
         ratings.forEach { add(TvHeroFactToken.ExternalRating(it)) }
     }
@@ -134,6 +137,8 @@ internal object TvDetailMetadata {
                     tokens += TvHeroFactToken.TextToken(it)
                 }
         }
+        // The shown file's edition. The Edition button names it only in its menu, and needs two.
+        detail.editionName(selectedVersion)?.let { tokens += TvHeroFactToken.TextToken(it, truncates = true) }
         detail.titleRatings().forEach { tokens += TvHeroFactToken.ExternalRating(it) }
         if (includePlaybackFormats) {
             tokens += qualityTokens(selectedVersion)

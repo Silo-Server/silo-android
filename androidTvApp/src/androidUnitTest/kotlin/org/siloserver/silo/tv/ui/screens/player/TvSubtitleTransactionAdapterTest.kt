@@ -22,6 +22,7 @@ import org.siloserver.silo.model.playback.SubtitleHlsRendition
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.SubtitleMediaIdentity
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.NETWORK_ERROR_MESSAGE
 import org.siloserver.silo.common.player.PlaybackTrackSelectionWriteCoordinator
 import org.siloserver.silo.domain.player.BufferingQualityReplan
 import kotlin.test.Test
@@ -180,6 +181,7 @@ class TvSubtitleTransactionAdapterTest {
         harness.port.failStage(ApiResult.NetworkError(IllegalStateException("offline")))
         runCurrent()
 
+        assertEquals(NETWORK_ERROR_MESSAGE, harness.adapter.snapshot.failureMessage)
         assertEquals(sidecar(3), harness.adapter.snapshot.committedIdentity)
         assertNull(harness.adapter.snapshot.pendingIdentity)
         assertTrue(harness.persistence.persisted.isEmpty())

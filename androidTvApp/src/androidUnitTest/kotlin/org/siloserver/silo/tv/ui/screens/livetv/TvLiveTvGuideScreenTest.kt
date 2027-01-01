@@ -2,6 +2,7 @@ package org.siloserver.silo.tv.ui.screens.livetv
 
 import android.app.Application
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import androidx.activity.OnBackPressedDispatcher
@@ -69,16 +70,21 @@ import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.siloserver.silo.common.livetv.LiveSpan
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.common.livetv.LiveViewerLayout
 import org.siloserver.silo.common.livetv.StreamStatus
 import org.siloserver.silo.common.player.DisplayModeSwitchGuard
+import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.livetv.GuideView
+import org.siloserver.silo.livetv.PlayerRows
+import org.siloserver.silo.livetv.RecentChannelIds
 import org.siloserver.silo.livetv.GuideViewPreference
 import org.siloserver.silo.livetv.LiveTvSettings
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.livetv.TvFrame
+import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.livetv.TvCapabilities
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.livetv.TvChannelList
@@ -273,6 +279,12 @@ class TvLiveTvGuideScreenTest {
                 assertOn("Chan$channel.")
             }
         }
+        // Choosing the guide starts it over, though the rows held begin far down the lineup.
+        viewModel!!.setView(GuideView.FullGuide)
+        settle()
+        goBack()
+        press(Key.DirectionCenter)
+        assertOn("Chan0.", "Film")
     }
 
     @Test
@@ -284,13 +296,18 @@ class TvLiveTvGuideScreenTest {
         press(Key.DirectionDown)
         assertOn("Chan12.")
 
-        // Whoever goes on along the controls comes down on Now, the way they lie on the screen.
+        // Choosing the view on screen starts it over: the first channel, at now.
+        press(Key.DirectionRight, times = 3)
+        assertOn("Chan12.", "Show 2")
         goBack()
-        press(Key.DirectionRight, times = 2)
-        assertOn("All")
-        press(Key.DirectionLeft, times = 2)
+        press(Key.DirectionCenter)
+        assertOn("Chan0.", "Film")
+
+        // Nothing lies between the first channel and the controls.
+        press(Key.DirectionUp)
+        assertOn("Full Guide")
         press(Key.DirectionDown)
-        assertOn("Now")
+        assertOn("Chan0.", "Film")
 
         press(Key.DirectionUp)
         press(Key.DirectionRight)
@@ -412,37 +429,113 @@ class TvLiveTvGuideScreenTest {
     }
 
     @Test
-    fun selectPlaysOnAfterThePauseKeyWithOrWithoutTheControlsOnScreen() {
+    fun thePauseKeyOpensTheControlsWhichStayUntilBackAndThenSayPaused() {
         openPlayer()
-        for (hidden in listOf(false, true)) {
-            if (hidden) {
-                rule.mainClock.advanceTimeBy(5_000)
-                settle()
-                rule.onNodeWithContentDescription("Pause").assertDoesNotExist()
-            }
-            pressPause()
-            assertTrue(paused)
-            press(Key.DirectionCenter)
-            assertTrue(!paused && !viewer.drawer, "paused $paused, channels ${viewer.drawer}")
-        }
-        // The other buttons keep their own meaning during a pause.
+        rule.onNodeWithContentDescription("Pause").assertDoesNotExist()
         pressPause()
-        press(Key.DirectionRight)
+        assertTrue(paused)
+        rule.onNodeWithContentDescription("Play").assertIsFocused()
+        // Longer than they stay over a channel that plays.
+        rule.mainClock.advanceTimeBy(20_000)
+        settle()
+        rule.onNodeWithContentDescription("Play").assertIsFocused()
+
+        goBack()
+        rule.onNodeWithContentDescription("Play").assertDoesNotExist()
+        rule.onNodeWithText("Paused").assertExists()
+        // The press that opens the controls presses nothing in them.
         press(Key.DirectionCenter)
         assertTrue(paused)
+        rule.onNodeWithContentDescription("Play").assertIsFocused()
+        press(Key.DirectionCenter)
+        assertTrue(!paused && !viewer.drawer, "paused $paused, channels ${viewer.drawer}")
+    }
+
+    @Test
+    fun aScheduledChannelOnItsWayHasNoControlsYet() {
+        tuning = true
+        openPlayer()
+        press(Key.DirectionCenter)
+        rule.onNodeWithContentDescription("Pause").assertDoesNotExist()
+        tuning = false
+        settle()
+        press(Key.DirectionCenter)
+        rule.onNodeWithContentDescription("Pause").assertIsFocused()
+    }
+
+    @Test
+    fun aHeldLeftOverThePictureRunsUntilOkAndOnlyThenGoesThere() {
+        span = LiveSpan(start = 0.0, live = 600.0, position = 300.0, lag = LiveSpan.SCHEDULED_LAG)
+        openPlayer()
+        remote(KeyEvent.KEYCODE_DPAD_LEFT, hold = true)
+        assertTrue(seeks.isEmpty(), "A hold skipped first: $seeks")
+        rule.onNodeWithText("-1×").assertExists()
+        rule.onNodeWithContentDescription("Pause").assertDoesNotExist()
+        // Pressed again, it changes speed. Up and Down do nothing.
+        remote(KeyEvent.KEYCODE_DPAD_LEFT)
+        rule.onNodeWithText("-2×").assertExists()
+        remote(KeyEvent.KEYCODE_DPAD_UP)
+        rule.onNodeWithText("-2×").assertExists()
+
+        goBack()
+        rule.onNodeWithText("-2×").assertDoesNotExist()
+        assertTrue(seeks.isEmpty() && viewer.channel != null, "Back only drops the run")
+
+        remote(KeyEvent.KEYCODE_DPAD_LEFT, hold = true)
+        remote(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(1, seeks.size)
+        rule.onNodeWithContentDescription("Pause").assertIsFocused()
+
+        goBack()
+        remote(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertEquals(290.0, seeks.last(), "A tap skips by the profile's step")
+    }
+
+    @Test
+    fun theChaptersOfAScheduledProgramOpenAtTheCurrentOneAndFollowTheClock() {
+        span = LiveSpan(start = 0.0, live = 250.0, position = 250.0, lag = LiveSpan.SCHEDULED_LAG)
+        picture.chapters = List(4) { VersionChapter(index = it, title = "Part ${it + 1}", startSeconds = it * 100.0) }
+        openPlayer()
+        press(Key.DirectionCenter)
+        press(Key.DirectionRight, times = 2)
+        assertOn("Playback")
+        press(Key.DirectionCenter)
+        assertOn("Chapters")
+        press(Key.DirectionCenter)
+        assertOn("Part 3")
+        press(Key.DirectionRight)
+        assertOn("Part 4", "Not aired yet")
+        span = span!!.copy(live = 310.0)
+        rule.mainClock.advanceTimeBy(1_500)
+        settle()
+        assertOn("Part 4")
+        assertTrue(focused().none { "Not aired yet" in it }, "${focused()}")
+
+        // Back leads one level up at a time.
+        goBack()
+        assertOn("Chapters")
+        press(Key.DirectionCenter)
+        press(Key.DirectionLeft)
+        press(Key.DirectionCenter)
+        assertEquals(listOf(100.0), seeks)
+        assertOn("Playback")
     }
 
     @Test
     fun aLiveBroadcastIsNotMarkedBesideThePlayersOwnLive() {
         api.mark = { it.copy(isLive = true) }
         openPlayer()
+        press(Key.DirectionCenter)
         rule.onNodeWithText("Film", useUnmergedTree = true).assertExists()
         rule.onAllNodesWithText("Live", useUnmergedTree = true).assertCountEquals(1)
-        rule.onNodeWithText("Go to live").assertDoesNotExist()
-        pressPause()
-        // The viewer is behind now, so the one that is left belongs to the title.
-        rule.onNodeWithText("Go to live").assertExists()
-        rule.onAllNodesWithText("Live", useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    @Test
+    fun thePlayersTitleNamesTheTypeOfProgramAlsoWithoutAnotherLine() {
+        api.mark = { it.copy(kind = "movie") }
+        openPlayer()
+        press(Key.DirectionCenter)
+        rule.onNodeWithText("Movie", useUnmergedTree = true).assertExists()
     }
 
     @Test
@@ -487,7 +580,20 @@ class TvLiveTvGuideScreenTest {
     }
 
     private var paused by mutableStateOf(false)
+    private var tuning by mutableStateOf(false)
     private var transport: (KeyEvent) -> Boolean = { false }
+    private var span: LiveSpan? = null
+    private val seeks = mutableListOf<Double>()
+    private val picture = TvChannelPicture()
+
+    /** A key as the activity hands it to the player, before what has focus. */
+    private fun remote(key: Int, hold: Boolean = false) {
+        val at = SystemClock.uptimeMillis()
+        rule.runOnIdle { transport(KeyEvent(at, at, KeyEvent.ACTION_DOWN, key, 0)) }
+        if (hold) settle()
+        rule.runOnIdle { transport(KeyEvent(at, at, KeyEvent.ACTION_UP, key, 0)) }
+        settle()
+    }
 
     private fun pressPause() {
         rule.runOnIdle { transport(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)) }
@@ -500,7 +606,12 @@ class TvLiveTvGuideScreenTest {
         viewModel = newViewModel(GuideView.FullGuide)
         val scheduled = LiveTvChannelViewModel(store).also { holder.put("scheduled", it) }
         val stream = LiveStreamPlayer(DefaultHttpDataSource.Factory()).also { holder.put("stream", it) }
-        viewer.watch(TvChannel(id, "Chan${id.drop(1)}", id.drop(1), mode = "scheduled"), viewModel!!.state.value) { it() }
+        val sleepTimer = SleepTimerController(scope)
+        val rows = PlayerRows(store, object : RecentChannelIds {
+            override fun load() = emptyList<String>()
+            override fun save(ids: List<String>) = Unit
+        }, scope)
+                viewer.watch(TvChannel(id, "Chan${id.drop(1)}", id.drop(1), mode = "scheduled"), viewModel!!.state.value) { it() }
         rule.setContent {
             backPresses = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
             LiveViewerLayout(
@@ -511,13 +622,16 @@ class TvLiveTvGuideScreenTest {
                 onClosePlayer = { viewer.leave(viewModel!!) }, onOpenGuide = { viewer.leave(viewModel!!, GuideView.FullGuide) },
                 listing = { watch -> TvLiveTvGuideScreen(viewModel!!, {}, watch, {}, TvLiveNavigation(), true, {}) },
                 scheduledVideo = {
-                    val status = StreamStatus(loading = false, paused = paused)
+                    val status = StreamStatus(loading = tuning, paused = paused)
                     SideEffect {
                         viewer.scheduledToggle = { paused = !paused }
+                        viewer.scheduledSpan = { span }
+                        viewer.scheduledSeek = { seeks += it }
                         viewer.scheduledStatus = status
                     }
                 },
                 bindTransport = { transport = it },
+                tvControls = { TvChannelControls(it, picture, rows, store, sleepTimer, 10, 30) },
             )
         }
         settle()

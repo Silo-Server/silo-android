@@ -56,6 +56,7 @@ import org.siloserver.silo.model.playback.rebaseDownloadedSubtitleUrl
 import org.siloserver.silo.model.playback.reduceSubtitleTransition
 import org.siloserver.silo.model.playback.resolvedSelectedSubtitleIndex
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.errorMessage
 import org.siloserver.silo.repository.port.PlaybackWriteScope
 
 internal data class TvSubtitlePlaybackContext(
@@ -1540,7 +1541,8 @@ internal class TvSubtitleTransactionAdapter(
             is ApiResult.Error -> fail(requested.generation, staged.message)
             is ApiResult.NetworkError -> fail(
                 requested.generation,
-                staged.exception.message ?: TvSubtitleFailure.SelectionFailed.english,
+                // Quality and audio changes fail here too, so this can't blame the subtitle.
+                staged.errorMessage(TvSubtitleFailure.SelectionFailed.english),
             )
         }
     }
@@ -1742,7 +1744,7 @@ internal class TvSubtitleTransactionAdapter(
                 if (finishAwaitingCommitWithoutPublication()) return
                 finishFailedCommit(
                     generation = requested.generation,
-                    message = committed.exception.message ?: TvSubtitleFailure.SelectionFailed.english,
+                    message = committed.errorMessage(TvSubtitleFailure.SelectionFailed.english),
                 )
             }
         }
@@ -3257,7 +3259,7 @@ internal enum class TvSubtitleFailure(val english: String, @StringRes val messag
     companion object {
         /**
          * The app-language text for a [TvSubtitleTransactionSnapshot.failureMessage],
-         * or null when the message came from the server or an exception.
+         * or null when it is the server's own or a network text.
          */
         @StringRes
         fun messageFor(failureMessage: String): Int? =

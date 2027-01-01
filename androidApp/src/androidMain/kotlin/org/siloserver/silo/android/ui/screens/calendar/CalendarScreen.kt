@@ -19,6 +19,7 @@ import org.siloserver.silo.android.ui.components.RetryWhenServerReturns
 import org.siloserver.silo.android.ui.theme.SiloPageBackground
 import org.siloserver.silo.android.ui.components.TopBarRowTopInset
 import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
+import org.siloserver.silo.android.ui.components.TopBarGlassButton
 import org.siloserver.silo.android.ui.components.TabHeaderRowHeight
 import org.siloserver.silo.android.ui.components.SiloMenuItem
 import org.siloserver.silo.android.ui.components.SiloGlassCapsule
@@ -52,6 +53,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
@@ -159,6 +161,8 @@ private val CardVerticalPadding = 12.dp
 fun CalendarScreen(
     onItemClick: (CalendarItem) -> Unit,
     headerActions: @Composable (glass: HazeState, pageAction: @Composable () -> Unit) -> Unit = { _, _ -> },
+    /** Set where Calendar is a page of its own rather than a tab. */
+    onBackClick: (() -> Unit)? = null,
     viewModel: CalendarViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -336,6 +340,14 @@ fun CalendarScreen(
                 .padding(horizontal = TopBarEdgeMargin),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onBackClick != null) {
+                TopBarGlassButton(glass, onBackClick, Modifier.padding(end = SmallPadding)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(CommonR.string.common_navigateBack),
+                    )
+                }
+            }
             // Takes over from the large title. Screen readers skip it while it is transparent.
             Text(
                 text = monthLabel(state.weekDates, locale),

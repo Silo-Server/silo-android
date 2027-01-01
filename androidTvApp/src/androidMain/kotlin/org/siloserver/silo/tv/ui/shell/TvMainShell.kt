@@ -2369,9 +2369,7 @@ private fun TvProfileDropdown(
 @Composable
 private fun ProfileDropdownHeader(accountState: TvAccountState) {
     val displayName = accountState.shownName()
-    val avatarText = remember(accountState.avatar, displayName) {
-        profileAvatarDisplayText(accountState.avatar, displayName)
-    }
+    val avatarText = profileAvatarDisplayText(accountState.avatar, displayName)
     val avatarImage = rememberProfileAvatarImage(accountState.avatar)
     Row(
         modifier = Modifier

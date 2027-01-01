@@ -43,6 +43,7 @@ class TitleArtControllerTest {
     ) {
         val calls = mutableListOf<Call>()
         var failPutAt: SettingScope? = null
+        var putFailure: ApiResult<Nothing> = ApiResult.Error(500, "boom", "Server error")
 
         override suspend fun getContractCapabilities(): ApiResult<SettingsContractCapabilities> = ApiResult.Success(SUPPORTED)
 
@@ -79,7 +80,7 @@ class TitleArtControllerTest {
         ): ApiResult<StoredSettingValue> {
             val bool = (value as JsonPrimitive).content.toBooleanStrict()
             calls += Call.Put(scope.scope, bool)
-            if (failPutAt == scope.scope) return ApiResult.Error(500, "boom", "Server error")
+            if (failPutAt == scope.scope) return putFailure
             when (scope.scope) {
                 SettingScope.PROFILE -> profileValue = bool
                 SettingScope.PROFILE_DEVICE -> deviceValue = bool
@@ -145,6 +146,17 @@ class TitleArtControllerTest {
         assertEquals(listOf<Call>(Call.Put(SettingScope.PROFILE_DEVICE, false)), server.calls)
         assertEquals(false, server.profileValue)
         assertIs<TitleArtController.WriteResult.Failed>(result)
+    }
+
+    /** The settings screen shows a failure's message, and the exception's names the server's address. */
+    @Test
+    fun aSaveTheServerNeverAnsweredCarriesNoMessage() = runTest {
+        val server = FakeTitleArtServer()
+        server.failPutAt = SettingScope.PROFILE_DEVICE
+        server.putFailure = ApiResult.NetworkError(IllegalStateException("Failed to connect to /203.0.113.7:8080"))
+        val result = controller(server).setAppliesToAllDevices(enabled = false, showTitleArt = false)
+
+        assertEquals<Any>(TitleArtController.WriteResult.Failed(null), result)
     }
 
     private companion object {

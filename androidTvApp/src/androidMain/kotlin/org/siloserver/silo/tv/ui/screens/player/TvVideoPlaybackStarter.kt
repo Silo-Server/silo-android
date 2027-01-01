@@ -166,7 +166,7 @@ class TvVideoPlaybackStarter(
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
-                    TvPlayerErrors.NETWORK_PREFIX + r.exception.message,
+                    TvPlayerErrors.network(r),
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
                 )
@@ -228,6 +228,9 @@ class TvVideoPlaybackStarter(
                 preferredQuality = preferredQuality,
                 fromBeginning = isExplicitStartOver(request.resumePositionOverride),
                 targetVariants = watchDetail.playbackVariants,
+                preferredSubtitleLanguage = watchDetail.effectiveSubtitleLanguage,
+                subtitleMode = watchDetail.effectiveSubtitleMode,
+                fallbackSubtitleLanguage = watchDetail.effectiveSubtitleFallbackLanguage,
             )
             val version = watchDetail.versions.first { it.fileId == resolvedEpisodeSelection.fileId }
             // The server rejects -1, while the Ready result retains it for the
@@ -396,7 +399,7 @@ class TvVideoPlaybackStarter(
                     if (r.exception is org.siloserver.silo.common.player.DirectPlanNotOpenedException) {
                         SERVER_TERMINAL_FALLBACK_MESSAGE
                     } else {
-                        TvPlayerErrors.NETWORK_PREFIX + r.exception.message
+                        TvPlayerErrors.network(r)
                     },
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
@@ -559,26 +562,25 @@ class TvVideoPlaybackStarter(
                     plannedTracks = resolved.subtitleUrls.orEmpty(),
                 ),
                 preferredAudioLanguage = effectivePreferredAudioLanguage,
-                // Blank normalizes to null on every rung: a canonical row
-                // holding JSON null ("no preference") arrives here as a
-                // present-but-empty string, and TV auto-selection reads a
-                // non-null blank language as an explicit "subtitles off".
-                preferredTextLanguage = watchDetail.effectiveSubtitleLanguage.orNullIfBlank()
-                    ?: activeProfile?.subtitleLanguage.orNullIfBlank(),
+                // An empty language is the viewer's own None (the server omits one
+                // nobody ever set), so the profile's language must not replace it.
+                preferredTextLanguage = (watchDetail.effectiveSubtitleLanguage ?: activeProfile?.subtitleLanguage)
+                    .orNullIfBlank(),
+                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles
                     ?: activeProfile?.showForcedSubtitles
                     ?: true,
                 preferredSubtitleTrackSignature = watchDetail.effectiveSubtitleTrackSignature,
-                // Skip prompts, chapters and the next episode belong to a library
+                // Skip prompts and the next episode belong to a library
                 // title; a channel moves on by its schedule.
                 intro = effectiveVersion?.intro.takeIf { channel == null },
                 credits = effectiveVersion?.credits.takeIf { channel == null },
                 recap = effectiveVersion?.recap.takeIf { channel == null },
                 preview = effectiveVersion?.preview.takeIf { channel == null },
                 markerSegments = effectiveVersion?.markerSegments.takeIf { channel == null },
-                chapters = effectiveVersion?.chapters.orEmpty().takeIf { channel == null }.orEmpty(),
+                chapters = effectiveVersion?.chapters.orEmpty(),
                 seriesId = watchDetail.seriesId.takeIf { channel == null },
                 seriesTitle = watchDetail.seriesTitle,
                 year = watchDetail.year,
@@ -598,7 +600,7 @@ class TvVideoPlaybackStarter(
         } catch (e: Exception) {
             discardUnpublishedSession(unpublishedSessionId, lifecycleAdopted)
             Log.e(TAG, "Error loading content", e)
-            failure(request.contentId, TvPlayerErrors.UNEXPECTED_PREFIX + e.message, e, PlaybackDiagnosticsCode.UNEXPECTED)
+            failure(request.contentId, TvPlayerErrors.PLAYBACK_FAILED, e, PlaybackDiagnosticsCode.UNEXPECTED)
         }
     }
 
@@ -631,8 +633,8 @@ class TvVideoPlaybackStarter(
         directUnavailable: Boolean = false,
         retryable: Boolean = true,
     ): VideoPlaybackStartResult.Error {
-        // Log the throwable here instead of stashing it on the (unread) result —
-        // the message already carries the human-facing detail.
+        // Log the throwable here: the message leaves its detail out, since the
+        // screen shows the message.
         if (cause != null) Log.w(TAG, "Playback start failed: $message", cause)
         return VideoPlaybackStartResult.Error(
             contentId = contentId,
@@ -704,6 +706,9 @@ fun resolveTvPlaybackStartSelection(
     /** A start from the beginning opens a multi-part item at its first part. */
     fromBeginning: Boolean = false,
     targetVariants: List<org.siloserver.silo.model.catalog.PlaybackVariant> = emptyList(),
+    preferredSubtitleLanguage: String? = null,
+    subtitleMode: String? = null,
+    fallbackSubtitleLanguage: String? = null,
 ): ResolvedEpisodeSelection {
     require(targetVersions.isNotEmpty()) { "targetVersions must not be empty" }
 
@@ -724,6 +729,9 @@ fun resolveTvPlaybackStartSelection(
             catalogTracks = selectedVersion.subtitleTracks.orEmpty(),
             plannedTracks = emptyList(),
         ),
+        preferredLanguage = preferredSubtitleLanguage,
+        subtitleMode = subtitleMode,
+        fallbackLanguage = fallbackSubtitleLanguage,
     )
     // Audio travels the same way subtitles do — by what the track IS, not where
     // it sat. The next episode's list is a different list, so a remembered

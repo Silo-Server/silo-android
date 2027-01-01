@@ -204,8 +204,8 @@ data class TvItemDetailUiState(
     // the player would auto-select. Resolved canonically — see
     // [loadSubtitlePreferences]; the profile columns are only the fallback for
     // a server that cannot resolve. `preferredSubtitleLanguage` null is "no
-    // preference" and "" is "no subtitles"; showForced defaults to true when
-    // unset, as the player state does.
+    // preference"; showForced defaults to true when unset, as the player state
+    // does.
     val preferredSubtitleLanguage: String? = null,
     val subtitleMode: String? = null,
     val showForcedSubtitles: Boolean = true,
@@ -305,12 +305,13 @@ internal fun TvItemDetailUiState.subtitleAutoContext(
             ?.let(subtitleOverlayFor(playbackDetail)::get),
     )
     return TvPlaybackFormatting.SubtitleAutoContext(
-        preferredLanguage = detail?.effectiveSubtitleLanguage?.takeIf { it.isNotBlank() }
-            ?: preferredSubtitleLanguage,
+        // Empty is the viewer's own None, which the profile's language must not replace.
+        preferredLanguage = detail?.effectiveSubtitleLanguage ?: preferredSubtitleLanguage,
         mode = detail?.effectiveSubtitleMode?.takeIf { it.isNotBlank() } ?: subtitleMode,
         showForced = detail?.effectiveShowForcedSubtitles ?: showForcedSubtitles,
         audioLanguage = audioLanguage,
         trackSignature = detail?.effectiveSubtitleTrackSignature,
+        fallbackLanguage = detail?.effectiveSubtitleFallbackLanguage?.takeIf { it.isNotBlank() },
     )
 }
 
@@ -626,10 +627,8 @@ class TvItemDetailViewModel(
             if (resolved != null) {
                 _uiState.update {
                     it.copy(
-                        // The snapshot spells "no preference" as "", the Auto
-                        // preview spells it as null (it reads "" as "no subs",
-                        // matching the profile column, which the server omits
-                        // when empty). Translate rather than leak the wrong one.
+                        // The snapshot spells "no preference" as "", this
+                        // state as null.
                         preferredSubtitleLanguage = resolved.subtitleLanguage.ifBlank { null },
                         subtitleMode = resolved.subtitleMode,
                         showForcedSubtitles = resolved.showForcedSubtitles,
@@ -1025,7 +1024,11 @@ class TvItemDetailViewModel(
         // a pick; the series refresh keeps the loaded episode detail, so
         // re-read it.
         if (nextUpPlayed || pickedBefore.isNotEmpty()) refreshNextUpPlaybackDetail()
+        // Play's season, which a focused gap leaves behind. The return can move
+        // the page on, and the refresh below reads only the season it is on.
+        val playedSeason = _uiState.value.run { nextUpEpisode?.seasonNumber ?: selectedSeason }
         val seriesReturned = applySeriesPlaybackReturn()
+        if (nextUpPlayed || seriesReturned) playedSeason?.let(playedSeasons::add)
         routePaused = false
         quietRefresh(afterPlayback = nextUpPlayed || seriesReturned)
         resumeTranslations()
@@ -1288,6 +1291,7 @@ class TvItemDetailViewModel(
                 while (episodeLoadJob?.isActive == true) episodeLoadJob?.join()
                 if (identityTransitions.generation.value == identityGeneration && _uiState.value.detail != null) {
                     refreshEpisodeRails(current, fresh = true)
+                    playedSeasons.toList().forEach { refreshPlayedSeason(it) }
                 }
             }
         }
@@ -2254,6 +2258,60 @@ class TvItemDetailViewModel(
         }
     }
 
+    /** Seasons playback started from that still show the rows from before it. */
+    private val playedSeasons = mutableSetOf<Int>()
+
+    /**
+     * Re-reads a season playback started from, wherever focus has moved since.
+     * If this read fails, the rows stay and the next return from the player
+     * tries again.
+     */
+    private suspend fun refreshPlayedSeason(season: Int) {
+        val series = _uiState.value.detail?.takeIf { it.type.lowercase() == "series" } ?: return
+        // A selected season is left to its own reads, unless focus leaves it first.
+        if (season == _uiState.value.selectedSeason) episodeLoadJob?.join()
+        val before = episodeWindow.get(season)
+        if (before == null || season == _uiState.value.selectedSeason) {
+            playedSeasons -= season
+            return
+        }
+        // The answer can lack a watched mark that is still being saved.
+        val unsaved = before.map { it.contentId }
+            .filter { season in seasonWatchMutationGenerations || it in episodeWatchMutationGenerations }
+            .toSet()
+        val identityGeneration = identityTransitions.generation.value
+        val descriptionRevision = episodeDescriptionRevisions[season] ?: 0L
+        val result = catalogRepository.getEpisodes(series.contentId, season, libraryId = libraryId, fresh = true, surface = episodeArtwork)
+        if (result !is ApiResult.Success) return
+        val episodes = withLocalProgress(result.data.episodes)
+        if (identityTransitions.generation.value != identityGeneration) return
+        val shown = episodeWindow.get(season).orEmpty()
+        // A watched mark made meanwhile is newer than this answer.
+        if (shown.isNotEmpty() && shown.map { it.userData } != before.map { it.userData }) return refreshPlayedSeason(season)
+        playedSeasons -= season
+        if (shown.isEmpty()) return
+        val translated = descriptionRevision != (episodeDescriptionRevisions[season] ?: 0L)
+        val shownById = shown.associateBy { it.contentId }
+        val rows = episodes.map { row ->
+            val current = shownById[row.contentId]
+            when {
+                current == null -> row
+                row.contentId in unsaved -> current
+                translated -> row.withTranslatedDescription(current)
+                else -> row
+            }
+        }
+        episodeWindow.put(season, rows)
+        val state = _uiState.value
+        // Selected meanwhile. A season still loading has a read of its own.
+        if (season == state.selectedSeason && !state.episodesLoading) {
+            _uiState.update { it.copy(episodes = rows) }
+            // A focused gap leaves Play on another season's episode.
+            if (state.nextUpEpisode?.seasonNumber == season) refreshNextUp(rows)
+        }
+        publishCarousel()
+    }
+
     private fun loadSeasons(
         seriesContentId: String,
         preferredSeasonNumber: Int? = null,
@@ -3069,6 +3127,9 @@ class TvItemDetailViewModel(
         val carriedSubtitle = resolveEpisodeSubtitleIntent(
             intent = handoff?.subtitle ?: EpisodeSubtitleIntent.auto(),
             targetSubtitles = targetSubtitleChoices,
+            preferredLanguage = detail.effectiveSubtitleLanguage,
+            subtitleMode = detail.effectiveSubtitleMode,
+            fallbackLanguage = detail.effectiveSubtitleFallbackLanguage,
         )
         val durable = userItemState.localTrackSelection(episodeContentId, selectedVersion.fileId)
             ?.withSeriesTrackChoices(

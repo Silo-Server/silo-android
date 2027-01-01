@@ -95,6 +95,9 @@ object SiloCastHandoffCancelReason {
     const val VersionUnsupported = "version_unsupported"
     const val LaunchPending = "launch_pending"
     const val HandoffFailed = "handoff_failed"
+
+    /** An Apple TV's own reason for a server it can't reach; an Android TV sends [HandoffFailed]. */
+    const val ServerUnreachable = "server_unreachable"
     const val ControllerCancelled = "controller_cancelled"
 }
 

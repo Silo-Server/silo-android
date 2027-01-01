@@ -2,7 +2,6 @@ package org.siloserver.silo.android.ui.screens.collections
 
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.detailedErrorText
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -215,7 +214,7 @@ class CollectionDetailViewModel(
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            error = result.detailedErrorText(),
+                            error = result.errorText(),
                         )
                     }
                 }
