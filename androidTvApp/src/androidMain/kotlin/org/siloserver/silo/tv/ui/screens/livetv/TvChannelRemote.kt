@@ -63,6 +63,13 @@ internal class TvChannelRemote(
         if (!viewer.endHeldLaunch(back)) close()
     }
 
+    /** Back, while a phone's channel opens. The channel from before is back, or the guide, and the phone stays. */
+    fun backFromLaunch(): Boolean {
+        if (!receiver.backFromChannelLaunch()) return false
+        if (!viewer.leaveLaunch()) close()
+        return true
+    }
+
     fun launch(launch: TvSiloCastReceiver.Launch, target: TvSiloCastReceiver.Launch.Target.Channel, open: (ChannelLaunch, again: () -> Unit) -> Unit) = open(
         ChannelLaunch(
             id = launch.id,

@@ -314,8 +314,14 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
      */
     fun endHeldLaunch(goBack: Boolean): Boolean {
         if (!launchHeld) return true
+        if (goBack) return leaveLaunch()
         endLaunch()
-        if (!goBack) return true
+        return true
+    }
+
+    /** The launch under way is over, if any, and the channel from before is back. False when there was none and the caller has to close. */
+    fun leaveLaunch(): Boolean {
+        endLaunch()
         val back = shown ?: return false
         if (channel?.id != back.id) goBackTo(back)
         return true

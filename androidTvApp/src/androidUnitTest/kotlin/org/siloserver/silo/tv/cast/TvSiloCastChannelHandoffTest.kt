@@ -182,6 +182,7 @@ class TvSiloCastChannelHandoffTest {
         )
         private lateinit var picks: (() -> Unit) -> Unit
         private var launch by mutableStateOf<TvSiloCastReceiver.Launch?>(null)
+        private var isOpen by mutableStateOf(true)
         private val app: ActivityController<ComponentActivity> = Robolectric.buildActivity(ComponentActivity::class.java).setup()
 
         init {
@@ -192,6 +193,7 @@ class TvSiloCastChannelHandoffTest {
                 ComposeView(activity).apply {
                     setParentCompositionContext(recomposer)
                     setContent {
+                        if (!isOpen) return@setContent
                         // Navigation does this.
                         LaunchedEffect(Unit) { tv.receiver.launchRequests.collect { if (tv.receiver.confirmLaunch(it.id)) launch = it } }
                         BindChannelRemote(remote, viewer, guide, tv.receiver, launch, { launch = null }, { it() }) {
@@ -215,6 +217,11 @@ class TvSiloCastChannelHandoffTest {
         fun pick(id: String) = viewer.watch(channel(id), guide.state.value, picks)
 
         fun opens(id: String) = scheduled.state.value.let { viewer.channel?.id == id && hasPlayer(it.play != null, it.phase, it.channelId) }
+
+        /** The viewer goes to another page. */
+        fun leave() { isOpen = false }
+
+        fun isLeft() = viewer.onPicked == null
 
         fun isStopped() = scheduled.state.value.channelId == null
 
@@ -430,6 +437,70 @@ class TvSiloCastChannelHandoffTest {
             assertEquals("launch_pending", phone.errorCode())
             phone.opens("ch-6", "second")
         }
+    }
+
+    /** Back, on the standby screen or in the player, whichever is there. */
+    private fun backDuringALaunch() = assertTrue(onMain { if (screen.viewer.channel == null) tv.receiver.backFromChannelLaunch() else screen.remote.backFromLaunch() })
+
+    @Test fun backEndsAChannelThatIsOpeningAndKeepsThePhone() {
+        tv.Phone(features = knowsChannels).use { phone ->
+            val found = phone.waitsFor("ch-5", "first")
+            assertNotNull(tv.receiver.standbyState.value?.preparing)
+            backDuringALaunch()
+            assertEquals("controller_cancelled", phone.cancelled().reason)
+            found.complete(Unit)
+            lookups.clear()
+            phone.handOff()
+            phone.asksFor("ch-5", "second")
+            eventually("ch-5 opens") { screen.opens("ch-5") }
+            backDuringALaunch()
+            assertEquals("controller_cancelled", phone.cancelled().reason)
+            eventually("the TV waits for the phone") { screen.viewer.channel == null && tv.receiver.standbyState.value?.let { it.preparing == null } == true }
+            assertFalse(tv.receiver.backFromChannelLaunch(), "Back disconnects again")
+
+            // With a channel on, that one goes on.
+            phone.opens("ch-6", "third")
+            phone.waitsFor("ch-7", "fourth")
+            backDuringALaunch()
+            assertEquals("controller_cancelled", phone.cancelled().reason)
+            assertEquals("ch-6", onScreen())
+            lookups.clear()
+            phone.handOff()
+            phone.asksFor("ch-7", "fifth")
+            eventually("ch-7 opens") { screen.opens("ch-7") }
+            backDuringALaunch()
+            assertEquals("controller_cancelled", phone.cancelled().reason)
+            eventually("ch-6 is back") { screen.opens("ch-6") }
+            assertFalse(tv.receiver.backFromChannelLaunch())
+        }
+    }
+
+    @Test fun aChannelOpensOnWithoutItsPhoneWhichMayReturnAndChangeIt() {
+        tv.Phone(features = knowsChannels).use { phone ->
+            phone.handOff()
+            phone.asksFor("ch-5", "first")
+            eventually("ch-5 opens") { screen.opens("ch-5") }
+        }
+        tv.Phone(features = knowsChannels, deviceId = "other").use { other ->
+            other.offer()
+            assertEquals("launch_pending", other.cancelled().reason)
+        }
+        assertEquals("ch-5", onScreen())
+        tv.Phone(features = knowsChannels).use { it.opens("ch-6", "second") }
+        assertFalse(onMain { screen.viewer.isLaunching })
+    }
+
+    @Test fun theLoginOfAPhoneThatLeftGoesWithTheChannelThatDoesNotCome() {
+        // On Live TV the guide asks for it.
+        onMain { screen.leave() }
+        eventually("another page is on") { screen.isLeft() }
+        val found = tv.Phone(features = knowsChannels).use { it.waitsFor("ch-5", "first") }
+        Thread.sleep(200)
+        assertTrue(tv.receiver.isLent.value, "The channel is on its way under it")
+        tv.channels -= "ch-5"
+        found.complete(Unit)
+        eventually("the login is gone") { !tv.receiver.isLent.value }
+        assertNull(onScreen())
     }
 
     /** [end] leaves the guide next, with the phone's login still there. Nothing picked from it may play under that. */

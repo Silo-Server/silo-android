@@ -55,13 +55,14 @@ import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 fun TvSiloCastStandbyView(
     state: TvSiloCastReceiver.StandbyState,
     onDisconnect: () -> Unit,
+    onBack: () -> Unit = onDisconnect,
 ) {
     val disconnectFocus = remember { FocusRequester() }
     var hasFocus by remember { mutableStateOf(false) }
     // The page below can ask for the focus as well, as the guide does when a phone stops its channel.
     // OK would then start something nobody sees.
     LaunchedEffect(hasFocus) { if (!hasFocus) disconnectFocus.requestFocus() }
-    BackHandler(onBack = onDisconnect)
+    BackHandler(onBack = onBack)
     RemoteStatus(state, onDisconnect, Modifier.focusRequester(disconnectFocus).onFocusChanged { hasFocus = it.isFocused })
 }
 
