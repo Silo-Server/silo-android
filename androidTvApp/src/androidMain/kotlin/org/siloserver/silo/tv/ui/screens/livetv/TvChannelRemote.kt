@@ -247,13 +247,19 @@ internal fun BindChannelRemote(
     channelLaunch: TvSiloCastReceiver.Launch?,
     onChannelLaunchTaken: () -> Unit,
     requestPlay: (() -> Unit) -> Unit,
+    /** Asks the server to stop whatever still plays. */
+    stopSessions: () -> Unit,
 ) {
     val isOpen = viewer.channel != null
+    val activity = androidx.activity.compose.LocalActivity.current
     DisposableEffect(receiver, remote, isOpen) {
-        val registration = if (isOpen) {
-            receiver.registerPlayer(remote, launchId = viewer.launchId, onStaleLaunch = { viewer.leave(guide) })
-        } else null
-        onDispose { registration?.close() }
+        if (!isOpen) return@DisposableEffect onDispose {}
+        val registration = receiver.registerPlayer(remote, launchId = viewer.launchId, onStaleLaunch = { viewer.leave(guide) })
+        onDispose {
+            // First: with the registration a phone's login can end, and that waits only for stops already asked for.
+            if (viewer.channel == null || activity?.isChangingConfigurations != true) stopSessions()
+            registration.close()
+        }
     }
     DisposableEffect(viewer, receiver) {
         viewer.onPicked = { receiver.cancelChannelOnItsWay() }

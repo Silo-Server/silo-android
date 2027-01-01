@@ -152,6 +152,8 @@ class TvSiloCastChannelHandoffTest {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val now = System.currentTimeMillis()
 
+        var onStopAsked = {}
+
         /** Every tune of a channel. */
         val tuned = CopyOnWriteArrayList<String>()
         private val server = object : LiveTvApi by live {
@@ -191,7 +193,10 @@ class TvSiloCastChannelHandoffTest {
                     setContent {
                         // Navigation does this.
                         LaunchedEffect(Unit) { tv.receiver.launchRequests.collect { if (tv.receiver.confirmLaunch(it.id)) launch = it } }
-                        BindChannelRemote(remote, viewer, guide, tv.receiver, launch, { launch = null }) { it() }
+                        BindChannelRemote(remote, viewer, guide, tv.receiver, launch, { launch = null }, { it() }) {
+                            viewer.stopSessions(stream, scheduled)
+                            onStopAsked()
+                        }
                         BindLiveViewer(viewer, stream, live, store, scheduled, activity, onLeft = {}, tv.receiver::awaitStopped)
                         val state by scheduled.state.collectAsState()
                         if (viewer.channel != null && !hasPlayer(state.play != null, state.phase, state.channelId)) {
@@ -427,8 +432,9 @@ class TvSiloCastChannelHandoffTest {
         val phone = tv.Phone(features = knowsChannels)
         phone.opens("ch-5", "first")
         val answered = CompletableDeferred<Unit>()
-        liveStopped.set(answered)
         onMain {
+            // Until the stop is asked for, there is nothing to wait for.
+            screen.onStopAsked = { liveStopped.set(answered) }
             tv.receiver.returnControlToTv()
             screen.viewer.close()
         }
