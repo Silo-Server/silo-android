@@ -159,6 +159,10 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
     internal var pausedWhenLeft = false
         private set
 
+    /** Another device took the channel over, or is about to. */
+    var gaveWay by mutableStateOf(false)
+        private set
+
     /** The app went away while the channel was in its small window. */
     internal var leftFromWindow = false
         private set
@@ -373,7 +377,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         onPicked?.invoke()
         cancelLookup()
         lostLink = null
-        if (id == channel?.id) return restore()
+        channel?.takeIf { it.id == id }?.let { return route(it, requestPlay) { restore() } }
         pending = viewModelScope.launch {
             val answer = store.channel(id)
             if (!isActive) return@launch
@@ -406,14 +410,24 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         }
     }
 
+    /**
+     * Takes a channel the viewer picked to another device, or calls `here` to play it on this one. Every pick goes
+     * through it, also one in the player here. What plays here stays until the other device has the new one. `here`
+     * takes the way to start playback of the screen that is there by then.
+     */
+    var playElsewhere: ((TvChannel, here: (requestPlay: (() -> Unit) -> Unit) -> Unit) -> Unit)? = null
+
     // Both player types start as soon as channel changes. Keep every selection
     // behind the destination's Watch Party guard, including a resolved link.
     fun watch(station: TvChannel, guide: GuideUiState, requestPlay: (() -> Unit) -> Unit) {
         picks++
         onPicked?.invoke()
         cancelLookup()
-        requestPlay { select(station, guide) }
+        route(station, requestPlay) { play -> play { select(station, guide) } }
     }
+
+    private fun route(station: TvChannel, requestPlay: (() -> Unit) -> Unit, here: (requestPlay: (() -> Unit) -> Unit) -> Unit) =
+        playElsewhere?.invoke(station, here) ?: here(requestPlay)
 
     /**
      * One press of a channel key. Each press counts from the one before it, and
@@ -436,7 +450,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
             // From a refused channel, the one that still plays can be next. Landing there does nothing, so go on.
             val next = if (nearest.id == channel?.id) beside(nearest.id, by) ?: return@launch else nearest
             // The player can be closed, or another channel picked, before the answer is here or a Watch Party is left.
-            if (asked == picks) requestPlay { if (asked == picks) select(next, guide(), settle = true) }
+            if (asked == picks) route(next, requestPlay) { play -> play { if (asked == picks) select(next, guide(), settle = true) } }
         }
     }
 
@@ -532,9 +546,27 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
 
     internal fun leftApp(fromWindow: Boolean, paused: Boolean) {
         away = true
-        pausedWhenLeft = paused
+        if (!gaveWay) pausedWhenLeft = paused
         leftFromWindow = fromWindow
         scheduledStatus = StreamStatus()
+    }
+
+    /**
+     * Another device is about to play a channel, and the account may have one stream only. The one here stops and
+     * stays on the screen, until [takeBack] starts it again or the viewer closes it.
+     */
+    fun giveWay(stream: LiveStreamPlayer, scheduled: LiveTvChannelViewModel) {
+        val station = channel ?: return
+        if (gaveWay) return
+        if (!away) pausedWhenLeft = (if (station.mode == "live") stream.state.value else scheduledStatus).paused
+        gaveWay = true
+        scheduledStatus = StreamStatus()
+        stopSessions(stream, scheduled)
+        releaseScheduled?.invoke()
+    }
+
+    fun takeBack() {
+        gaveWay = false
     }
 
     internal fun returnedToApp() {
@@ -547,6 +579,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         endLaunch()?.onCancelled?.invoke()
         request?.let(::beginLaunch)
         settling = settle
+        gaveWay = false
         pausedWhenLeft = false
         countStepsFrom(null)
         refusedSwitch = null
@@ -618,6 +651,7 @@ class LiveViewer(private val saved: SavedStateHandle = SavedStateHandle()) : Vie
         scheduledStop = null
         liveStopped = false
         away = false
+        gaveWay = false
         leftFromWindow = false
         listChoice = null
         listStart = null
@@ -790,9 +824,9 @@ fun BindLiveViewer(
 ) {
     val station = viewer.channel
     val context = LocalContext.current
-    LaunchedEffect(station?.id, viewer.away, viewer.scheduledStop, viewer.liveStopped, viewer.launchHeld) {
+    LaunchedEffect(station?.id, viewer.away, viewer.gaveWay, viewer.scheduledStop, viewer.liveStopped, viewer.launchHeld) {
         // The picture was stopped as the app left, or after ten minutes of trying.
-        if (viewer.away || viewer.scheduledStop != null) return@LaunchedEffect
+        if (viewer.away || viewer.gaveWay || viewer.scheduledStop != null) return@LaunchedEffect
         if (viewer.launchHeld) {
             stream.hold()
             viewer.stopScheduled(scheduled)

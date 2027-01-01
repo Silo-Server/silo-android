@@ -1,8 +1,8 @@
 package org.siloserver.silo.android.ui.screens.livetv
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import org.siloserver.silo.android.ui.screens.watchparty.WatchPartySoloGuardDialog
-import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartySoloGuard
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -14,8 +14,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -33,15 +36,21 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
+import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.navigation.SoloPlayer
 import org.siloserver.silo.android.ui.navigation.SoloPlayerWindow
 import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
+import org.siloserver.silo.android.ui.screens.cast.SiloCastReplaceDialog
 import org.siloserver.silo.android.ui.screens.player.MobileChannelPlayback
 import org.siloserver.silo.android.ui.screens.player.PlayerScreen
 import org.siloserver.silo.android.ui.screens.player.PlayerViewModel
+import org.siloserver.silo.android.ui.screens.watchparty.WatchPartySoloGuardDialog
+import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartySoloGuard
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.LivePictureInPicture
+import org.siloserver.silo.common.livetv.LiveStreamCleanup
 import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveTrack
 import org.siloserver.silo.common.livetv.LiveTvFormat
@@ -52,6 +61,7 @@ import org.siloserver.silo.common.livetv.ScheduledChannelWaiting
 import org.siloserver.silo.common.livetv.StreamStatus
 import org.siloserver.silo.common.livetv.TrackPlayback
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
+import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.player.video.ChannelPlaybackContext
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.livetv.ChannelPhase
@@ -268,8 +278,47 @@ fun LiveTvDestination(
             }
         },
     )
-    viewer.TrackPlayback(activePlayback)
+    val silocast: SiloCastController = koinInject()
+    val resources = LocalResources.current
+    val context = LocalContext.current
     val stream: LiveStreamPlayer = koinViewModel()
+    val liveStops: LiveStreamCleanup = koinInject()
+    val programStops: PlaybackSessionLifecycle = koinInject()
+    val handover = viewModel {
+        ChannelHandover(
+            silocast, viewer, giveWay = { viewer.giveWay(stream, scheduled) },
+            settled = {
+                programStops.awaitStops()
+                liveStops.settled()
+            },
+        )
+    }
+    val pass by rememberUpdatedState(requestPlay)
+    val window = LocalActivity.current
+    DisposableEffect(viewer, silocast, handover, guard) {
+        viewer.playElsewhere = { station, here ->
+            handover.cancel()
+            val press = silocast.press()
+            // A Watch Party is asked about first, as for a title.
+            if (press == null) here(pass) else guard.run { handover.send(station, press, here) }
+        }
+        onDispose {
+            viewer.playElsewhere = null
+            // The viewer left the page before the TV could say whether it plays channels.
+            if (window?.isChangingConfigurations != true) handover.cancel()
+        }
+    }
+    LaunchedEffect(handover.next) {
+        val next = handover.next ?: return@LaunchedEffect
+        handover.taken(next)
+        when (next) {
+            is ChannelHandover.Next.Here -> next.play(pass)
+            ChannelHandover.Next.Remote -> navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true }
+            is ChannelHandover.Next.Say -> Toast.makeText(context, next.why.resolve(resources), Toast.LENGTH_LONG).show()
+        }
+    }
+    if (viewer.channel != null) SiloCastReplaceDialog(silocast)
+    viewer.TrackPlayback(activePlayback)
     val store = koinInject<org.siloserver.silo.livetv.LiveTvStore>()
     // Solo video opens in a window of its own over the channel and takes the
     // playback engine. Composition rests while that window covers this one.

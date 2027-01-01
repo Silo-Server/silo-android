@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -87,6 +88,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -136,6 +139,8 @@ import org.siloserver.silo.android.cast.SiloCastArtwork
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.cast.SiloCastControllerState
 import org.siloserver.silo.android.cast.SiloCastResourceReplaceText
+import org.siloserver.silo.android.cast.SiloCastText
+import org.siloserver.silo.android.cast.isFailure
 import org.siloserver.silo.android.cast.resolve
 import org.siloserver.silo.android.cast.tvErrorText
 import org.siloserver.silo.android.ui.components.LeftToRight
@@ -151,16 +156,21 @@ import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
 import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
 import org.siloserver.silo.android.ui.util.formatClockTime
+import org.siloserver.silo.android.cast.span
+import org.siloserver.silo.cast.SiloCastChannelState
 import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.livetv.LiveSpan
+import org.siloserver.silo.common.livetv.LiveTvChannelTile
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.remote.names
 import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
+import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.model.settings.SeekIntervalPair
 
 // Fixed dark palette: the remote renders over OLED black + blurred artwork
@@ -194,7 +204,7 @@ fun SiloCastRemoteScreen(
         (playback != null && playback.isLoading && !playback.isPlaying && playback.duration <= 0)
     // A pending Next has a blank id until the TV supplies it. Never borrow
     // the outgoing episode's title or artwork during that gap.
-    val artwork = rememberSiloCastArtwork(launch?.contentId ?: playback?.contentId)
+    val artwork = rememberSiloCastArtwork(state)
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
@@ -238,10 +248,12 @@ fun SiloCastRemoteScreen(
         controller.disconnect()
         onBack()
     }
-    val hasPlayback = launch != null || !playback?.contentId.isNullOrBlank()
+    val hasPlayback = launch != null || playback?.isIdle == false
     RemoteSurface(artwork, onBack) {
         RemoteTopBar(
             playback = playback?.takeUnless { transitioning || state.isReconnecting },
+            // A channel can be stopped while it still opens.
+            canStop = !state.isReconnecting && (state.channelId != null || !transitioning && playback?.isIdle == false),
             onMinimize = onBack,
             onChooseTv = { showTargetPicker = true },
             onStopPlayback = controller::stopPlayback,
@@ -256,7 +268,7 @@ fun SiloCastRemoteScreen(
         }
         val playbackError = playback?.error?.takeIf { launch == null && it.isNotBlank() }
             ?.let { tvErrorText(it, state.connectedTarget?.isRoku == true) }
-        val error = (playbackError ?: state.error)?.resolve()
+        val error = playbackError ?: state.error
         when {
             state.isReconnecting -> RemoteStatus(
                 title = stringResource(CommonR.string.cast_reconnecting),
@@ -316,18 +328,7 @@ fun SiloCastRemoteScreen(
         )
     }
 
-    state.pendingReplace?.let { pending ->
-        val replaceText = SiloCastResourceReplaceText(LocalResources.current)
-        SiloConfirmDialog(
-            title = stringResource(CommonR.string.remote_replace_title),
-            body = pending.message(replaceText),
-            confirmLabel = pending.confirmLabel(replaceText),
-            dismissLabel = stringResource(CommonR.string.common_cancel),
-            destructive = false,
-            onConfirm = controller::confirmReplace,
-            onDismiss = controller::cancelReplace,
-        )
-    }
+    SiloCastReplaceDialog(controller)
 
     if (showBatteryPrompt && !batteryExempt && state.isConnected && !showTargetPicker && state.pendingReplace == null && launch == null) {
         val dismissBatteryPrompt = {
@@ -422,9 +423,27 @@ private fun RemoteSurface(
     }
 }
 
+/** Asks before the TV's title gives way to the one picked here. */
+@Composable
+internal fun SiloCastReplaceDialog(controller: SiloCastController) {
+    val state by controller.state.collectAsState()
+    val pending = state.pendingReplace ?: return
+    val replaceText = SiloCastResourceReplaceText(LocalResources.current)
+    SiloConfirmDialog(
+        title = stringResource(CommonR.string.remote_replace_title),
+        body = pending.message(replaceText),
+        confirmLabel = pending.confirmLabel(replaceText),
+        dismissLabel = stringResource(CommonR.string.common_cancel),
+        destructive = false,
+        onConfirm = controller::confirmReplace,
+        onDismiss = controller::cancelReplace,
+    )
+}
+
 @Composable
 private fun RemoteTopBar(
     playback: SiloCastPlaybackState?,
+    canStop: Boolean,
     onMinimize: () -> Unit,
     onChooseTv: () -> Unit,
     onStopPlayback: () -> Unit,
@@ -467,7 +486,7 @@ private fun RemoteTopBar(
                         onChooseTv()
                     },
                 )
-                if (!playback?.contentId.isNullOrBlank()) {
+                if (canStop) {
                     SiloMenuItem(
                         label = stringResource(CommonR.string.cast_remote_stopPlayback),
                         icon = Icons.Filled.Stop,
@@ -541,7 +560,7 @@ private fun RemoteTopBar(
 private fun RemoteStatus(
     title: String,
     detail: String? = null,
-    error: String? = null,
+    error: SiloCastText? = null,
     busy: Boolean = false,
     action: String?,
     onClick: () -> Unit,
@@ -555,10 +574,11 @@ private fun RemoteStatus(
         if (busy) {
             CircularProgressIndicator(color = RemoteOnSurface, strokeWidth = 3.dp)
         } else {
+            val failed = error?.isFailure == true
             Icon(
-                if (error == null) TvRemoteIcon else Icons.Outlined.TvOff,
+                if (failed) Icons.Outlined.TvOff else TvRemoteIcon,
                 contentDescription = null,
-                tint = if (error == null) RemoteOnSurface else SiloAccent.Red,
+                tint = if (failed) SiloAccent.Red else RemoteOnSurface,
                 modifier = Modifier.size(52.dp),
             )
         }
@@ -573,7 +593,7 @@ private fun RemoteStatus(
         if (!detail.isNullOrBlank()) {
             Text(detail, style = MaterialTheme.typography.bodyLarge, color = RemoteSecondary, textAlign = TextAlign.Center)
         }
-        if (!error.isNullOrBlank()) RemoteErrorBanner(error)
+        if (error != null) RemoteErrorBanner(error)
         rooms()
         if (action != null) {
             RemoteGlassButton(onClick) { RemoteButtonLabel(action) }
@@ -582,15 +602,17 @@ private fun RemoteStatus(
 }
 
 @Composable
-private fun RemoteErrorBanner(message: String) {
+private fun RemoteErrorBanner(error: SiloCastText) {
+    val message = error.resolve().ifBlank { return }
+    val color = if (error.isFailure) SiloAccent.Red else RemoteOnSurface
     Text(
         message,
         style = MaterialTheme.typography.bodyMedium,
-        color = SiloAccent.Red,
+        color = color,
         textAlign = TextAlign.Center,
         modifier = Modifier
             .semantics { liveRegion = LiveRegionMode.Polite }
-            .background(SiloAccent.Red.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+            .background(color.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
             .padding(horizontal = 16.dp, vertical = 12.dp),
     )
 }
@@ -631,7 +653,7 @@ private fun RemoteNowPlaying(
     state: SiloCastControllerState,
     artwork: SiloCastArtwork,
     transitioning: Boolean,
-    error: String?,
+    error: SiloCastText?,
     controller: SiloCastController,
 ) {
     val launch = state.launch
@@ -656,6 +678,12 @@ private fun RemoteNowPlaying(
         val compact = maxHeight < 540.dp
         val gap = if (compact) 6.dp else 14.dp
         val active = playback?.takeUnless { transitioning }
+        // Also while the TV changes channel, so the next press need not wait for it.
+        val onChannel = state.channelId != null
+        val store: LiveTvStore = koinInject()
+        val lineup by store.available.collectAsState()
+        val scope = rememberCoroutineScope()
+        val steps = remember(scope, store, controller) { RemoteChannelSteps(scope, store::channelBeside, controller) }
         val actions = active?.contextActions.orEmpty()
         val next = actions.firstOrNull { it.name == SiloCastContextAction.PlayNext }
         val controls: @Composable () -> Unit = {
@@ -666,9 +694,14 @@ private fun RemoteNowPlaying(
             ) {
                 // Remove the old sliders and menus immediately on a launch.
                 // This also cancels a queued scrub for a previous episode.
-                key(state.connectedTarget?.deviceId, playback?.contentId, playback?.sessionId, transitioning) {
-                    RemoteScrubber(active, state.connectedTarget?.deviceId, controller)
-                    RemoteTransport(active, state.isPlaying, controller)
+                val item = listOf(state.connectedTarget?.deviceId, playback?.contentId, playback?.sessionId, transitioning)
+                key(item) { RemoteScrubber(active, state.connectedTarget?.deviceId, controller, onChannel) }
+                // The channel buttons stay under the finger while one press leads to the next channel.
+                key(if (onChannel) Unit else item) {
+                    RemoteTransport(active, state.isPlaying, controller, steps.takeIf { onChannel && lineup && state.isConnected })
+                    if (onChannel) RemoteGoLive(active, state.isPlaying, controller)
+                }
+                key(item) {
                     if (state.volumeMuteOnly) {
                         RemoteMuteToggle(active, controller)
                     } else {
@@ -680,7 +713,7 @@ private fun RemoteNowPlaying(
                         RemoteSecondaryControls(active, state.supportsPlaybackSpeed, split, controller)
                     }
                 }
-                if (!error.isNullOrBlank()) RemoteErrorBanner(error)
+                if (error != null) RemoteErrorBanner(error)
             }
         }
         val nowPlaying: @Composable () -> Unit = {
@@ -898,17 +931,23 @@ private fun RemotePoster(artwork: SiloCastArtwork, transitioning: Boolean, maxHe
                 Icon(Icons.Outlined.SettingsRemote, null, tint = RemoteOnSurface, modifier = Modifier.size(38.dp))
             }
         }
-        if (url == null && overlay < 1f) {
+        if (url == null && artwork.channel != null) {
+            LiveTvChannelTile(artwork.channel, 96.dp, Modifier.alpha(1f - overlay))
+        } else if (url == null && overlay < 1f) {
             Icon(Icons.Outlined.Tv, null, tint = RemoteSecondary.copy(alpha = 1f - overlay), modifier = Modifier.size(38.dp))
         }
     }
 }
 
 @Composable
-private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, controller: SiloCastController) {
+private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, controller: SiloCastController, onChannel: Boolean) {
     val interactions = remember { MutableInteractionSource() }
     val dragging by interactions.collectIsDraggedAsState()
-    val duration = playback?.duration?.coerceAtLeast(0.0) ?: 0.0
+    // A channel's line runs from the oldest moment it keeps to live, and both move on.
+    val channel = playback?.channel
+    val span = channel?.span
+    val from = span?.start ?: 0.0
+    val duration = if (onChannel) span?.endInclusive ?: 0.0 else playback?.duration?.coerceAtLeast(0.0) ?: 0.0
     var preview by remember { mutableStateOf<Float?>(null) }
     // Read the clock here so a tick only redraws the timeline. Paused skips
     // still change the optimistic time without a new TV state.
@@ -941,11 +980,17 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
             commit()
         }
     }
-    val live = (preview?.toDouble() ?: time).coerceIn(0.0, duration)
+    val live = (preview?.toDouble() ?: time).coerceIn(from, duration.coerceAtLeast(from))
+    val behind = (duration - live).takeIf { span != null && channel.isBehind(live) }
     val position = stringResource(CommonR.string.player_progress_position)
     val elapsed = formatClockTime(live)
     val total = formatClockTime(duration)
-    val positionState = stringResource(CommonR.string.player_progress_positionState, elapsed, total)
+    val positionState = when {
+        !onChannel -> stringResource(CommonR.string.player_progress_positionState, elapsed, total)
+        behind != null -> stringResource(CommonR.string.tv_live_atPosition, formatClockTime(behind))
+        span == null -> ""
+        else -> stringResource(CommonR.string.tv_player_live)
+    }
     val timestamp = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace)
     LeftToRight {
         Column(Modifier.fillMaxWidth()) {
@@ -955,12 +1000,18 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
                 }
             } else {
                 RemoteSlider(
-                    value = live.toFloat(),
+                    // A channel's line moves under the finger, so its slider only knows how far along it is. One that
+                    // can't be rewound is always at live.
+                    value = when {
+                        !onChannel -> live.toFloat()
+                        duration > from -> ((live - from) / (duration - from)).toFloat()
+                        else -> 1f
+                    },
                     interactions = interactions,
-                    onValueChange = { preview = it },
+                    onValueChange = { preview = if (onChannel) (from + it * (duration - from)).toFloat() else it },
                     onValueChangeFinished = { commit() },
-                    valueRange = 0f..duration.coerceAtLeast(1.0).toFloat(),
-                    enabled = duration > 0.0,
+                    valueRange = if (onChannel) 0f..1f else 0f..duration.coerceAtLeast(1.0).toFloat(),
+                    enabled = duration > from,
                     modifier = Modifier.fillMaxWidth().semantics {
                         contentDescription = position
                         stateDescription = positionState
@@ -968,9 +1019,17 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
                 )
             }
             Row(Modifier.fillMaxWidth().clearAndSetSemantics {}, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(if (playback == null) "--:--" else elapsed, style = timestamp, color = RemoteSecondary)
                 Text(
                     when {
+                        onChannel -> behind?.let { "-" + formatClockTime(it) }.orEmpty()
+                        playback == null -> "--:--"
+                        else -> elapsed
+                    },
+                    style = timestamp, color = RemoteSecondary,
+                )
+                Text(
+                    when {
+                        onChannel -> stringResource(CommonR.string.tv_player_live)
                         playback == null -> "--:--"
                         duration > 0.0 -> "-" + formatClockTime(duration - live)
                         else -> total
@@ -980,6 +1039,37 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
                 )
             }
         }
+    }
+}
+
+/** Worth a way back to live, by the same measure as on the TV. Without a live position, nothing says it is there. */
+private fun SiloCastChannelState.isBehind(position: Double): Boolean {
+    val live = livePosition ?: return true
+    return live - position > if (kind == SiloCastChannelState.Live) LiveSpan.AT_LIVE else LiveSpan.SCHEDULED_LAG
+}
+
+/** Takes its place also while the channel is at live, so nothing moves when it comes and goes. */
+@Composable
+private fun RemoteGoLive(playback: SiloCastPlaybackState?, isPlaying: Boolean, controller: SiloCastController) {
+    val channel = playback?.channel
+    val behind by produceState(false, playback, isPlaying) {
+        while (true) {
+            value = channel != null && !playback.isLoading && playback.error == null &&
+                (!isPlaying || channel.isBehind(controller.displayTime()))
+            delay(500)
+        }
+    }
+    Box(Modifier.alpha(if (behind) 1f else 0f).then(if (behind) Modifier else Modifier.clearAndSetSemantics {})) {
+        RemoteGlassButton(onClick = { if (behind) controller.goLive() }) {
+            RemoteButtonLabel(stringResource(CommonR.string.tv_player_goLive))
+        }
+    }
+}
+
+@Composable
+private fun RemoteChannelButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(icon, contentDescription = label, tint = RemoteOnSurface, modifier = Modifier.size(32.dp))
     }
 }
 
@@ -1099,9 +1189,14 @@ private fun RemoteTransport(
     playback: SiloCastPlaybackState?,
     isPlaying: Boolean,
     controller: SiloCastController,
+    /** Changes channel; null where the TV is not on one, or this profile has none to step through. */
+    steps: RemoteChannelSteps?,
 ) {
+    val channel = playback?.channel
+    val canSeek = playback != null && (channel == null || channel.span != null)
+    val canPause = playback != null && channel?.canPause != false
     val intervals = rememberVideoSeekIntervals(SeekIntervalPair(10, 30))
-    val seekTint = if (playback == null) RemoteOnSurface.copy(alpha = 0.32f) else RemoteOnSurface
+    val seekTint = if (!canSeek) RemoteOnSurface.copy(alpha = 0.32f) else RemoteOnSurface
     val loading = playback == null || playback.isLoading || playback.isBuffering
     val action = stringResource(if (isPlaying) CommonR.string.player_controls_pause else CommonR.string.common_play)
     val loadingLabel = stringResource(CommonR.string.common_loading)
@@ -1113,12 +1208,17 @@ private fun RemoteTransport(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.widthIn(max = if (hasNext) 370.dp else 240.dp).fillMaxWidth(),
+                modifier = Modifier.widthIn(max = if (hasNext || steps != null) 370.dp else 240.dp).fillMaxWidth(),
             ) {
                 if (balanceNext) Spacer(Modifier.size(48.dp))
+                if (steps != null) {
+                    RemoteChannelButton(Icons.Filled.KeyboardArrowDown, stringResource(CommonR.string.tv_player_channelDown)) { steps.step(-1) }
+                }
                 IconButton(
-                    enabled = playback != null,
-                    onClick = { controller.seek((controller.displayTime() - intervals.backSeconds).coerceAtLeast(0.0)) },
+                    enabled = canSeek,
+                    onClick = {
+                        controller.seek((controller.displayTime() - intervals.backSeconds).coerceAtLeast(channel?.span?.start ?: 0.0))
+                    },
                 ) {
                     SeekIntervalIcon(
                         forward = false,
@@ -1133,9 +1233,9 @@ private fun RemoteTransport(
 
                 Surface(
                     onClick = { controller.setPlaying(!isPlaying) },
-                    enabled = playback != null,
+                    enabled = canPause,
                     shape = CircleShape,
-                    color = if (playback == null) RemoteChipFill else RemoteOnSurface,
+                    color = if (!canPause) RemoteChipFill else RemoteOnSurface,
                     modifier = Modifier.size(68.dp).semantics {
                         contentDescription = if (playback == null) loadingLabel else action
                         if (loading && playback != null) stateDescription = loadingLabel
@@ -1159,10 +1259,10 @@ private fun RemoteTransport(
                 }
 
                 IconButton(
-                    enabled = playback != null,
+                    enabled = canSeek,
                     onClick = {
                         val requested = controller.displayTime() + intervals.forwardSeconds
-                        val duration = playback?.duration ?: 0.0
+                        val duration = channel?.span?.endInclusive ?: playback?.duration ?: 0.0
                         controller.seek(if (duration > 0) minOf(requested, duration) else requested)
                     },
                 ) {
@@ -1175,6 +1275,9 @@ private fun RemoteTransport(
                         tint = seekTint,
                         modifier = Modifier.size(34.dp),
                     )
+                }
+                if (steps != null) {
+                    RemoteChannelButton(Icons.Filled.KeyboardArrowUp, stringResource(CommonR.string.tv_player_channelUp)) { steps.step(1) }
                 }
                 if (hasNext && nextPrompt) {
                     Spacer(Modifier.size(48.dp))

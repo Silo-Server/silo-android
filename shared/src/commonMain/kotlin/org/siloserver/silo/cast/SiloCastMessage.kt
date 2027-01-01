@@ -443,6 +443,9 @@ data class SiloCastPlaybackState(
 ) {
     /** Nothing is on. A channel without a program is not idle. */
     val isIdle: Boolean get() = contentId.isNullOrEmpty() && channel == null
+
+    /** What a viewer would say is on: the channel, whatever its program, or the title. */
+    val playingId: String? get() = channel?.id ?: contentId?.takeIf { it.isNotEmpty() }
 }
 
 /**

@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.cast.SiloCastController
+import org.siloserver.silo.android.cast.isFailure
 import org.siloserver.silo.android.cast.resolve
 import org.siloserver.silo.android.ui.components.SiloGlassSheet
 import org.siloserver.silo.android.ui.theme.SiloAccent
@@ -187,7 +188,7 @@ fun SiloCastTargetPickerSheet(
         state.error?.let { error ->
             Text(
                 error.resolve(),
-                color = SiloAccent.Red,
+                color = if (error.isFailure) SiloAccent.Red else SheetSecondary,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 8.dp),
             )

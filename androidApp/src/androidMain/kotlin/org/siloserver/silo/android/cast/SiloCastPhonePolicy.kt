@@ -3,14 +3,21 @@ package org.siloserver.silo.android.cast
 import org.siloserver.silo.common.i18n.getStringWithNames
 import android.content.res.Resources
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.cast.SiloCastChannelState
 import org.siloserver.silo.cast.SiloCastCloseReason
 import org.siloserver.silo.cast.SiloCastContextAction
 import org.siloserver.silo.cast.SiloCastPlaybackRequest
 import org.siloserver.silo.model.catalog.FileVersion
+import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
+import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastNowPlayingSummary
 import org.siloserver.silo.common.cast.SiloCastTarget
+import org.siloserver.silo.network.AuthScopeSnapshot
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 
 /**
  * A Roku takes `launch` track indexes as the values `/api/v2/playback/start`
@@ -63,6 +70,88 @@ object SiloCastClosePolicy {
     }
 }
 
+/** How far back the channel goes, up to live, or null when it can't be rewound. */
+internal val SiloCastChannelState.span: ClosedFloatingPointRange<Double>?
+    get() {
+        val from = seekStart ?: return null
+        val to = livePosition ?: return null
+        return (from..to).takeIf { to > from }
+    }
+
+/** Who uses this phone, as what it shows of a pick needs to know at once. */
+data class SiloCastViewer(val serverId: String, val accountId: String?, val profileId: String?)
+
+val ServerEntry.viewer: SiloCastViewer get() = SiloCastViewer(id, accountId, profileId)
+
+/** What a tap on this phone asks a TV to play. */
+sealed interface SiloCastPlay {
+    val serverId: String
+
+    data class Title(val request: SiloCastLaunchRequest) : SiloCastPlay {
+        override val serverId get() = request.serverId
+    }
+
+    /** The TV's state carries [requestId] once it is on the channel. */
+    data class Channel(
+        val pickedBy: SiloCastViewer,
+        val channel: TvChannel,
+        /** [pickedBy] to compare with who is there later. Somebody who left and came back is not the same. */
+        internal val owner: Deferred<AuthScopeSnapshot?>,
+        val requestId: String = UUID.randomUUID().toString(),
+    ) : SiloCastPlay {
+        override val serverId get() = pickedBy.serverId
+        private val ended = CompletableDeferred<SiloCastChannelOutcome>()
+
+        /** What came of this request. It is kept for as long as somebody asks. */
+        val outcome: Deferred<SiloCastChannelOutcome> get() = ended
+
+        /** Whoever asked may know that already, a moment before the Remote's state shows it. */
+        internal val isOver: Boolean get() = ended.isCompleted
+
+        /** Only the first end counts. */
+        internal fun end(outcome: SiloCastChannelOutcome) { ended.complete(outcome) }
+
+        /** The TV had been asked for the channel that this one replaces, and may play that until it is asked for this one. */
+        @Volatile
+        internal var earlierMayPlay = false
+
+        /** The TV does not open it. */
+        internal fun refuse(why: SiloCastText?) =
+            end(if (earlierMayPlay) SiloCastChannelOutcome.Lost(why) else SiloCastChannelOutcome.Refused(why))
+    }
+}
+
+/** What became of a channel picked for the TV. */
+sealed interface SiloCastChannelOutcome {
+    /** Its picture is on the TV. */
+    data object Playing : SiloCastChannelOutcome
+
+    /** The TV does not open it. */
+    data class Refused(val why: SiloCastText?) : SiloCastChannelOutcome
+
+    /** The TV was lost after it had been asked. It may be playing the channel, or the one picked before. */
+    data class Lost(val why: SiloCastText?) : SiloCastChannelOutcome
+
+    /** The viewer said no, stopped it, let go of the TV or sent it a title. */
+    data object Dropped : SiloCastChannelOutcome
+
+    /** The viewer went on to another channel. */
+    data class Replaced(val by: SiloCastPlay.Channel) : SiloCastChannelOutcome
+}
+
+/**
+ * Who pressed a button that leads to a channel, and for which TV. Finding the channel takes a while, and the press
+ * is no good any more once the viewer stopped the TV, picked something else or is somebody else.
+ */
+class SiloCastPress internal constructor(
+    internal val tv: String,
+    internal val owner: Deferred<AuthScopeSnapshot?>,
+    internal val intent: Long,
+)
+
+/** "5 News", as the TV names it. */
+val TvChannel.numberedName: String get() = listOfNotNull(number, name).joinToString(" ")
+
 /**
  * The user's agreement to replace one particular title on the TV, carried from
  * the prompt to the offer's `replacingContentId`.
@@ -80,10 +169,12 @@ data class SiloCastReplaceConsent(
  */
 data class SiloCastPendingReplace(
     val target: SiloCastTarget,
-    val request: SiloCastLaunchRequest,
+    val play: SiloCastPlay,
     val prompt: SiloCastReplaceReason,
     /** Consent sent with the launch once the user agrees. */
     val consent: SiloCastReplaceConsent,
+    /** Who picked it. Nobody else can agree to it. */
+    val owner: Deferred<AuthScopeSnapshot?>? = null,
 ) {
     fun message(text: SiloCastReplaceText): String = when (prompt) {
         is SiloCastReplaceReason.FromTv ->
@@ -135,12 +226,12 @@ object SiloCastReplacePrompt {
     /** The TV refused the handoff because another profile's title is on screen. */
     fun fromTv(
         target: SiloCastTarget,
-        request: SiloCastLaunchRequest,
+        play: SiloCastPlay,
         nowPlaying: SiloCastNowPlayingSummary?,
         fallbackMessage: SiloCastText?,
     ): SiloCastPendingReplace = SiloCastPendingReplace(
         target = target,
-        request = request,
+        play = play,
         prompt = SiloCastReplaceReason.FromTv(nowPlaying, fallbackMessage),
         consent = SiloCastReplaceConsent(contentId = nowPlaying?.contentId),
     )
@@ -148,12 +239,12 @@ object SiloCastReplacePrompt {
     /** The phone is about to send a different title to a TV that is playing one. */
     fun beforeSending(
         target: SiloCastTarget,
-        request: SiloCastLaunchRequest,
+        play: SiloCastPlay,
         currentContentId: String,
         currentTitle: String,
     ): SiloCastPendingReplace = SiloCastPendingReplace(
         target = target,
-        request = request,
+        play = play,
         prompt = SiloCastReplaceReason.BeforeSending(currentTitle),
         consent = SiloCastReplaceConsent(contentId = currentContentId),
     )
@@ -186,21 +277,21 @@ object SiloCastReplacePrompt {
 class SiloCastResumeTokens(
     private val serverIdsMatch: (String?, String?) -> Boolean,
 ) {
-    private data class Entry(val serverId: String, val profileId: String, val token: String)
+    private data class Entry(val serverId: String, val accountId: String?, val profileId: String, val token: String)
 
     private val entries = mutableMapOf<String, Entry>()
 
     @Synchronized
-    fun token(tvId: String, serverId: String, profileId: String): String? {
+    fun token(tvId: String, serverId: String, accountId: String?, profileId: String): String? {
         val entry = entries[tvId] ?: return null
-        if (!serverIdsMatch(entry.serverId, serverId) || entry.profileId != profileId) return null
+        if (!serverIdsMatch(entry.serverId, serverId) || entry.accountId != accountId || entry.profileId != profileId) return null
         return entry.token
     }
 
     @Synchronized
-    fun store(token: String?, tvId: String, serverId: String, profileId: String) {
+    fun store(token: String?, tvId: String, serverId: String, accountId: String?, profileId: String) {
         if (token.isNullOrEmpty()) return
-        entries[tvId] = Entry(serverId, profileId, token)
+        entries[tvId] = Entry(serverId, accountId, profileId, token)
     }
 }
 

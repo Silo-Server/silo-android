@@ -532,9 +532,7 @@ fun MainScreen(
     )
     // Resolved here, above both cast-bar placements, so the bar keeps its
     // title and poster while it moves between them.
-    val siloCastArtwork = rememberSiloCastArtwork(
-        siloCastState.launch?.contentId ?: siloCastState.playbackState?.contentId,
-    )
+    val siloCastArtwork = rememberSiloCastArtwork(siloCastState)
     val audiobookSession = LocalAudiobookSession.current
     val activeAudiobook = audiobookSession?.active?.collectAsState()?.value
     // The remote temporarily takes the audiobook player's place while casting.

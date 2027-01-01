@@ -98,5 +98,5 @@ internal fun resolveRemoteMediaServiceAction(
 }
 
 private fun SiloCastControllerState.toRemoteServiceState(): RemoteServiceState = RemoteServiceState(
-    hasMedia = !playbackState?.contentId.isNullOrBlank(),
+    hasMedia = playbackState?.isIdle == false,
 )

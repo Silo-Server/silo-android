@@ -1,11 +1,15 @@
 package org.siloserver.silo.android.cast
 
+import kotlinx.coroutines.delay
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.livetv.LiveTvStore
+import org.siloserver.silo.livetv.OnNowEntry
 import org.siloserver.silo.model.catalog.ArtworkRef
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
+import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.settings.EpisodeSpoilerPrefs
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.network.ApiResult
@@ -28,9 +32,29 @@ data class SiloCastArtwork(
     val episodeTitle: String? = null,
     /** Seconds by file ID. */
     val durations: Map<String, Double> = emptyMap(),
+    /** It is a channel's, also while nothing of it is read yet. */
+    val isChannel: Boolean = false,
+    /** That channel, whose logo stands in where a program has no picture. */
+    val channel: TvChannel? = null,
 ) {
     // Keep the wide placeholder when the profile hides the only episode still.
-    val wideForeground: Boolean get() = !hasPortraitPoster && (isEpisode || backdropUrl != null)
+    val wideForeground: Boolean get() = !hasPortraitPoster && (isEpisode || backdropUrl != null || isChannel)
+}
+
+/** A channel's picture, from what this phone's server says is on. */
+internal fun OnNowEntry.castArtwork(): SiloCastArtwork {
+    val summary = now?.summary
+    val poster = artworkRef(summary?.posterUrl, summary?.posterThumbhash)
+    val backdrop = artworkRef(summary?.backdropUrl, summary?.backdropThumbhash) ?: artworkRef(now?.program?.imageUrl, null)
+    return SiloCastArtwork(
+        posterUrl = poster?.url,
+        posterThumbhash = poster?.thumbhash,
+        backdropUrl = backdrop?.url,
+        backdropThumbhash = backdrop?.thumbhash,
+        hasPortraitPoster = poster != null,
+        isChannel = true,
+        channel = channel,
+    )
 }
 
 private fun artworkRef(url: String?, thumbhash: String?): ArtworkRef? =
@@ -79,6 +103,32 @@ internal suspend fun resolveCastArtwork(
         durations = detail.versions.filter { it.duration > 0 }.associate { it.fileId.toString() to it.duration },
     )
 }
+
+/**
+ * This with the picture of [title], the library's own of a scheduled program, which says more than the listing. Only
+ * for a channel this profile sees: one it can't see has nothing but the TV's text.
+ */
+internal fun SiloCastArtwork.withTitle(title: SiloCastArtwork?): SiloCastArtwork =
+    if (channel == null || title?.posterUrl == null && title?.backdropUrl == null) this else title.copy(channel = channel)
+
+/** Keeps [show] up to date with what channel [channelId] has on. Ends only when cancelled. */
+internal suspend fun LiveTvStore.followCastArtwork(channelId: String, show: (SiloCastArtwork) -> Unit) {
+    while (true) {
+        val answer = onNow(channelId, backdropWidth = CHANNEL_ART_WIDTH)
+        val entry = (answer as? ApiResult.Success)?.data?.items?.firstOrNull()
+        if (entry != null) show(entry.castArtwork())
+        // Not this profile's to see. A read that failed says nothing, so what is there stays.
+        else if (answer is ApiResult.Success || answer is ApiResult.Error && answer.code in setOf(403, 404)) show(SiloCastArtwork(isChannel = true))
+        val change = entry?.changesAtMs?.let { it + 1_000L - serverNow() } ?: CHANNEL_ART_RETRY_MS
+        delay(change.coerceIn(CHANNEL_ART_FLOOR_MS, CHANNEL_ART_RETRY_MS))
+    }
+}
+
+private const val CHANNEL_ART_WIDTH = 640
+private const val CHANNEL_ART_FLOOR_MS = 10_000L
+
+/** A schedule can change meanwhile, and a read can fail. */
+private const val CHANNEL_ART_RETRY_MS = 60_000L
 
 /**
  * One line naming an item that is starting on a TV. An episode reads

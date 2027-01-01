@@ -143,6 +143,24 @@ class LiveViewerTest {
     }
 
     @Test
+    fun everyPickGoesToTheConnectedTvWhileTheChannelHerePlaysOn() = withViewer { viewer, server, store, guide ->
+        val first = TvChannel("1", "One", mode = "live")
+        viewer.watch(first, guide.state.value) { it() }
+        val onTv = mutableListOf<String>()
+        viewer.playElsewhere = { station, _ -> onTv += station.id }
+        server.lookup = { ApiResult.Success(TvChannel(it, "Station", mode = "live")) }
+        viewer.watch(TvChannel("2", "Two", mode = "live"), guide.state.value) { it() }
+        viewer.followLink("3", store, guide) { it() }
+        runCurrent()
+        viewer.step(1, { guide.state.value }, { it() }) { _, _ -> TvChannel("4", "Four", mode = "live") }
+        runCurrent()
+        // Also the one that plays here already.
+        viewer.followLink("1", store, guide) { it() }
+        assertEquals(listOf("2", "3", "4", "1"), onTv)
+        assertEquals(first, viewer.channel)
+    }
+
+    @Test
     fun aLinkToTheChannelThatPlaysOnlyBringsItUp() = withViewer { viewer, server, store, guide ->
         val first = TvChannel("1", "One", mode = "live")
         viewer.watch(first, guide.state.value) { it() }

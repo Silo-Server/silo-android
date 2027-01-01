@@ -3,6 +3,10 @@ package org.siloserver.silo.android.cast
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -29,6 +33,8 @@ import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.model.settings.SeekIntervalPair
 import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.common.player.SiloMediaSessionBitmapLoader
+import org.siloserver.silo.livetv.LiveTvStore
+import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.common.R as CommonR
 import kotlin.math.roundToLong
@@ -46,6 +52,8 @@ import kotlin.math.roundToLong
 class SiloCastMediaSessionService : MediaSessionService() {
     private val controller: SiloCastController by inject()
     private val catalogRepository: CatalogRepository by inject()
+    private val liveTvStore: LiveTvStore by inject()
+    private val serverRegistry: ServerRegistry by inject()
     private val spoilerStore: org.siloserver.silo.common.settings.EpisodeSpoilerStore by inject()
     private val seekIntervalStore: SeekIntervalStore by inject()
 
@@ -53,6 +61,9 @@ class SiloCastMediaSessionService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var mediaSessionBitmapLoader: SiloMediaSessionBitmapLoader? = null
     private lateinit var scope: CoroutineScope
+
+    /** A start reached this service. One that stops before that still owes the system a notification, and it ends the app. */
+    private var isStarted = false
     private var stateJob: Job? = null
     private var artworkJob: Job? = null
     private var seekIntervalJob: Job? = null
@@ -87,11 +98,9 @@ class SiloCastMediaSessionService : MediaSessionService() {
                 player.update(
                     playback = playback,
                     targetName = state.connectedTarget?.name,
-                    artworkUrl = artworkUrl.takeIf { playback?.contentId == artworkContentId },
+                    artworkUrl = artworkUrl.takeIf { playback?.artworkKey == artworkContentId },
                 )
-                if (playback?.contentId.isNullOrBlank()) {
-                    pauseAllPlayersAndStopSelf()
-                }
+                if (isStarted && playback?.isIdle != false) pauseAllPlayersAndStopSelf()
             }
         }
         // Notification / headset seek increments follow the profile-wide video
@@ -102,23 +111,32 @@ class SiloCastMediaSessionService : MediaSessionService() {
             }
         }
         artworkJob = scope.launch {
-            kotlinx.coroutines.flow.combine(controller.state, spoilerStore.state) { remote, spoilers ->
-                remote.playbackState?.contentId to spoilers.prefs
+            kotlinx.coroutines.flow.combine(
+                controller.state, spoilerStore.state, serverRegistry.activeEntry,
+            ) { remote, spoilers, viewer ->
+                // What this phone may read of it belongs to the profile here, not to the TV's.
+                Triple(remote.playbackState?.artworkKey, spoilers.prefs, viewer?.let { Triple(it.id, it.accountId, it.profileId) })
             }
                 .distinctUntilChanged()
-                .collectLatest { (contentId, prefs) ->
-                    artworkContentId = contentId
+                .collectLatest { (key, prefs) ->
+                    artworkContentId = key
                     artworkUrl = null
-                    player.updateArtwork(contentId = contentId, artworkUrl = null)
-                    if (contentId.isNullOrBlank()) return@collectLatest
-
-                    val artwork = resolveCastArtwork(catalogRepository, contentId, prefs)
-                    if (artworkContentId == contentId) {
+                    player.updateArtwork(key, artworkUrl = null)
+                    if (key.isNullOrBlank()) return@collectLatest
+                    fun show(artwork: SiloCastArtwork) {
+                        if (artworkContentId != key) return
                         // Wide backdrop is intentional for Android's wide
                         // system media canvas; the poster is only a fallback.
-                        artworkUrl = artwork.backdropUrl ?: artwork.posterUrl
-                        player.updateArtwork(contentId, artworkUrl)
+                        artworkUrl = artwork.backdropUrl ?: artwork.posterUrl ?: artwork.channel?.logoUrl
+                        player.updateArtwork(key, artworkUrl)
                     }
+
+                    val playing = controller.state.value.playbackState
+                    val contentId = playing?.contentId
+                    val channel = playing?.channel
+                    val title = if (contentId.isNullOrBlank()) null else resolveCastArtwork(catalogRepository, contentId, prefs)
+                    if (channel != null) liveTvStore.followCastArtwork(channel.id) { show(it.withTitle(title)) }
+                    else if (title != null) show(title)
                 }
         }
     }
@@ -127,14 +145,39 @@ class SiloCastMediaSessionService : MediaSessionService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        isStarted = true
+        if (controller.state.value.playbackState?.isIdle != false) {
+            passThroughForeground()
+            pauseAllPlayersAndStopSelf()
+        }
         return START_NOT_STICKY
+    }
+
+    /**
+     * What plays can end within a moment of its start. Media3's request for the foreground then reaches the system
+     * after this service has stopped, and starts it once more. The system ends the app if a service started that way
+     * stops without having been in the foreground. Media3 stops its own services like this.
+     */
+    private fun passThroughForeground() {
+        val channel = NotificationChannelCompat.Builder(
+            DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_LOW,
+        ).setName(getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID)).build()
+        NotificationManagerCompat.from(this).createNotificationChannel(channel)
+        val notification = NotificationCompat.Builder(this, channel.id)
+            .setSmallIcon(androidx.media3.session.R.drawable.media3_notification_small_icon)
+            .build()
+        // Refused to an app in the background that was started without such a request, and not needed then.
+        runCatching {
+            startForeground(NOTIFICATION_ID, notification)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Media3's default stops a paused session as soon as Recents dismisses
         // the Activity. Keep an active remote session for the foreground grace
         // window; once it is no longer foreground, the platform requires stop.
-        val hasRemoteMedia = !controller.state.value.playbackState?.contentId.isNullOrBlank()
+        val hasRemoteMedia = controller.state.value.playbackState?.isIdle == false
         if (!hasRemoteMedia || !isPlaybackOngoing()) {
             super.onTaskRemoved(rootIntent)
         }
@@ -164,6 +207,10 @@ class SiloCastMediaSessionService : MediaSessionService() {
     }
 }
 
+/** What a picture belongs to: the title, and the channel it is on. */
+private val SiloCastPlaybackState.artworkKey: String?
+    get() = listOfNotNull(channel?.id, contentId?.takeIf(String::isNotBlank)).joinToString("/").ifEmpty { null }
+
 @UnstableApi
 internal class SiloCastRemotePlayer(
     looper: Looper,
@@ -192,29 +239,30 @@ internal class SiloCastRemotePlayer(
         verifyApplicationThread()
         this.playback = playback
         this.targetName = targetName
-        this.artworkContentId = playback?.contentId
+        this.artworkContentId = playback?.artworkKey
         this.artworkUrl = artworkUrl
         invalidateState()
     }
 
-    fun updateArtwork(contentId: String?, artworkUrl: String?) {
+    fun updateArtwork(key: String?, artworkUrl: String?) {
         verifyApplicationThread()
-        if (playback?.contentId != contentId) return
-        artworkContentId = contentId
+        if (playback?.artworkKey != key) return
+        artworkContentId = key
         this.artworkUrl = artworkUrl
         invalidateState()
     }
 
     override fun getState(): State {
         val remote = playback
-        val contentId = remote?.contentId?.takeIf(String::isNotBlank)
+        val contentId = remote?.artworkKey
             ?: return State.Builder()
                 .setAvailableCommands(Player.Commands.Builder().add(Player.COMMAND_RELEASE).build())
                 .setPlaybackState(Player.STATE_IDLE)
                 .build()
 
+        // A channel has no end to count down to.
         val durationMs = remote.duration
-            .takeIf { it.isFinite() && it > 0.0 }
+            .takeIf { it.isFinite() && it > 0.0 && remote.channel == null }
             ?.times(1000.0)
             ?.roundToLong()
             ?: C.TIME_UNSET
@@ -257,17 +305,21 @@ internal class SiloCastRemotePlayer(
             .build()
         val commands = Player.Commands.Builder()
             .addAll(
-                Player.COMMAND_PLAY_PAUSE,
                 Player.COMMAND_STOP,
                 Player.COMMAND_RELEASE,
                 Player.COMMAND_GET_CURRENT_MEDIA_ITEM,
                 Player.COMMAND_GET_TIMELINE,
                 Player.COMMAND_GET_METADATA,
-                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
-                Player.COMMAND_SEEK_BACK,
-                Player.COMMAND_SEEK_FORWARD,
             )
             .apply {
+                if (remote.channel?.canPause != false) add(Player.COMMAND_PLAY_PAUSE)
+                if (remote.channel == null) {
+                    addAll(
+                        Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_BACK,
+                        Player.COMMAND_SEEK_FORWARD,
+                    )
+                }
                 if (remote.hasNextEpisode) add(Player.COMMAND_SEEK_TO_NEXT)
             }
             .build()
