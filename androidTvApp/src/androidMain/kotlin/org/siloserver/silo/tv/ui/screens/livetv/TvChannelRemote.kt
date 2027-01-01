@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.ui.screens.livetv
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import org.siloserver.silo.cast.SiloCastChannelError
 import org.siloserver.silo.cast.SiloCastChannelState
 import org.siloserver.silo.cast.SiloCastControlCommand
@@ -13,11 +16,13 @@ import org.siloserver.silo.common.livetv.LiveStreamPlayer
 import org.siloserver.silo.common.livetv.LiveViewer
 import org.siloserver.silo.common.livetv.StreamStatus
 import org.siloserver.silo.common.livetv.troubleTitle
+import org.siloserver.silo.livetv.ChannelPhase
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.tv.cast.TvSiloCastPlayer
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import org.siloserver.silo.tv.cast.TvSiloCastReceiverPolicy
 import org.siloserver.silo.viewmodel.LiveTvChannelViewModel
+import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
 
 /**
  * The open channel as phones see and control it: one for both kinds of channel, from the moment it opens until
@@ -37,11 +42,6 @@ internal class TvChannelRemote(
     /** The library's player of a scheduled channel's program, while one is on. */
     var program: TvSiloCastPlayer? = null
 
-    /** The launch the channel on its way to the screen was opened for, until it registers. */
-    private var launchId: String? = null
-
-    fun takeLaunch(): String? = launchId.also { launchId = null }
-
     private val TvChannel.isLive: Boolean get() = mode == "live"
 
     /** A phone that doesn't know channels controls the program of a scheduled one, and sees an idle TV otherwise. */
@@ -51,13 +51,21 @@ internal class TvChannelRemote(
 
     override val isLaunching get() = viewer.isLaunching
 
+    override val channelName get() = viewer.channel?.name
+
+    override fun holdLaunch() = viewer.holdLaunch()
+
+    override fun endHeldLaunch(back: Boolean) {
+        if (!viewer.endHeldLaunch(back)) close()
+    }
+
     fun launch(launch: TvSiloCastReceiver.Launch, target: TvSiloCastReceiver.Launch.Target.Channel, open: (ChannelLaunch, again: () -> Unit) -> Unit) = open(
         ChannelLaunch(
+            id = launch.id,
             station = target.station,
             requestId = target.request.requestId,
-            onOpening = {
-                receiver.confirmLaunch(launch.id).also { if (it && !receiver.continueWithLaunch(this, launch.id)) launchId = launch.id }
-            },
+            // A channel that isn't registered yet takes the launch then.
+            onOpening = { receiver.confirmLaunch(launch.id).also { if (it) receiver.continueWithLaunch(this, launch.id) } },
             onRefused = { why ->
                 if (why.isStreamLimit) {
                     receiver.channelLaunchFailed(launch.id, SiloCastChannelError.StreamLimit, "No stream is free for this channel.")
@@ -110,7 +118,7 @@ internal class TvChannelRemote(
         val status = status()
         if (!canPause(station, status)) return false
         when {
-            station.isLive -> stream.setPlaying(playing)
+            station.isLive -> return stream.setPlaying(playing)
             program != null -> return program?.handle(if (playing) SiloCastControlCommand.play() else SiloCastControlCommand.pause()) == true
             status.paused == playing -> viewer.scheduledToggle?.invoke()
         }
@@ -126,7 +134,9 @@ internal class TvChannelRemote(
 
     private fun goLive(): Boolean {
         if (status().failed) return false
-        if (viewer.channel?.isLive == true) stream.goLive() else viewer.scheduledLive?.invoke() ?: return false
+        val station = viewer.channel ?: return false
+        if (station.isLive) return isTuned(station) && stream.goLive()
+        viewer.scheduledLive?.invoke() ?: return false
         return true
     }
 
@@ -154,9 +164,15 @@ internal class TvChannelRemote(
     private fun status(): StreamStatus {
         val station = viewer.channel ?: return StreamStatus()
         if (!station.isLive) return viewer.scheduledStatus
-        // Picked, and not tuned yet.
-        return stream.state.value.takeIf { it.live.channelId == station.id } ?: StreamStatus()
+        return if (isTuned(station)) stream.state.value else StreamStatus()
     }
+
+    /** The live player is at [station]. One just picked is not there yet, and can't be told anything. */
+    private fun isTuned(station: TvChannel): Boolean = stream.state.value.live.channelId == station.id
+
+    /** A scheduled channel without a picture that gets one by itself. */
+    private fun waits(station: TvChannel, phase: ChannelPhase): Boolean = !station.isLive && viewer.scheduledStop == null &&
+        (phase == ChannelPhase.BetweenPrograms || phase == ChannelPhase.Unreachable || (phase as? ChannelPhase.StartFailed)?.retrying == true)
 
     private fun span(): LiveSpan? {
         if (!status().hasPicture) return null
@@ -164,7 +180,7 @@ internal class TvChannelRemote(
     }
 
     private fun canPause(station: TvChannel, status: StreamStatus): Boolean =
-        !status.failed && (station.isLive || viewer.scheduledToggle != null)
+        !status.failed && if (station.isLive) isTuned(station) else viewer.scheduledToggle != null
 
     override fun state(): SiloCastPlaybackState? {
         val station = viewer.channel ?: return null
@@ -173,6 +189,8 @@ internal class TvChannelRemote(
         val schedule = scheduled.state.value
         val film = if (station.isLive) null else program?.state()
         val error = viewer.troubleTitle(status, schedule.phase)?.let { EnglishText.string(it) ?: "This channel can't be played." }
+        val opens = viewer.isOpening
+        val waits = waits(station, schedule.phase)
         val volume = if (station.isLive) receiver.resolvePlayerVolume(stream.volume?.toDouble()) else null
         val name = listOfNotNull(station.number, station.name).joinToString(" ")
         return SiloCastPlaybackState(
@@ -180,9 +198,9 @@ internal class TvChannelRemote(
             sessionId = viewer.viewing?.id,
             title = viewer.programTitle(station, schedule, scheduled.serverNow()) ?: film?.title?.takeIf { it.isNotBlank() } ?: station.name,
             subtitle = name,
-            isPlaying = status.hasPicture && !status.paused,
-            isLoading = error == null && !status.failed && (status.tuning || viewer.isOpening),
-            isBuffering = error == null && !status.failed && (status.loading || status.recovering),
+            isPlaying = status.hasPicture && !status.paused && !opens,
+            isLoading = error == null && (opens || (!status.failed && status.tuning)),
+            isBuffering = error == null && (waits || (!status.failed && (status.loading || status.recovering))),
             currentTime = span?.position ?: film?.currentTime ?: 0.0,
             duration = if (station.isLive) span?.live ?: 0.0 else film?.duration ?: 0.0,
             audioTracks = film?.audioTracks ?: picture.audio.mapIndexed { index, track -> SiloCastTrack("audio", index.toLong(), track.name) },
@@ -215,6 +233,36 @@ internal class TvChannelRemote(
                 requestId = viewer.viewing?.requestId,
             ),
         )
+    }
+}
+
+/** Shows phones the channel while one is open, and opens those they ask for. */
+@Composable
+internal fun BindChannelRemote(
+    remote: TvChannelRemote,
+    viewer: LiveViewer,
+    guide: LiveTvGuideViewModel,
+    receiver: TvSiloCastReceiver,
+    /** A phone's launch of a channel, until it is taken. */
+    channelLaunch: TvSiloCastReceiver.Launch?,
+    onChannelLaunchTaken: () -> Unit,
+    requestPlay: (() -> Unit) -> Unit,
+) {
+    val isOpen = viewer.channel != null
+    DisposableEffect(receiver, remote, isOpen) {
+        val registration = if (isOpen) {
+            receiver.registerPlayer(remote, launchId = viewer.launchId, onStaleLaunch = { viewer.leave(guide) })
+        } else null
+        onDispose { registration?.close() }
+    }
+    DisposableEffect(viewer, receiver) {
+        viewer.onPicked = { receiver.cancelChannelOnItsWay() }
+        onDispose { viewer.onPicked = null }
+    }
+    LaunchedEffect(channelLaunch) {
+        val target = channelLaunch?.target as? TvSiloCastReceiver.Launch.Target.Channel ?: return@LaunchedEffect
+        onChannelLaunchTaken()
+        remote.launch(channelLaunch, target) { launch, again -> viewer.launch(launch, guide, requestPlay, again) }
     }
 }
 

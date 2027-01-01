@@ -60,6 +60,8 @@ data class StreamStatus(
     val tuning: Boolean = loading,
     /** A live channel only: its picture is being brought back, or why it is not playing. */
     val live: LiveSessionState = LiveSessionState.Idle,
+    /** A live channel only: its first frame is on the screen, or it can be heard where there is no picture. */
+    val started: Boolean = false,
 ) {
     /** The channel plays or is paused: not on its way, not coming back and not stopped. */
     val hasPicture: Boolean get() = !tuning && !failed && !recovering
@@ -135,6 +137,11 @@ class LiveStreamCleanup {
 
     /** Returns once the server answered every stop asked for so far. */
     suspend fun settled() = ends.children.toList().joinAll()
+
+    companion object {
+        /** A start that is given up can take 35 seconds to answer, and its session is stopped after that. */
+        const val LIMIT_MS = 50_000L
+    }
 }
 
 /** One live player per Live TV destination. Resizing its surface never opens another session. */
@@ -209,6 +216,7 @@ class LiveStreamPlayer(
     private var timeshiftSeconds = 0
     private var behind = false
     private var started = false
+    private var startSeen = false
     private var brokeWhilePaused = false
     private var quickReloadAt = Long.MIN_VALUE / 2
     private var stall: Job? = null
@@ -321,6 +329,8 @@ class LiveStreamPlayer(
                         Player.STATE_READY -> {
                             stall?.cancel()
                             started = true
+                            // A channel of sound alone never renders a frame.
+                            if (!player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) startSeen = true
                             if (easesBack) easeBack(player)
                             seeking = false
                             session.pictureStarted()
@@ -346,7 +356,11 @@ class LiveStreamPlayer(
                     publish()
                 }
 
-                override fun onRenderedFirstFrame() = session.frameShown()
+                override fun onRenderedFirstFrame() {
+                    session.frameShown()
+                    startSeen = true
+                    publish()
+                }
 
                 override fun onPlayerError(error: PlaybackException) {
                     val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
@@ -458,6 +472,7 @@ class LiveStreamPlayer(
             behind = behind,
             tuning = current is LiveSessionState.Tuning || current == LiveSessionState.Idle,
             live = current,
+            started = startSeen,
         )
         liveActivity.report(
             this,
@@ -465,7 +480,15 @@ class LiveStreamPlayer(
         )
     }
 
-    fun tune(api: LiveTvV2Api, id: String, context: Context, canGoBack: Boolean, startPaused: Boolean = false) {
+    /** [clear] holds the start until nothing else plays. False from it refuses the channel. */
+    fun tune(
+        api: LiveTvV2Api,
+        id: String,
+        context: Context,
+        canGoBack: Boolean,
+        startPaused: Boolean = false,
+        clear: suspend () -> Boolean = { true },
+    ) {
         output = WeakReference(context)
         val player = player(context)
         if (session.state.channelId == id && session.state !is LiveSessionState.Stopped) return
@@ -478,7 +501,7 @@ class LiveStreamPlayer(
         disableCaptions(player)
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
         // The session first: to it, a paused player that is let go would be Play on the channel before.
-        session.watch(id, canGoBack, startPaused) { api.streamClient() }
+        session.watch(id, canGoBack, startPaused) { if (clear()) api.streamClient() else null }
         begin(player, play = !startPaused)
     }
 
@@ -495,6 +518,7 @@ class LiveStreamPlayer(
         movedToLive = null
         behind = false
         started = false
+        startSeen = false
         seeking = false
         player.playWhenReady = play
     }
@@ -508,8 +532,11 @@ class LiveStreamPlayer(
         player.playWhenReady = !player.playWhenReady
     }
 
-    fun setPlaying(playing: Boolean) {
-        engine?.playWhenReady = playing
+    /** False without a player, as before a channel is tuned. */
+    fun setPlaying(playing: Boolean): Boolean {
+        val player = engine ?: return false
+        player.playWhenReady = playing
+        return true
     }
 
     /** The player's own level, from 0 to 1. Null without a player. */
@@ -620,9 +647,12 @@ class LiveStreamPlayer(
         engine?.playWhenReady = false
     }
 
-    fun goLive() {
+    /** False without a player, as before a channel is tuned. */
+    fun goLive(): Boolean {
+        val player = engine ?: return false
         moveToLive()
-        engine?.play()
+        player.play()
+        return true
     }
 
     private fun moveToLive() {

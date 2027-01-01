@@ -310,8 +310,9 @@ fun LiveViewerLayout(
     bindTransport: @Composable ((KeyEvent) -> Boolean) -> Unit = {},
     onClosePlayer: () -> Unit = viewer::close,
     onOpenGuide: () -> Unit = { viewer.showGuide(guide) },
-    /** See [BindLiveViewer]. */
-    awaitStopped: suspend () -> Unit = {},
+    /** See [BindLiveViewer], as for [endsOnRebuild]. */
+    awaitStopped: suspend () -> Boolean = { true },
+    endsOnRebuild: () -> Boolean = { false },
     pictureInPicture: LivePictureInPicture? = null,
     /** Height of the app's own bar at the bottom. The small player rests above it. */
     bottomBar: Dp = 0.dp,
@@ -709,6 +710,7 @@ fun LiveViewerLayout(
             viewer, stream, api, store, scheduled, owner,
             onLeft = if (tv) guide::goTo else null,
             awaitStopped = awaitStopped,
+            endsOnRebuild = endsOnRebuild,
             inWindow = pictureInPicture?.coordinator?.isInPictureInPictureMode,
         )
         val top = if (inline) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() else 0.dp

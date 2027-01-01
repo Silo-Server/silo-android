@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,6 +56,7 @@ import org.siloserver.silo.common.cast.SiloCastFrameBuffer
 import org.siloserver.silo.common.cast.SiloCastNsdAdvertiser
 import org.siloserver.silo.common.lan.SiloCastTls
 import org.siloserver.silo.common.lan.SiloCastTlsSession
+import org.siloserver.silo.common.livetv.LiveStreamCleanup
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.AndroidServerRegistry
@@ -110,6 +112,8 @@ class TvSiloCastReceiver(
     private val deviceIdProvider: () -> String,
     /** Suspends until the player's queued session teardown has finished. */
     private val awaitPlaybackTeardown: suspend () -> Unit,
+    /** The same for a channel's live session, whose start may have to come back before it can be stopped. */
+    private val awaitLiveTeardown: suspend () -> Unit = {},
     /** True while this TV is in a Watch Party, whose membership an identity swap would end. */
     private val inWatchParty: () -> Boolean = { false },
     /** The TV's own active profile name, for the replace prompt on a title it plays on its own identity. */
@@ -202,12 +206,24 @@ class TvSiloCastReceiver(
                         it.ownIdentityApproval = null
                         clearPreparing(it, refresh = false)
                     }
+                    // Its lookup must not go on as somebody else.
+                    pendingLaunch?.takeIf { it.isChannel }?.let(::dropStaleLocked)
                     refreshStandbyState()
                 }
             }
         }
     }
     private var identityEndJob: Job? = null
+    // The player registered last was a channel, so the guide is under it.
+    private var channelWasLast = false
+    private val _handBacks = MutableStateFlow(0)
+
+    /** Above 0 while a phone's login is on its way out after a channel. The guide is that profile's until it is gone. */
+    val handBacks: StateFlow<Int> = _handBacks.asStateFlow()
+    // An audiobook, which phones don't see. Guarded by the receiver lock.
+    private var book: Book? = null
+    // A handoff that is stopping what plays to swap the login. Nothing may be launched under the old one meanwhile.
+    private var swapping: PendingHandoff? = null
     // A scheduled end that has committed to ending this generation. It and
     // launch admission decide under the receiver lock, so a launch is never
     // admitted onto an identity whose end has started.
@@ -330,6 +346,7 @@ class TvSiloCastReceiver(
         advertiser.stop()
         nowPlayingMetadata.track(null)
         val stoppedRun = receiverRun
+        pendingLaunch?.lookup?.cancel()
         pendingLaunch = null
         // A launch navigation has not taken yet belongs to the session being
         // torn down; it must not open when the TV app comes back.
@@ -352,7 +369,7 @@ class TvSiloCastReceiver(
         scope = null
         // Always scheduled, even with no identity yet: a handoff from the
         // session being torn down can still install or reuse one after this.
-        identityCleanupScope.launch {
+        val cleanup = identityCleanupScope.launch {
             // The player's ON_STOP observer runs before this (Activity
             // onStop) and has already queued its final progress report and
             // stopSession, which ride on this temporary identity. Ending it
@@ -360,13 +377,29 @@ class TvSiloCastReceiver(
             // unregister path cannot own this: its composition is not
             // disposed until the activity starts again. Wait for the queued
             // teardown (bounded, so the identity is always ended), then end it.
-            withTimeoutOrNull(PLAYBACK_TEARDOWN_TIMEOUT_MS) { awaitPlaybackTeardown() }
+            awaitStopsBeforeLogout()
             // Run guard: only a handoff from a later start() protects the
             // identity, whether it reused this generation or replaced it.
             // Claims from the stopped run's own sessions do not, since
             // nothing else is left to end them.
             identityManager.endIfNotClaimedSince(stoppedRun)
         }
+        if (channelWasLast && identityManager.activeIdentity != null) cleanup.handsBack()
+    }
+
+    private fun Job.handsBack() {
+        _handBacks.update { it + 1 }
+        invokeOnCompletion { _handBacks.update { it - 1 } }
+    }
+
+    /**
+     * Waits for the stops that ride on the login in use, before that is ended: after it they are refused, and a
+     * live session would go on holding its stream. Bounded, so the login is always ended.
+     */
+    suspend fun awaitStopsBeforeLogout() = coroutineScope {
+        launch { withTimeoutOrNull(PLAYBACK_TEARDOWN_TIMEOUT_MS) { awaitPlaybackTeardown() } }
+        launch { withTimeoutOrNull(LiveStreamCleanup.LIMIT_MS) { awaitLiveTeardown() } }
+        Unit
     }
 
     /** The incoming title belongs to this launch, even while the previous player is still on screen. */
@@ -424,6 +457,7 @@ class TvSiloCastReceiver(
             identityGeneration = identityGeneration,
         )
         activePlayer = player
+        channelWasLast = onScreen.isChannel
         controllers.values.forEach { clearPreparing(it, refresh = false) }
         _standbyState.value = null
         playerStateChanged(launchId)
@@ -442,6 +476,9 @@ class TvSiloCastReceiver(
                         // handoff, until it leaves or the TV sits idle.
                         if (isLenderConnected(generation)) {
                             scheduleIdentityEnd(generation, IDENTITY_IDLE_MS)
+                        } else if (player.onScreen.isChannel) {
+                            // Nobody can pick from the guide until then.
+                            scheduleIdentityEnd(generation, delayMs = 0, keepIfLenderReturns = true)
                         } else {
                             scheduleIdentityEnd(generation, keepIfLenderReturns = true)
                         }
@@ -475,28 +512,79 @@ class TvSiloCastReceiver(
      * room for the next.
      */
     fun channelLaunchFailed(id: String, code: String, message: String) {
-        endChannelLaunch(id) { _ -> SiloCastMessage.Error(SiloCastError(code, message)) }
+        endChannelLaunch(id, back = true) { _ -> SiloCastMessage.Error(SiloCastError(code, message)) }
     }
 
     /** The viewer left launch [id] before its channel showed a picture, or picked another one. */
-    fun channelLaunchCancelled(id: String, message: String = "Something else was chosen on the TV.") = endChannelLaunch(id) { launch ->
+    fun channelLaunchCancelled(id: String) = cancelChannelLaunch(id, "Something else was chosen on the TV.", back = false)
+
+    /** The viewer picked a channel on the TV, or a phone stopped what is on: no channel on its way may come after that. */
+    fun cancelChannelOnItsWay(): Boolean {
+        val id = synchronized(this) { pendingLaunch?.takeIf { it.isChannel }?.id } ?: return false
+        channelLaunchCancelled(id)
+        return true
+    }
+
+    private fun cancelChannelLaunch(id: String, message: String, back: Boolean) = endChannelLaunch(id, back) { launch ->
         launch.offerRequestId?.let {
             SiloCastMessage.HandoffCancel(SiloCastHandoffCancel(it, SiloCastHandoffCancelReason.ControllerCancelled, message))
         }
     }
 
-    private fun endChannelLaunch(id: String, answer: (AdmittedLaunch) -> SiloCastMessage?) {
-        val (sender, message) = synchronized(this) {
-            val launch = pendingLaunch?.takeIf { it.id == id } ?: registeredLaunch?.takeIf { it.id == id } ?: return
-            // Its phone asked for another channel meanwhile, and follows only that.
-            if (launch.isReplaced) null to null else controllers[launch.controllerId] to answer(launch)
-        }
+    /** [back]: what was on before this launch, and before an earlier one that it replaced, comes back. */
+    private fun endChannelLaunch(id: String, back: Boolean, answer: (AdmittedLaunch) -> SiloCastMessage?) = synchronized(this) {
+        val launch = pendingLaunch?.takeIf { it.id == id } ?: registeredLaunch?.takeIf { it.id == id } ?: return@synchronized
+        val wasPending = launch === pendingLaunch
         clearPendingLaunch(id, dropQueued = true)
-        if (sender != null && message != null) scope?.launch { runCatching { sender.send(message) } }
+        channelLaunchEndedLocked(launch, answer(launch), releases = wasPending, back)
+    }
+
+    /** Caller holds the receiver lock. [releases]: the player still waits to hear what becomes of it. */
+    private fun channelLaunchEndedLocked(launch: AdmittedLaunch, answer: SiloCastMessage?, releases: Boolean, back: Boolean) {
+        // Its phone asked for another channel meanwhile, and follows only that.
+        val sender = controllers[launch.controllerId]?.takeUnless { launch.isReplaced }
+        if (sender != null && answer != null) scope?.launch { runCatching { sender.send(answer) } }
+        val onScreen = activePlayer?.onScreen?.takeIf { releases } ?: return
+        scope?.launch(Dispatchers.Main.immediate) { onScreen.endHeldLaunch(back) }
+    }
+
+    /** Caller holds the receiver lock. The login it was admitted under is gone. */
+    private fun dropStaleLocked(launch: AdmittedLaunch) {
+        if (pendingLaunch !== launch) return
+        launch.lookup?.cancel()
+        pendingLaunch = null
+        refreshStandbyState()
+        if (!launch.isChannel) return
+        launchRequestChannel.tryReceive()
+        channelLaunchEndedLocked(launch, SiloCastMessage.Error(HandoffRequired), releases = true, back = true)
     }
 
     /** Waits (bounded) until the server answered the stop of whatever played here before. False when it did not. */
-    suspend fun awaitStopped(): Boolean = withTimeoutOrNull(PLAYBACK_TEARDOWN_TIMEOUT_MS) { awaitPlaybackTeardown() } != null
+    suspend fun awaitStopped(): Boolean = withTimeoutOrNull(PLAYBACK_TEARDOWN_TIMEOUT_MS) {
+        awaitPlaybackTeardown()
+        awaitLiveTeardown()
+    } != null
+
+    /**
+     * An audiobook is on. Phones neither see nor control it, but a channel and a change of login wait for its stop.
+     * [stop] leaves its screen, on the main thread. Close this once the server answered.
+     */
+    @Synchronized
+    fun registerBook(stop: () -> Unit): Closeable {
+        val registered = Book(stop)
+        book = registered
+        return Closeable {
+            synchronized(this) { if (book === registered) book = null }
+            registered.gone.complete(Unit)
+        }
+    }
+
+    /** Stops the audiobook that is on, if any. False when it goes on. */
+    private suspend fun stopBook(): Boolean {
+        val playing = synchronized(this) { book } ?: return true
+        withContext(Dispatchers.Main.immediate) { playing.stop() }
+        return withTimeoutOrNull(PLAYBACK_TEARDOWN_TIMEOUT_MS) { playing.gone.await() } != null
+    }
 
     /**
      * The TV's own Disconnect: the standby screen's button, or Back there.
@@ -524,6 +612,8 @@ class TvSiloCastReceiver(
             handBack.takeControl(active.mapNotNull { it.controllerDeviceId })
             active.onEach { removeControllerLocked(it) }
         }
+        // With the standby screen gone the guide is next, and no phone comes back to this login.
+        if (channelWasLast) identityManager.activeIdentity?.let { endUnattendedIdentity(it.controllerDeviceId, delayMs = 0) }
         if (closing.isNotEmpty()) DiagnosticsCastLogger.event("TV cast control returned to the TV")
         closing.forEach { goodbye(it, SiloCastCloseReason.TvDisconnected) }
         refreshStandbyState()
@@ -731,11 +821,7 @@ class TvSiloCastReceiver(
             // another connection from that phone is still here; playback
             // outlives a lost socket. A phone that reconnects within the grace
             // keeps it.
-            val lent = identityManager.activeIdentity
-                ?.takeIf { it.controllerDeviceId == session.controllerDeviceId }
-            if (lent != null && isIdentityIdle() && !isLenderConnected(lent.generationId)) {
-                scheduleIdentityEnd(lent.generationId, keepIfLenderReturns = true)
-            }
+            endUnattendedIdentity(session.controllerDeviceId)
         }
     }
 
@@ -820,6 +906,8 @@ class TvSiloCastReceiver(
                 if (session.didReceiveHello) {
                     session.passive = message.presence.passive
                     refreshStandbyState()
+                    // The standby screen goes with it, and under that is the guide.
+                    if (session.passive && channelWasLast) endUnattendedIdentity(session.controllerDeviceId)
                 }
             }
             is SiloCastMessage.Ping -> session.send(SiloCastMessage.Pong())
@@ -855,16 +943,21 @@ class TvSiloCastReceiver(
                 )
             }
         }
+        val controlsChannel = session.supports(SiloCastFeature.LiveTv) && activePlayer?.onScreen?.isChannel == true
         val code = when {
-            command.name !in SiloCastControlCommand.knownNames -> if (id == null) return else "command_failed"
+            command.name !in SiloCastControlCommand.knownNames -> if (id == null && !controlsChannel) return else "command_failed"
             command.name == SiloCastControlCommand.ContextAction && !session.supports(SiloCastFeature.ContextActions) ->
                 "command_failed"
             else -> withContext(Dispatchers.Main.immediate) {
                 val player = activePlayer?.onScreen?.let { if (session.supports(SiloCastFeature.LiveTv)) it else it.withoutChannel() }
+                val isOther = player != null && command.sessionId != null && player.state()?.sessionId != command.sessionId
+                // Stop is also for the channel that is still looked up, with nothing on or over what is.
+                val cancels = command.name == SiloCastControlCommand.Stop && session.isAuthorized && !isOther &&
+                    session.supports(SiloCastFeature.LiveTv) && cancelChannelOnItsWay()
                 when {
-                    !session.isAuthorized || player == null -> "player_not_ready"
-                    command.sessionId != null && player.state()?.sessionId != command.sessionId -> "command_failed"
-                    !player.handle(command) -> "command_failed"
+                    !session.isAuthorized || (player == null && !cancels) -> "player_not_ready"
+                    isOther -> "command_failed"
+                    player != null && !player.handle(command) -> "command_failed"
                     else -> null
                 }
             }
@@ -879,6 +972,8 @@ class TvSiloCastReceiver(
             session.supports(SiloCastFeature.ContextActions)
         ) {
             session.send(SiloCastMessage.Error(SiloCastError(code, "This action is no longer available.")))
+        } else if (code != null && controlsChannel) {
+            session.send(SiloCastMessage.Error(SiloCastError(code, "The channel can't do that now.")))
         }
         if (code == null) broadcastState()
     }
@@ -1065,6 +1160,14 @@ class TvSiloCastReceiver(
                         // Another controller may have started a title while the
                         // server approved this one.
                         titleNeedingConsent(session, offer)?.let { throw ReplaceConfirmationRequired(it) }
+                        synchronized(this@TvSiloCastReceiver) {
+                            // So may one that was ready first. It is on its way under the login this would take away.
+                            if (isHeldOffLocked(session, forChannel = true)) throw LaunchUnderWay()
+                            swapping = pending
+                            // This phone goes on from its own, and only follows what it asks for next.
+                            launchUnderWayLocked()?.isReplaced = true
+                            pendingLaunch?.let { clearPendingLaunch(it.id, dropQueued = true) }
+                        }
                         stopPlayerBeforeIdentitySwap()
                     },
                     onPrepared = { preparedGeneration = it },
@@ -1072,6 +1175,8 @@ class TvSiloCastReceiver(
                     if (!isCurrentHandoff(pending)) throw CancellationException("The handoff was superseded.")
                     session.send(SiloCastMessage.HandoffChallenge(challenge))
                 }
+                // The phone may launch as soon as it hears that the TV is ready.
+                swapEnded(pending)
                 if (!finishPendingHandoff(pending)) {
                     // The controller left or was superseded after approval. A
                     // fresh identity nobody can launch under is handed back; a
@@ -1091,6 +1196,11 @@ class TvSiloCastReceiver(
                 finishPendingHandoff(pending)
                 if (synchronized(this@TvSiloCastReceiver) { controllers[session.id] === session }) {
                     runCatching { sendReplaceConfirmationRequired(session, offer.requestId, refusal.nowPlaying) }
+                }
+            } catch (_: LaunchUnderWay) {
+                clearPreparing(session, expected = pending.preparing)
+                if (finishPendingHandoff(pending)) {
+                    sendHandoffCancel(session, offer.requestId, SiloCastHandoffCancelReason.LaunchPending, LAUNCH_PENDING_MESSAGE)
                 }
             } catch (t: Throwable) {
                 val failure = t as? RemotePlaybackHandoffException
@@ -1125,6 +1235,8 @@ class TvSiloCastReceiver(
                         failure?.message ?: "Remote playback handoff failed.",
                     )
                 }
+            } finally {
+                swapEnded(pending)
             }
         }
     }
@@ -1189,6 +1301,11 @@ class TvSiloCastReceiver(
     private fun isCurrentHandoff(pending: PendingHandoff): Boolean =
         synchronized(this) { pendingHandoff === pending && controllers.containsKey(pending.controllerId) }
 
+    @Synchronized
+    private fun swapEnded(handoff: PendingHandoff) {
+        if (swapping === handoff) swapping = null
+    }
+
     /** Clears [pending] if it is still the in-flight handoff; false when it was superseded or its controller left. */
     private fun finishPendingHandoff(pending: PendingHandoff): Boolean = synchronized(this) {
         val current = pendingHandoff === pending && controllers.containsKey(pending.controllerId)
@@ -1223,11 +1340,7 @@ class TvSiloCastReceiver(
         // launch stale (see confirmLaunch).
         val identity = settledLaunchIdentity(session)?.takeIf { it.onOwnIdentity || it.borrowed != null }
         if (identity == null) {
-            session.send(
-                SiloCastMessage.Error(
-                    SiloCastError(code = "handoff_required", message = "Prepare the phone profile before playing."),
-                ),
-            )
+            session.send(SiloCastMessage.Error(HandoffRequired))
             return
         }
         val onOwnIdentity = identity.onOwnIdentity
@@ -1258,18 +1371,18 @@ class TvSiloCastReceiver(
             when {
                 // The controller left while this was in flight.
                 controllers[session.id] !== session -> return
-                isHeldOffLocked(session, forChannel = channel != null) ->
+                isHeldOffLocked(session, forChannel = channel != null) || swapping != null ->
                     SiloCastError(code = "launch_pending", message = LAUNCH_PENDING_MESSAGE)
                 // The identity changed since the checks above, or its hand-back
                 // has committed.
                 !isAdmittedIdentityCurrentLocked(admitted) ||
                     (onOwnIdentity && session.ownIdentityApproval == null) ||
-                    (!onOwnIdentity && session.readyGeneration != generation) -> SiloCastError(
-                    code = "handoff_required",
-                    message = "Prepare the phone profile before playing.",
-                )
+                    (!onOwnIdentity && session.readyGeneration != generation) -> HandoffRequired
                 else -> {
-                    launchUnderWayLocked()?.isReplaced = true
+                    launchUnderWayLocked()?.let {
+                        it.isReplaced = true
+                        it.lookup?.cancel()
+                    }
                     // Navigation may not have taken the one before yet.
                     if (pendingLaunch != null) launchRequestChannel.tryReceive()
                     pendingLaunch = admitted
@@ -1287,8 +1400,11 @@ class TvSiloCastReceiver(
         // Off this read loop, which has to go on answering: a channel is looked up, and what plays may have to end.
         scope?.launch {
             runRecovering("launch") {
+                val target = title?.let(Launch.Target::Title)
+                    ?: channel?.let { Launch.Target.Channel(it, findPlayable(admitted, it.channelId) ?: return@runRecovering) }
+                    ?: return@runRecovering
                 // One at a time: what plays is stopped once, whatever replaces the launch meanwhile.
-                openingLock.withLock { openWhenClear(launchOwner, title?.let(Launch.Target::Title), channel) }
+                openingLock.withLock { openWhenClear(launchOwner, target) }
             }
         }
         // A launch whose player never opens must not hold off every later
@@ -1296,7 +1412,7 @@ class TvSiloCastReceiver(
         scope?.launch {
             delay(PENDING_LAUNCH_TIMEOUT_MS)
             if (channel != null && synchronized(this@TvSiloCastReceiver) { pendingLaunch?.id == launchOwner }) {
-                channelLaunchCancelled(launchOwner, "The TV took too long to open the channel.")
+                cancelChannelLaunch(launchOwner, "The TV took too long to open the channel.", back = true)
             }
             clearPendingLaunch(launchOwner, dropQueued = true)
         }
@@ -1305,23 +1421,17 @@ class TvSiloCastReceiver(
     }
 
     /**
-     * Hands launch [id] to navigation. A channel nobody can play is refused while what is on goes on. A channel and
-     * a title never overlap: the one that plays ends first, and the server has answered its stop, or an account
-     * with one stream could not start the other.
+     * Hands launch [id] to navigation. A channel and a title never overlap: the one that plays ends first, and the
+     * server has answered its stop, or an account with one stream could not start the other.
      */
-    private suspend fun openWhenClear(id: String, title: Launch.Target.Title?, channel: SiloCastChannelLaunchRequest?) {
+    private suspend fun openWhenClear(id: String, target: Launch.Target) {
         if (!confirmLaunch(id)) return
-        val target = title ?: channel?.let { request ->
-            val station = playableChannel(request.channelId)
-                ?: return channelLaunchFailed(id, SiloCastChannelError.Unavailable, TvSiloCastReceiverPolicy.CHANNEL_UNAVAILABLE_MESSAGE)
-            Launch.Target.Channel(request, station)
-        } ?: return
+        val opensChannel = target is Launch.Target.Channel
         val playing = activePlayer
         val isClear = when {
             // What played before can have left without the server's answer.
-            playing == null -> title != null || awaitStopped()
-            playing.onScreen.isChannel == (title == null) -> true
-            !confirmLaunch(id) -> return
+            playing == null -> !opensChannel || (stopBook() && awaitStopped())
+            playing.onScreen.isChannel == opensChannel -> true
             else -> stopAndAwait(playing)
         }
         if (!isClear) return channelLaunchFailed(id, "player_not_ready", STILL_PLAYING_MESSAGE)
@@ -1332,8 +1442,29 @@ class TvSiloCastReceiver(
         if (!isSent) channelLaunchFailed(id, "launch_failed", "The TV could not open remote playback.")
     }
 
-    private suspend fun playableChannel(channelId: String): TvChannel? {
+    /**
+     * The channel [admitted] is for, read as the profile it was admitted under. Null ends the launch, and its phone
+     * has heard why: a channel nobody can play is refused while what is on goes on.
+     */
+    private suspend fun findPlayable(admitted: AdmittedLaunch, channelId: String): TvChannel? {
+        withContext(Dispatchers.Main.immediate) { activePlayer?.onScreen?.holdLaunch() }
+        var station: TvChannel? = null
+        coroutineScope {
+            val lookup = launch {
+                station = withTimeoutOrNull(LOOKUP_LIMIT_MS) { playableChannel(admitted, channelId) }
+            }
+            admitted.lookup = lookup
+            // Another launch, or a choice on the TV, may have ended this one before it could be cancelled.
+            if (!confirmLaunch(admitted.id)) lookup.cancel()
+        }
+        if (!confirmLaunch(admitted.id)) return null
+        if (station == null) channelLaunchFailed(admitted.id, SiloCastChannelError.Unavailable, TvSiloCastReceiverPolicy.CHANNEL_UNAVAILABLE_MESSAGE)
+        return station
+    }
+
+    private suspend fun playableChannel(admitted: AdmittedLaunch, channelId: String): TvChannel? {
         repeat(SETTLE_ATTEMPTS) {
+            if (!confirmLaunch(admitted.id)) return null
             val answer = findChannel(channelId)
             // Live TV may still be letting go of the profile before.
             if ((answer as? ApiResult.Error)?.error != "identity_changed") {
@@ -1353,6 +1484,7 @@ class TvSiloCastReceiver(
             // The exit queues the session stop before the route unregisters.
             player.unregistered.await()
             awaitPlaybackTeardown()
+            awaitLiveTeardown()
         } != null
         return tornDown && activePlayer == null
     }
@@ -1368,7 +1500,7 @@ class TvSiloCastReceiver(
      */
     private suspend fun stopPlayerBeforeIdentitySwap() {
         // Without a player, a stop can still be on its way.
-        val isClear = activePlayer?.let { stopAndAwait(it) } ?: (awaitStopped() && activePlayer == null)
+        val isClear = activePlayer?.let { stopAndAwait(it) } ?: (stopBook() && awaitStopped() && activePlayer == null)
         // The player or its session stop outlived the teardown limit, or
         // something started playing meanwhile; swapping the identity now would
         // strand that session.
@@ -1377,6 +1509,9 @@ class TvSiloCastReceiver(
 
     /** The handoff refused just before it would stop what plays; see [titleNeedingConsent]. */
     private class ReplaceConfirmationRequired(val nowPlaying: SiloCastNowPlayingSummary) : Exception()
+
+    /** The handoff refused just before it would take the login from a launch on its way. */
+    private class LaunchUnderWay : Exception()
 
     /**
      * What [offer] would replace without its user's consent, or null when the
@@ -1417,19 +1552,19 @@ class TvSiloCastReceiver(
     }
 
     private suspend fun nowPlayingSummary(session: ControllerSession): SiloCastNowPlayingSummary {
-        val state = withContext(Dispatchers.Main.immediate) {
+        val (state, channelName) = withContext(Dispatchers.Main.immediate) {
             val onScreen = activePlayer?.onScreen
-            // A phone that doesn't know channels is asked about the title that is on, where there is one.
+            // A phone that doesn't know channels is asked about the title that is on, or else the channel by its name.
             val asSeen = if (session.supports(SiloCastFeature.LiveTv)) onScreen else onScreen?.withoutChannel()
-            (asSeen ?: onScreen)?.state()
+            (asSeen ?: onScreen)?.state() to onScreen?.channelName?.takeIf { asSeen == null }
         }
         val identity = identityManager.activeIdentity
         val startedByPhone = identity != null && activePlayer?.identityGeneration == identity.generationId
         return SiloCastNowPlayingSummary(
             // The channel, so that a change of program does not ask again.
             contentId = state?.channel?.id ?: state?.contentId?.takeIf { it.isNotEmpty() },
-            title = state?.title?.takeIf { it.isNotBlank() } ?: "a title",
-            subtitle = state?.subtitle?.takeIf { it.isNotBlank() },
+            title = (channelName ?: state?.title)?.takeIf { it.isNotBlank() } ?: "a title",
+            subtitle = state?.subtitle?.takeIf { it.isNotBlank() && channelName == null },
             // Under a borrowed identity only its own name is right; a phone
             // that sent none leaves it null ("Someone"), never the TV's profile.
             profileName = if (identity != null) identity.profileName else ownProfileNameProvider(),
@@ -1631,7 +1766,7 @@ class TvSiloCastReceiver(
             // on this identity; ending it first revokes the session under
             // them (401). Bounded, so the identity is always ended. Before the
             // lender check, so a phone back during the wait keeps it.
-            withTimeoutOrNull(PLAYBACK_TEARDOWN_TIMEOUT_MS) { awaitPlaybackTeardown() }
+            awaitStopsBeforeLogout()
             if (keepIfLenderReturns && isLenderConnected(generationId) && isIdentityIdle()) {
                 scheduleIdentityEnd(generationId, IDENTITY_IDLE_MS)
                 return@launch
@@ -1679,6 +1814,16 @@ class TvSiloCastReceiver(
             // hand off again; same-server ones keep controlling the TV.
             runRecovering("authorization after an identity end") { reconcileAuthorization() }
         }
+        if (keepIfLenderReturns && channelWasLast) identityEndJob?.handsBack()
+    }
+
+    /** Hands back the profile [deviceId] lent, unless something plays on it or that phone is still here. */
+    private fun endUnattendedIdentity(deviceId: String?, delayMs: Long = IDENTITY_END_GRACE_MS) {
+        val lent = identityManager.activeIdentity?.takeIf { it.controllerDeviceId == deviceId } ?: return
+        if (!isIdentityIdle() || isLenderConnected(lent.generationId)) return
+        // On its way already, and somebody waits for it.
+        if (_handBacks.value > 0 && identityEndJob?.isActive == true) return
+        scheduleIdentityEnd(lent.generationId, delayMs, keepIfLenderReturns = true)
     }
 
     /** The launch on its way: to its player, and a channel's until its picture shows or it is refused. */
@@ -1709,8 +1854,7 @@ class TvSiloCastReceiver(
     private fun confirmLaunchLocked(id: String): Boolean {
         pendingLaunch?.takeIf { it.id == id }?.let { pending ->
             if (isAdmittedIdentityCurrentLocked(pending)) return true
-            pendingLaunch = null
-            refreshStandbyState()
+            dropStaleLocked(pending)
             return false
         }
         registeredLaunch?.takeIf { it.id == id }?.let { registered ->
@@ -1777,6 +1921,7 @@ class TvSiloCastReceiver(
     private fun clearPendingLaunch(owner: String, dropQueued: Boolean = false) {
         synchronized(this) {
             if (pendingLaunch?.id == owner) {
+                pendingLaunch?.lookup?.cancel()
                 pendingLaunch = null
                 if (dropQueued) launchRequestChannel.tryReceive()
                 // A launch whose player never opened: a waiting controller's
@@ -1789,13 +1934,16 @@ class TvSiloCastReceiver(
     /**
      * Whether a connection from the phone that lent [generationId] is here.
      * Keeping the profile alive needs only that; using it needs the issuing
-     * connection or its resume token.
+     * connection or its resume token. After a channel one that only watches
+     * is no reason to: no standby screen is over the guide then.
      */
     private fun isLenderConnected(generationId: String): Boolean {
         val identity = identityManager.activeIdentity ?: return false
         if (identity.generationId != generationId) return false
         return synchronized(this) {
-            controllers.values.any { it.isAuthorized && it.controllerDeviceId == identity.controllerDeviceId }
+            controllers.values.any {
+                it.isAuthorized && it.controllerDeviceId == identity.controllerDeviceId && !(channelWasLast && it.passive)
+            }
         }
     }
 
@@ -2187,6 +2335,14 @@ class TvSiloCastReceiver(
     ) {
         /** Guarded by the receiver lock. */
         var isReplaced = false
+
+        /** Reads the channel. Cancelled when the launch ends before that. */
+        @Volatile
+        var lookup: Job? = null
+    }
+
+    private class Book(val stop: () -> Unit) {
+        val gone = CompletableDeferred<Unit>()
     }
 
     /** What a launch would play on: the TV's own profile or a [borrowed] one, as of [revision]. */
@@ -2222,6 +2378,8 @@ class TvSiloCastReceiver(
         // Identity changes rarely land back to back; past this, refuse the launch.
         const val SETTLE_ATTEMPTS = 3
         const val IDENTITY_SETTLE_MS = 300L
+        const val LOOKUP_LIMIT_MS = 15_000L
+        val HandoffRequired = SiloCastError(code = "handoff_required", message = "Prepare the phone profile before playing.")
         const val STILL_PLAYING_MESSAGE = "The TV is still playing. Try again."
         const val LAUNCH_PENDING_MESSAGE = "The TV is still starting the last title. Try again in a moment."
         const val IDENTITY_IDLE_MS = 10 * 60_000L

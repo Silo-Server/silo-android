@@ -159,6 +159,9 @@ class LiveViewerPlaybackTest {
 
     /** Set as on a TV, which closes the channel when the app goes and shows it in the guide. */
     private var onLeft: ((String) -> Unit)? = null
+
+    /** Whether the server answered the stop of the other kind of channel. */
+    private var awaitStopped: suspend () -> Boolean = { true }
     private val app = Robolectric.buildActivity(Page::class.java).setup()
     private val activity: Page = app.get()
 
@@ -168,7 +171,7 @@ class LiveViewerPlaybackTest {
         val page = ComposeView(activity)
         recomposer?.let(page::setParentCompositionContext)
         page.setContent {
-            BindLiveViewer(viewer, stream, api, store, scheduled, activity, onLeft = onLeft, inWindow = window)
+            BindLiveViewer(viewer, stream, api, store, scheduled, activity, onLeft, { awaitStopped() }, window)
             val state by scheduled.state.collectAsState()
             if (viewer.channel?.mode != "live" && state.play == null) ScheduledChannelWaiting(viewer, scheduled) {}
         }
@@ -392,6 +395,33 @@ class LiveViewerPlaybackTest {
 
         pick(live("A"))
         assertEquals(listOf("A", "A"), starts)
+    }
+
+    /** An account may have one stream only. */
+    @Test
+    fun aChannelOfTheOtherKindStartsOnceTheOneBeforeHasStopped() {
+        val cinema = TvChannel("1", "Cinema", mode = "scheduled")
+        show()
+        pick(live("A"))
+        val answer = CompletableDeferred<Boolean>()
+        awaitStopped = { answer.await() }
+        pick(cinema)
+        assertNull(scheduled.state.value.channelId)
+        answer.complete(true)
+        rest()
+        assertEquals("1", scheduled.state.value.channelId)
+
+        // The server is out of reach, so nobody knows whether the stream is free.
+        awaitStopped = { false }
+        pick(live("B"))
+        assertEquals(listOf("A"), starts)
+        assertIs<LiveSessionState.Stopped>(stream.state.value.live)
+        // Nor for the next one.
+        pick(live("C"))
+        assertEquals(listOf("A"), starts)
+        awaitStopped = { true }
+        pick(live("D"))
+        assertEquals(listOf("A", "D"), starts)
     }
 
     @Test
