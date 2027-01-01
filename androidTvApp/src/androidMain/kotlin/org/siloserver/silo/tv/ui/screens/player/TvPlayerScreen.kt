@@ -3497,6 +3497,7 @@ fun TvPlayerScreen(
             )
         }
         LaunchedEffect(castLaunchId, state.contentId, state.awaitingFirstFrame, state.error) {
+            if (!state.awaitingFirstFrame) siloCastReceiver.launchShown(castLaunchId)
             if (!state.awaitingFirstFrame || state.error != null) {
                 siloCastReceiver.playerStateChanged(castLaunchId)
             }
@@ -3932,6 +3933,7 @@ private fun TvSiloCastPlayerRegistration(
             },
             // A phone's launch never silently replaces the party player.
             launchRefusal = { watchParty?.refuseLaunch() },
+            leave = onStaleCastLaunch,
         ) {
             val volumeState = siloCastReceiver.resolvePlayerVolume(
                 currentVolume = latestSiloCastMediaController?.volume?.toDouble(),
