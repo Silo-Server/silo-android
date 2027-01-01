@@ -33,6 +33,9 @@ interface TvSiloCastPlayer {
     /** Nothing comes of the newer launch. What was on before both comes [back], unless the viewer chose something here. */
     fun endHeldLaunch(back: Boolean) = Unit
 
+    /** The viewer went back from a launch that opens here. What was on before it is back. */
+    fun leaveLaunch() = Unit
+
     /** What a phone without `live_tv_v1` sees and controls instead. Null is a TV with nothing on. */
     fun withoutChannel(): TvSiloCastPlayer? = this
 }

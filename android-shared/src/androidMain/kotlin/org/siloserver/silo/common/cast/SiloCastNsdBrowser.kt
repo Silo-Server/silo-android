@@ -172,7 +172,8 @@ class SiloCastNsdBrowser(context: Context) {
         _targets.value.forEach(::resolveAgain)
     }
 
-    private fun resolveAgain(target: SiloCastTarget) {
+    /** While browsing, asks the network where [target] is now. The answer shows in [targets]. */
+    fun resolveAgain(target: SiloCastTarget) {
         if (debugTargets.any { it.deviceId == target.deviceId }) return
         val type = if (target.isRoku) SiloCastProtocol.rokuServiceType else SiloCastProtocol.serviceType
         val service = NsdServiceInfo().apply { serviceName = target.serviceName; serviceType = type }

@@ -2557,16 +2557,18 @@ fun TvAppNavigation(
     // Above the player, which can close or open underneath it.
     org.siloserver.silo.tv.ui.screens.player.TvRoomsPickerHost(remoteDevices)
 
+    val shownStandby = siloCastStandby?.takeIf { it.shouldShowOn(currentEntry?.destination?.route, liveViewer) }
     // Below the top navigation and the player's top row, above its transport.
     RemotePlaybackStatus(
         remoteDevices,
         tv = true,
         Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = 88.dp),
-        onBack = { dismiss -> BackHandler(onBack = dismiss) },
+        // The standby screen covers it, and Back is for that one then.
+        onBack = { dismiss -> BackHandler(enabled = shownStandby == null, onBack = dismiss) },
     )
 
     org.siloserver.silo.tv.ui.screens.profiles.TvHouseholdReverifyHost(profileRepository)
-    siloCastStandby?.takeIf { it.shouldShowOn(currentEntry?.destination?.route, liveViewer) }?.let { state ->
+    shownStandby?.let { state ->
         TvSiloCastStandbyView(
             state = state,
             onDisconnect = siloCastReceiver::disconnectRemoteControl,
