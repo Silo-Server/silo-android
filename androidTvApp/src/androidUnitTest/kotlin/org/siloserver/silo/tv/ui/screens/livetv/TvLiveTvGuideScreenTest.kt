@@ -263,7 +263,10 @@ class TvLiveTvGuideScreenTest {
 
             api.favorites = 0
             guideChanged()
-            assertOn("Favorites")
+            // The way out of the empty list, which leads to the first channel of all.
+            assertOn("Clear")
+            press(Key.DirectionCenter)
+            assertOn("Chan0.")
         }
     }
 

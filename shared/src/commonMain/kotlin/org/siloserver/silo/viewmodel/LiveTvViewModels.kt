@@ -373,6 +373,14 @@ class LiveTvGuideViewModel(
         openLists()
     }
 
+    /** Empties the search and keeps the filter, or without a search shows every channel. The list starts at its top, at Now. */
+    fun clearSearchOrFilter() {
+        beforeSearch = null
+        _state.update { if (it.search.isEmpty()) it.copy(filter = GuideFilter.All) else it.copy(search = "") }
+        openLists()
+        showNow()
+    }
+
     fun showNow() = _state.update { it.copy(nowRequests = it.nowRequests + 1) }
 
     /** Try again after a failed read. */

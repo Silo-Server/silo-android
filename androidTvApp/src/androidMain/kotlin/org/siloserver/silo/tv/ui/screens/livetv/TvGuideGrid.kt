@@ -99,6 +99,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -400,7 +401,7 @@ internal fun TvGuideGrid(
                 }
             },
         ) {
-            Ruler(edgeMs, drawnMs, pxPerMs, nowMs, format, channelWidth, rulerHeight)
+            Ruler(edgeMs, drawnMs, pxPerMs, format, channelWidth, rulerHeight)
             Spacer(Modifier.height(RulerGap))
             // Only a wait long enough to notice is shown.
             val shade by animateFloatAsState(if (waiting) .6f else 1f, tween(200, delayMillis = if (waiting) 200 else 0), label = "waiting")
@@ -421,7 +422,7 @@ internal fun TvGuideGrid(
                             return@Row
                         }
                         ChannelHeader(
-                            shown.channel, format, focused = here && focus.onChannel,
+                            shown.channel, format, measurer, channelWidth, focused = here && focus.onChannel,
                             onWatch = { onWatch(shown.channel) },
                             modifier = Modifier.width(channelWidth),
                         )
@@ -473,7 +474,6 @@ private fun Ruler(
     edgeMs: () -> Long,
     viewMs: Long,
     pxPerMs: Float,
-    nowMs: Long,
     format: LiveTvFormat,
     channelWidth: Dp,
     height: Dp,
@@ -484,8 +484,6 @@ private fun Ruler(
             (first..first + viewMs / GUIDE_STEP_MS + 1).map { it * GUIDE_STEP_MS }
         }
     }
-    // The first label in full view carries the day while the viewer browses another one.
-    val firstShown by remember(edgeMs) { derivedStateOf { (edgeMs() + GUIDE_STEP_MS - 1).floorDiv(GUIDE_STEP_MS) * GUIDE_STEP_MS } }
     Row(modifier = Modifier.fillMaxWidth().height(height)) {
         Spacer(Modifier.width(channelWidth))
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
@@ -493,7 +491,8 @@ private fun Ruler(
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             ticks.forEach { tick ->
                 key(tick) {
-                    val day = !format.sameDay(tick, tick - GUIDE_STEP_MS) || tick == firstShown && !format.sameDay(nowMs, tick)
+                    // Where a new day starts. The preview says which day a program is on.
+                    val day = !format.sameDay(tick, tick - GUIDE_STEP_MS)
                     Box(
                         contentAlignment = Alignment.CenterStart,
                         modifier = Modifier.fillMaxHeight().offset { IntOffset(((tick - edgeMs()) * pxPerMs).roundToInt(), 0) }
@@ -560,13 +559,19 @@ private fun DrawScope.drawCell(color: Color, focused: Boolean = false, cut: Floa
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun ChannelHeader(
-    channel: TvChannel, format: LiveTvFormat, focused: Boolean, onWatch: () -> Unit, modifier: Modifier,
+    channel: TvChannel, format: LiveTvFormat, measurer: TextMeasurer, width: Dp, focused: Boolean, onWatch: () -> Unit, modifier: Modifier,
 ) {
     val unplayable = stringResource(CommonR.string.tv_live_unplayable)
     val spoken = listOfNotNull(
         format.channelSpoken(channel), unplayable.takeIf { channel.cannotPlay },
     ).joinToString(", ")
     val color = if (focused) Color.Black else SiloOnSurface
+    val density = LocalDensity.current
+    val name = remember(measurer, channel.name, channel.favorite, width, density) {
+        // Beside the tile and the star.
+        val room = with(density) { (width - ChannelGap - 44.dp - if (channel.favorite) 19.dp else 0.dp).toPx() }
+        CellTitle.shrunk(measurer.scaleFor(channel.name, room, .82f, density))
+    }
     Row(
         modifier = modifier
             .fillMaxHeight()
@@ -593,8 +598,8 @@ private fun ChannelHeader(
                 maxLines = 1, overflow = TextOverflow.Ellipsis, color = color.copy(alpha = if (focused) .7f else .6f), style = GuideText.fromLayoutStart(),
             )
             Text(
-                channel.name, fontSize = appleTvText(26), lineHeight = appleTvText(31), fontWeight = FontWeight.SemiBold, color = color,
-                maxLines = if (number == null) 2 else 1, overflow = TextOverflow.Ellipsis, style = GuideText.fromLayoutStart(),
+                channel.name, color = color,
+                maxLines = if (number == null) 2 else 1, overflow = TextOverflow.Ellipsis, style = name.fromLayoutStart(),
             )
         }
         if (channel.favorite) Icon(Icons.Rounded.Star, null, Modifier.size(13.dp), tint = if (focused) Color.Black else Color(0xFFFFD60A))
@@ -751,25 +756,31 @@ private fun GuideBlockCell(
     val width = with(density) { widthPx.toDp() }
     val onNow = nowMs in block.startMs until block.endMs
     fun cutPx() = strip.cutPx(block.startMs, guideNowViewStart(nowMs), pxPerMs)
-    val description = format.cellDescription(channel, block, nowMs)
-    val details = stringResource(CommonR.string.tv_menu_details)
     val program = block.single?.program
+    val kind = program?.programKind
+    val description = format.cellDescription(channel, block, nowMs, kind?.let { stringResource(it.label) })
+    val details = stringResource(CommonR.string.tv_menu_details)
     val title = remember(block, format) { format.blockTitle(block) }
     val line = remember(block, format) { program?.let(format::episodeLine) }
     val mark = program?.mark(onNow)
     val markName = mark?.let { markName(it) }
-    // Few programs have a mark. Its room is measured for those in view, once.
-    val markRoom = remember(measurer, title, line, markName, density) { lazy(LazyThreadSafetyMode.NONE) { measurer.markRoom(title, line, markName.orEmpty(), density) } }
-    val markPlace by remember(block, pxPerMs, drawnPx, strip, markRoom) {
+    // Measured once, for those in view.
+    val measured = remember(measurer, title, line, markName, density) { lazy(LazyThreadSafetyMode.NONE) { measurer.cellText(title, line, markName, density) } }
+    val fit by remember(title, pxPerMs, drawnPx, strip, measured) {
         derivedStateOf {
             val left = (block.startMs - strip.laidOutMs) * pxPerMs
             val inView = minOf(left + widthPx, drawnPx) - maxOf(left, 0f)
-            if (markName == null || inView < with(density) { LabelMinWidth.toPx() }) null
-            else markRoom.value.placeIn(minOf(left + widthPx - maxOf(left, 0f), drawnPx) - with(density) { ((LabelInset + CellGapX) * 2).toPx() })
+            val room = minOf(left + widthPx - maxOf(left, 0f), drawnPx) - with(density) { ((LabelInset + CellGapX) * 2).toPx() }
+            when {
+                inView < with(density) { LabelMinWidth.toPx() } -> CellFit.Whole
+                // No letter is wider than the text is high: most titles need no measuring at all.
+                markName == null && title.length * with(density) { CellTitle.fontSize.toPx() } <= room -> CellFit.Whole
+                else -> measured.value.fitting(room)
+            }
         }
     }
     // What a program is colors its cell, as in the web guide.
-    val accent = remember(program) { program?.programKind?.let { LiveTvChannelColors.accent(it.color) } }
+    val accent = remember(kind) { kind?.let { LiveTvChannelColors.accent(it.color) } }
     val fill = when {
         block.empty -> Color.White.copy(alpha = .04f)
         accent != null -> accent.copy(alpha = if (onNow) .4f else .17f)
@@ -849,17 +860,17 @@ private fun GuideBlockCell(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.padding(horizontal = LabelInset), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Marked(mark.takeIf { markPlace == MarkPlace.Title }, color) { modifier ->
+                Marked(mark.takeIf { fit.mark == MarkPlace.Title }, color) { modifier ->
                     Text(
                         title,
                         modifier = modifier,
-                        style = CellTitle.fromLayoutStart(),
+                        style = CellTitle.shrunk(fit.scale).fromLayoutStart(),
                         color = color,
                         maxLines = if (line == null) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (line != null) Marked(mark.takeIf { markPlace == MarkPlace.Line }, color) { modifier ->
+                if (line != null) Marked(mark.takeIf { fit.mark == MarkPlace.Line }, color) { modifier ->
                     Text(line, modifier, color.copy(alpha = .75f), style = CellLine.fromLayoutStart(), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -879,34 +890,65 @@ internal val GuideRed = Color(0xFFFF4245)
 
 private enum class MarkPlace { Title, Line }
 
-/** The least room the mark of a program takes after its title, and after its episode. */
-private data class MarkRoom(val title: Float, val line: Float?) {
-    fun placeIn(room: Float): MarkPlace? = when {
-        title <= room -> MarkPlace.Title
-        line != null && line <= room -> MarkPlace.Line
-        else -> null
+/** How a cell's title and mark go in the room it has. */
+private data class CellFit(val mark: MarkPlace?, val scale: Float) {
+    companion object {
+        val Whole = CellFit(null, 1f)
     }
 }
 
 /**
- * The title wraps to make room for the mark as long as two lines still hold all of it. Above an episode it keeps to
- * one line, and the mark goes down to the episode, of which it leaves the start.
+ * How wide a cell's texts are: the title on one line, and on the two it breaks into best; its episode, as far as the
+ * mark leaves it; and the mark with the space before it.
  */
-private fun TextMeasurer.markRoom(title: String, line: String?, mark: String, density: Density): MarkRoom {
-    fun measured(text: String, style: TextStyle) = measure(text, style, maxLines = 1, softWrap = false, density = density)
-    val badge = measured(mark, MarkText).size.width + with(density) { 12.dp.toPx() }
-    val whole = measured(title, CellTitle)
-    val width = whole.size.width.toFloat()
-    if (line != null) {
-        return MarkRoom(width + badge, minOf(measured(line, CellLine).size.width.toFloat(), with(density) { 60.dp.toPx() }) + badge)
+private class CellText(val title: Float, val broken: Float, val line: Float?, val badge: Float?) {
+    /**
+     * As on Apple TV. A title without an episode takes two lines, and above one a single line. It shrinks a little before
+     * it is cut. The mark comes after the title when both fit, else after the episode, and else it is left out.
+     */
+    fun fitting(room: Float): CellFit {
+        val mark = when {
+            badge == null -> null
+            (if (line == null) broken * TITLE_SHRINKS_TO else title) + badge <= room -> MarkPlace.Title
+            line != null && line + badge <= room -> MarkPlace.Line
+            else -> null
+        }
+        val left = if (mark == MarkPlace.Title) room - (badge ?: 0f) else room
+        return CellFit(mark, scaleTo(left, if (line != null || title <= left) title else broken, TITLE_SHRINKS_TO))
     }
+}
+
+/** How far a title shrinks before it is cut short. */
+private const val TITLE_SHRINKS_TO = .85f
+
+/** What [width] is drawn at in [room], in steps, so that not every title has a text size of its own. */
+private fun scaleTo(room: Float, width: Float, least: Float): Float =
+    if (width <= room) 1f else (floor(room / width * 50) / 50).coerceIn(least, 1f)
+
+private fun TextStyle.shrunk(scale: Float): TextStyle = if (scale == 1f) this else copy(fontSize = fontSize * scale, lineHeight = lineHeight * scale)
+
+private fun TextMeasurer.oneLine(text: String, style: TextStyle, density: Density) =
+    measure(text, style, maxLines = 1, softWrap = false, density = density)
+
+private fun TextMeasurer.scaleFor(text: String, room: Float, least: Float, density: Density): Float =
+    if (text.length * with(density) { CellTitle.fontSize.toPx() } <= room) 1f
+    else scaleTo(room, oneLine(text, CellTitle, density).size.width.toFloat(), least)
+
+private fun TextMeasurer.cellText(title: String, line: String?, mark: String?, density: Density): CellText {
+    val whole = oneLine(title, CellTitle, density)
+    val width = whole.size.width.toFloat()
     // Where each space is in the one line says how long both lines are when it breaks there.
     val start = whole.getHorizontalPosition(0, usePrimaryDirection = true)
     val broken = title.indices.filter { title[it] == ' ' }.minOfOrNull { space ->
         val before = abs(whole.getHorizontalPosition(space, usePrimaryDirection = true) - start)
         maxOf(before, width - before)
     }
-    return MarkRoom((broken ?: width) + badge, null)
+    return CellText(
+        width, broken ?: width,
+        if (line == null || mark == null) line?.let { 0f }
+        else minOf(oneLine(line, CellLine, density).size.width.toFloat(), with(density) { 60.dp.toPx() }),
+        mark?.let { oneLine(it, MarkText, density).size.width + with(density) { 12.dp.toPx() } },
+    )
 }
 
 @Composable

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.outlined.CalendarViewMonth
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Search
@@ -84,7 +85,6 @@ import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.livetv.FollowList
-import org.siloserver.silo.common.livetv.LiveAction
 import org.siloserver.silo.common.livetv.LiveFilterMenu
 import org.siloserver.silo.common.livetv.LiveSearch
 import org.siloserver.silo.common.livetv.LiveTvChannelColors
@@ -181,6 +181,8 @@ fun TvLiveTvGuideScreen(
         },
     )
     val filterFocus = remember { TvFocusClaim() }
+    val clearFocus = remember { TvFocusClaim() }
+    val filtered = state.filter != GuideFilter.All || state.search.isNotEmpty()
     var headerFocused by remember { mutableStateOf(false) }
     var headerRequest by remember { mutableIntStateOf(0) }
     val hasLiveTab = liveTvAvailable && !denied
@@ -252,8 +254,20 @@ fun TvLiveTvGuideScreen(
     val hasRows = ((if (state.view == GuideView.FullGuide) state.guide?.total else state.onNow?.total) ?: 0) > 0
     var focusOwed by remember { mutableStateOf(false) }
     fun enterGrid() {
-        // No row to stand on: the filters are the way out of an empty guide.
-        focusScope.launch { if ((state.guide?.total ?: 0) > 0) gridClaim.claim() else filterFocus.claim() }
+        // No row to stand on: what narrows the guide is the way out of an empty one.
+        focusScope.launch { if ((state.guide?.total ?: 0) > 0) gridClaim.claim() else if (filtered) clearFocus.claim() else filterFocus.claim() }
+    }
+
+    /** The search goes first, and the filter with the next press. The remote goes to the first channel. */
+    fun clear() {
+        searching = false
+        query = ""
+        gridFocus.forgetSearch()
+        gridFocus.toNow()
+        viewModel.clearSearchOrFilter()
+        // The button can be gone before the channels are there.
+        focusScope.launch { viewFocus.claim() }
+        entry++
     }
 
     // Now is an explicit ask: the grid returns to the current time, and so does the remote.
@@ -371,6 +385,10 @@ fun TvLiveTvGuideScreen(
                     },
                 ) {
                     val scope = options.firstOrNull { it.filter == state.filter } ?: options.first()
+                    if (filtered) GuideAction(
+                        stringResource(if (state.search.isEmpty()) CommonR.string.filters_clear else CommonR.string.settings_search_clear),
+                        Icons.Rounded.Close, selected = false, clearFocus.modifier, onClick = ::clear,
+                    )
                     LiveFilterMenu(
                         choices = options,
                         selected = scope,
@@ -419,9 +437,6 @@ fun TvLiveTvGuideScreen(
                 }
                 Spacer(Modifier.height(if (fullGuide) 8.dp else 16.dp))
                 if (fullGuide) ProgramPreview(hero, format, nowMs, state.incomplete)
-                fun clearResults() {
-                    if (state.search.isNotBlank()) cancelSearch() else viewModel.setFilter(GuideFilter.All)
-                }
                 // The hours go on to the edge of the screen, like the rows at its foot.
                 val toEdge = fullGuide && (state.guide?.total ?: 0) > 0
                 Box(
@@ -455,11 +470,11 @@ fun TvLiveTvGuideScreen(
                                     GuideLoading(stringResource(CommonR.string.tv_onNow_loading))
                                 }
                                 state.view == GuideView.OnNow && onNow != null && onNow.total == 0 -> {
-                                    EmptyGuideMessage(state.filter, state.search, state.onNowPartial, ::clearResults)
-                                    // No card to stand on: the filters are the way out.
+                                    EmptyGuideMessage(state.filter, state.search, state.onNowPartial)
+                                    // No card to stand on: what narrows the list is the way out.
                                     LaunchedEffect(onNow, focusBlocked) {
                                         if (!focusBlocked && (!screenHasFocus || focusOwed) && !state.onNowLoading) {
-                                            filterFocus.claim()
+                                            if (filtered) clearFocus.claim() else filterFocus.claim()
                                             focusOwed = false
                                         }
                                     }
@@ -488,7 +503,7 @@ fun TvLiveTvGuideScreen(
                                 guide == null -> {
                                     GuideLoading(stringResource(CommonR.string.tv_guide_loading))
                                 }
-                                guide.total == 0 -> EmptyGuideMessage(state.filter, state.search, state.partial, ::clearResults)
+                                guide.total == 0 -> EmptyGuideMessage(state.filter, state.search, state.partial)
                                 else -> TvGuideGrid(
                                     guide = guide,
                                     focus = gridFocus,
@@ -686,7 +701,7 @@ private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, 
         // The type has a label of its own beside them, and is not said twice.
         val facts = if (program == null) "" else
             (listOfNotNull(format.episodeLine(program)) + format.summaryFacts(summary, program))
-                .filterNot { it.equals(kindName, ignoreCase = true) }.joinToString(" · ")
+                .filterNot { it.equals(kindName, ignoreCase = true) || it.equals(kind?.wire, ignoreCase = true) }.joinToString(" · ")
         val next = hero.next
         // Hours that could not be read are drawn as empty time, so the preview says that some were not.
         val detail = if (incomplete) stringResource(CommonR.string.tv_guide_incomplete) else
@@ -819,13 +834,9 @@ private fun EmptyGuideMessage(
     search: String,
     /** The search goes on: the server is still reading what is coming up. */
     checking: Boolean,
-    clear: () -> Unit,
 ) {
     if (search.isNotBlank() || filter is GuideFilter.Group) {
-        GuideMessage(stringResource(if (checking) CommonR.string.tv_search_checkingPrograms else CommonR.string.search_empty), "") {
-            LiveAction(stringResource(if (search.isNotBlank()) CommonR.string.search_clear else CommonR.string.filters_clear),
-                tv = true, onClick = clear)
-        }
+        GuideMessage(stringResource(if (checking) CommonR.string.tv_search_checkingPrograms else CommonR.string.search_empty), "")
         return
     }
     val (title, body) = when (filter) {
@@ -833,13 +844,11 @@ private fun EmptyGuideMessage(
         GuideFilter.Favorites -> CommonR.string.tv_guide_emptyFavorites_title to CommonR.string.tv_guide_emptyFavorites_hint
         is GuideFilter.Collection -> CommonR.string.tv_guide_emptyCollection_title to CommonR.string.tv_guide_emptyCollection_body
     }
-    GuideMessage(stringResource(title), stringResource(body)) {
-        if (filter != GuideFilter.All) LiveAction(stringResource(CommonR.string.filters_clear), tv = true, onClick = clear)
-    }
+    GuideMessage(stringResource(title), stringResource(body))
 }
 
 @Composable
-private fun GuideMessage(title: String, body: String, action: @Composable () -> Unit = {}) {
+private fun GuideMessage(title: String, body: String) {
     Column(
         modifier = Modifier.fillMaxSize().padding(48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -848,7 +857,5 @@ private fun GuideMessage(title: String, body: String, action: @Composable () -> 
         Text(title, style = MaterialTheme.typography.headlineSmall, color = SiloOnSurface, modifier = Modifier.semantics { heading() })
         Spacer(Modifier.height(8.dp))
         if (body.isNotEmpty()) Text(body, style = MaterialTheme.typography.bodyLarge, color = SiloSecondaryText)
-        Spacer(Modifier.height(12.dp))
-        action()
     }
 }

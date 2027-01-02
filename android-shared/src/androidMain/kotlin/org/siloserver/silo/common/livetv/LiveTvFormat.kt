@@ -231,9 +231,10 @@ class LiveTvFormat(
 
     /**
      * What TalkBack says for a guide cell: the channel, then the title and
-     * its times, with "on now" for what the channel shows at [nowMs].
+     * its times, with "on now" for what the channel shows at [nowMs]. [kind]
+     * names the program's type where the cell shows it by color alone.
      */
-    fun cellDescription(channel: TvChannel, block: GuideBlock, nowMs: Long): String {
+    fun cellDescription(channel: TvChannel, block: GuideBlock, nowMs: Long, kind: String? = null): String {
         val single = block.single
         // A single program can extend beyond either edge of the visible grid.
         val (startMs, endMs) = single?.let(::programBounds) ?: (block.startMs to block.endMs)
@@ -245,7 +246,7 @@ class LiveTvFormat(
                 resources.getString(R.string.tv_guide_spoken_nothingScheduled, start, end)
             else -> {
                 val mark = single?.program?.mark(onNow)?.let { resources.getString(it.text) }
-                val title = listOfNotNull(blockTitle(block), mark, single?.program?.let(::episodeLine)).joinToString(", ")
+                val title = listOfNotNull(blockTitle(block), kind, mark, single?.program?.let(::episodeLine)).joinToString(", ")
                 resources.getString(
                     if (onNow && single?.noListing != true) R.string.tv_guide_spoken_onNow else R.string.tv_guide_spoken_program,
                     title, start, end,
