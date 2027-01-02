@@ -74,7 +74,7 @@ class DtsCoreAudioSinkTest {
         reused.clear()
         reused.put(second.duplicate()).flip()
         assertTrue(sink.handleBuffer(reused, 0L, 1))
-        assertTrue(written.toByteArray().contentEquals(ByteArray(written.size()).also(second::get)))
+        ReferenceVectors.assertBytesEqual(second.array().copyOf(extensionStart(second)), written.toByteArray())
     }
 
     @Test
@@ -118,10 +118,11 @@ class DtsCoreAudioSinkTest {
     }
 
     /** What follows the core: a frame that starts with the DTS-HD extension sync word. */
-    private fun withoutCore(frame: ByteBuffer): ByteBuffer {
-        val extension = (0..frame.limit() - 4).first { frame.getInt(it) == 0x64582025 }
-        return ByteBuffer.wrap(frame.array().copyOfRange(extension, frame.limit()))
-    }
+    private fun withoutCore(frame: ByteBuffer): ByteBuffer =
+        ByteBuffer.wrap(frame.array().copyOfRange(extensionStart(frame), frame.limit()))
+
+    private fun extensionStart(frame: ByteBuffer): Int =
+        (0..frame.limit() - 4).first { frame.getInt(it) == 0x64582025 }
 
     /** Splits a big-endian DTS stream at each core sync word. */
     private fun frames(stream: ByteArray): List<ByteBuffer> {

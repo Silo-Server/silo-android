@@ -419,6 +419,8 @@ class SiloPlayerFactory(
             forceDecode = { format ->
                 val decodeWithFfmpeg = preferFfmpegAudio &&
                     HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, format.sampleMimeType)
+                // A format nothing here can decode stays selectable, so the
+                // preflight check sees it and asks the server for another route.
                 decodeWithFfmpeg ||
                     limitForcesDecode(format.sampleMimeType) && canDecodeAudioLocally(format) ||
                     PlaybackSpeedAudioPolicy.shouldDecode(format, decodedAudioForSpeed, ::canDecodeAudioLocally)
@@ -754,8 +756,9 @@ class SiloPlayerFactory(
     /** Whether the viewer's Surround Passthrough choice keeps [mimeType] from going out undecoded. */
     private fun limitForcesDecode(mimeType: String?): Boolean = when (surroundPassthrough.mode) {
         SurroundPassthroughMode.Automatic -> false
-        // DTS Express has no core, and Media3 sends it as DTS-HD.
-        SurroundPassthroughMode.DtsCore -> mimeType == MimeTypes.AUDIO_DTS_EXPRESS
+        // Neither has a core to send: Media3 sends DTS Express as DTS-HD, and DTS:X Profile 2 whole.
+        SurroundPassthroughMode.DtsCore ->
+            mimeType == MimeTypes.AUDIO_DTS_EXPRESS || mimeType == MimeTypes.AUDIO_DTS_UHD_P2
         // Every DTS type, DTS:X included, starts with the plain one.
         SurroundPassthroughMode.DolbyOnly -> mimeType?.startsWith(MimeTypes.AUDIO_DTS) == true
         // PCM is what the decoder hands back, so it always passes.
