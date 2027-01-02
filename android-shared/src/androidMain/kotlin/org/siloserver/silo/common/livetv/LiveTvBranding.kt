@@ -95,16 +95,26 @@ object LiveTvChannelColors {
  * beside it is what a screen reader reads.
  */
 @Composable
-fun LiveTvChannelTile(channel: TvChannel, size: Dp, modifier: Modifier = Modifier) {
+fun LiveTvChannelTile(
+    channel: TvChannel,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    /** With the corners, the plain color and the letters of the tiles in Apple TV's guide. */
+    guide: Boolean = false,
+) {
     val color = TvChannelColor.of(channel.color)
-    val shape = RoundedCornerShape(size * 0.28f)
+    val shape = RoundedCornerShape(size * if (guide) 0.26f else 0.28f)
     var loaded by remember(channel.logoUrl) { mutableStateOf(false) }
     val logo = channel.logoUrl?.takeIf { it.isNotBlank() }
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(if (loaded && channel.logoTone == "dark") Color.White else LiveTvChannelColors.tile(color))
+            .background(when {
+                loaded && channel.logoTone == "dark" -> Color.White
+                guide && color == null -> GuideNeutralTile
+                else -> LiveTvChannelColors.tile(color)
+            })
             .then(LiveTvChannelColors.edge(color)?.let { Modifier.border(1.dp, it, shape) } ?: Modifier)
             .clearAndSetSemantics { },
         contentAlignment = Alignment.Center,
@@ -115,12 +125,14 @@ fun LiveTvChannelTile(channel: TvChannel, size: Dp, modifier: Modifier = Modifie
         if (!loaded) {
             BasicText(
                 text = channelMonogram(channel.name, channel.number),
-                style = TextStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp),
+                style = TextStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * if (guide) 0.44f else 0.36f).sp),
                 maxLines = 1,
             )
         }
     }
 }
+
+private val GuideNeutralTile = Color(0xFF2A2D34)
 
 /** Draw the station while artwork loads, and keep it for missing or expired art. */
 @Composable
@@ -175,7 +187,7 @@ private fun LiveImage(url: String, contentScale: ContentScale, modifier: Modifie
 private val IMAGE_RETRY_MS = longArrayOf(3_000, 6_000, 12_000)
 
 @get:StringRes
-internal val ProgramMark.text: Int
+val ProgramMark.text: Int
     get() = when (this) {
         ProgramMark.Live -> R.string.tv_program_live
         ProgramMark.Premiere -> R.string.tv_program_premiere

@@ -957,7 +957,8 @@ fun LiveViewerLayout(
                         val labelWidth = if (tv) Modifier.widthIn(max = 190.dp) else Modifier
                         Row(if (tv) Modifier else Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(controlGap)) {
                             LiveAction(
-                                stringResource(R.string.tv_view_fullGuide), labelWidth,
+                                // As the TV guide calls itself.
+                                stringResource(if (tv) R.string.tv_guide_guide else R.string.tv_view_fullGuide), labelWidth,
                                 icon = Icons.Rounded.TableChart, tv = tv, showLabel = showGuideLabel,
                                 onClick = onOpenGuide,
                             )

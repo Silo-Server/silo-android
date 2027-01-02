@@ -334,7 +334,7 @@ internal val TvProgramKind.label: Int
     }
 
 /** The web guide's colors. Color is never the only sign: the name stands beside it. */
-private val TvProgramKind.color: TvChannelColor
+internal val TvProgramKind.color: TvChannelColor
     get() = when (this) {
         TvProgramKind.Movie -> TvChannelColor.Purple
         TvProgramKind.Series -> TvChannelColor.Blue

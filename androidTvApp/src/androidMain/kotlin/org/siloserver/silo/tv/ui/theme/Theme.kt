@@ -7,7 +7,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Shapes
@@ -65,6 +67,9 @@ private const val TvUiFontScale = 0.86f
 /** How much larger the viewer's system font size makes text than the default, for a slot of fixed size around it. */
 @Composable
 internal fun tvTextGrowth(): Float = (LocalDensity.current.fontScale / TvUiFontScale).coerceAtLeast(1f)
+
+/** Text as high as [points] on Apple TV, whose screen is 1920 points wide and not 960 dp. */
+internal fun appleTvText(points: Int): TextUnit = (points / 2f / TvUiFontScale).sp
 
 /** Missing-artwork marks may grow larger on TV posters than on phone. */
 private val TvDefaultArtworkMarkMaxSize = 64.dp
