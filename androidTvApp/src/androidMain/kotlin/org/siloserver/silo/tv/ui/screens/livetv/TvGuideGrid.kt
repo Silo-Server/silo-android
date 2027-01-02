@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -504,13 +505,19 @@ private fun Ruler(
                             },
                     ) {
                         Text(
-                            text = if (day) format.day(tick) + " " + format.time(tick) else format.time(tick),
+                            text = when {
+                                !day -> format.time(tick)
+                                // No room for both in large text: the time is what is not cut.
+                                tvTextGrowth() > 1f -> format.time(tick) + " " + format.day(tick)
+                                else -> format.day(tick) + " " + format.time(tick)
+                            },
                             fontSize = appleTvText(24),
                             fontWeight = FontWeight.Medium,
                             color = Color.White.copy(alpha = .75f),
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = GuideText.fromLayoutStart(),
-                            modifier = Modifier.padding(start = TickInset),
+                            modifier = Modifier.widthIn(max = MinuteWidth * 30).padding(start = TickInset),
                         )
                     }
                 }
@@ -780,7 +787,8 @@ private fun GuideBlockCell(
             // A program can be wider than the screen: its width is
             // its length, not what the row has room for.
             .wrapContentWidth(Alignment.Start, unbounded = true)
-            .width(width)
+            // The shortest program can have focus too, and shows it.
+            .width(maxOf(width, CellGapX * 2 + 1.dp))
             .fillMaxHeight()
             .padding(CellGapX, CellGapY)
             // Plain shapes: a border, a clip or a layer for each cell would be felt in every step.
@@ -788,15 +796,17 @@ private fun GuideBlockCell(
                 val cut = cutPx()
                 if (cut >= size.width) return@drawBehind
                 drawCell(if (focused) Color.White else fill, focused, cut)
-                if (accent != null && !focused) {
-                    val bar = Size(2.dp.toPx(), 22.dp.toPx())
-                    val inset = 2.5.dp.toPx()
+                val bar = Size(2.dp.toPx(), 22.dp.toPx())
+                val inset = 2.5.dp.toPx()
+                if (accent != null && !focused && size.width - cut >= inset + bar.width) {
                     val x = if (layoutDirection == LayoutDirection.Rtl) size.width - cut - inset - bar.width else cut + inset
                     drawRoundRect(
                         accent.copy(alpha = if (onNow) .95f else .6f), Offset(x, (size.height - bar.height) / 2), bar, CornerRadius(bar.width / 2),
                     )
                 }
             }
+            // A title that is pinned to the edge does not go on over the next program while its own slides away.
+            .drawWithContent { if (strip.fromPx == 0f) drawContent() else clipRect { this@drawWithContent.drawContent() } }
             .clearAndSetSemantics {
                 contentDescription = description
                 role = Role.Button

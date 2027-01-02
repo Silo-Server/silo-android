@@ -725,9 +725,9 @@ private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, 
                 if (kind != null) TvKindLabel(kind, GuideText.copy(Color.White.copy(alpha = .75f), appleTvText(24)))
                 if (facts.isNotEmpty()) PreviewText(facts, 24, alpha = .75f)
             }
-            if (detail != null) PreviewText(detail, 23, alpha = .7f, maxLines = if (next == null) 2 else 1)
             // Found by a program that comes on later: say which and when.
             val match = format.upcomingMatch(hero.channel, nowMs)
+            if (detail != null) PreviewText(detail, 23, alpha = .7f, maxLines = if (next == null && match == null) 2 else 1)
             if (match != null) PreviewText(match, 22, weight = FontWeight.Bold)
             else if (next != null) PreviewText(
                 listOf(stringResource(CommonR.string.tv_onNow_upNext), format.time(next.startMs), next.program?.title.orEmpty()).joinToString(" · "),
@@ -781,7 +781,7 @@ private fun PreviewPicture(channel: TvChannel, url: String?, thumbhash: String?)
         LiveTvChannelTile(channel, 45.dp, guide = true)
         if (url != null && rested == url) ThumbhashImage(
             url = url, thumbhash = thumbhash, contentDescription = null, modifier = Modifier.fillMaxSize(),
-            // The mark stays while the picture is on its way, and when it can't be loaded.
+            // Without a blurred preview the mark stays while the picture is on its way, and when it can't be loaded.
             transparent = true,
         )
     }
