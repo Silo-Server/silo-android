@@ -86,6 +86,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.livetv.FollowList
 import org.siloserver.silo.common.livetv.LiveFilterMenu
+import org.siloserver.silo.common.livetv.LiveFilterSetting
 import org.siloserver.silo.common.livetv.LiveSearch
 import org.siloserver.silo.common.livetv.LiveTvChannelColors
 import org.siloserver.silo.common.livetv.LiveTvChannelTile
@@ -93,6 +94,7 @@ import org.siloserver.silo.common.livetv.LiveTvFormat
 import org.siloserver.silo.common.livetv.channelFilters
 import org.siloserver.silo.common.livetv.rememberLiveTvFormat
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.livetv.GuideColor
 import org.siloserver.silo.livetv.GuideHero
 import org.siloserver.silo.livetv.GuideView
 import org.siloserver.silo.livetv.TvChannelColor
@@ -389,6 +391,11 @@ fun TvLiveTvGuideScreen(
                         stringResource(if (state.search.isEmpty()) CommonR.string.filters_clear else CommonR.string.settings_search_clear),
                         Icons.Rounded.Close, selected = false, clearFocus.modifier, onClick = ::clear,
                     )
+                    val colors = mapOf(
+                        GuideColor.Type to CommonR.string.web_tv_guide_colorBy_type,
+                        GuideColor.Channel to CommonR.string.web_tv_guide_colorBy_channel,
+                        GuideColor.None to CommonR.string.web_tv_guide_colorBy_none,
+                    )
                     LiveFilterMenu(
                         choices = options,
                         selected = scope,
@@ -397,6 +404,10 @@ fun TvLiveTvGuideScreen(
                         onCollections = if (state.lineup.allCollections.isEmpty()) null else ({ collectionsOpen = true }),
                         onHideCollection = if (state.filter is GuideFilter.Collection) viewModel::hideSelectedCollection else null,
                         onExpandedChange = { filtersOpen = it },
+                        setting = LiveFilterSetting(
+                            stringResource(CommonR.string.web_tv_guide_colorBy_label), colors.values.map { stringResource(it) },
+                            selected = colors.keys.indexOf(state.color),
+                        ) { viewModel.setColor(colors.keys.elementAt(it)) },
                         trigger = { open ->
                             GuideAction(
                                 scope.title, if (scope.filter == GuideFilter.Favorites) Icons.Rounded.Star else Icons.Rounded.FilterList,
@@ -521,6 +532,7 @@ fun TvLiveTvGuideScreen(
                                     },
                                     onWatch = { channel -> onWatchChannel(channel.id) },
                                     onDetails = viewModel::select,
+                                    color = state.color,
                                     overrun = GuideMargin,
                                 )
                             }
@@ -627,7 +639,7 @@ private fun GuideControls(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             val views = listOf(
-                Triple(GuideView.FullGuide, CommonR.string.tv_view_fullGuide, Icons.Outlined.CalendarViewMonth),
+                Triple(GuideView.FullGuide, CommonR.string.tv_guide_guide, Icons.Outlined.CalendarViewMonth),
                 Triple(GuideView.OnNow, CommonR.string.tv_view_onNow, Icons.Outlined.GridView),
             )
             views.forEachIndexed { index, (choice, name, icon) ->

@@ -745,10 +745,14 @@ val androidTvModule = module {
         )
     }
     viewModel {
+        val registry = get<org.siloserver.silo.network.ServerRegistry>()
         org.siloserver.silo.viewmodel.LiveTvGuideViewModel(
             store = get(),
             catalog = get(),
             viewPreference = org.siloserver.silo.common.livetv.DeviceGuideViewPreference(androidContext()),
+            colorPreference = org.siloserver.silo.common.livetv.DeviceGuideColorPreference(androidContext()) {
+                registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } }
+            },
         )
     }
     viewModel {

@@ -16,6 +16,8 @@ import org.siloserver.silo.livetv.GUIDE_WINDOW_MS
 import org.siloserver.silo.livetv.GuideCell
 import org.siloserver.silo.livetv.GuideRequest
 import org.siloserver.silo.livetv.GuideRow
+import org.siloserver.silo.livetv.GuideColor
+import org.siloserver.silo.livetv.GuideColorPreference
 import org.siloserver.silo.livetv.GuideView
 import org.siloserver.silo.livetv.GuideViewPreference
 import org.siloserver.silo.livetv.ListAsk
@@ -84,6 +86,8 @@ sealed interface GuideNotice {
 data class GuideUiState(
     /** Which of the two guide views is on screen; the Full Guide unless this device remembers otherwise. */
     val view: GuideView = GuideView.FullGuide,
+    /** What the grid's cells are tinted by, as the profile chose. */
+    val color: GuideColor = GuideColor.Type,
     /** What is on the channels around the viewer; null until read. */
     val onNow: ListWindow<OnNowEntry>? = null,
     val onNowLoading: Boolean = false,
@@ -142,8 +146,11 @@ class LiveTvGuideViewModel(
     private val viewPreference: GuideViewPreference = GuideViewPreference.None,
     /** The width artwork is asked for, for cards, cell thumbnails and the hero alike, so each image is fetched once. */
     private val backdropWidth: Int = 640,
+    private val colorPreference: GuideColorPreference = GuideColorPreference.None,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(GuideUiState(view = viewPreference.read() ?: GuideView.FullGuide))
+    private val _state = MutableStateFlow(
+        GuideUiState(view = viewPreference.read() ?: GuideView.FullGuide, color = colorPreference.read()),
+    )
     val state: StateFlow<GuideUiState> = _state.asStateFlow()
 
     private var detailJob: Job? = null
@@ -317,6 +324,8 @@ class LiveTvGuideViewModel(
         if (onScreen) return
         onScreen = true
         store.ensureLineup()
+        // Another profile's choice can have come meanwhile.
+        _state.update { it.copy(color = colorPreference.read()) }
         activate()
     }
 
@@ -379,6 +388,12 @@ class LiveTvGuideViewModel(
         _state.update { if (it.search.isEmpty()) it.copy(filter = GuideFilter.All) else it.copy(search = "") }
         openLists()
         showNow()
+    }
+
+    /** What the grid's cells are tinted by, remembered for the profile. */
+    fun setColor(color: GuideColor) {
+        colorPreference.write(color)
+        _state.update { it.copy(color = color) }
     }
 
     fun showNow() = _state.update { it.copy(nowRequests = it.nowRequests + 1) }

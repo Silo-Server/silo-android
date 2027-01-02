@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -46,6 +48,9 @@ private val ChannelFilter.icon: ImageVector
         GuideFilter.All -> Icons.Rounded.FilterList
     }
 
+/** A choice that stands above the channels in the menu, and opens a short list of its own. */
+class LiveFilterSetting(val title: String, val choices: List<String>, val selected: Int, val onChoose: (Int) -> Unit)
+
 /** A separate focus window keeps menu navigation out of the guide grid and player controls. */
 @Composable
 fun LiveFilterMenu(
@@ -59,6 +64,7 @@ fun LiveFilterMenu(
     onExpandedChange: (Boolean) -> Unit = {},
     /** What opens the menu, in place of the usual button. */
     trigger: (@Composable (open: () -> Unit) -> Unit)? = null,
+    setting: LiveFilterSetting? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val label = stringResource(R.string.tv_guide_filterLabel)
@@ -70,7 +76,6 @@ fun LiveFilterMenu(
     else LiveAction(selected.title, modifier, selected.icon, tv, showLabel = true, showChevron = true) { setOpen(true) }
     if (!open) return
     Dialog(onDismissRequest = { setOpen(false) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val shape = RoundedCornerShape(18.dp)
         // A source can bring hundreds of groups: then the menu can be searched by name.
         var query by remember { mutableStateOf("") }
         val shown = remember(choices, query) { choices.filter { it.title.contains(query.trim(), ignoreCase = true) } }
@@ -78,13 +83,11 @@ fun LiveFilterMenu(
         val list = rememberLazyListState(initialFirstVisibleItemIndex = (index - 2).coerceAtLeast(0))
         val current = remember { FocusRequester() }
         val results = remember { FocusRequester() }
-        Column(
-            Modifier.safeDrawingPadding().padding(16.dp).width(if (tv) 328.dp else 344.dp)
-                .heightIn(max = if (tv) 424.dp else 520.dp)
-                .clip(shape).background(Color(0xFF18191F)).border(1.dp, Color(0xFF3D3E46), shape)
-                .padding(10.dp).semantics { paneTitle = label },
-        ) {
-            LiveText(label, Modifier.padding(horizontal = 10.dp, vertical = 8.dp).semantics { heading() }, size = 17, bold = true)
+        MenuPanel(label, if (tv) 328.dp else 344.dp, if (tv) 424.dp else 520.dp) {
+            if (setting != null) {
+                FilterDivider()
+                SettingRow(setting, tv)
+            }
             if (choices.size > SEARCHED_MENU_SIZE) {
                 LiveSearch(query, { query = it }, tv, onCancel = null, takeFocus = false, onDown = results::requestFocus)
             }
@@ -125,6 +128,42 @@ fun LiveFilterMenu(
     }
 }
 
+@Composable
+private fun MenuPanel(title: String, width: Dp, maxHeight: Dp, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        Modifier.safeDrawingPadding().padding(16.dp).width(width).heightIn(max = maxHeight)
+            .clip(shape).background(Color(0xFF18191F)).border(1.dp, Color(0xFF3D3E46), shape)
+            .padding(10.dp).semantics { paneTitle = title },
+    ) {
+        LiveText(title, Modifier.padding(horizontal = 10.dp, vertical = 8.dp).semantics { heading() }, size = 17, bold = true)
+        content()
+    }
+}
+
+@Composable
+private fun SettingRow(setting: LiveFilterSetting, tv: Boolean) {
+    var open by remember { mutableStateOf(false) }
+    FilterRow(setting.title, null, tv, value = setting.choices[setting.selected]) { open = true }
+    if (open) Dialog(onDismissRequest = { open = false }) {
+        val current = remember { FocusRequester() }
+        MenuPanel(setting.title, if (tv) 260.dp else 300.dp, 424.dp) {
+            FilterDivider()
+            setting.choices.forEachIndexed { index, choice ->
+                FilterRow(
+                    choice, null, tv,
+                    modifier = if (index == setting.selected) Modifier.focusRequester(current) else Modifier,
+                    checked = index == setting.selected,
+                ) {
+                    open = false
+                    setting.onChoose(index)
+                }
+            }
+        }
+        if (tv) LaunchedEffect(Unit) { current.requestFocus() }
+    }
+}
+
 // More choices than fit on a screen or two.
 private const val SEARCHED_MENU_SIZE = 24
 
@@ -136,10 +175,12 @@ private fun FilterDivider() {
 @Composable
 private fun FilterRow(
     title: String,
-    icon: ImageVector,
+    icon: ImageVector?,
     tv: Boolean,
     modifier: Modifier = Modifier,
     checked: Boolean? = null,
+    /** What is chosen, in a row that leads to the choices. */
+    value: String? = null,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -153,11 +194,15 @@ private fun FilterRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Image(icon, null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(color))
+        if (icon != null) Image(icon, null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(color))
         BasicText(
             title, Modifier.weight(1f), TextStyle(color = color, fontSize = 16.sp),
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
+        if (value != null) {
+            BasicText(value, style = TextStyle(color = color.copy(alpha = .8f), fontSize = 15.sp), maxLines = 1)
+            Image(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(color.copy(alpha = .65f)))
+        }
         if (checked == true) Image(Icons.Rounded.Check, null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(color))
     }
 }

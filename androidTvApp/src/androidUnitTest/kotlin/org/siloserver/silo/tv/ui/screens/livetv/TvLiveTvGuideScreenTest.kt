@@ -295,7 +295,7 @@ class TvLiveTvGuideScreenTest {
         open(GuideView.FullGuide)
         press(Key.DirectionDown, times = 12)
         goBack()
-        assertOn("Full Guide")
+        assertOn("Guide")
         press(Key.DirectionDown)
         assertOn("Chan12.")
 
@@ -308,7 +308,7 @@ class TvLiveTvGuideScreenTest {
 
         // Nothing lies between the first channel and the controls.
         press(Key.DirectionUp)
-        assertOn("Full Guide")
+        assertOn("Guide")
         press(Key.DirectionDown)
         assertOn("Chan0.", "Film")
 

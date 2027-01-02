@@ -120,9 +120,11 @@ import org.siloserver.silo.livetv.GUIDE_SHIFT_MS
 import org.siloserver.silo.livetv.GUIDE_STEP_MS
 import org.siloserver.silo.livetv.GuideBlock
 import org.siloserver.silo.livetv.GuideCell
+import org.siloserver.silo.livetv.GuideColor
 import org.siloserver.silo.livetv.GuidePlace
 import org.siloserver.silo.livetv.GuideRow
 import org.siloserver.silo.livetv.ListWindow
+import org.siloserver.silo.livetv.TvChannelColor
 import org.siloserver.silo.livetv.guideBlocks
 import org.siloserver.silo.livetv.guideGlideLimit
 import org.siloserver.silo.livetv.guideNowViewStart
@@ -256,6 +258,8 @@ internal fun TvGuideGrid(
     onStartedOver: () -> Unit,
     onWatch: (TvChannel) -> Unit,
     onDetails: (TvChannel, GuideCell) -> Unit,
+    /** What the cells are tinted by. */
+    color: GuideColor,
     /** The grid is drawn this much farther than the remote goes, to the edge of the screen. */
     overrun: Dp,
 ) {
@@ -436,6 +440,7 @@ internal fun TvGuideGrid(
                             nowMs = nowMs,
                             format = format,
                             measurer = measurer,
+                            color = color,
                             onSelect = { block -> act(shown, block) },
                             onDetails = { block -> onDetails(shown.channel, block.detailCell(nowMs)) },
                         )
@@ -675,6 +680,7 @@ private fun RowScope.BlockStrip(
     nowMs: Long,
     format: LiveTvFormat,
     measurer: TextMeasurer,
+    color: GuideColor,
     onSelect: (GuideBlock) -> Unit,
     onDetails: (GuideBlock) -> Unit,
 ) {
@@ -727,6 +733,7 @@ private fun RowScope.BlockStrip(
                     drawnPx = drawnPx,
                     nowMs = nowMs,
                     format = format,
+                    colorBy = color,
                     onSelect = { onSelect(block) },
                     onDetails = { onDetails(block) },
                 )
@@ -748,6 +755,7 @@ private fun GuideBlockCell(
     drawnPx: Float,
     nowMs: Long,
     format: LiveTvFormat,
+    colorBy: GuideColor,
     onSelect: () -> Unit,
     onDetails: () -> Unit,
 ) {
@@ -779,8 +787,13 @@ private fun GuideBlockCell(
             }
         }
     }
-    // What a program is colors its cell, as in the web guide.
-    val accent = remember(kind) { kind?.let { LiveTvChannelColors.accent(it.color) } }
+    val accent = remember(program, colorBy, channel.color, block) {
+        when (colorBy) {
+            GuideColor.Type -> kind?.color
+            GuideColor.Channel -> if (block.empty) null else TvChannelColor.of(channel.color)
+            GuideColor.None -> null
+        }?.let(LiveTvChannelColors::accent)
+    }
     val fill = when {
         block.empty -> Color.White.copy(alpha = .04f)
         accent != null -> accent.copy(alpha = if (onNow) .4f else .17f)
