@@ -5,11 +5,16 @@ import android.content.res.Resources
 import androidx.annotation.StringRes
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.player.subtitle.SecondarySubtitles
 import org.siloserver.silo.common.player.trackIdDenotes
 import org.siloserver.silo.model.playback.SubtitleIdentity
+import org.siloserver.silo.model.playback.SubtitleMediaIdentity
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SUBTITLE_DELIVERY_SIDECAR
 import org.siloserver.silo.model.playback.playsAs
+import org.siloserver.silo.player.SubtitleOrderTraits
+import org.siloserver.silo.player.orderTraits
+import org.siloserver.silo.player.subtitleDisplayOrder
 import org.siloserver.silo.playback.encodeSubtitleIdentityPreference
 import org.siloserver.silo.playback.isBitmapSubtitleCodecFamily
 import org.siloserver.silo.playback.subtitleMediaIdentityOrNull
@@ -29,11 +34,61 @@ internal data class TvSubtitleHudOption(
      * it stands for, mounted as a player track (a choice saved from before
      * that track stopped being listed apart from its row).
      */
-    fun plays(committed: SubtitleIdentity): Boolean =
-        identity.playsAs(committed) ||
-            sourceTrackId != null &&
-            committed is SubtitleIdentity.LocalMedia3 &&
-            trackIdDenotes(committed.media.trackId, sourceTrackId)
+    fun plays(committed: SubtitleIdentity): Boolean = committed.isPlayedBy(identity, sourceTrackId)
+
+    /**
+     * What picking this row plays. While the player track it stands for is
+     * what plays, that keeps the track rather than switching it to the
+     * server's copy.
+     */
+    fun picked(committed: SubtitleIdentity): SubtitleIdentity =
+        if (committed is SubtitleIdentity.LocalMedia3 && plays(committed)) committed else identity
+}
+
+private fun SubtitleIdentity.isPlayedBy(row: SubtitleIdentity, sourceTrackId: String?): Boolean =
+    row.playsAs(this) ||
+        sourceTrackId != null &&
+        this is SubtitleIdentity.LocalMedia3 &&
+        trackIdDenotes(media.trackId, sourceTrackId)
+
+/** Whether [committed] is this row; see [TvSubtitleHudOption.plays]. */
+internal fun PlayerSubtitleInfo.plays(committed: SubtitleIdentity): Boolean =
+    committed.isPlayedBy(tvSubtitleIdentity(this), menuSourceTrackId())
+
+/** A choice for the second subtitle. */
+internal class TvSecondarySubtitleOption(val row: TvSubtitleHudRow, val select: () -> Unit)
+
+/** Off and every track that can be second but the first one; empty when there is none to choose. */
+internal fun buildTvSecondarySubtitleOptions(
+    state: SecondarySubtitles.State,
+    subtitleUrls: List<PlayerSubtitleInfo>,
+    preferredLanguage: String?,
+    resources: Resources,
+    onSelect: (PlayerSubtitleInfo?) -> Unit,
+): List<TvSecondarySubtitleOption> {
+    fun option(row: PlayerSubtitleInfo?): TvSecondarySubtitleOption {
+        val identity = row?.let(::tvSubtitleIdentity) ?: SubtitleIdentity.Off
+        return TvSecondarySubtitleOption(
+            row = TvSubtitleHudRow(
+                stableId = tvSubtitleOptionStableId(identity),
+                identity = identity,
+                label = row?.let { subtitleChoiceLabel(it, subtitleUrls.indexOf(it), resources) }
+                    ?: resources.getString(CommonR.string.player_tracks_subtitlesOff),
+                checked = row == state.selected,
+                applying = false,
+                focused = false,
+            ),
+            select = { onSelect(row) },
+        )
+    }
+    if (state.choices.isEmpty()) return emptyList()
+    val rows = state.choices - setOfNotNull(state.primary)
+    val order = subtitleDisplayOrder(
+        rows.map(PlayerSubtitleInfo::orderTraits),
+        preferredLanguage,
+        LocaleFormat.interfaceLocale(),
+    )
+    return listOf(option(null)) + order.map { option(rows[it]) }
 }
 
 internal data class TvSubtitleHudRow(
@@ -174,19 +229,46 @@ internal fun buildTvSubtitleHudPresentation(
         focusTrapActive = hudOpen,
         committedIdentity = committedIdentity,
         onSelect = { identity ->
-            // The row stands for the player track that already plays: picking
-            // it keeps that track rather than switching it to the server's copy.
-            val keepsPlayerTrack = committedIdentity is SubtitleIdentity.LocalMedia3 &&
-                options.any { it.identity == identity && it.plays(committedIdentity) }
-            onSelect(if (keepsPlayerTrack) committedIdentity else identity)
+            onSelect(options.firstOrNull { it.identity == identity }?.picked(committedIdentity) ?: identity)
         },
         onFocused = onFocused,
     )
 }
 
+/** Stands for an AI subtitle's lines while they are being made. No player or server track has it. */
+private val TvLiveSubtitleIdentity = SubtitleIdentity.LocalMedia3(SubtitleMediaIdentity(trackId = "silo-live-subtitle"))
+
+/**
+ * This menu while the lines named [label] are drawn in place of the selected
+ * subtitle: they are the checked row, under Off. Picking another row, the
+ * covered one included, goes to [TvSubtitleHudPresentation.onSelect] as usual.
+ */
+internal fun TvSubtitleHudPresentation.withLiveSubtitle(label: String): TvSubtitleHudPresentation {
+    val live = TvSubtitleHudRow(
+        stableId = tvSubtitleOptionStableId(TvLiveSubtitleIdentity),
+        identity = TvLiveSubtitleIdentity,
+        label = label,
+        checked = true,
+        applying = false,
+        focused = false,
+    )
+    val others = rows.map { it.copy(checked = false) }
+    return copy(
+        rows = others.take(1) + live + others.drop(1),
+        committedIdentity = TvLiveSubtitleIdentity,
+        onSelect = { identity -> if (identity != TvLiveSubtitleIdentity) onSelect(identity) },
+    )
+}
+
+/**
+ * The subtitle menu's rows: Off, then every track in the order all subtitle
+ * lists use ([subtitleDisplayOrder]), [preferredLanguage]'s first. Each row
+ * keeps the identity it is picked by, so its place never changes what plays.
+ */
 internal fun buildTvSubtitleHudOptions(
     subtitleUrls: List<PlayerSubtitleInfo>,
     subtitleTracks: List<PlayerTrackEntry>,
+    preferredLanguage: String?,
     resources: Resources,
 ): List<TvSubtitleHudOption> {
     val mountedTrackIndexes = resolvedMountedSubtitleTrackIndexes(subtitleTracks, subtitleUrls)
@@ -202,30 +284,42 @@ internal fun buildTvSubtitleHudOptions(
                 sourceTrackIds.any { trackIdDenotes(track.trackId, it) }
         }
     }
-    return buildList {
-        add(tvSubtitleHudOption(SubtitleIdentity.Off, resources.getString(CommonR.string.player_tracks_subtitlesOff)))
+    val tracks = buildList {
         subtitleUrls.forEachIndexed { position, row ->
-            add(
-                tvSubtitleHudOption(
-                    tvSubtitleIdentity(row),
-                    subtitleChoiceLabel(row, position, resources),
-                    unplayable = row.unplayable,
-                    sourceTrackId = row.menuSourceTrackId(),
-                ),
+            val option = tvSubtitleHudOption(
+                tvSubtitleIdentity(row),
+                subtitleChoiceLabel(row, position, resources),
+                unplayable = row.unplayable,
+                sourceTrackId = row.menuSourceTrackId(),
             )
+            add(option to row.orderTraits())
         }
         playerOnlyTracks.forEachIndexed { position, track ->
-            add(
-                tvSubtitleHudOption(
-                    tvSubtitleIdentity(track),
-                    track.displayLabel.ifBlank {
-                        resources.getString(CommonR.string.options_track, LocaleFormat.integer(position + 1))
-                    },
-                ),
+            val option = tvSubtitleHudOption(
+                tvSubtitleIdentity(track),
+                track.displayLabel.ifBlank {
+                    resources.getString(CommonR.string.options_track, LocaleFormat.integer(position + 1))
+                },
             )
+            add(option to track.orderTraits())
         }
-    }.distinctBy(TvSubtitleHudOption::stableId)
+    }.distinctBy { (option, _) -> option.stableId }
+    val order = subtitleDisplayOrder(
+        tracks.map { (_, traits) -> traits },
+        preferredLanguage,
+        LocaleFormat.interfaceLocale(),
+    )
+    val off = tvSubtitleHudOption(SubtitleIdentity.Off, resources.getString(CommonR.string.player_tracks_subtitlesOff))
+    return listOf(off) + order.map { tracks[it].first }
 }
+
+private fun PlayerTrackEntry.orderTraits(): SubtitleOrderTraits = SubtitleOrderTraits(
+    language = language,
+    codec = codecOrMime,
+    forced = isForced,
+    hearingImpaired = isHearingImpaired,
+    isDefault = false,
+)
 
 /**
  * The file's track this row stands for in the menu: only a sidecar row, which

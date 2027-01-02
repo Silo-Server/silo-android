@@ -31,6 +31,7 @@ class ShuffleLauncher internal constructor(
     private val context: Context,
     private val onStarted: State<(Shuffle) -> Unit>,
     private val capability: State<ShuffleCapability>,
+    private val viewer: () -> Any?,
 ) {
     var isStarting by mutableStateOf(false)
         private set
@@ -40,10 +41,11 @@ class ShuffleLauncher internal constructor(
     fun start(kind: ShuffleScopeKind, id: String) {
         if (isStarting || id.isBlank()) return
         isStarting = true
+        val askedBy = viewer()
         scope.launch {
             try {
                 when (val result = store.start(kind, id)) {
-                    is ShuffleStart.Started -> onStarted.value(result.shuffle)
+                    is ShuffleStart.Started -> if (viewer() == askedBy) onStarted.value(result.shuffle)
                     is ShuffleStart.Failed -> Toast.makeText(context, result.message, Toast.LENGTH_SHORT).show()
                 }
             } finally {
@@ -53,14 +55,21 @@ class ShuffleLauncher internal constructor(
     }
 }
 
-/** A [ShuffleLauncher] that calls [onStarted] with each shuffle it starts. */
+/**
+ * A [ShuffleLauncher] that calls [onStarted] with each shuffle it starts, unless
+ * [viewer] says that somebody else uses Silo by then.
+ */
 @Composable
-fun rememberShuffleLauncher(store: ShuffleFeatureStore, onStarted: (Shuffle) -> Unit): ShuffleLauncher {
+fun rememberShuffleLauncher(
+    store: ShuffleFeatureStore,
+    onStarted: (Shuffle) -> Unit,
+    viewer: () -> Any? = { null },
+): ShuffleLauncher {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current.applicationContext
     val latestOnStarted = rememberUpdatedState(onStarted)
     val capability = store.capability.collectAsState()
     return remember(store, scope, context) {
-        ShuffleLauncher(store, scope, context, latestOnStarted, capability)
+        ShuffleLauncher(store, scope, context, latestOnStarted, capability, viewer)
     }
 }

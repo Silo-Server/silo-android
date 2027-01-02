@@ -28,6 +28,7 @@ import org.siloserver.silo.player.DolbyVisionDetection
 @UnstableApi
 class SiloLoadControl(
     private val policy: PlaybackBufferPolicy,
+    private val waitingForTrueHd: () -> Boolean = { false },
 ) : DefaultLoadControl(
     DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
     policy.minBufferMs,
@@ -134,6 +135,7 @@ class SiloLoadControl(
     override fun shouldStartPlayback(parameters: LoadControl.Parameters): Boolean {
         if (!super.shouldStartPlayback(parameters)) return false
         if (parameters.rebuffering) return true
+        if (waitingForTrueHd() && getAllocator(parameters.playerId).totalBytesAllocated < targetBytes) return false
         val tag = mediaTransformTagForPeriod(
             timeline = parameters.timeline,
             periodUid = parameters.mediaPeriodId?.periodUid,

@@ -62,6 +62,16 @@ interface IdentityTransitionBarrier {
         target: suspend () -> IdentityTransitionTarget = { IdentityTransitionTarget() },
         block: suspend () -> T,
     ): T
+
+    /**
+     * [changing], but only while [expectedGeneration] is still current. A null
+     * result means another change finished first, and that no gate has run.
+     */
+    suspend fun <T : Any> changing(
+        expectedGeneration: Long,
+        kind: IdentityTransitionKind,
+        block: suspend () -> T,
+    ): T?
 }
 
 class DefaultIdentityTransitionBarrier : IdentityTransitionBarrier {
@@ -100,37 +110,51 @@ class DefaultIdentityTransitionBarrier : IdentityTransitionBarrier {
         kind: IdentityTransitionKind,
         target: suspend () -> IdentityTransitionTarget,
         block: suspend () -> T,
-    ): T =
-        mutationMutex.withLock {
-            val resolvedTarget = target()
-            val nextGeneration = _generation.value + 1
-            val willChange = IdentityTransition(
-                phase = IdentityTransitionPhase.WILL_CHANGE,
-                kind = kind,
-                generation = nextGeneration,
-                targetServerId = resolvedTarget.serverId,
-                affectsCurrentIdentity = resolvedTarget.affectsCurrentIdentity,
-                purgesPersistentIdentity = resolvedTarget.purgesPersistentIdentity,
+    ): T = mutationMutex.withLock { change(kind, target, block) }
+
+    override suspend fun <T : Any> changing(
+        expectedGeneration: Long,
+        kind: IdentityTransitionKind,
+        block: suspend () -> T,
+    ): T? = mutationMutex.withLock {
+        if (_generation.value != expectedGeneration) null else change(kind, { IdentityTransitionTarget() }, block)
+    }
+
+    /** Call with [mutationMutex] held. */
+    private suspend fun <T> change(
+        kind: IdentityTransitionKind,
+        target: suspend () -> IdentityTransitionTarget,
+        block: suspend () -> T,
+    ): T {
+        val resolvedTarget = target()
+        val nextGeneration = _generation.value + 1
+        val willChange = IdentityTransition(
+            phase = IdentityTransitionPhase.WILL_CHANGE,
+            kind = kind,
+            generation = nextGeneration,
+            targetServerId = resolvedTarget.serverId,
+            affectsCurrentIdentity = resolvedTarget.affectsCurrentIdentity,
+            purgesPersistentIdentity = resolvedTarget.purgesPersistentIdentity,
+        )
+        // This callback is the privacy boundary. It runs inline before new identity is visible.
+        gates.forEach { gate -> gate(willChange) }
+        _generation.value = nextGeneration
+        publish(willChange)
+        return try {
+            block()
+        } finally {
+            publish(
+                IdentityTransition(
+                    phase = IdentityTransitionPhase.DID_CHANGE,
+                    kind = kind,
+                    generation = nextGeneration,
+                    targetServerId = resolvedTarget.serverId,
+                    affectsCurrentIdentity = resolvedTarget.affectsCurrentIdentity,
+                    purgesPersistentIdentity = resolvedTarget.purgesPersistentIdentity,
+                ),
             )
-            // This callback is the privacy boundary. It runs inline before new identity is visible.
-            gates.forEach { gate -> gate(willChange) }
-            _generation.value = nextGeneration
-            publish(willChange)
-            try {
-                block()
-            } finally {
-                publish(
-                    IdentityTransition(
-                        phase = IdentityTransitionPhase.DID_CHANGE,
-                        kind = kind,
-                        generation = nextGeneration,
-                        targetServerId = resolvedTarget.serverId,
-                        affectsCurrentIdentity = resolvedTarget.affectsCurrentIdentity,
-                        purgesPersistentIdentity = resolvedTarget.purgesPersistentIdentity,
-                    ),
-                )
-            }
         }
+    }
 
     internal fun installObserverForTests(observer: (IdentityTransition) -> Unit) {
         testObserver = observer

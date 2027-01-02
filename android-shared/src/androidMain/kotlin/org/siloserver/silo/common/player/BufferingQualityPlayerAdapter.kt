@@ -297,6 +297,18 @@ class BufferingQualityPlayerAdapter(
         checkRendererDrain()
     }
 
+    /**
+     * Whether the media held keeps playback going without a faster path for
+     * now: plenty of it, or all of the [remainingMs] to the title's end (null
+     * when unknown), give or take a few seconds. A player that waits for data
+     * is missing some of that.
+     */
+    fun playsOnFromBuffer(remainingMs: Long?): Boolean {
+        val buffered = bufferedAheadMs()
+        return buffered >= SLOW_PATH_BUFFER_FLOOR_MS ||
+            (phase != Phase.STARVED && remainingMs != null && remainingMs - buffered <= TITLE_END_SLACK_MS)
+    }
+
     /** Media data arrived within the last [RECEIVING_DATA_WINDOW_MS]. */
     fun isReceivingData(nowMs: Long): Boolean {
         val last = lastDataAtMs ?: return false
@@ -615,6 +627,12 @@ class BufferingQualityPlayerAdapter(
 
         /** How often a wait checks whether its buffer has drained or its link gone silent. */
         const val WAIT_CHECK_MS: Long = 200L
+
+        /** Below this much buffered media a play leaves a slow direct path: before it stalls, which could lower the quality instead. */
+        private const val SLOW_PATH_BUFFER_FLOOR_MS: Long = 15_000L
+
+        /** How far a fully loaded buffer may end before the title's stated end. */
+        private const val TITLE_END_SLACK_MS: Long = 5_000L
 
         private const val TRANSPORT_STALL_CLASSIFICATION = "transport_stall"
     }

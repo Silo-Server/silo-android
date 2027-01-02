@@ -11,6 +11,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -491,7 +493,11 @@ private fun RequestStatusStrip(progress: RequestProgress, state: RequestDetailUi
                 }
             }
         }
-        Column(modifier = Modifier.width(420.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        // Keep the four segments equal, but let a longer label widen the track up to the hero's limit.
+        Column(
+            modifier = Modifier.widthIn(min = 420.dp).width(IntrinsicSize.Max),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
             RequestStageTrack(progress = progress, height = 3.dp)
             Row {
                 RequestStep.entries.forEach { step ->
@@ -501,7 +507,7 @@ private fun RequestStatusStrip(progress: RequestProgress, state: RequestDetailUi
                         else -> SiloOnSurface.copy(alpha = 0.45f)
                     }
                     Text(
-                        text = step.text.text(),
+                        text = progress.stepTitle(step).text(),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                         color = color,
                         maxLines = 1,

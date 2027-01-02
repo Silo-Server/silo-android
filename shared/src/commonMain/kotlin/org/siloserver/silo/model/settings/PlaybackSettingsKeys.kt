@@ -56,6 +56,12 @@ object PlaybackSettingsKeys {
     const val AutoSkipCredits = "playback.auto_skip_credits"
     const val AutoPlayNext = "playback.auto_play_next"
     const val NextUpEnabled = SettingKeys.PLAYBACK_NEXT_UP_ENABLED
+
+    /** Extra seconds the server puts between a live channel and its viewer, from the next start on. */
+    const val LiveBufferSeconds = SettingKeys.TV_LIVE_BUFFER_SECONDS
+
+    /** Enums of whole numbers. The generated [SettingKeys.INT_KEYS] leaves them out, but they are JSON numbers too. */
+    val NumberChoiceKeys: Set<String> = setOf(LiveBufferSeconds)
     // Renamed at the settings cutover: every other key carries a domain prefix
     // and this one did not, so the contract registers it as
     // playback.subtitle_appearance. Old servers are gone by the time this
@@ -142,6 +148,9 @@ object PlaybackSettingsKeys {
      * `downloads.keepWatchedDownloads`.
      */
     const val KeepWatchedDownloads = "downloads.keep_watched"
+
+    /** Whether a new series monitor starts with Delete after watching on. Device-local, like the Apple apps. */
+    const val DeleteWatchedForNewMonitors = "downloads.default_delete_watched"
 
     /**
      * Local-only per-profile default for queued downloads. Values are
@@ -283,6 +292,7 @@ object PlaybackSettingsKeys {
         SubtitlePosition,
         ThemeMusicEnabled,
         ThemeMusicLoop,
+        LiveBufferSeconds,
     )
 
     /**
@@ -310,6 +320,7 @@ object PlaybackSettingsKeys {
         SubtitleBrightness,
         ThemeMusicEnabled,
         ThemeMusicLoop,
+        LiveBufferSeconds,
         // Profile scope from manifest revision 19.
         SubtitleSyncMs,
     )
@@ -340,6 +351,7 @@ object PlaybackSettingsKeys {
         VideoGravity,
         OrientationMode,
         SleepTimerDefaultMinutes,
+        LiveBufferSeconds,
     )
 
     /**

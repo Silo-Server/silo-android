@@ -164,6 +164,24 @@ class MobileSubtitleAutoSelectionTest {
     }
 
     @Test
+    fun initialPickAmongUntitledTracksStartsItsOwnLanguage() {
+        // The server titles every untitled SRT track "SUBRIP" and counts the
+        // external subtitle first, which the title page's list holds last.
+        val catalog = listOf(
+            catalogSubtitle(index = 2, title = "SUBRIP", language = "ja"),
+            catalogSubtitle(index = 3, title = "SUBRIP", language = "es"),
+            catalogSubtitle(index = 4, title = "German", language = "de").copy(external = true),
+        )
+        val mounted = listOf(
+            subtitle(index = 0, label = "German", language = "de"),
+            subtitle(index = 1, label = "SUBRIP", language = "ja"),
+            subtitle(index = 2, label = "SUBRIP", language = "es"),
+        )
+
+        assertEquals(2, resolveInitialMobileSubtitleOrdinal(1, catalog, mounted))
+    }
+
+    @Test
     fun initialEmbeddedBitmapOrdinalUsesStableServerIndexWithoutSyntheticMetadata() {
         val mounted = listOf(
             PlayerSubtitleInfo(
@@ -191,12 +209,13 @@ class MobileSubtitleAutoSelectionTest {
     private fun catalogSubtitle(
         index: Int,
         title: String,
+        language: String? = "en",
         forced: Boolean = false,
         codec: String = "srt",
     ): org.siloserver.silo.model.catalog.SubtitleTrack =
         org.siloserver.silo.model.catalog.SubtitleTrack(
             index = index,
-            language = "en",
+            language = language,
             codec = codec,
             title = title,
             forced = forced,

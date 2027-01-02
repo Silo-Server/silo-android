@@ -56,7 +56,7 @@ import org.siloserver.silo.model.profile.Profile
 fun SettingsAccountCard(
     profile: Profile?,
     user: User?,
-    serverHost: String?,
+    serverLabel: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -65,9 +65,9 @@ fun SettingsAccountCard(
         ?: stringResource(CommonR.string.settings_profile)
     val username = user?.username?.takeIf { it.isNotBlank() }
     val subtitle = when {
-        username != null && username != name && serverHost != null ->
-            stringResourceWithNames(CommonR.string.settings_account_userAtServer, username, serverHost)
-        serverHost != null -> serverHost
+        username != null && username != name && serverLabel != null ->
+            stringResourceWithNames(CommonR.string.settings_account_userAtServer, username, serverLabel)
+        serverLabel != null -> serverLabel
         username != null && username != name -> username
         else -> stringResource(CommonR.string.settings_account_tapToSwitch)
     }

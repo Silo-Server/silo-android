@@ -139,6 +139,17 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
         }.onFailure {
             android.util.Log.w("SiloApplication", "Home realtime starter init failed", it)
         }
+        // Live TV capability and events. Guarded: without it the entry
+        // appears on the next visit instead of when TV channels are turned on.
+        runCatching {
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+                koinApp.koin.get<org.siloserver.silo.common.livetv.LiveTvForegroundStarter>(),
+            )
+            org.siloserver.silo.common.livetv.watchDeviceClockForLiveTv(this, koinApp.koin.get())
+            org.siloserver.silo.common.livetv.watchNetworkForLiveTv(this, koinApp.koin.get())
+        }.onFailure {
+            android.util.Log.w("SiloApplication", "Live TV starter init failed", it)
+        }
         // Use the active server's local address at home (LocalRouteController).
         // Guarded — without it every request stays on the saved address.
         runCatching {
@@ -232,11 +243,22 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
         }.onFailure {
             android.util.Log.w("SiloApplication", "Legacy download importer init failed", it)
         }
-        // Keep monitored-download subscriptions evaluated in the background.
-        // The periodic request carries no scope input, so the worker follows
-        // whatever server/profile is active when it fires. Guarded — never
-        // load-bearing for cold start.
+        // Waiting downloads follow the profile's "Wi-Fi only" setting. Guarded:
+        // without it they keep the rule they were queued with.
         runCatching {
+            org.siloserver.silo.common.downloads.DownloadNetworkRuleStarter(
+                registry = koinApp.koin.get(),
+                settings = koinApp.koin.get(),
+                enqueuer = koinApp.koin.get(),
+            ).start()
+        }.onFailure {
+            android.util.Log.w("SiloApplication", "Download network rule starter init failed", it)
+        }
+        // Keep monitored series downloading, in the background and when the app
+        // opens. Guarded — never load-bearing for cold start.
+        runCatching {
+            org.siloserver.silo.android.downloads.SeriesMonitorSyncStarter(this, koinApp.koin.get(), koinApp.koin.get(), koinApp.koin.get(), koinApp.koin.get())
+                .start(androidx.lifecycle.ProcessLifecycleOwner.get())
             org.siloserver.silo.common.downloads.DownloadSubscriptionWorker.enqueuePeriodic(this)
         }.onFailure {
             android.util.Log.w("SiloApplication", "Download subscription periodic enqueue failed", it)
@@ -264,9 +286,9 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
         buildSiloImageLoader(context, cacheDir)
 
     /**
-     * Channel for offline download progress / completion notifications.
-     * Required on API 26+ before any notification can be posted. Low
-     * importance so the user isn't interrupted while we silently
+     * Channels for offline download progress and for how downloads ended.
+     * Required on API 26+ before any notification can be posted. Progress has
+     * low importance so the user isn't interrupted while we silently
      * download bytes in the background.
      */
     private fun registerDownloadsNotificationChannel() {
@@ -279,9 +301,10 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
             text.getString(org.siloserver.silo.common.R.string.downloads_notification_channelName),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = text.getString(org.siloserver.silo.common.R.string.downloads_notification_channelDescription)
+            description = text.getString(org.siloserver.silo.common.R.string.downloads_notification_progressChannelDescription)
             setShowBadge(false)
         }
         nm.createNotificationChannel(channel)
+        org.siloserver.silo.android.downloads.DownloadNotifier.createChannel(this)
     }
 }

@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.personal
 
+import org.siloserver.silo.android.ui.components.RetryWhenServerReturns
 import org.siloserver.silo.android.ui.components.cardArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.cardCaption
 import org.siloserver.silo.viewmodel.DetailSeeds
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.siloserver.silo.android.ui.components.DownloadedMark
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.PosterGridSkeleton
@@ -73,8 +75,6 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.navigation.LocalHeroSourceHandoff
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
-import org.siloserver.silo.common.i18n.LocaleFormat
-import org.siloserver.silo.common.i18n.currentNumberLocale
 
 private enum class PersonalMediaType(
     @StringRes val label: Int,
@@ -175,9 +175,9 @@ private fun SavedMediaGridContent(
     var mediaType by remember { mutableStateOf(PersonalMediaType.Movies) }
     if (query != null) {
         LaunchedEffect(viewModel, query) {
-            // Refresh replaces the list with page one and clears errors. Only
-            // refresh a successful, idle list at the top so Back preserves both
-            // the loaded pages of a scrolled list and Retry after a failed read.
+            // Refresh reads the list again and clears errors. Only refresh a
+            // successful, idle list at the top, so Back keeps a scrolled list
+            // as it was and keeps Retry after a failed read.
             val atTop = gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
             val idle = !state.isLoading && !state.isLoadingMore && !state.isRefreshing
             if (!showMediaSelector && atTop && idle && state.error == null && state.query == query) {
@@ -270,6 +270,7 @@ private fun PersonalMediaGridContent(
             null -> state.items
         }
     }
+    RetryWhenServerReturns(failed = state.error != null, onRetry = onRetry)
     LaunchedEffect(visibleItems.isEmpty(), state.hasMore, state.isLoadingMore, state.isLoading) {
         if (visibleItems.isEmpty() && state.hasMore && !state.isLoadingMore && !state.isLoading) {
             onLoadMore()
@@ -402,6 +403,17 @@ fun MediaGridItem(
                 prefs = overlayState.prefs,
                 watchStatus = CardWatchStatus.of(userState),
             )
+            DownloadedMark(item.contentId)
+
+            // In the artwork box: an open menu adds an empty child, which the spaced Column would add a gap for.
+            MediaCardContextMenu(
+                menu = menu,
+                actions = actions,
+                isPlayed = userState.played,
+                isFavorite = userState.isFavorite,
+                isNotInterested = userState.notInterested,
+                isInWatchlist = userState.inWatchlist,
+            )
         }
 
         androidx.compose.material3.Text(
@@ -414,7 +426,7 @@ fun MediaGridItem(
             overflow = TextOverflow.Ellipsis,
         )
 
-        val line = caption.line ?: item.year.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }
+        val line = caption.episode ?: caption.years
         if (line != null) {
             androidx.compose.material3.Text(
                 text = line,
@@ -425,14 +437,5 @@ fun MediaGridItem(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-
-        MediaCardContextMenu(
-            menu = menu,
-            actions = actions,
-            isPlayed = userState.played,
-            isFavorite = userState.isFavorite,
-            isNotInterested = userState.notInterested,
-            isInWatchlist = userState.inWatchlist,
-        )
     }
 }

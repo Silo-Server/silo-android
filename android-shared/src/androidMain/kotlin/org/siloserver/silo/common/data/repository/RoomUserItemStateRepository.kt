@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.data.repository
 
+import android.os.SystemClock
 import androidx.room.withTransaction
 import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.data.db.entity.ContentItemStateEntity
@@ -19,13 +20,15 @@ import org.siloserver.silo.repository.port.PlaybackWriteScope
 import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.repository.port.WriteOutcome
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.booleanOrNull
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.repository.port.PersonalWrite
 import org.siloserver.silo.repository.port.PersonalWriteHandle
@@ -74,15 +77,18 @@ class RoomUserItemStateRepository(
         val account = snapshot.accountId.orEmpty()
         if (snapshot.credentialGenerationId != null || !snapshot.isSameIdentityAs(snapshotProvider())) return null
         return db.withTransaction {
-            if (authority != ebookAuthorities.snapshotDurableLoginAuthority()) return@withTransaction null
+            // Not the login again: its lock can be held by a sign-out that waits
+            // for an identity lock whose holder waits for this transaction.
+            if (identityTransitions != null && identityTransitions.generation.value != snapshot.identityGeneration)
+                return@withTransaction null
             // A v2 row left by a crashed or failed attempt is superseded by this newer desired state.
-            outboxDao.deletePersonalV2ForItem(snapshot.serverId, account, profile, command.itemId)
+            val itemKey = "personal-v2|${snapshot.serverId}|$account|$profile|${command.itemId}"
+            val coalesceKey = "$itemKey|${command.kind}"
+            outboxDao.deletePersonalV2(coalesceKey, kindlessKey = itemKey)
             // Legacy bytes have no safe v2 replay authority; never coalesce, convert or supersede them.
-            if (outboxDao.unresolvedPersonalCount(snapshot.serverId, account, profile, command.itemId) != 0)
+            if (outboxDao.legacyPersonalCount(snapshot.serverId, account, profile, command.itemId) != 0)
                 return@withTransaction null
             val nowMs = now()
-            val existing = contentDao.get(snapshot.serverId, account, profile, command.itemId)
-                ?: ContentItemStateEntity(snapshot.serverId, account, profile, command.itemId, null, null, null, nowMs, null)
             val payload = buildJsonObject {
                 put("login_id", authority.loginId)
                 put("origin", snapshot.serverUrl)
@@ -90,15 +96,12 @@ class RoomUserItemStateRepository(
                 put("path", command.path)
                 command.body?.let { put("body", it) }
                 put("command", SiloJson.encodeToJsonElement(PersonalWrite.serializer(), command))
-                put("projection_updated_at_ms", existing.clientUpdatedAtMs)
-                put("projection_existed", contentDao.get(snapshot.serverId, account, profile, command.itemId) != null)
-                put("previous_watched", existing.watched?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
-                put("previous_rating", existing.ratingValue?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
+                put("previous", command.stateIn(contentDao.get(snapshot.serverId, account, profile, command.itemId)))
             }.toString()
             val id = outboxDao.insert(DirtyOperationEntity(
                 opKind = "PERSONAL_V2", serverId = snapshot.serverId, accountId = account, profileId = profile,
                 targetContentId = command.itemId, targetFileId = null,
-                coalesceKey = "personal-v2|${snapshot.serverId}|$account|$profile|${command.itemId}",
+                coalesceKey = coalesceKey,
                 idempotencyKey = idGenerator(), opVersion = 2, payloadJson = payload,
                 state = "personal_uncertain", createdAtMs = nowMs,
             ))
@@ -113,17 +116,13 @@ class RoomUserItemStateRepository(
                 row.serverId != handle.scope.serverId || row.accountId != handle.scope.accountId.orEmpty() ||
                 row.profileId != handle.scope.profileId ||
                 row.targetContentId != handle.command.itemId) return@withTransaction
-            val saved = SiloJson.parseToJsonElement(row.payloadJson) as kotlinx.serialization.json.JsonObject
+            val saved = SiloJson.parseToJsonElement(row.payloadJson) as JsonObject
             if (saved["command"] != SiloJson.encodeToJsonElement(PersonalWrite.serializer(), handle.command)) return@withTransaction
-            // Publish only an acknowledged write, and only over the local state observed at admission.
+            // Publish only an acknowledged write, and only over the value observed at admission. The title's
+            // other values may have changed since: a rating saved while a watched change was on its way.
             // Unknown/rejected writes never persist an optimistic success after the UI rolls back.
             val current = contentDao.get(row.serverId, row.accountId, row.profileId, row.targetContentId)
-            val existed = saved["projection_existed"]?.jsonPrimitive?.booleanOrNull == true
-            val unchanged = if (!existed) current == null else current != null &&
-                current.clientUpdatedAtMs == saved.getValue("projection_updated_at_ms").jsonPrimitive.long &&
-                current.watched == saved["previous_watched"]?.jsonPrimitive?.booleanOrNull &&
-                current.ratingValue == saved["previous_rating"]?.jsonPrimitive?.intOrNull
-            if (unchanged) {
+            if (handle.command.stateIn(current) == saved["previous"]) {
                 val nowMs = now()
                 val previous = current ?: ContentItemStateEntity(row.serverId, row.accountId, row.profileId, row.targetContentId, null, null, null, nowMs, null)
                 val projected = when (val command = handle.command) {
@@ -135,6 +134,17 @@ class RoomUserItemStateRepository(
                     userStateDao.clearPlaybackProgressBefore(row.serverId, row.accountId, row.profileId, row.targetContentId, row.createdAtMs, now())
             }
             outboxDao.deleteById(row.id)
+        }
+    }
+
+    /** The part of a title's local state this write changes. */
+    private fun PersonalWrite.stateIn(row: ContentItemStateEntity?): JsonObject = buildJsonObject {
+        when (this@stateIn) {
+            is PersonalWrite.Watched -> {
+                put("watched", row?.watched)
+                put("updated_at_ms", row?.watchedUpdatedAtMs)
+            }
+            is PersonalWrite.Rating -> put("rating", row?.ratingValue)
         }
     }
 
@@ -256,6 +266,14 @@ class RoomUserItemStateRepository(
             // the future came from a clock that was ahead and has been corrected.
             val storedAtMs = existing?.positionUpdatedAtMs
             if (storedAtMs != null && storedAtMs in (eventTimeMs + 1)..queuedAtMs) return@withTransaction false
+            val coalesceKey = "$serverId|$accountId|$profileId|$contentId|${OutboxOperation.SET_POSITION}" +
+                (runStartedAtMs?.let { "|$it" } ?: "")
+            // An audiobook's run crosses files, so its newer sample may be another
+            // file's. Queueing this one would drop that one unsent.
+            val queuedSampleAtMs = outboxDao.getLatestByCoalesceKey(coalesceKey)?.createdAtMs
+            if (queueForServer && queuedSampleAtMs != null && queuedSampleAtMs in (eventTimeMs + 1)..queuedAtMs) {
+                return@withTransaction false
+            }
             val row = existing?.copy(
                 positionSeconds = positionSeconds,
                 durationSeconds = safeDuration,
@@ -277,7 +295,7 @@ class RoomUserItemStateRepository(
                 clientUpdatedAtMs = eventTimeMs,
                 serverUpdatedAtMs = null,
             )
-            userStateDao.upsert(row.copy(positionUpdatedAtMs = eventTimeMs))
+            userStateDao.upsert(row.copy(positionUpdatedAtMs = eventTimeMs, positionElapsedMs = SystemClock.elapsedRealtime()))
             if (!queueForServer) return@withTransaction true
 
             // Downloaded playback has no server session, so its progress waits in
@@ -298,8 +316,7 @@ class RoomUserItemStateRepository(
                     profileId = profileId,
                     targetContentId = contentId,
                     targetFileId = fileId,
-                    coalesceKey = "$serverId|$accountId|$profileId|$contentId|${OutboxOperation.SET_POSITION}" +
-                        (runStartedAtMs?.let { "|$it" } ?: ""),
+                    coalesceKey = coalesceKey,
                     idempotencyKey = idGenerator(),
                     opVersion = 2,
                     payloadJson = OutboxOperation.encodePositionPayload(sentPosition, safeDuration),
@@ -323,13 +340,34 @@ class RoomUserItemStateRepository(
             ?.positionSeconds
     }
 
-    override suspend fun localPositionForContent(contentId: String, includeSent: Boolean): Double? {
+    override suspend fun localPositionForContent(contentId: String): LocalPlaybackProgress? {
         val snapshot = snapshotProvider() ?: return null
         val profileId = snapshot.profileId ?: return null
-        // Queued or not: the audiobook player's own resume snapshot.
-        return userStateDao.getByContent(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, contentId)
-            .filter { includeSent || it.serverUpdatedAtMs == null }
-            .latestProgress()?.positionSeconds
+        val accountId = snapshot.accountId.orEmpty()
+        return db.withTransaction {
+            val rows = userStateDao.getByContent(snapshot.serverId, accountId, profileId, contentId)
+            rows.latestProgress()?.let { latest ->
+                // The sent mark also covers a send that got no answer, whose op
+                // is still queued, so it takes both to call it acknowledged.
+                val sentAtMs = rows.first { it.fileId == latest.fileId }.serverUpdatedAtMs
+                val queued = userStateDao
+                    .pendingProgressForContentIds(snapshot.serverId, accountId, profileId, listOf(contentId), includeSent = true)
+                    .any { it.fileId == latest.fileId }
+                val acknowledged = sentAtMs != null && !queued
+                latest.copy(
+                    acknowledged = acknowledged,
+                    seenOnServer = acknowledged && sentAtMs > latest.sampledAtMs,
+                )
+            }
+        }
+    }
+
+    override suspend fun markSeenOnServer(contentId: String, place: LocalPlaybackProgress) {
+        val snapshot = snapshotProvider() ?: return
+        val profileId = snapshot.profileId ?: return
+        userStateDao.markPlaybackProgressSeen(
+            snapshot.serverId, snapshot.accountId.orEmpty(), profileId, contentId, place.fileId, place.sampledAtMs,
+        )
     }
 
     override suspend fun localPlaybackProgress(contentId: String, includeSent: Boolean): LocalPlaybackProgress? =
@@ -362,7 +400,7 @@ class RoomUserItemStateRepository(
         return contentIds.distinct().chunked(MAX_IN_LIST_IDS)
             .flatMap { userStateDao.pendingProgressForContentIds(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, it, includeSent) }
             .groupBy { it.contentId }
-            .mapValues { (_, rows) -> rows.latestProgress(byPositionTime = true) }
+            .mapValues { (_, rows) -> rows.latestProgress() }
             .filterValues { it != null }
             .mapValues { (_, value) -> value!! }
     }
@@ -609,6 +647,7 @@ class RoomUserItemStateRepository(
                 watched = it.watched,
                 favorite = null,
                 watchedPending = it.contentId in pending,
+                watchedAtMs = it.watchedUpdatedAtMs,
             )
         }
     }
@@ -621,6 +660,27 @@ class RoomUserItemStateRepository(
             outboxDao.contentIdsWithPendingOrNewerUserState(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, it, sinceMs)
         }.toSet()
     }
+
+    override suspend fun hasWatchedMarkSince(sinceMs: Long): Boolean {
+        val snapshot = snapshotProvider() ?: return false
+        val profileId = snapshot.profileId ?: return false
+        return contentDao.hasWatchedMarkSince(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, sinceMs)
+    }
+
+    // The queue says it, not the stored position: that stays after the server has the play, moves back
+    // on a rewatch, and can belong to one part of a book.
+    override fun finishedPlaysWaiting(): Flow<Map<String, Boolean>> = flow {
+        val snapshot = snapshotProvider()
+        val profileId = snapshot?.profileId ?: return@flow emit(emptyMap())
+        emitAll(
+            outboxDao.queuedPositionsSinceMark(snapshot.serverId, snapshot.accountId.orEmpty(), profileId).map { queued ->
+                queued.sortedBy { it.createdAtMs }.groupBy({ it.targetContentId }) {
+                    val (position, duration) = OutboxOperation.decodePositionPayload(it.payloadJson)
+                    duration != null && position > duration * FINISHED_FRACTION
+                }.filterValues { finished -> finished.any { it } }.mapValues { (_, finished) -> !finished.last() }
+            },
+        )
+    }.distinctUntilChanged()
 
     private suspend fun record(
         contentId: String,
@@ -765,15 +825,18 @@ private fun TrackSelectionFingerprintUpdate.applyTo(current: String?): String? =
 // Batches stay under the limit alongside the serverId/profileId arguments.
 private const val MAX_IN_LIST_IDS = 900
 
+/** The server's own default for when a title counts as watched, or an ebook as read. */
+private const val FINISHED_FRACTION = 0.9
+
 // Newest local write wins — NOT the furthest position. Picking the max
 // position made a deliberate backward seek (or an old row for a different
 // file version) permanently shadow the real resume point.
-// [byPositionTime] orders by when the position was played rather than the row's
-// last touch, which track-selection edits also bump.
-internal fun List<UserItemStateEntity>.latestProgress(byPositionTime: Boolean = false): LocalPlaybackProgress? =
+// Ordered by when the position was played rather than the row's last touch,
+// which track-selection edits also bump.
+internal fun List<UserItemStateEntity>.latestProgress(): LocalPlaybackProgress? =
     filter { it.positionSeconds.isFinite() && it.positionSeconds > 0.0 }
         .maxWithOrNull(
-            compareBy<UserItemStateEntity> { if (byPositionTime) it.positionUpdatedAtMs ?: it.clientUpdatedAtMs else it.clientUpdatedAtMs }
+            compareBy<UserItemStateEntity> { it.playedAtMs() }
                 .thenBy { it.positionSeconds }
                 // Deterministic final tiebreak so equal-stamped rows across
                 // file versions can't flip-flop between reads.
@@ -784,5 +847,9 @@ internal fun List<UserItemStateEntity>.latestProgress(byPositionTime: Boolean = 
                 fileId = it.fileId,
                 positionSeconds = it.positionSeconds,
                 durationSeconds = it.durationSeconds,
+                sampledAtMs = it.playedAtMs(),
             )
         }
+
+/** Rows written before positionUpdatedAtMs existed fall back to clientUpdatedAtMs. */
+private fun UserItemStateEntity.playedAtMs(): Long = positionUpdatedAtMs ?: clientUpdatedAtMs

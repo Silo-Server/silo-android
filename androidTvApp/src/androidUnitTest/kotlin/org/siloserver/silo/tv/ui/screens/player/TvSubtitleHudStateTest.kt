@@ -71,7 +71,7 @@ class TvSubtitleHudStateTest {
                 listOf("off", "server:0", "server:1", "player:4")),
         )
         for (case in cases) {
-            val options = buildTvSubtitleHudOptions(case.rows, case.tracks, resources)
+            val options = buildTvSubtitleHudOptions(case.rows, case.tracks, null, resources)
             val keys = options.map { option ->
                 when (val identity = option.identity) {
                     SubtitleIdentity.Off -> "off"
@@ -85,7 +85,7 @@ class TvSubtitleHudStateTest {
         // and picking that row keeps the player track instead of replanning it.
         val picked = mutableListOf<SubtitleIdentity>()
         val presentation = buildTvSubtitleHudPresentation(
-            options = buildTvSubtitleHudOptions(listOf(english, spanish), listOf(englishTrack, spanishTrack), resources),
+            options = buildTvSubtitleHudOptions(listOf(english, spanish), listOf(englishTrack, spanishTrack), null, resources),
             committedIdentity = tvSubtitleIdentity(spanishTrack),
             pendingIdentity = null,
             hudOpen = true,
@@ -97,6 +97,26 @@ class TvSubtitleHudStateTest {
         presentation.onSelect(tvSubtitleIdentity(spanish))
         presentation.onSelect(tvSubtitleIdentity(english))
         assertEquals(listOf(tvSubtitleIdentity(spanishTrack), tvSubtitleIdentity(english)), picked)
+    }
+
+    @Test
+    fun `an uploaded subtitle is labelled as an upload, not a provider download`() {
+        fun label(serverLabel: String, source: String = "downloaded") = subtitleChoiceLabel(
+            PlayerSubtitleInfo(index = 0, language = "en", codec = "srt", label = serverLabel, source = source, url = ""),
+            position = 0,
+            resources = resources,
+        )
+        // The server sends uploads as "<name> (upload)" with the source it also gives provider downloads.
+        assertEquals("English — SRT · Upload", label("Movie.2020.1080p.en.srt (upload)"))
+        assertEquals("English — SRT · Upload", label(" (upload)"))
+        assertEquals("English — Fansub · SRT · Upload", label("Fansub (upload)"))
+        assertEquals("English — SDH · SRT · Upload", label("English (SDH) (upload)"))
+        // Every other row keeps its label.
+        assertEquals("English — SRT · Downloaded", label("Movie.2020.1080p.WEB-GRP (opensubtitles)"))
+        assertEquals("English — SDH · SRT · Downloaded", label("English (SDH)"))
+        assertEquals("English — AI Translation · SRT · Downloaded", label("German → English (AI) (translated)"))
+        assertEquals("English — SDH · SRT", label("English (SDH)", source = "embedded"))
+        assertEquals("English — Signs (upload) · SRT · External", label("Signs (upload)", source = "external"))
     }
 
     private fun SubtitleIdentity.serverIndexOrNull(): Int? = when (this) {

@@ -46,6 +46,9 @@ object SettingsDimens {
     /** Page gutter for the settings list. */
     val pageGutter = Spacing.pageGutter
 
+    /** The widest a page's content gets; wider windows centre it. */
+    val pageMaxWidth = 620.dp
+
     /** Leading gap above the first section. */
     val pageTopPadding = Spacing.sm
 

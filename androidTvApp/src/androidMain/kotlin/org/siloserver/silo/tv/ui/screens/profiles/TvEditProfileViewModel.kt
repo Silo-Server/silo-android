@@ -5,11 +5,13 @@ import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.ui.components.FarmAvatar
+import org.siloserver.silo.model.profile.AdvisoryAgeSupport
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.UpdateProfileRequest
 import org.siloserver.silo.model.profile.canonicalProfileQualityPreference
+import org.siloserver.silo.model.profile.canHaveAllowances
 import org.siloserver.silo.model.profile.hasProfileNamed
 import org.siloserver.silo.model.profile.needsProfileReload
 import org.siloserver.silo.model.profile.withAccessLimits
@@ -40,12 +42,21 @@ data class TvEditProfileUiState(
     val selectedAvatarUrl: String? = null,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
+    /** The stored profile has a limit that titles can be allowed above. */
+    val canHaveAllowances: Boolean = false,
+    /**
+     * The stored profile has a PIN. Turning it off then puts an empty string in the
+     * request, which ProfileApi sends as the null that removes it. A null pin here is
+     * left out of the request, and the server keeps the PIN.
+     */
+    val hasPin: Boolean = false,
     val pinEnabled: Boolean = false,
     val pin: String = "",
     val qualityPreference: String? = null,
     val subtitleMode: String? = null,
     /** Null until we have both the profile and its server capabilities. */
     val requestsAllowedSupported: Boolean? = null,
+    val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val error: UiText? = null,
@@ -60,16 +71,11 @@ class TvEditProfileViewModel(
     private val _uiState = MutableStateFlow(TvEditProfileUiState(profileId = profileId))
     val uiState: StateFlow<TvEditProfileUiState> = _uiState.asStateFlow()
 
+    /** The management session this form was opened in; it saves in no other. */
+    private val managementSession = profileRepository.householdManagement.generation
+
     /** All profiles from [loadProfile], kept for the rename duplicate check. */
     private var existingProfiles: List<Profile> = emptyList()
-
-    /**
-     * Whether the loaded profile already had a PIN. Needed to distinguish
-     * "remove the existing PIN" (send an explicit empty string) from "there was
-     * never a PIN" (omit the field). The shared Json uses explicitNulls=false,
-     * so a null pin is dropped from the PUT and the server keeps the old value.
-     */
-    private var loadedHasPin: Boolean = false
 
     /** The loaded profile's limits; the save sends only the ones that changed. */
     private var loadedAccess = ProfileAccessLimits()
@@ -89,7 +95,6 @@ class TvEditProfileViewModel(
                     existingProfiles = result.data.profiles
                     val profile = result.data.profiles.find { it.id == profileId }
                     if (profile != null) {
-                        loadedHasPin = profile.hasPin
                         loadedAccess = ProfileAccessLimits.of(profile)
                         _uiState.update {
                             it.copy(
@@ -100,11 +105,14 @@ class TvEditProfileViewModel(
                                 selectedAvatar = profile.avatar,
                                 selectedAvatarUrl = profile.avatarUrl,
                                 access = loadedAccess,
+                                canHaveAllowances = profile.canHaveAllowances,
+                                hasPin = profile.hasPin,
                                 pinEnabled = profile.hasPin,
                                 pin = "",
                                 qualityPreference = profile.qualityPreference,
                                 subtitleMode = profile.subtitleMode,
                                 requestsAllowedSupported = result.data.requestsAllowedSupported,
+                                advisoryAgeSupport = result.data.advisoryAgeSupport,
                             )
                         }
                     } else {
@@ -153,7 +161,19 @@ class TvEditProfileViewModel(
     }
 
     fun onContentRatingSelected(rating: String?) {
-        _uiState.update { it.copy(access = it.access.withContentRating(rating)) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withContentRating(rating)) }
+    }
+
+    fun onMaxAdvisoryAgeSelected(age: Int?) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withMaxAdvisoryAge(age)) }
+    }
+
+    fun onRequireAdvisoryAgeToggled(required: Boolean) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withRequireAdvisoryAge(required)) }
+    }
+
+    fun onMaxPlaybackQualitySelected(quality: String?) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withMaxPlaybackQuality(quality)) }
     }
 
     fun onRequestsAllowedToggled(allowed: Boolean) {
@@ -161,20 +181,24 @@ class TvEditProfileViewModel(
     }
 
     fun onLibraryRestrictionsToggled(enabled: Boolean) {
-        _uiState.update { it.copy(access = it.access.withLibraryRestrictions(enabled), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withLibraryRestrictions(enabled), error = null) }
     }
 
     fun onLibraryToggled(libraryId: Int, allowed: Boolean) {
-        _uiState.update { it.copy(access = it.access.withLibrary(libraryId, allowed), error = null) }
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withLibrary(libraryId, allowed), error = null) }
     }
 
     fun onPinToggled(enabled: Boolean) {
-        _uiState.update { it.copy(pinEnabled = enabled, pin = if (!enabled) "" else it.pin) }
+        _uiState.update { it.copy(pinEnabled = enabled, pin = if (!enabled) "" else it.pin, error = null) }
     }
 
     fun onPinChanged(value: String) {
         val filtered = value.filter { it.isDigit() }.take(4)
-        _uiState.update { it.copy(pin = filtered, error = null) }
+        _uiState.update {
+            // This form has no switch: typing a PIN turns it on, so clearing it turns it
+            // off again, unless there is a stored PIN for the empty field to keep.
+            it.copy(pin = filtered, pinEnabled = it.pinEnabled && (filtered.isNotEmpty() || it.hasPin), error = null)
+        }
     }
 
     fun onQualitySelected(quality: String) {
@@ -205,7 +229,9 @@ class TvEditProfileViewModel(
             _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_nameTaken)) }
             return
         }
-        if (current.pinEnabled && current.pin.isNotEmpty() && current.pin.length != 4) {
+        // An empty field keeps the current PIN, so it needs one to keep.
+        val keepsPin = current.hasPin && current.pin.isEmpty()
+        if (current.pinEnabled && !keepsPin && current.pin.length != 4) {
             _uiState.update { it.copy(error = UiText.Res(CommonR.string.profiles_error_pinLength)) }
             return
         }
@@ -221,7 +247,7 @@ class TvEditProfileViewModel(
         //  - otherwise omit the field (null) to leave the PIN unchanged.
         val pinValue = when {
             current.pinEnabled && current.pin.isNotEmpty() -> current.pin
-            !current.pinEnabled && loadedHasPin -> ""
+            !current.pinEnabled && current.hasPin -> ""
             else -> null
         }
 
@@ -239,9 +265,10 @@ class TvEditProfileViewModel(
                 loadedAccess,
                 current.libraries.ids,
                 requestsAllowedSupported = requestsAllowedSupported,
+                advisoryAgeSupport = current.advisoryAgeSupport,
             )
 
-            when (val result = profileRepository.updateProfile(current.profileId, request)) {
+            when (val result = profileRepository.updateProfile(current.profileId, request, managementSession)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
                 }

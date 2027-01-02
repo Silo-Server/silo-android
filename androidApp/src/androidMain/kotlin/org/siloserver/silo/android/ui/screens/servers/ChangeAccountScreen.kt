@@ -115,6 +115,7 @@ fun ChangeAccountScreen(
     onOpenPicker: () -> Unit,
     onReturnToPicker: () -> Unit,
     onSignIn: () -> Unit,
+    onAddAccount: () -> Unit,
     onAddServer: () -> Unit,
     onBack: (() -> Unit)?,
     viewModel: ChangeAccountViewModel = koinViewModel(),
@@ -129,6 +130,7 @@ fun ChangeAccountScreen(
             ChangeAccountDestination.Picker -> onOpenPicker()
             ChangeAccountDestination.CurrentPicker -> onReturnToPicker()
             ChangeAccountDestination.SignIn -> onSignIn()
+            ChangeAccountDestination.AddAccount -> onAddAccount()
         }
     }
     BackHandler(enabled = onBack != null && !state.isWorking) { onBack?.invoke() }

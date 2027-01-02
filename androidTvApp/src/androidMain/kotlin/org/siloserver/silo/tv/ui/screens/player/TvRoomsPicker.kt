@@ -96,6 +96,7 @@ import org.siloserver.silo.tv.ui.components.TvTextInputDialog
 import org.siloserver.silo.tv.ui.components.rememberTvDialogInitialFocus
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.tvModalFocusBoundary
+import org.siloserver.silo.tv.ui.theme.LeftToRight
 
 /** What the picker names. Everything is empty until the catalog answers. */
 internal data class TvRoomsTitle(val heading: String = "", val code: UiText? = null, val episode: String? = null)
@@ -242,16 +243,18 @@ private fun Header(
         val episode = listOfNotNull(title.code?.text(), title.episode).joinToString(" · ")
         if (episode.isNotEmpty()) Text(episode, style = TvPlayerType.Body, maxLines = 3, overflow = TextOverflow.Ellipsis)
         val duration = devices.durationHere(source)
-        if (duration != null) Progress(devices, picker, duration)
-        Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            SkipButton(forward = false, seek.backSeconds) { devices.jump(source, -seek.backSeconds) }
-            TransportButton(
-                stringResource(if (picker.paused) CommonR.string.common_play else CommonR.string.player_controls_pause),
-                onClick = { devices.toggle(source) },
-            ) {
-                Icon(if (picker.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, Modifier.size(26.dp))
+        LeftToRight {
+            if (duration != null) Progress(devices, picker, duration)
+            Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                SkipButton(forward = false, seek.backSeconds) { devices.jump(source, -seek.backSeconds) }
+                TransportButton(
+                    stringResource(if (picker.paused) CommonR.string.common_play else CommonR.string.player_controls_pause),
+                    onClick = { devices.toggle(source) },
+                ) {
+                    Icon(if (picker.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, Modifier.size(26.dp))
+                }
+                SkipButton(forward = true, seek.forwardSeconds) { devices.jump(source, seek.forwardSeconds) }
             }
-            SkipButton(forward = true, seek.forwardSeconds) { devices.jump(source, seek.forwardSeconds) }
         }
         Failure(devices)
     }

@@ -179,6 +179,8 @@ fun PlayerControls(
     onOpenRooms: (() -> Unit)? = null,
     // The skip pill clears the timeline. Captions also need to clear Play.
     onBottomReachChanged: (timeline: Dp, captions: Dp) -> Unit = { _, _ -> },
+    /** How far down from the top of the window the title row reaches. */
+    onTopReachChanged: (Dp) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
@@ -207,7 +209,7 @@ fun PlayerControls(
         val bottomSpace = edgePadding + PlayerChrome.TouchSize * 2 + 20.dp + PlayButtonSize / 2
         val transportCenter = maxOf(maxHeight / 2, bottomSpace)
         // Classify the window before padding and cutouts reduce its height.
-        val compactLandscape = maxWidth >= maxHeight && maxHeight < 600.dp
+        val compactLandscape = isCompactLandscape(maxWidth, maxHeight)
         val contentModifier = if (tabletopMode) {
             Modifier
                 .fillMaxSize()
@@ -252,7 +254,11 @@ fun PlayerControls(
                 onEnterPictureInPicture = onEnterPictureInPicture,
                 onToggleOrientationLock = onToggleOrientationLock,
                 castSlot = castSlot,
-                modifier = Modifier.alpha(chromeAlpha),
+                modifier = Modifier
+                    .alpha(chromeAlpha)
+                    .onGloballyPositioned { coordinates ->
+                        onTopReachChanged(with(density) { (coordinates.positionInRoot().y + coordinates.size.height).toDp() })
+                    },
             )
         }
         val transport: @Composable () -> Unit = {
@@ -355,6 +361,9 @@ fun PlayerControls(
         }
     }
 }
+
+/** A phone on its side: the top bar uses the full height there, whatever camera inset is reported. */
+internal fun isCompactLandscape(width: Dp, height: Dp): Boolean = width >= height && height < 600.dp
 
 @Composable
 private fun PlayerTopBar(

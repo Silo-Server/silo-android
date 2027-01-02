@@ -2,13 +2,13 @@ package org.siloserver.silo.android.ui.screens.collections
 
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.detailedErrorText
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.personal.Collection
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.network.map
 import org.siloserver.silo.network.api.CollectionContinuation
@@ -31,6 +31,8 @@ data class CollectionDetailUiState(
     val isLoadingMore: Boolean = false,
     val isRefreshing: Boolean = false,
     val error: UiText? = null,
+    /** A later page failed; the titles stay and paging can be retried. */
+    val loadMoreError: UiText? = null,
     val hasMore: Boolean = false,
     val total: Int = 0,
     val showDeleteConfirm: Boolean = false,
@@ -53,7 +55,7 @@ class CollectionDetailViewModel(
     private var continuation: CollectionContinuation? = null
     private var deleteEditor: CollectionEditor<Collection>? = null
     private var collectionId: String = ""
-    private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
+    val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
     private val mediaScope = savedStateHandle.get<String>("mediaScope")?.takeIf { it in setOf("movie", "series") }
 
@@ -66,6 +68,9 @@ class CollectionDetailViewModel(
     private val isLibraryUserCollection: Boolean
         get() = libraryId != null && collectionSource == "user_collection"
 
+    /** Whether this is somebody's own collection rather than one of the server's. */
+    val isUserCollection: Boolean get() = libraryId == null || isLibraryUserCollection
+
     /**
      * The shuffle scope this collection is: a library's server collection or a
      * user collection. Null in a Movies- or Series-scoped view: a shuffle
@@ -74,10 +79,10 @@ class CollectionDetailViewModel(
     val shuffleScopeKind: org.siloserver.silo.model.shuffle.ShuffleScopeKind?
         get() = if (mediaScope != null) {
             null
-        } else if (libraryId != null && !isLibraryUserCollection) {
-            org.siloserver.silo.model.shuffle.ShuffleScopeKind.LIBRARY_COLLECTION
-        } else {
+        } else if (isUserCollection) {
             org.siloserver.silo.model.shuffle.ShuffleScopeKind.USER_COLLECTION
+        } else {
+            org.siloserver.silo.model.shuffle.ShuffleScopeKind.LIBRARY_COLLECTION
         }
 
     private val pageSize = 40
@@ -96,7 +101,7 @@ class CollectionDetailViewModel(
 
         pagingJob?.cancel()
         pagingJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, canManage = true) }
+            _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, loadMoreError = null, canManage = true) }
 
             // Load collection metadata from the list
             when (val collectionsResult = collectionRepository.listCollections()) {
@@ -148,6 +153,7 @@ class CollectionDetailViewModel(
                     isLoading = true,
                     isLoadingMore = false,
                     error = null,
+                    loadMoreError = null,
                     canManage = false,
                 )
             }
@@ -208,7 +214,7 @@ class CollectionDetailViewModel(
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            error = result.detailedErrorText(),
+                            error = result.errorText(),
                         )
                     }
                 }
@@ -219,10 +225,11 @@ class CollectionDetailViewModel(
     fun loadMore() {
         val current = _uiState.value
         if (current.isLoading || current.isRefreshing || current.isLoadingMore || !current.hasMore || current.error != null) return
+        if (continuation == null && libraryContinuation == null) return loadCollectionDetails()
 
         pagingJob?.cancel()
         pagingJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingMore = true) }
+            _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
             // Library paging is migrated separately; personal collections use opaque cursors.
             val result = if (libraryId != null && (!isLibraryUserCollection || mediaScope != null)) {
                 sectionRepository.getLibraryCollectionItems(
@@ -252,7 +259,11 @@ class CollectionDetailViewModel(
                     }
                 }
                 is ApiResult.Error, is ApiResult.NetworkError -> {
-                    _uiState.update { it.copy(isLoadingMore = false, error = result.errorText(CommonR.string.collections_error_loadMore)) }
+                    if (result.isExpiredCursor) {
+                        continuation = null
+                        libraryContinuation = null
+                    }
+                    _uiState.update { it.copy(isLoadingMore = false, loadMoreError = result.errorText(CommonR.string.collections_error_loadMore)) }
                 }
             }
         }
@@ -264,13 +275,14 @@ class CollectionDetailViewModel(
     }
 
     fun refresh() {
-        if (libraryId != null) {
+        // A missing title means the last read of the collection itself failed.
+        if (libraryId != null || _uiState.value.title == null) {
             loadCollectionDetails()
             return
         }
         pagingJob?.cancel()
         pagingJob = viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true, isLoadingMore = false) }
+            _uiState.update { it.copy(isRefreshing = true, isLoadingMore = false, loadMoreError = null) }
             when (val result = collectionRepository.getItems(collectionId, limit = pageSize).map { continuation = it.continuation; it.catalog }) {
                 is ApiResult.Success -> {
                     _uiState.update {

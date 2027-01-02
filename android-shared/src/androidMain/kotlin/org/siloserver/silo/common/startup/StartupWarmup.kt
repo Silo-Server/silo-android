@@ -3,6 +3,8 @@ package org.siloserver.silo.common.startup
 import android.content.Context
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.common.ui.components.resolveProfileAvatar
 import org.siloserver.silo.model.profile.Profile
@@ -226,6 +228,7 @@ internal suspend fun warmStartupHomeSections(
         currentCoroutineContext().isActive && stillCurrent()
     if (!mayWarm()) return
     val artworkFingerprint = homeCache.artworkFingerprint()
+    val readAtMs = System.currentTimeMillis()
     val result = sectionRepository.getHomeSections(owner)
     if (!mayWarm() || result !is ApiResult.Success) return
     val hydration = hydrateHomeSections(result.data.sections) { id ->
@@ -233,7 +236,7 @@ internal suspend fun warmStartupHomeSections(
         else sectionRepository.getHomeSectionItems(id, owner)
     }
     if (!mayWarm() || !hydration.fullyResolved || hydration.sections.isEmpty()) return
-    homeCache.cacheHomeV2IfAbsent(hydration.sections, owner, artworkFingerprint, stillCurrent)
+    homeCache.cacheHomeV2IfAbsent(hydration.sections, owner, artworkFingerprint, readAtMs, stillCurrent)
     if (!mayWarm()) return
     warmArtwork(hydration.sections, ::mayWarm)
 }
@@ -254,7 +257,7 @@ private suspend fun warmHomeArtwork(
     val seen = HashSet<String>()
     val requests = ArrayList<ImageRequest>(plan.maxUrls)
 
-    fun append(urlString: String?, widthPx: Int, heightPx: Int) {
+    fun append(urlString: String?, widthPx: Int, heightPx: Int, scale: Scale = Scale.FIT) {
         if (requests.size >= plan.maxUrls) return
         val url = urlString?.trim().orEmpty()
         if (url.isEmpty() || !seen.add(url)) return
@@ -262,10 +265,16 @@ private suspend fun warmHomeArtwork(
             ImageRequest.Builder(context)
                 .data(url)
                 .size(widthPx, heightPx)
+                // The TV's marquee draws art smaller than its box as it is, too.
+                .apply { if (plan.warmFirstRowHeroArt) precision(Precision.INEXACT) }
+                .scale(scale)
                 .build(),
         )
     }
 
+    // The marquee crops its backdrop, and its memory-cache lookup rejects a FIT
+    // decode as too small.
+    val backdropScale = if (plan.warmFirstRowHeroArt) Scale.FILL else Scale.FIT
     val contentSections = sections.filter { it.items.isNotEmpty() }
     contentSections.firstOrNull()?.let { firstRow ->
         val episodeRow = firstRow.rendersEpisodeStills()
@@ -276,11 +285,11 @@ private suspend fun warmHomeArtwork(
             if (episodeRow) {
                 // Episode stills already render the backdrop, so the card art
                 // and the marquee art are one fetch.
-                append(item.backdropUrl ?: item.posterUrl, plan.backdropWidthPx, plan.backdropHeightPx)
+                append(item.backdropUrl ?: item.posterUrl, plan.backdropWidthPx, plan.backdropHeightPx, backdropScale)
             } else {
                 append(item.posterUrl, plan.posterWidthPx, plan.posterHeightPx)
                 if (plan.warmFirstRowHeroArt) {
-                    append(item.backdropUrl, plan.backdropWidthPx, plan.backdropHeightPx)
+                    append(item.backdropUrl, plan.backdropWidthPx, plan.backdropHeightPx, backdropScale)
                 }
             }
             if (requests.size >= plan.maxUrls) break
@@ -290,7 +299,7 @@ private suspend fun warmHomeArtwork(
         val episodeRow = section.rendersEpisodeStills()
         for (item in section.items) {
             if (episodeRow) {
-                append(item.backdropUrl ?: item.posterUrl, plan.backdropWidthPx, plan.backdropHeightPx)
+                append(item.backdropUrl ?: item.posterUrl, plan.backdropWidthPx, plan.backdropHeightPx, backdropScale)
             } else {
                 append(item.posterUrl, plan.posterWidthPx, plan.posterHeightPx)
             }

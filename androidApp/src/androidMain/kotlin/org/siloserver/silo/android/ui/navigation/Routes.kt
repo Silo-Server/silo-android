@@ -1,13 +1,18 @@
 package org.siloserver.silo.android.ui.navigation
 
 import android.net.Uri
+import android.os.Bundle
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import org.siloserver.silo.android.ui.screens.player.PlaySource
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.model.calendar.CalendarItem
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.section.LibraryCollection
 import org.siloserver.silo.model.section.SectionCollectionCard
 import org.siloserver.silo.model.section.SectionItem
+import org.siloserver.silo.repository.SavedServerCheck
+import org.siloserver.silo.repository.ServerRecoveryReason
 
 /**
  * All navigation routes for the Silo app.
@@ -41,8 +46,33 @@ sealed class Route(val route: String) {
         }
     }
     data object Login : Route("login")
+
+    /** A saved server answers but can't be used as saved. */
+    data class ServerRecovery(val problem: SavedServerCheck.Recovery) :
+        Route("$PREFIX${problem.serverId}/${problem.reason.name}") {
+        companion object {
+            const val PREFIX = "server_recovery/"
+            const val ROUTE = "$PREFIX{server}/{reason}"
+
+            /** The page whose [ROUTE] arguments these are. */
+            fun of(arguments: Bundle?) = ServerRecovery(
+                SavedServerCheck.Recovery(
+                    serverId = arguments?.getString("server").orEmpty(),
+                    reason = ServerRecoveryReason.valueOf(arguments?.getString("reason").orEmpty()),
+                ),
+            )
+        }
+    }
     data object Setup : Route("setup")
     data object Signup : Route("signup")
+
+    /** "Forgot password?" from sign-in on [serverId], starting from what its username field held. */
+    data class ForgotPassword(val login: String, val serverId: String, val serverUrl: String) :
+        Route("forgot_password?login=${Uri.encode(login)}&serverId=${Uri.encode(serverId)}&serverUrl=${Uri.encode(serverUrl)}") {
+        companion object {
+            const val ROUTE = "forgot_password?login={login}&serverId={serverId}&serverUrl={serverUrl}"
+        }
+    }
 
     /**
      * Emailed-invitation claim. The deep link carries the server URL and the
@@ -167,6 +197,9 @@ sealed class Route(val route: String) {
     data object Recommendations : Route("recommendations")
     data object Inbox : Route("inbox")
 
+    /** Every series this device keeps downloaded, opened from Downloads. */
+    data object MonitoredSeries : Route("downloads/monitored")
+
     // --- Requests ---
     data object Requests : Route("requests")
     data object MyRequests : Route("requests/mine")
@@ -256,22 +289,25 @@ sealed class Route(val route: String) {
     /**
      * A Home row's full page ([libraryId] null) or a library row's, titled
      * with the row's title. [mediaScope] keeps a mixed library's Movies or
-     * Series filter.
+     * Series filter. [isCollection] marks a row of one collection's titles.
      */
     data class SectionBrowse(
         val sectionId: String,
         val title: String,
         val libraryId: Int? = null,
         val mediaScope: String? = null,
+        val isCollection: Boolean = false,
     ) : Route(
         buildString {
             append("section/${sectionId.routeEncode()}?title=${title.routeEncode()}")
             libraryId?.let { append("&libraryId=$it") }
             mediaScope?.let { append("&mediaScope=${it.routeEncode()}") }
+            if (isCollection) append("&collection=true")
         },
     ) {
         companion object {
-            const val ROUTE = "section/{sectionId}?title={title}&libraryId={libraryId}&mediaScope={mediaScope}"
+            const val ROUTE =
+                "section/{sectionId}?title={title}&libraryId={libraryId}&mediaScope={mediaScope}&collection={collection}"
         }
     }
 
@@ -291,6 +327,8 @@ sealed class Route(val route: String) {
         val shuffleId: String? = null,
         /** The viewer picked [fileId] in a version picker: the start pins it. */
         val versionChosen: Boolean = false,
+        /** The viewer was asked and chose between the copy saved on this device ([fileId]) and the stream. */
+        val source: PlaySource? = null,
     ) : Route(
         buildString {
             append("player/${contentId.routeEncode()}")
@@ -298,6 +336,7 @@ sealed class Route(val route: String) {
                 libraryId?.let { "libraryId=$it" },
                 fileId?.let { "fileId=$it" },
                 "versionChosen=true".takeIf { versionChosen && fileId != null },
+                source?.let { "playSource=${it.wire}" },
                 // normalizeQuality is a closed wire-value set, so no URI
                 // escaping (or Android framework dependency) is needed here.
                 VideoPlayerRouteArgs.normalizeQuality(quality)?.let { "quality=$it" },
@@ -316,7 +355,7 @@ sealed class Route(val route: String) {
     ) {
         companion object {
             const val ROUTE =
-                "player/{contentId}?libraryId={libraryId}&fileId={fileId}&versionChosen={versionChosen}&quality={quality}&audioTrackIndex={audioTrackIndex}&subtitleTrackIndex={subtitleTrackIndex}&resumePosition={resumePosition}&roomId={roomId}&shuffleId={shuffleId}"
+                "player/{contentId}?libraryId={libraryId}&fileId={fileId}&versionChosen={versionChosen}&quality={quality}&audioTrackIndex={audioTrackIndex}&subtitleTrackIndex={subtitleTrackIndex}&resumePosition={resumePosition}&roomId={roomId}&shuffleId={shuffleId}&playSource={playSource}"
         }
     }
 
@@ -399,18 +438,28 @@ sealed class Route(val route: String) {
     // --- Calendar / upcoming ---
     data object Calendar : Route("calendar")
 
+    /** Calendar as a page of its own, opened from the profile menu while Live has its tab. */
+    data object CalendarPage : Route("calendar_page")
+
+    // --- Live TV ---
+    /** The Live TV guide. Shows "not available" when this profile has no Live TV. */
+    data object LiveTv : Route("live_tv")
+
+    /** Watching a channel; with no [channelId], the one this device tuned last. */
+    data class LiveTvChannel(val channelId: String? = null) : Route(
+        channelId?.takeIf { it.isNotBlank() }?.let { "live_tv/watch?channelId=${it.routeEncode()}" } ?: "live_tv/watch",
+    ) {
+        companion object {
+            const val ROUTE = "live_tv/watch?channelId={channelId}"
+        }
+    }
+
     // --- Personal data ---
     data object Favorites : Route("favorites")
     data object Watchlist : Route("watchlist")
     data object History : Route("history")
     data object PersonalLists : Route("personal_lists")
-    data class Collections(val libraryId: Int? = null) : Route(
-        if (libraryId != null) "collections?libraryId=$libraryId" else "collections"
-    ) {
-        companion object {
-            const val ROUTE = "collections?libraryId={libraryId}"
-        }
-    }
+    data object Collections : Route("collections")
 
 }
 
@@ -472,6 +521,20 @@ internal fun sectionBrowseDetailRoute(item: BrowseItem, libraryId: Int?): String
         ).route
     } else {
         Route.ItemDetail(item.contentId, libraryId = libraryId).route
+    }
+}
+
+/** A calendar episode opens its series at that season and episode; anything else opens itself. */
+internal fun calendarDetailRoute(item: CalendarItem): String {
+    val seriesId = item.seriesId?.takeIf { it.isNotBlank() }
+    return if (item.isEpisode && seriesId != null && item.seasonNumber != null) {
+        Route.ItemDetail(
+            contentId = seriesId,
+            seasonNumber = item.seasonNumber,
+            episodeContentId = item.contentId,
+        ).route
+    } else {
+        Route.ItemDetail(item.contentId).route
     }
 }
 

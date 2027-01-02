@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -33,6 +34,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -48,7 +52,6 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
-import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.ItemVideo
 import org.siloserver.silo.model.catalog.TrailerRailEntry
 import org.siloserver.silo.model.catalog.trailerRailDurationLabel
@@ -65,13 +68,22 @@ import org.siloserver.silo.common.i18n.text
 internal fun TvDetailTrailersSection(
     entries: List<TrailerRailEntry>,
     onSelectRemote: (ItemVideo) -> Unit,
-    onSelectLocal: (ItemExtra) -> Unit,
+    onSelectLocal: (TrailerRailEntry.Local) -> Unit,
     modifier: Modifier = Modifier,
     onDirectionUp: (() -> Boolean)? = null,
+    /** While a return from a local extra is pending, [restoreFocusRequester] sits on the card at this index. */
+    restoreFocusIndex: Int = -1,
+    restoreFocusRequester: FocusRequester? = null,
+    /** Counts up when a return starts, to scroll its card into the row first. */
+    restoreFocusRequest: Int = 0,
+    onEntryFocused: (key: String) -> Unit = {},
 ) {
     if (entries.isEmpty()) return
 
     val listState = rememberLazyListState()
+    LaunchedEffect(restoreFocusRequest, restoreFocusIndex) {
+        if (restoreFocusRequest > 0 && restoreFocusIndex in entries.indices) listState.scrollToItem(restoreFocusIndex)
+    }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -114,10 +126,19 @@ internal fun TvDetailTrailersSection(
                         onClick = {
                             when (entry) {
                                 is TrailerRailEntry.Remote -> onSelectRemote(entry.video)
-                                is TrailerRailEntry.Local -> onSelectLocal(entry.extra)
+                                is TrailerRailEntry.Local -> onSelectLocal(entry)
                             }
                         },
-                        modifier = Modifier.tvRailPinOnFocus(listState, index, TvDetailHorizontalInset),
+                        modifier = Modifier
+                            .tvRailPinOnFocus(listState, index, TvDetailHorizontalInset)
+                            .onFocusChanged { if (it.isFocused) onEntryFocused(entry.key) }
+                            .then(
+                                if (restoreFocusRequester != null && index == restoreFocusIndex) {
+                                    Modifier.focusRequester(restoreFocusRequester)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
                 }
             }

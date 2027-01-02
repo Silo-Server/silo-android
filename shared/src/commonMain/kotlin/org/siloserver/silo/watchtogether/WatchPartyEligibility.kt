@@ -38,6 +38,7 @@ data class WatchPartyEligibility(
     val canStage: Boolean = false,
     val canStart: Boolean = false,
     val canStop: Boolean = false,
+    val canReplace: Boolean = false,
     val canSwitchMode: Boolean = false,
     val canSetPolicy: Boolean = false,
     val canLobbyReady: Boolean = false,
@@ -69,6 +70,7 @@ fun watchPartyEligibility(
         canStage = free && host && lobby && hostPick && features.stagedSelection,
         canStart = free && host && lobby && staged && features.stagedSelection,
         canStop = free && host && playing && features.stopPlayback,
+        canReplace = free && host && playing && hostPick,
         canSwitchMode = free && host && lobby && features.selectionModeSwitch && (hostPick || vote),
         canSetPolicy = free && host && (lobby || playing),
         // Advisory and allowed in any lobby, as on Apple: the server clears it

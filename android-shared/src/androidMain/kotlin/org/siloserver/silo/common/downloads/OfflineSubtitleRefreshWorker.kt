@@ -30,7 +30,8 @@ import java.util.concurrent.TimeUnit
  * file next to the media (an automatic or manual sync, or a timing set or
  * reset), the download's manifest lists that subtitle at a new `revision`;
  * this worker re-fetches those sidecars and replaces the saved copies, so the
- * next offline playback uses the corrected timing.
+ * next offline playback uses the corrected timing. The same manifest updates
+ * the skip markers, which downloads made by older versions were saved without.
  *
  * It runs periodically while the device has a network, for the downloads of
  * the login and profile that are active when it fires, like
@@ -64,7 +65,7 @@ class OfflineSubtitleRefreshWorker(
             val downloadId = sidecar.record.id
             val fileId = sidecar.record.mediaFileId
             val staged = try {
-                fetcher.stageSubtitleRefresh(downloadId, tracks) { managedDownloadAuth(scope) }
+                fetcher.stageSubtitleRefresh(downloadId, fileId, tracks) { managedDownloadAuth(scope) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -72,6 +73,11 @@ class OfflineSubtitleRefreshWorker(
                 null
             } ?: continue
             try {
+                // Read before the identity lock: sign-out holds the login's lock
+                // while it waits for the identity lock, so reading the login
+                // inside it could stop both for good. The generation check below
+                // still refuses a login that changes after this.
+                if (authorities.snapshotDurableLoginAuthority() != authority) return Result.success()
                 // Replace the saved files and record their revisions only while
                 // the owner and the download are the ones the refresh read: a
                 // replaced or deleted download keeps whatever it has now. The
@@ -80,7 +86,6 @@ class OfflineSubtitleRefreshWorker(
                 // replacement download enqueued meanwhile from being overwritten.
                 DownloadSlotLocks.of(scope.serverId, accountId, profileId, fileId).withLock {
                     transitions.withCurrentGeneration(scope.identityGeneration) {
-                        if (authorities.snapshotDurableLoginAuthority() != authority) return@withCurrentGeneration false
                         metadataStore.updateSidecarIf(
                             scope.serverId,
                             accountId,

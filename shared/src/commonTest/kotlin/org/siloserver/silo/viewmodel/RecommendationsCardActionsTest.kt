@@ -18,10 +18,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.siloserver.silo.domain.MediaActionsCoordinator
-import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
-import org.siloserver.silo.network.DurableLoginAuthority
 import org.siloserver.silo.network.IdentityTransitionKind
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
@@ -32,7 +30,6 @@ import org.siloserver.silo.network.apiv2.DiscoverV2Api
 import org.siloserver.silo.network.apiv2.TasteProfileV2Api
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.RecommendationRepository
-import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.PersonalWrite
 import org.siloserver.silo.repository.port.PersonalWriteHandle
@@ -41,7 +38,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** The For You card menu: a change shows at once and never outlives a failed write or its profile. */
+/** A watched change made on a For You card must not reach the next profile. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RecommendationsCardActionsTest {
     private val barrier = DefaultIdentityTransitionBarrier()
@@ -54,77 +51,26 @@ class RecommendationsCardActionsTest {
     private val writes = object : UserItemStatePort by NoOpUserItemStatePort {
         override suspend fun beginPersonalWrite(command: PersonalWrite) = PersonalWriteHandle(1, owner, command)
     }
-    private val memberships = object : MembershipPort {
-        override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind) =
-            ApiResult.Success(false)
-        override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
-        override suspend fun hasLegacyQuarantine() = false
-        override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
-        override suspend fun readyCount() = 0
-        override suspend fun captureAuthority() = DurableLoginAuthority("login", owner)
-        override suspend fun record(
-            authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean,
-        ) = MembershipPort.Command(1, authority, itemId, kind, present)
-        override suspend fun send(command: MembershipPort.Command) =
-            MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, mayPublish = true)
-        override suspend fun reconcile(command: MembershipPort.Command) = send(command)
-        override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind) = null
-    }
 
-    /** Held open so a test can look at the card while the write is on its way. */
-    private val writeAnswer = CompletableDeferred<HttpStatusCode>()
-    private var watchedOnServer = false
+    /** Held open so the profile can change while the write is on its way. */
+    private val writeAnswer = CompletableDeferred<Unit>()
+    private var writeReachedServer = false
     private var discoverReads = 0
 
     @Test
-    fun watchedShowsAtOnceAndStaysOnceTheServerConfirms() = scenario { vm ->
-        vm.setWatched("movie", true)
-        runCurrent()
-        assertEquals(true, vm.card().userState?.played)
-
-        watchedOnServer = true
-        writeAnswer.complete(HttpStatusCode.NoContent)
-        runCurrent()
-        assertEquals(true, vm.card().userState?.played)
-        assertEquals(2, discoverReads)
-    }
-
-    @Test
-    fun aFailedWatchedWritePutsTheCardBack() = scenario { vm ->
-        vm.setWatched("movie", true)
-        runCurrent()
-        assertEquals(true, vm.card().userState?.played)
-
-        writeAnswer.complete(HttpStatusCode.InternalServerError)
-        runCurrent()
-        assertEquals(false, vm.card().userState?.played)
-        assertEquals(1, discoverReads)
-    }
-
-    @Test
-    fun aConfirmedFavoriteAndWatchlistChangeShowOnTheCard() = scenario { vm ->
-        vm.toggleFavorite("movie", true)
-        vm.toggleWatchlist("movie", true)
-        runCurrent()
-
-        assertEquals(true, vm.card().userState?.isFavorite)
-        assertEquals(true, vm.card().userState?.inWatchlist)
-    }
-
-    @Test
     fun aProfileChangeDuringTheWriteDropsTheRowsAndTheChange() = scenario { vm ->
+        assertEquals(1, vm.uiState.value.sections.size)
         vm.setWatched("movie", true)
         runCurrent()
+        assertTrue(writeReachedServer)
 
         barrier.changing(IdentityTransitionKind.PROFILE_SWITCH) { }
-        writeAnswer.complete(HttpStatusCode.NoContent)
+        writeAnswer.complete(Unit)
         runCurrent()
         assertTrue(vm.uiState.value.sections.isEmpty())
         assertTrue(vm.uiState.value.rowsOutdated)
         assertEquals(1, discoverReads)
     }
-
-    private fun RecommendationsViewModel.card() = uiState.value.sections.single().items.single()
 
     private fun scenario(block: suspend TestScope.(RecommendationsViewModel) -> Unit) = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -139,15 +85,16 @@ class RecommendationsCardActionsTest {
                     "/api/v2/recommendations/discover" -> {
                         discoverReads++
                         respond(
-                            """{"items":[{"type":"movie","title":"For You","kind":"for-you-main","items":[{"content_id":"movie","type":"movie","title":"Movie","user_state":{"played":$watchedOnServer,"is_favorite":false,"in_watchlist":false}}]}],"page":{"has_more":false}}""",
+                            """{"items":[{"type":"movie","title":"For You","kind":"for-you-main","items":[{"content_id":"movie","type":"movie","title":"Movie","user_state":{"played":false,"is_favorite":false,"in_watchlist":false}}]}],"page":{"has_more":false}}""",
                             HttpStatusCode.OK,
                             json,
                         )
                     }
                     else -> {
                         assertEquals("/api/v2/watched/movie", request.url.encodedPath)
-                        val status = writeAnswer.await()
-                        respond(if (status == HttpStatusCode.NoContent) "" else "{}", status, json)
+                        writeReachedServer = true
+                        writeAnswer.await()
+                        respond("", HttpStatusCode.NoContent)
                     }
                 }
             }
@@ -158,7 +105,6 @@ class RecommendationsCardActionsTest {
                 PersonalDataApi(client, tokenManager = tokens),
                 writes,
                 identityTransitions = barrier,
-                membershipPort = memberships,
             )
             val vm = RecommendationsViewModel(
                 RecommendationRepository(

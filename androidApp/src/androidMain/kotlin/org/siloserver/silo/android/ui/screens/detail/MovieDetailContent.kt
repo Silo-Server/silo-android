@@ -7,50 +7,39 @@ import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.localizedResources
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.android.ui.components.MediaActionRow
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.outlined.Tv
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.theme.SiloBackground
-import org.siloserver.silo.android.ui.theme.SiloDetailActionControl
-import org.siloserver.silo.android.ui.theme.SiloDetailActionControlActive
 import org.siloserver.silo.android.ui.util.rememberDominantColor
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.ui.movieDirectorCredit
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
 import org.siloserver.silo.model.settings.EpisodeSpoilers
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.platform.LocalDensity
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 
 /**
@@ -84,6 +73,9 @@ fun MovieDetailContent(
     preferredQuality: String?,
     selectedAudioIndex: Int?,
     selectedSubtitleIndex: Int?,
+    preferredSubtitleLanguage: String?,
+    /** The profile whose subtitle preferences Auto falls back to; null until known. */
+    activeProfile: Profile?,
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
@@ -114,9 +106,10 @@ fun MovieDetailContent(
     onSeasonSelected: (Int) -> Unit = {},
     onEpisodeDetailClick: (String) -> Unit = {},
     onEpisodeWatchedChange: (String, Boolean) -> Unit = { _, _ -> },
-    isDownloaded: Boolean = false,
-    downloadProgress: Float? = null,
+    downloadState: DetailDownloadState = DetailDownloadState(),
     onDownloadTapped: (() -> Unit)? = null,
+    downloadOffer: DetailDownloadOffer = DetailDownloadOffer.Available,
+    downloadActions: DetailDownloadActions? = null,
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
     trailerFetch: TrailerFetchState = TrailerFetchState.Hidden,
@@ -138,10 +131,12 @@ fun MovieDetailContent(
     val audioTracks = selectedVersion?.audioTracks.orEmpty()
     val subtitleTracks = selectedVersion?.subtitleTracks.orEmpty()
     val hasTrackSelectors = detail.versions.isNotEmpty()
+    var mediaInfoExpanded by rememberSaveable(detail.contentId) { mutableStateOf(false) }
     val target = MetadataTarget(detail.contentId, detail.type, detail.title, series = detail.seriesId)
     val hasOverflow = detail.type == "movie" || onSeriesClick != null || partyAction != null || (LocalManagement.current != null && target.supported)
 
     val resources = localizedResources()
+    val mediaInfo = remember(resources, selectedVersion) { mediaInfoOf(resources, selectedVersion) }
     val eyebrow = if (detail.type == "episode") {
         HeroMetadata.episodeEyebrow(resources, detail)
     } else {
@@ -157,22 +152,62 @@ fun MovieDetailContent(
     // iOS below-fold section spacing is 36 (hero→first section 32). Use 36
     // uniformly — the closest single-value match to the iOS column rhythm.
     val feedState = rememberDetailListState()
-    // Feed the pinned header. Only the first item (the hero) matters: it is
-    // taller than the fade range, so once it has scrolled away the header is
-    // already fully settled.
-    val detailScroll = LocalDetailScrollState.current
-    if (detailScroll != null) {
-        val density = LocalDensity.current
-        LaunchedEffect(feedState, detailScroll, density) {
-            snapshotFlow {
-                if (feedState.firstVisibleItemIndex > 0) {
-                    HeaderSettledDp
-                } else {
-                    with(density) { feedState.firstVisibleItemScrollOffset.toDp().value }
+    ReportDetailScroll(feedState)
+    val playbackSelector: @Composable () -> Unit = {
+        if (hasTrackSelectors) {
+            PlaybackSelectorCard {
+                EditionVersionSelectorRows(
+                    detail = detail,
+                    selectedVersionIndex = selectedVersionIndex,
+                    isAutoVersion = isAutoVersion,
+                    preferredQuality = preferredQuality,
+                    onVersionSelected = onVersionSelected,
+                    onEditionSelected = onEditionSelected,
+                )
+                if (audioTracks.isNotEmpty()) {
+                    PlaybackSelectorDivider()
+                    AudioSelectorRow(
+                        value = formatAudioValueLabel(
+                            resources,
+                            audioTracks,
+                            selectedAudioIndex,
+                            selectedVersion?.effectiveAudioTrackIndex,
+                        ),
+                        pillValue = formatAudioPillValue(
+                            resources,
+                            audioTracks,
+                            selectedAudioIndex,
+                            selectedVersion?.effectiveAudioTrackIndex,
+                        ),
+                        tracks = audioTracks,
+                        selectedIndex = selectedAudioIndex,
+                        onSelect = onAudioSelected,
+                    )
                 }
-            }.collect { detailScroll.update(it) }
+                if (subtitleTracks.isNotEmpty()) {
+                    PlaybackSelectorDivider()
+                    SubtitleSelectorRow(
+                        value = formatSubtitleValueLabel(
+                            resources,
+                            subtitleTracks,
+                            selectedSubtitleIndex,
+                            subtitleAutoContext(detail, selectedVersion, selectedAudioIndex, activeProfile),
+                        ),
+                        tracks = subtitleTracks,
+                        selectedIndex = selectedSubtitleIndex,
+                        preferredLanguage = preferredSubtitleLanguage,
+                        onSelect = onSubtitleSelected,
+                    )
+                }
+            }
         }
     }
+    val primaryLabel = playLabel ?: computePlayLabel(resources, detail, resumes = onPlayFromBeginning != null)
+    val onPlay = rememberPlayTap(detail.contentId, onPlayClick, onPlayFromBeginning, resumeStoppedAtLabel)
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    // An episode's own page keeps the poster-led layout.
+    val isLandscape = detail.type == "movie" && usesLandscapeDetail(maxWidth, maxHeight)
+    if (isLandscape) PinnedPlay(label = primaryLabel, onPlay = onPlay)
     DetailPageSurface(
         backdropUrl = detail.backdropUrl,
         backdropThumbhash = detail.backdropThumbhash,
@@ -181,8 +216,7 @@ fun MovieDetailContent(
     DeferImagePresentationWhileScrolling(feedState) {
     LazyColumn(
         state = feedState,
-        modifier = modifier
-            .fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(36.dp),
     ) {
         item(contentType = "detail-hero") {
@@ -197,58 +231,13 @@ fun MovieDetailContent(
                 overviewText = if (hidesEpisodeOverview) null else detail.overview,
                 // No "Translate description" under a hidden description.
                 translation = if (hidesEpisodeOverview) null else translation,
-                belowOverview = {
-                    // PR #212 places the grouped playback card after overview,
-                    // credits, and translation—not inside the action stack.
-                    if (hasTrackSelectors) {
-                        PlaybackSelectorCard {
-                            EditionVersionSelectorRows(
-                                detail = detail,
-                                selectedVersionIndex = selectedVersionIndex,
-                                isAutoVersion = isAutoVersion,
-                                preferredQuality = preferredQuality,
-                                onVersionSelected = onVersionSelected,
-                                onEditionSelected = onEditionSelected,
-                            )
-                            if (audioTracks.isNotEmpty()) {
-                                PlaybackSelectorDivider()
-                                AudioSelectorRow(
-                                    value = formatAudioValueLabel(
-                                        resources,
-                                        audioTracks,
-                                        selectedAudioIndex,
-                                        selectedVersion?.effectiveAudioTrackIndex,
-                                    ),
-                                    tracks = audioTracks,
-                                    selectedIndex = selectedAudioIndex,
-                                    onSelect = onAudioSelected,
-                                )
-                            }
-                            if (subtitleTracks.isNotEmpty()) {
-                                PlaybackSelectorDivider()
-                                SubtitleSelectorRow(
-                                    value = formatSubtitleValueLabel(
-                                        resources,
-                                        subtitleTracks,
-                                        selectedSubtitleIndex,
-                                        seriesSignature = detail.effectiveSubtitleTrackSignature,
-                                        seriesOff = detail.effectiveSubtitleTrackSignature == null &&
-                                            detail.effectiveSubtitleMode.equals("off", ignoreCase = true),
-                                    ),
-                                    tracks = subtitleTracks,
-                                    selectedIndex = selectedSubtitleIndex,
-                                    onSelect = onSubtitleSelected,
-                                )
-                            }
-                        }
-                    }
-                },
+                belowOverview = playbackSelector.takeUnless { isLandscape },
+                landscapePageHeight = maxHeight.takeIf { isLandscape },
             ) {
                 HeroActionStack(
-                    primaryLabel = playLabel ?: computePlayLabel(resources, detail, resumes = onPlayFromBeginning != null),
-                    onPlay = onPlayClick,
-                    onPlayFromBeginning = onPlayFromBeginning,
-                    resumeStoppedAtLabel = resumeStoppedAtLabel,
+                    primaryLabel = primaryLabel,
+                    onPlay = onPlay,
+                    besidePlay = playbackSelector.takeIf { isLandscape },
                     primaryProgress = primaryProgress,
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,
@@ -278,17 +267,19 @@ fun MovieDetailContent(
                     } else {
                         null
                     },
-                    downloadSlot = if (onDownloadTapped != null) {
+                    downloadSlot = if (downloadOffer == DetailDownloadOffer.Restricted) {
+                        { DownloadUnavailableButton() }
+                    } else if (onDownloadTapped != null) {
                         {
-                            DownloadCircleButton(
-                                isDownloaded = isDownloaded,
-                                progress = downloadProgress,
-                                onClick = onDownloadTapped,
+                            DownloadButton(
+                                downloadState, downloadActions, onStart = onDownloadTapped,
+                                enabled = downloadOffer != DetailDownloadOffer.Loading,
                             )
                         }
                     } else {
                         null
                     },
+                    downloadPhase = downloadState.phase,
                 )
                 TrailerFetchStatusPill(trailerFetch)
             }
@@ -403,65 +394,22 @@ fun MovieDetailContent(
             DetailFactsList(detail = detail, runtimeMinutes = selectedRuntimeMinutes)
         }
 
+        if (mediaInfo != null) {
+            item(contentType = "detail-media-info") {
+                MediaInfoSection(
+                    info = mediaInfo,
+                    expanded = mediaInfoExpanded,
+                    onExpandedChange = { mediaInfoExpanded = it },
+                )
+            }
+        }
+
         item(contentType = "detail-spacer") {
             Spacer(modifier = Modifier.height(40.dp))
         }
     }
     }
     }
-
-}
-
-/**
- * 42dp circle download button styled to sit alongside [CircleActionButton]
- * (favorite / watchlist / watched) in [HeroActionStack]. Three visual states:
- *
- *   - Not downloaded:  white download icon over a ghost circle (matches the
- *                      idle treatment of the sibling toggle buttons).
- *   - Downloading / queued: white circular progress + faint download icon.
- *   - Downloaded (complete): SOLID white-filled circle with a black filled
- *                            check — distinctly heavier than the "active"
- *                            translucent treatment of favorite/bookmark so
- *                            the user can tell at a glance that the bytes
- *                            are on disk.
- */
-@Composable
-internal fun DownloadCircleButton(
-    isDownloaded: Boolean,
-    progress: Float?,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-) {
-    val clickable = enabled && LocalDetailActionsReady.current
-    val isInFlight = progress != null && !isDownloaded
-    Box(
-        modifier = Modifier
-            .size(42.dp)
-            .alpha(if (clickable) 1f else DetailActionDisabledAlpha)
-            .clip(CircleShape)
-            .background(
-                if (isDownloaded) SiloDetailActionControlActive
-                else SiloDetailActionControl
-            )
-            .clickable(enabled = clickable, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (isInFlight) {
-            CircularProgressIndicator(
-                progress = { progress!! },
-                modifier = Modifier.size(28.dp),
-                color = Color.White,
-                trackColor = Color.White.copy(alpha = 0.2f),
-                strokeWidth = 2.dp,
-            )
-        }
-        Icon(
-            imageVector = if (isDownloaded) Icons.Filled.Check else Icons.Filled.Download,
-            contentDescription = stringResource(
-                if (isDownloaded) CommonR.string.detail_downloaded else CommonR.string.detail_download,
-            ),
-            tint = Color.White,
-            modifier = Modifier.size(if (isDownloaded) 22.dp else 18.dp),
-        )
     }
+
 }

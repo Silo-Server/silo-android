@@ -276,26 +276,39 @@ fun BrowseScreen(
                 else -> {
                     // iOS phone Browse shows the grid directly with no count header.
                     val dateLocale = currentFormatLocale()
-                    CatalogGrid(
-                        items = state.items,
-                        isLoadingMore = state.isLoadingMore,
-                        hasMore = state.hasMore,
-                        onItemClick = onItemClick,
-                        onLoadMore = { viewModel.loadMore() },
-                        // Date sorts surface the sorted-by date under each card.
-                        cardSubtitle = when (state.filterState.sort) {
-                            "added_at" -> { item -> formatCardDate(item.addedAt, dateLocale) }
-                            "release_date" -> { item -> formatCardDate(item.releaseDate, dateLocale) }
-                            "last_air_date" -> { item -> formatCardDate(item.lastAirDate, dateLocale) }
-                            else -> null
-                        },
-                        letterJump = letterJump,
-                        listKey = state.filterState,
-                        onPrepareLetterJump = viewModel::prepareLetterJump,
-                        letterJumpPosition = viewModel::letterJumpPosition,
-                        viewDensity = state.catalogDensity,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    // The letter index can arrive after a page failed; its grid reads by position.
+                    val showRetry = state.loadMoreError != null && letterJump == null
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        CatalogGrid(
+                            items = state.items,
+                            // A reload counts too, so the grid asks for page two again even if page one came back the same.
+                            isLoadingMore = state.isLoadingMore || state.isLoading,
+                            // A failed page waits for Retry instead of re-firing as the grid settles.
+                            hasMore = state.hasMore && state.loadMoreError == null,
+                            onItemClick = onItemClick,
+                            onLoadMore = { viewModel.loadMore() },
+                            // Date sorts surface the sorted-by date under each card.
+                            cardSubtitle = when (state.filterState.sort) {
+                                "added_at" -> { item -> formatCardDate(item.addedAt, dateLocale) }
+                                "release_date" -> { item -> formatCardDate(item.releaseDate, dateLocale) }
+                                "last_air_date" -> { item -> formatCardDate(item.lastAirDate, dateLocale) }
+                                else -> null
+                            },
+                            letterJump = letterJump,
+                            listKey = state.filterState,
+                            onPrepareLetterJump = viewModel::prepareLetterJump,
+                            letterJumpPosition = viewModel::letterJumpPosition,
+                            viewDensity = state.catalogDensity,
+                            bottomContentInset = if (showRetry) LoadMoreRetryBarInset else 0.dp,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (showRetry) {
+                            LoadMoreRetryBar(
+                                onRetry = viewModel::loadMore,
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

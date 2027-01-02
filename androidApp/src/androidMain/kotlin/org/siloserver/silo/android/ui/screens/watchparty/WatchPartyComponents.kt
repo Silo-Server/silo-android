@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import org.siloserver.silo.android.ui.navigation.SoloPlayer
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.watchtogether.MemberRole
@@ -73,7 +74,9 @@ class WatchPartySoloGuard internal constructor(
     private val repository: WatchTogetherRepository,
     private val roomSession: RoomSession,
     private val scope: CoroutineScope,
+    private val viewer: () -> String,
 ) {
+    private var askedBy = ""
     internal var pending by mutableStateOf<(() -> Unit)?>(null)
     internal var pendingFromHost by mutableStateOf(false)
 
@@ -84,6 +87,7 @@ class WatchPartySoloGuard internal constructor(
             start()
         } else {
             pendingFromHost = room.selfRole == MemberRole.Host
+            askedBy = viewer()
             pending = start
         }
     }
@@ -93,7 +97,8 @@ class WatchPartySoloGuard internal constructor(
         pending = null
         scope.launch {
             roomSession.depart().join()
-            start()
+            // Somebody else's by now: what the last viewer asked for doesn't start for them.
+            if (viewer() == askedBy) start()
         }
     }
 }
@@ -103,7 +108,8 @@ fun rememberWatchPartySoloGuard(): WatchPartySoloGuard {
     val repository: WatchTogetherRepository = koinInject()
     val roomSession: RoomSession = koinInject()
     val scope = rememberCoroutineScope()
-    return remember(repository, roomSession, scope) { WatchPartySoloGuard(repository, roomSession, scope) }
+    val soloPlayer: SoloPlayer = koinInject()
+    return remember(repository, roomSession, scope) { WatchPartySoloGuard(repository, roomSession, scope, soloPlayer::viewer) }
 }
 
 @Composable

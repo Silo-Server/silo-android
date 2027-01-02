@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
  * @param subtitle Secondary explanation or suggestion.
  * @param icon Icon displayed above the title. Defaults to an inbox icon.
  * @param modifier Optional modifier for the root layout.
+ * @param action Optional button below the text.
  */
 @Composable
 fun EmptyStateView(
@@ -33,6 +34,7 @@ fun EmptyStateView(
     subtitle: String? = null,
     icon: ImageVector = Icons.Outlined.Inbox,
     modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -72,6 +74,11 @@ fun EmptyStateView(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 24.dp),
             )
+        }
+
+        if (action != null) {
+            Spacer(modifier = Modifier.height(16.dp))
+            action()
         }
     }
 }

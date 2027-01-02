@@ -178,11 +178,12 @@ internal fun CollectionPosterRow(
     showCounts: Boolean = true,
     /** Off where the host draws its own heading, as a title page does. */
     showHeader: Boolean = true,
+    titleActions: List<RowTitleAction> = emptyList(),
 ) {
     val uniqueCards = remember(cards) { cards.distinctBy { it.rowKey } }
     val cardWidth = posterRowCardWidth()
     Column(modifier = modifier) {
-        if (showHeader) MediaRowHeader(title = title)
+        if (showHeader) MediaRowHeader(title = title, actions = titleActions)
         // Same gesture handling as MediaRow: a stricter slop for the row's
         // scroll, the stock one for the cards' taps.
         val baseViewConfiguration = LocalViewConfiguration.current

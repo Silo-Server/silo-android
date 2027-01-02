@@ -51,13 +51,14 @@ internal object SiloMenuColors {
     val Separator = Color.White.copy(alpha = 0.1f)
 }
 
-/** The app's dropdown menu: a [SiloMenuPopup] over the control that shares its parent layout. */
+/** The app's dropdown menu: a [SiloMenuPopup] over the control that shares its parent layout. [onClosed] is as there. */
 @Composable
 fun SiloDropdownMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     scrollState: ScrollState = rememberScrollState(),
+    onClosed: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val press = if (expanded) rememberMenuPress() else null
@@ -67,6 +68,7 @@ fun SiloDropdownMenu(
         modifier = modifier.widthIn(min = MenuDimens.minWidth),
         press = press,
         scrollState = scrollState,
+        onClosed = onClosed,
         content = content,
     )
 }

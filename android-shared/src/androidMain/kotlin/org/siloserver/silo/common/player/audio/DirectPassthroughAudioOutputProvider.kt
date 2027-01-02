@@ -19,10 +19,35 @@ import androidx.media3.exoplayer.audio.AudioOutput
 import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutput
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
+import androidx.media3.exoplayer.audio.ForwardingAudioOutput
 import org.siloserver.silo.common.diagnostics.SiloLog
 import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
+import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.math.abs
+
+/**
+ * A Shield starts consuming direct TrueHD only once the compressed track fills.
+ * Media3's 500 ms of buffered media can be much less than that byte count.
+ * Let the renderer keep writing before play(), stopping on backpressure or a
+ * bounded wait if a short stream or decoder cannot supply a full track.
+ */
+internal class TrueHdPreroll(private val capacity: () -> Int) {
+    private var queued = 0
+    private var backpressured = false
+    private var startMs: Long? = null
+
+    fun wrote(bytes: Int, consumed: Boolean) {
+        queued += bytes
+        if (!consumed) backpressured = true
+    }
+
+    fun shouldWait(nowMs: Long): Boolean {
+        if (backpressured || queued >= capacity()) return false
+        val start = startMs ?: nowMs.also { startMs = it }
+        return nowMs - start < 2_000
+    }
+}
 
 /** Primitive-returning nanosecond clock to avoid boxing `Long` on Media3's 5 ms poll path. */
 internal fun interface NanoClock {
@@ -50,7 +75,12 @@ internal fun interface NanoClock {
 @UnstableApi
 internal class DirectPassthroughAudioOutputProvider(
     context: Context,
+    private val primeTrueHd: Boolean = false,
 ) : AudioOutputProvider {
+    private var preroll: TrueHdPreroll? = null
+
+    fun waitingForTrueHd(): Boolean = preroll?.shouldWait(clock.elapsedRealtime()) == true
+
     private val appContext = context.applicationContext ?: context
     private val delegate = AudioTrackAudioOutputProvider.Builder(appContext).build()
     private val listeners = CopyOnWriteArraySet<AudioOutputProvider.Listener>()
@@ -136,6 +166,7 @@ internal class DirectPassthroughAudioOutputProvider(
     }
 
     override fun getAudioOutput(outputConfig: AudioOutputProvider.OutputConfig): AudioOutput {
+        preroll = null
         if (!shouldWrap(outputConfig)) {
             // Always route PCM/offload/virtual-device outputs through the live delegate so
             // replacement PCM tracks stay attached to delegate's live AudioCapabilitiesReceiver.
@@ -152,13 +183,40 @@ internal class DirectPassthroughAudioOutputProvider(
             runCatching { track.release() }
             throw AudioOutputProvider.InitializationException()
         }
-        return AudioTrackAudioOutput(
+        val output = AudioTrackAudioOutput(
             track,
             outputConfig,
             capabilityChangeListener,
             DEFAULT_MAX_PLAYBACK_SPEED,
             clock,
         )
+        if (!primeTrueHd || outputConfig.encoding != C.ENCODING_DOLBY_TRUEHD || outputConfig.isTunneling) {
+            return output
+        }
+        // For compressed tracks a frame is one byte. Routing can enlarge
+        // the buffer after construction, so read the current size at readiness.
+        val fill = TrueHdPreroll {
+            track.bufferSizeInFrames.takeIf { it > 0 } ?: outputConfig.bufferSize
+        }
+        preroll = fill
+        return object : ForwardingAudioOutput(output) {
+            override fun write(buffer: ByteBuffer, encodedAccessUnitCount: Int, presentationTimeUs: Long): Boolean {
+                val before = buffer.position()
+                val consumed = super.write(buffer, encodedAccessUnitCount, presentationTimeUs)
+                if (preroll === fill) fill.wrote(buffer.position() - before, consumed)
+                return consumed
+            }
+
+            override fun play() {
+                if (preroll === fill) preroll = null
+                super.play()
+            }
+
+            override fun release() {
+                if (preroll === fill) preroll = null
+                super.release()
+            }
+        }
     }
 
     override fun addListener(listener: AudioOutputProvider.Listener) {

@@ -25,9 +25,18 @@ data class Profile(
     @SerialName("has_pin") val hasPin: Boolean = false,
     @SerialName("is_child") val isChild: Boolean = false,
     @SerialName("max_content_rating") val maxContentRating: String? = null,
+    /** Hides titles an advisory service recommends for older viewers, 1 to 21. Null is no limit. */
+    @SerialName("max_advisory_age") val maxAdvisoryAge: Int? = null,
+    /** Also hides titles with no advisory age. No effect without [maxAdvisoryAge]. */
+    @SerialName("require_advisory_age") val requireAdvisoryAge: Boolean = false,
     @SerialName("quality_preference") val qualityPreference: String? = null,
     val language: String? = null,
     @SerialName("subtitle_language") val subtitleLanguage: String? = null,
+    /**
+     * The fallback subtitle language, "" for none. The server's profile doesn't
+     * carry it: [ActiveProfileStore] reads it from the settings. Null is unknown.
+     */
+    @kotlinx.serialization.Transient val subtitleFallbackLanguage: String? = null,
     @SerialName("preferred_metadata_language") val preferredMetadataLanguage: String? = null,
     @SerialName("subtitle_mode") val subtitleMode: String? = null,
     @SerialName("show_forced_subtitles") val showForcedSubtitles: Boolean? = null,
@@ -61,6 +70,9 @@ data class CreateProfileRequest(
     val pin: String? = null,
     @SerialName("is_child") val isChild: Boolean? = null,
     @SerialName("max_content_rating") val maxContentRating: String? = null,
+    /** Null omits it, as for [requireAdvisoryAge]. Set them only as [ProfilesResponse.advisoryAgeSupport] allows. */
+    @SerialName("max_advisory_age") val maxAdvisoryAge: Int? = null,
+    @SerialName("require_advisory_age") val requireAdvisoryAge: Boolean? = null,
     val language: String? = null,
     @SerialName("subtitle_language") val subtitleLanguage: String? = null,
     @SerialName("preferred_metadata_language") val preferredMetadataLanguage: String? = null,
@@ -85,6 +97,10 @@ data class UpdateProfileRequest(
     val pin: String? = null,
     @SerialName("is_child") val isChild: Boolean? = null,
     @SerialName("max_content_rating") val maxContentRating: String? = null,
+    /** Null leaves it unchanged and 0 clears it. Set it only as [ProfilesResponse.advisoryAgeSupport] allows. */
+    @SerialName("max_advisory_age") val maxAdvisoryAge: Int? = null,
+    /** Null leaves it unchanged. Set it only as [ProfilesResponse.advisoryAgeSupport] allows. */
+    @SerialName("require_advisory_age") val requireAdvisoryAge: Boolean? = null,
     @SerialName("quality_preference") val qualityPreference: String? = null,
     val language: String? = null,
     @SerialName("subtitle_language") val subtitleLanguage: String? = null,
@@ -110,12 +126,27 @@ data class ProfilesResponse(
      */
     @SerialName("max_profiles") val maxProfiles: Int? = null,
     @SerialName("farm_avatars_supported") val farmAvatarsSupported: Boolean = false,
+    /** The server has somewhere to keep uploaded profile pictures. */
+    @SerialName("avatar_upload_enabled") val avatarUploadEnabled: Boolean = false,
     /**
      * The server stores a per-profile requests switch and accepts
      * `requests_allowed` on create and update. Older servers reject the member.
      */
     @SerialName("requests_allowed_supported") val requestsAllowedSupported: Boolean = false,
+    val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
 )
+
+/**
+ * Which advisory-age members the server takes on create and update. Older
+ * servers reject the ones they don't know, and the limit came first.
+ */
+enum class AdvisoryAgeSupport {
+    None,
+    LimitOnly,
+
+    /** Also `require_advisory_age`, which hides titles with no advisory age. */
+    LimitAndRequire,
+}
 
 @Serializable
 data class VerifyPinRequest(

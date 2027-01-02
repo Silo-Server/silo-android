@@ -138,6 +138,11 @@ data class RemoteStart(
     val audio: Int?,
     val subtitle: Int?,
     val sourceName: String? = null,
+    /**
+     * The viewer picked [subtitle] on the title's page. A moved title names the track that
+     * was playing, whoever chose it, so that one is not known to be a pick.
+     */
+    val subtitlePicked: Boolean = false,
     /** The rest of the group already plays this title, so this player is cued to come in beside it. */
     val joining: Boolean = false,
     /** Episodes this screen has played in a row with nobody touching it, this one included. */
@@ -203,6 +208,7 @@ data class RemoteCommand(
         if (subtitlesOff && subtitle != null) return null
         return RemoteStart(
             id, attempt, item, file, seconds, paused, audio, if (subtitlesOff) -1 else subtitle, sourceName,
+            subtitlePicked = operationAction == "launch",
             joining = joinsGroup,
         )
     }

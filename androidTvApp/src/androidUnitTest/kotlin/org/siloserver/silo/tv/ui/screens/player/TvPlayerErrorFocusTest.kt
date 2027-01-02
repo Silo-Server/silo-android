@@ -72,10 +72,14 @@ class TvPlayerErrorFocusTest {
                 Box(Modifier.fillMaxSize().tvPlayerRootFocusTarget(rootFocus, showingError) {}) {
                     if (showingError) {
                         TvPlayerErrorScreen(
+                            player = null,
+                            ownMountInstanceId = null,
                             message = message,
                             onRetry = { actions += "retry" },
                             secondaryActionLabel = secondaryLabel,
                             onSecondaryAction = secondaryLabel?.let { { actions += "secondary" } },
+                            onGoBack = {},
+                            onOpenPartyPanel = null,
                             focusRequester = errorFocus,
                             hasFocus = { errorHasFocus },
                             onHasFocusChange = { errorHasFocus = it },

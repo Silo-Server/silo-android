@@ -1,6 +1,6 @@
 package org.siloserver.silo.model.server
 
-/** The profile row of the profile menu, on phone and TV. */
+/** The profile row of the profile menu, on TV. The phone opens its profile switcher from the menu instead. */
 enum class ProfileMenuRow {
     /** "Switch Profile": opens the open account's picker. */
     SwitchProfile,

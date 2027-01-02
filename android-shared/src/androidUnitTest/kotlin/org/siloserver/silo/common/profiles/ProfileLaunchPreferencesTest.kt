@@ -2,6 +2,8 @@ package org.siloserver.silo.common.profiles
 
 import android.content.SharedPreferences
 import org.siloserver.silo.common.player.ActivePlayerHolder
+import org.siloserver.silo.model.server.AccountEntry
+import org.siloserver.silo.model.server.CachedProfile
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -58,6 +60,28 @@ class ProfileLaunchPreferencesTest {
     }
 
     @Test
+    fun `with another account active, Automatic opens the last profile only when it has no PIN`() {
+        val store = ProfileLaunchPreferences(InMemoryPrefs()) { start }
+        val tile = LaunchTile(serverId = "server", accountId = "first", profileId = "last")
+        store.rememberTile(tile)
+        fun accounts(vararg profiles: CachedProfile) = listOf(
+            AccountEntry("first", "server", profileId = "last", cachedProfiles = profiles.toList()),
+            AccountEntry("second", "server"),
+        )
+        val open = accounts(CachedProfile("last", "Last"))
+        val locked = accounts(CachedProfile("last", "Last", hasPin = true))
+
+        assertNull(store.tileElsewhere(open, activeAccountId = "first"))
+        for (active in listOf("second", null)) {
+            assertEquals(LaunchTileElsewhere(tile, opensProfile = true), store.tileElsewhere(open, active))
+        }
+        for (protectedOrUnknown in listOf(locked, accounts())) {
+            assertNull(store.tileElsewhere(protectedOrUnknown, activeAccountId = "second"))
+            assertEquals(LaunchTileElsewhere(tile, opensProfile = false), store.tileElsewhere(protectedOrUnknown, activeAccountId = null))
+        }
+    }
+
+    @Test
     fun `Cast that stops while Silo is hidden starts the away clock, so Every Time asks`() {
         val store = ProfileLaunchPreferences(InMemoryPrefs()) { start }
         store.setBehavior(ProfileLaunchBehavior.EveryTime)
@@ -65,7 +89,7 @@ class ProfileLaunchPreferencesTest {
         val tracker = ProfileAwayTracker(store, ActivePlayerHolder(), isCasting = { casting })
 
         tracker.onBackground()
-        assertNull(store.state.value.backgroundedAtMs)
+        assertFalse(store.requiresSelectionAfterBackground(), "casting still uses the profile")
 
         casting = false
         tracker.onRemotePlaybackChanged()

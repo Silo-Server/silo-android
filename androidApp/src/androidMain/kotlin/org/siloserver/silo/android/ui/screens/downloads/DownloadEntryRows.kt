@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.downloads
 
 import androidx.compose.ui.platform.LocalConfiguration
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.util.formatBytes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -8,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -17,12 +19,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,24 +38,29 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import org.siloserver.silo.common.downloads.DownloadStorageLimit
+import org.siloserver.silo.common.downloads.DownloadWaitReason
+import org.siloserver.silo.common.downloads.DownloadWaitReasons
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
+import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.R as CommonR
@@ -59,6 +72,10 @@ import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.ebook.ebookFormatKey
 import org.siloserver.silo.model.ebook.isInAppReadableEbookFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
+import org.koin.compose.koinInject
+import org.siloserver.silo.common.i18n.isRightToLeftText
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 internal enum class DownloadRowAction {
     None,
@@ -71,13 +88,15 @@ internal fun downloadItemHidesArtwork(item: DownloadItem, prefs: EpisodeSpoilerP
     item.mediaType == DownloadMediaType.TvShow &&
         prefs.hidesImage(EpisodeSpoilers.isUnwatched(item.episodeUserData), item.posterIsEpisodeStill)
 
+/** Every download under this entry. */
+internal fun DownloadEntry.items(): List<DownloadItem> = when (this) {
+    is DownloadEntry.Single -> listOf(item)
+    is DownloadEntry.Season -> episodes.map { it.item }
+    is DownloadEntry.Series -> seasons.flatMap { it.episodes }.map { it.item }
+    is DownloadEntry.Author -> books.map { it.item }
+}
+
 internal fun downloadEntryHidesArtwork(entry: DownloadEntry, prefs: EpisodeSpoilerPrefs): Boolean {
-    fun items(node: DownloadEntry): List<DownloadItem> = when (node) {
-        is DownloadEntry.Single -> listOf(node.item)
-        is DownloadEntry.Season -> node.episodes.map { it.item }
-        is DownloadEntry.Series -> node.seasons.flatMap { it.episodes }.map { it.item }
-        is DownloadEntry.Author -> node.books.map { it.item }
-    }
     // A season row shows the series-wide poster, which may come from another
     // season's episode, so grouped rows name the download it came from.
     val declared = when (entry) {
@@ -85,7 +104,7 @@ internal fun downloadEntryHidesArtwork(entry: DownloadEntry, prefs: EpisodeSpoil
         is DownloadEntry.Series -> entry.posterSource
         else -> null
     }
-    val source = declared ?: items(entry).firstOrNull { it.posterUrl == entry.posterUrl } ?: return false
+    val source = declared ?: entry.items().firstOrNull { it.posterUrl == entry.posterUrl } ?: return false
     return downloadItemHidesArtwork(source, prefs)
 }
 
@@ -143,13 +162,17 @@ internal fun LazyListScope.renderSection(
     onOpenExternalDownload: (DownloadItem) -> Unit,
     onDeleteSingle: (DownloadItem) -> Unit,
     onDeleteEntry: (DownloadEntry) -> Unit,
+    transfers: DownloadTransferActions,
     onDeleteSection: (DownloadTypeSection) -> Unit,
+    bytesPerSecond: (String) -> Long,
     selecting: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onToggleSelect: (DownloadEntry) -> Unit = {},
+    monitoredSeriesIds: Set<String> = emptySet(),
 ) {
+    val sectionKey = section.mediaType?.wire ?: "downloading"
     item(
-        key = "section_header_${section.mediaType.wire}",
+        key = "section_header_$sectionKey",
         contentType = "download-section-header",
     ) {
         SectionHeaderRow(
@@ -160,18 +183,21 @@ internal fun LazyListScope.renderSection(
     }
     section.entries.forEach { entry ->
         item(
-            key = "section_${section.mediaType.wire}_entry_${entry.id}",
+            key = "section_${sectionKey}_entry_${entry.id}",
             contentType = "download-entry",
         ) {
             val content: @Composable () -> Unit = {
                 renderEntry(
                     entry = entry,
                     depth = 0,
+                    monitored = entry is DownloadEntry.Series && entry.seriesKey in monitoredSeriesIds,
                     onItemClick = onItemClick,
                     onReadEbook = onReadEbook,
                     onOpenExternalDownload = onOpenExternalDownload,
                     onDeleteSingle = onDeleteSingle,
                     onDeleteEntry = onDeleteEntry,
+                    bytesPerSecond = bytesPerSecond,
+                    transfers = transfers,
                 )
             }
             if (selecting) {
@@ -184,6 +210,55 @@ internal fun LazyListScope.renderSection(
                 content()
             }
         }
+    }
+}
+
+/**
+ * Downloads that ended without a playable file, above the media sections so
+ * they aren't lost among finished ones. Each says why and can be started again
+ * or removed. They hold nothing to free, so select mode leaves them out.
+ */
+internal fun LazyListScope.renderNeedsAttention(
+    items: List<DownloadItem>,
+    busyIds: Set<String>,
+    onRetry: (DownloadItem) -> Unit,
+    onDelete: (DownloadItem) -> Unit,
+) {
+    if (items.isEmpty()) return
+    item(key = "needs_attention_header", contentType = "download-section-header") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) { heading() }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(CommonR.string.downloads_manager_sectionNeedsAttention).displayUppercase(),
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = LocaleFormat.integer(items.size),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+        }
+    }
+    items(items, key = { "needs_attention_${it.id}" }, contentType = { "download-attention" }) { item ->
+        SingleRow(
+            item = item,
+            onItemClick = {},
+            onReadEbook = {},
+            onOpenExternalDownload = {},
+            onDeleteClick = { onDelete(item) },
+            onRetryClick = { onRetry(item) },
+            busy = item.id in busyIds,
+        )
     }
 }
 
@@ -235,11 +310,15 @@ private fun SelectableEntryRow(
 private fun renderEntry(
     entry: DownloadEntry,
     depth: Int,
+    monitored: Boolean = false,
     onItemClick: (DownloadItem) -> Unit,
     onReadEbook: (DownloadItem) -> Unit,
     onOpenExternalDownload: (DownloadItem) -> Unit,
     onDeleteSingle: (DownloadItem) -> Unit,
     onDeleteEntry: (DownloadEntry) -> Unit,
+    /** Only a top-level row can be running. */
+    bytesPerSecond: (String) -> Long = { 0 },
+    transfers: DownloadTransferActions,
 ) {
     val leftInset = (depth * 12).dp
     when (entry) {
@@ -250,6 +329,10 @@ private fun renderEntry(
             onReadEbook = { onReadEbook(entry.item) },
             onOpenExternalDownload = { onOpenExternalDownload(entry.item) },
             onDeleteClick = { onDeleteSingle(entry.item) },
+            bytesPerSecond = bytesPerSecond,
+            onPauseClick = { transfers.onPause(entry.item) },
+            onResumeClick = { transfers.onResume(entry.item) },
+            busy = entry.item.id in transfers.busyIds,
         )
 
         is DownloadEntry.Series -> ExpandableAggregateRow(
@@ -258,12 +341,14 @@ private fun renderEntry(
             // to episode rows under the series. Reduces visual clutter
             // for the common 1-season scenario.
             children = if (entry.seasons.size == 1) entry.seasons.first().episodes else entry.seasons,
+            monitored = monitored,
             modifier = Modifier.padding(start = leftInset),
             onItemClick = onItemClick,
             onReadEbook = onReadEbook,
             onOpenExternalDownload = onOpenExternalDownload,
             onDeleteSingle = onDeleteSingle,
             onDeleteEntry = onDeleteEntry,
+            transfers = transfers,
             depth = depth,
         )
 
@@ -276,6 +361,7 @@ private fun renderEntry(
             onOpenExternalDownload = onOpenExternalDownload,
             onDeleteSingle = onDeleteSingle,
             onDeleteEntry = onDeleteEntry,
+            transfers = transfers,
             depth = depth,
         )
 
@@ -288,6 +374,7 @@ private fun renderEntry(
             onOpenExternalDownload = onOpenExternalDownload,
             onDeleteSingle = onDeleteSingle,
             onDeleteEntry = onDeleteEntry,
+            transfers = transfers,
             depth = depth,
         )
     }
@@ -299,6 +386,7 @@ private fun SectionHeaderRow(
     onDeleteSection: () -> Unit,
     deleteEnabled: Boolean = true,
 ) {
+    val title = section.mediaType?.displayName ?: stringResource(CommonR.string.downloads_manager_sectionDownloading)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -307,7 +395,7 @@ private fun SectionHeaderRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = section.displayName.uppercase(),
+                text = title.uppercase(),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -328,7 +416,7 @@ private fun SectionHeaderRow(
         IconButton(onClick = onDeleteSection, enabled = deleteEnabled) {
             Icon(
                 imageVector = Icons.Default.Delete,
-                contentDescription = stringResource(CommonR.string.downloads_section_deleteAll, section.displayName),
+                contentDescription = stringResource(CommonR.string.downloads_section_deleteAll, title),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -343,6 +431,11 @@ private fun SingleRow(
     onReadEbook: () -> Unit,
     onOpenExternalDownload: () -> Unit,
     onDeleteClick: () -> Unit,
+    onRetryClick: (() -> Unit)? = null,
+    bytesPerSecond: (String) -> Long = { 0 },
+    onPauseClick: () -> Unit = {},
+    onResumeClick: () -> Unit = {},
+    busy: Boolean = false,
 ) {
     val ebookDetail = if (item.mediaType == DownloadMediaType.Ebook) {
         listOfNotNull(item.displayName, item.container?.uppercase()).joinToString(" · ")
@@ -354,6 +447,8 @@ private fun SingleRow(
     val canOpenExternally = downloadExternalOpenAvailable(item)
     val showPrimaryAction = rowAction != DownloadRowAction.None
     val showExternalAction = canOpenExternally && rowAction != DownloadRowAction.OpenExternally
+    val waits by koinInject<DownloadWaitReasons>().byId.collectAsStateWithLifecycle()
+    val wait = waits[item.id]?.takeIf { downloadShowsWait(item, it) }
 
     Row(
         modifier = modifier
@@ -398,18 +493,33 @@ private fun SingleRow(
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // A reason needs the row's width, and a failed download has no size to show.
+            item.failure?.let { failure ->
                 Text(
-                    text = formatBytes(item.fileSizeBytes, currentFormatLocale()),
+                    text = stringResource(failure.message),
+                    style = MaterialTheme.typography.labelSmall,
+                    // The scheme's error red is too dark to read at this size on the page.
+                    color = SiloAccent.Red,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            } ?: if (item.status == DownloadStatus.Downloading && item.fileSizeBytes > 0 && wait == null) {
+                Text(
+                    text = downloadTransferLine(item, bytesPerSecond),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                val waiting by DownloadStorageLimit.waiting.collectAsState()
-                val blocked = !item.isComplete && !item.isFailed && item.id in waiting
-                val isProblemStatus = blocked || item.status.isProblemStatus(item.isMissingLocal)
+            } else FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = if (blocked) stringResource(CommonR.string.downloads_device_storageFull) else downloadStatusLabel(
+                    text = downloadSizeText(item),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val isProblemStatus = wait == DownloadWaitReason.StorageLimit || item.status.isProblemStatus(item.isMissingLocal)
+                Text(
+                    text = wait?.let { downloadWaitLabel(stringResource(it.message), item.progress) } ?: downloadStatusLabel(
                         status = item.status,
                         progress = item.progress,
                         isMissingLocal = item.isMissingLocal,
@@ -423,6 +533,7 @@ private fun SingleRow(
                     },
                     fontWeight = if (isProblemStatus) FontWeight.SemiBold else FontWeight.Normal,
                 )
+                if (item.isComplete && item.isWatched) WatchedMark(item.mediaType)
             }
             if (!item.isComplete && !item.isFailed && item.progress > 0f) {
                 Spacer(modifier = Modifier.height(4.dp))
@@ -456,7 +567,30 @@ private fun SingleRow(
                 }
             }
         }
-        IconButton(onClick = onDeleteClick) {
+        onRetryClick?.let { retry ->
+            IconButton(onClick = retry, enabled = !busy) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = stringResource(CommonR.string.common_retry),
+                )
+            }
+        }
+        when (downloadTransferAction(item, wait)) {
+            DownloadTransferAction.Pause -> IconButton(onClick = onPauseClick, enabled = !busy) {
+                Icon(
+                    imageVector = Icons.Default.Pause,
+                    contentDescription = stringResource(CommonR.string.downloads_activeRow_pauseDownload),
+                )
+            }
+            DownloadTransferAction.Resume -> IconButton(onClick = onResumeClick, enabled = !busy) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = stringResource(CommonR.string.downloads_activeRow_resumeDownload),
+                )
+            }
+            null -> Unit
+        }
+        IconButton(onClick = onDeleteClick, enabled = !busy) {
             Icon(
                 imageVector = Icons.Default.Delete,
                 contentDescription = stringResource(CommonR.string.downloads_entry_remove),
@@ -482,14 +616,16 @@ private fun ExpandableAggregateRow(
     onOpenExternalDownload: (DownloadItem) -> Unit,
     onDeleteSingle: (DownloadItem) -> Unit,
     onDeleteEntry: (DownloadEntry) -> Unit,
+    transfers: DownloadTransferActions,
     depth: Int,
+    monitored: Boolean = false,
 ) {
     var expanded by remember(entry.id) { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth()) {
         AggregateRow(
             title = downloadEntryTitle(entry),
             subtitle = downloadEntrySubtitle(entry),
-            totalBytesUsed = entry.totalBytesUsed,
+            size = downloadEntrySize(entry),
             progress = entry.progress,
             isComplete = entry.isComplete,
             posterUrl = entry.posterUrl,
@@ -497,6 +633,7 @@ private fun ExpandableAggregateRow(
             hidden = downloadEntryHidesArtwork(entry, LocalEpisodeSpoilerPrefs.current),
             expanded = expanded,
             onToggleExpand = { expanded = !expanded },
+            monitored = monitored,
             onDelete = { onDeleteEntry(entry) },
         )
         AnimatedVisibility(visible = expanded) {
@@ -510,10 +647,33 @@ private fun ExpandableAggregateRow(
                         onOpenExternalDownload = onOpenExternalDownload,
                         onDeleteSingle = onDeleteSingle,
                         onDeleteEntry = onDeleteEntry,
+                        transfers = transfers,
                     )
                 }
             }
         }
+    }
+}
+
+/** A tick with "Watched", or "Finished" for a book, at the end of a download's status line. */
+@Composable
+private fun WatchedMark(mediaType: DownloadMediaType) {
+    val isBook = mediaType == DownloadMediaType.Audiobook || mediaType == DownloadMediaType.Ebook
+    // One piece, so a narrow row or large text moves the tick to the next line with its word.
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(modifier = Modifier.width(2.dp))
+        Text(
+            text = stringResource(if (isBook) CommonR.string.detail_audiobook_finished else CommonR.string.downloads_row_watched),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -531,23 +691,24 @@ private fun downloadEntryTitle(entry: DownloadEntry): String = when (entry) {
     else -> entry.title
 }
 
-/** An aggregate row's "N of M episodes" / "N of M books" progress line. */
+/** What an aggregate row holds: "8 episodes · 2 seasons", or "N of M episodes" / "N of M books" while some are missing. */
 @Composable
 private fun downloadEntrySubtitle(entry: DownloadEntry): String = when (entry) {
-    is DownloadEntry.Season -> pluralStringResource(
-        CommonR.plurals.downloads_entry_episodesDone,
-        entry.episodes.size,
-        entry.episodes.size,
-        LocaleFormat.integer(entry.completedCount),
-        LocaleFormat.integer(entry.episodes.size),
-    )
-    is DownloadEntry.Series -> pluralStringResource(
-        CommonR.plurals.downloads_entry_episodesDone,
-        entry.totalEpisodes,
-        entry.totalEpisodes,
-        LocaleFormat.integer(entry.completedEpisodes),
-        LocaleFormat.integer(entry.totalEpisodes),
-    )
+    is DownloadEntry.Season ->
+        if (entry.isComplete) episodeCount(entry.episodes.size) else episodesDone(entry.completedCount, entry.episodes.size)
+    is DownloadEntry.Series ->
+        if (entry.isComplete) {
+            val season = entry.seasons.singleOrNull()
+            val seasons = when {
+                season == null -> pluralStringResource(CommonR.plurals.downloads_seriesRow_seasons, entry.seasons.size, entry.seasons.size)
+                // Its row isn't shown, so nothing else names it. Below zero nobody knows which season it is.
+                season.seasonNumber >= 0 -> downloadEntryTitle(season)
+                else -> null
+            }
+            listOfNotNull(episodeCount(entry.totalEpisodes), seasons).joinToString(" · ")
+        } else {
+            episodesDone(entry.completedEpisodes, entry.totalEpisodes)
+        }
     is DownloadEntry.Author -> pluralStringResource(
         CommonR.plurals.downloads_entry_booksDone,
         entry.books.size,
@@ -558,13 +719,41 @@ private fun downloadEntrySubtitle(entry: DownloadEntry): String = when (entry) {
     is DownloadEntry.Single -> storedDownloadSubtitle(entry.subtitle, entry.item.mediaType).orEmpty()
 }
 
+@Composable
+private fun episodeCount(count: Int): String =
+    pluralStringResource(CommonR.plurals.downloads_seriesRow_episodes, count, count, LocaleFormat.integer(count))
+
+@Composable
+private fun episodesDone(done: Int, total: Int): String = pluralStringResource(
+    CommonR.plurals.downloads_entry_episodesDone, total, total, LocaleFormat.integer(done), LocaleFormat.integer(total),
+)
+
+/** An aggregate row's size, and for episodes how many are watched. */
+@Composable
+private fun downloadEntrySize(entry: DownloadEntry): String {
+    val episodes = when (entry) {
+        is DownloadEntry.Season -> entry.episodes
+        is DownloadEntry.Series -> entry.seasons.flatMap { it.episodes }
+        else -> emptyList()
+    }
+    val watchedCount = episodes.count { it.item.isWatched }
+    val watched = when (watchedCount) {
+        0 -> null
+        episodes.size -> stringResource(CommonR.string.downloads_seriesRow_allWatched)
+        else -> pluralStringResource(
+            CommonR.plurals.downloads_seriesRow_watchedCount, watchedCount, watchedCount, LocaleFormat.integer(watchedCount),
+        )
+    }
+    return listOfNotNull(isolated(formatBytes(entry.totalBytesUsed, currentFormatLocale())), watched).joinToString(" · ")
+}
+
 /**
  * A title saved with a download, as shown. The English placeholders a series
  * download is saved under when its title or numbers are unknown are stored
  * data, so they stay English there and show as the catalog's words here.
  */
 @Composable
-private fun storedDownloadTitle(stored: String, mediaType: DownloadMediaType): String =
+internal fun storedDownloadTitle(stored: String, mediaType: DownloadMediaType): String =
     if (mediaType == DownloadMediaType.TvShow && stored == DownloadEnqueuer.UNKNOWN_SERIES_TITLE) {
         stringResource(CommonR.string.downloads_entry_seriesFallback)
     } else {
@@ -576,7 +765,7 @@ private fun storedDownloadTitle(stored: String, mediaType: DownloadMediaType): S
  * movie's, which is its year as digits (D44), in the app's digits (D77).
  */
 @Composable
-private fun storedDownloadSubtitle(stored: String?, mediaType: DownloadMediaType): String? = when {
+internal fun storedDownloadSubtitle(stored: String?, mediaType: DownloadMediaType): String? = when {
     stored == DownloadEnqueuer.UNKNOWN_EPISODE_SUBTITLE -> stringResource(CommonR.string.downloads_entry_episodeFallback)
     mediaType == DownloadMediaType.Movie -> stored?.toIntOrNull()?.let { LocaleFormat.integer(it, currentNumberLocale()) } ?: stored
     else -> stored
@@ -590,7 +779,7 @@ private fun storedDownloadSubtitle(stored: String?, mediaType: DownloadMediaType
 private fun AggregateRow(
     title: String,
     subtitle: String,
-    totalBytesUsed: Long,
+    size: String,
     progress: Float,
     isComplete: Boolean,
     posterUrl: String?,
@@ -599,6 +788,7 @@ private fun AggregateRow(
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     onDelete: () -> Unit,
+    monitored: Boolean = false,
 ) {
     Row(
         modifier = Modifier
@@ -619,14 +809,25 @@ private fun AggregateRow(
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (monitored) {
+                    Icon(
+                        imageVector = Icons.Default.Sensors,
+                        contentDescription = stringResource(CommonR.string.downloads_seriesRow_monitored),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -635,7 +836,7 @@ private fun AggregateRow(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = formatBytes(totalBytesUsed, currentFormatLocale()),
+                text = size,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -676,6 +877,73 @@ private fun AggregateRow(
     }
 }
 
+/** "42% · 1.2 GB of 3 GB · 12 MB/s · 3 min left". The speed and the time left go away while nothing arrives. */
+@Composable
+private fun downloadTransferLine(item: DownloadItem, bytesPerSecond: (String) -> Long): String {
+    // Read each second: a stalled transfer reports nothing that would redraw the row and clear its last speed.
+    val speed by produceState(0L, item.id) {
+        while (true) {
+            value = bytesPerSecond(item.id)
+            delay(1_000)
+        }
+    }
+    val locale = currentFormatLocale()
+    val saved = isolated(formatBytes(item.fileSizeBytes, locale))
+    val sizeKnown = item.expectedBytes > 0
+    return listOfNotNull(
+        if (sizeKnown) LocaleFormat.percent((item.progress * 100).toInt()) else null,
+        if (sizeKnown) stringResource(CommonR.string.downloads_activity_bytes, saved, isolated(formatBytes(item.expectedBytes, locale))) else saved,
+        if (speed > 0) isolated(stringResource(CommonR.string.downloads_activeRow_speed, formatBytes(speed, locale))) else null,
+        if (speed > 0 && item.expectedBytes > item.fileSizeBytes) {
+            downloadTimeLeft((item.expectedBytes - item.fileSizeBytes) / speed)
+        } else null,
+    ).joinToString(" · ")
+}
+
+/** Keeps a number with its own unit in a right-to-left line, where "3 GB · 12 MB/s" would swap them. */
+@Composable
+private fun isolated(size: String): String = if (isRightToLeftText()) "\u2068$size\u2069" else size
+
+@Composable
+private fun downloadTimeLeft(seconds: Long): String {
+    val minutes = (seconds / 60.0).roundToInt()
+    return when {
+        minutes < 1 -> stringResource(CommonR.string.downloads_activeRow_underMinuteLeft)
+        minutes < 60 -> stringResource(CommonR.string.downloads_activeRow_minutesLeft, minutes)
+        else -> stringResource(CommonR.string.downloads_activeRow_hoursMinutesLeft, minutes / 60, minutes % 60)
+    }
+}
+
+/** What the Pause and Resume buttons do, and the downloads they can't act on yet. */
+internal class DownloadTransferActions(
+    val busyIds: Set<String>,
+    val onPause: (DownloadItem) -> Unit,
+    val onResume: (DownloadItem) -> Unit,
+)
+
+/** The button beside Remove on a download that isn't finished. */
+internal enum class DownloadTransferAction { Pause, Resume }
+
+internal fun downloadTransferAction(item: DownloadItem, wait: DownloadWaitReason?): DownloadTransferAction? = when {
+    item.status == DownloadStatus.Paused -> DownloadTransferAction.Resume
+    // It has no transfer to pause, and starts once its series has room.
+    wait == DownloadWaitReason.SeriesStorageLimit -> null
+    item.status in DownloadEnqueuer.PAUSABLE -> DownloadTransferAction.Pause
+    else -> null
+}
+
+/** What a download holds on this device. A paused one also says of how much. */
+@Composable
+private fun downloadSizeText(item: DownloadItem): String {
+    val locale = currentFormatLocale()
+    val saved = isolated(formatBytes(item.fileSizeBytes, locale))
+    return if (item.status == DownloadStatus.Paused && item.expectedBytes > 0) {
+        stringResource(CommonR.string.downloads_activity_bytes, saved, isolated(formatBytes(item.expectedBytes, locale)))
+    } else {
+        saved
+    }
+}
+
 /** A download row's status wording; [downloadStatusLabels] gives the catalog's. */
 internal class DownloadStatusLabels(
     val missingFile: String,
@@ -687,6 +955,7 @@ internal class DownloadStatusLabels(
     val ready: String,
     val failed: String,
     val cancelled: String,
+    val paused: String,
     val needsAttention: String,
 )
 
@@ -703,8 +972,24 @@ internal fun downloadStatusLabels(): DownloadStatusLabels {
         ready = resources.getString(CommonR.string.downloads_status_ready),
         failed = resources.getString(CommonR.string.downloads_status_failed),
         cancelled = resources.getString(CommonR.string.downloads_status_cancelled),
+        paused = resources.getString(CommonR.string.downloads_activeRow_paused),
         needsAttention = resources.getString(CommonR.string.downloads_status_needsAttention),
     ) }
+}
+
+/**
+ * Whether [item]'s row names [reason]. While the server prepares its file, the server is what it waits for,
+ * and a paused one waits for the viewer.
+ * The storage limit is only reached once the file is ready, so a row still at Preparing then is out of date.
+ */
+internal fun downloadShowsWait(item: DownloadItem, reason: DownloadWaitReason): Boolean =
+    !item.isComplete && !item.isFailed && item.status != DownloadStatus.Paused &&
+        (item.status != DownloadStatus.Preparing || reason == DownloadWaitReason.StorageLimit)
+
+/** "Waiting for Wi-Fi", with how far it got once it had started: "Waiting for Wi-Fi · 42%". */
+internal fun downloadWaitLabel(reason: String, progress: Float): String {
+    val percent = (progress.coerceIn(0f, 1f) * 100).toInt()
+    return if (percent > 0) "$reason · ${LocaleFormat.percent(percent)}" else reason
 }
 
 internal fun downloadStatusLabel(
@@ -728,6 +1013,10 @@ internal fun downloadStatusLabel(
         DownloadStatus.Completed -> labels.ready
         DownloadStatus.Failed -> labels.failed
         DownloadStatus.Cancelled -> labels.cancelled
+        DownloadStatus.Paused -> {
+            val percent = (progress.coerceIn(0f, 1f) * 100).toInt()
+            if (percent > 0) "${labels.paused} · ${LocaleFormat.percent(percent)}" else labels.paused
+        }
         DownloadStatus.Unknown -> labels.needsAttention
     }
 

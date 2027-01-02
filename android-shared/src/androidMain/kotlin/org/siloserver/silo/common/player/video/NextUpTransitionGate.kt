@@ -16,6 +16,10 @@ class NextUpTransitionGate {
     val isActive: Boolean
         get() = synchronized(this) { transition != null }
 
+    /** True until the successor has something to play. */
+    val awaitsMount: Boolean
+        get() = synchronized(this) { transition?.let { it.expectedMountToken == null } == true }
+
     @Synchronized
     fun begin(contentId: String): Boolean {
         if (contentId.isBlank() || transition != null) return false

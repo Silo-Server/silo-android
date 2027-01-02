@@ -17,6 +17,7 @@ import org.siloserver.silo.common.player.VideoSessionStartV3
 import org.siloserver.silo.common.player.video.VideoPlaybackStartRequest
 import org.siloserver.silo.common.player.video.VideoPlaybackStartResult
 import org.siloserver.silo.common.player.video.VideoPlaybackStarter
+import org.siloserver.silo.common.player.video.forVideoSource
 import org.siloserver.silo.common.player.video.PlaybackDiagnosticsCode
 import org.siloserver.silo.common.player.video.EpisodeSelectionHandoff
 import org.siloserver.silo.common.player.video.EpisodeSubtitleIntent
@@ -29,6 +30,7 @@ import org.siloserver.silo.common.player.video.resolveEpisodeAudioIntent
 import org.siloserver.silo.common.player.video.resolveEpisodeSubtitleIntent
 import org.siloserver.silo.common.player.video.resolvedPlaybackDelivery
 import org.siloserver.silo.common.player.video.serverTerminalUserMessage
+import org.siloserver.silo.common.player.video.channelRefusalMessageRes
 import org.siloserver.silo.common.player.video.terminalUserMessageRes
 import org.siloserver.silo.common.player.video.shouldReachServerForPlayback
 import org.siloserver.silo.common.settings.PlayerSettingsStore
@@ -164,7 +166,7 @@ class TvVideoPlaybackStarter(
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
-                    TvPlayerErrors.NETWORK_PREFIX + r.exception.message,
+                    TvPlayerErrors.network(r),
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
                 )
@@ -195,6 +197,16 @@ class TvVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
                 )
             }
+            val channel = request.channel
+            val channelResume = request.channelResume()
+            val channelVersion = channel?.choose(watchDetail.versions, watchDetail.playbackVariants, preferredQuality)
+            if (channel != null && channelVersion == null) {
+                return failure(
+                    request.contentId,
+                    TvPlayerErrors.NO_VERSIONS,
+                    diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
+                )
+            }
             // A file selected on the phone can disappear while the TV picker is open.
             // Its resume point and track indices cannot be applied to a substitute.
             if (room == null && request.versionChosen && request.preferredFileId != null &&
@@ -209,13 +221,16 @@ class TvVideoPlaybackStarter(
             val allowAlternateVersions = request.allowAlternateVersions()
             val resolvedEpisodeSelection = resolveTvPlaybackStartSelection(
                 // A room plays exactly its file; never a preferred or remembered one.
-                preferredFileId = room?.fileId ?: request.preferredFileId,
+                preferredFileId = room?.fileId ?: channelVersion?.fileId ?: request.preferredFileId,
                 episodeSelectionHandoff = request.episodeSelectionHandoff,
                 targetVersions = watchDetail.versions,
                 targetLastFileId = watchDetail.userData?.lastFileId,
                 preferredQuality = preferredQuality,
                 fromBeginning = isExplicitStartOver(request.resumePositionOverride),
                 targetVariants = watchDetail.playbackVariants,
+                preferredSubtitleLanguage = watchDetail.effectiveSubtitleLanguage,
+                subtitleMode = watchDetail.effectiveSubtitleMode,
+                fallbackSubtitleLanguage = watchDetail.effectiveSubtitleFallbackLanguage,
             )
             val version = watchDetail.versions.first { it.fileId == resolvedEpisodeSelection.fileId }
             // The server rejects -1, while the Ready result retains it for the
@@ -256,13 +271,13 @@ class TvVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED,
                 )
 
-            val capabilities = precomputedCapabilities
             val playbackContext = capabilityDetector.detectPlaybackContext(
                 formFactor = "tv",
                 appVersion = BuildConfig.VERSION_NAME,
                 dolbyVision = dolbyVision,
-                capabilities = capabilities,
+                capabilities = precomputedCapabilities,
             )
+            val capabilities = precomputedCapabilities.forVideoSource(version)
             // With no language set, or Original language, look for the item's
             // original language (a series' for an episode) before the default
             // track. Read from the detail cache only; unknown leaves the
@@ -291,7 +306,7 @@ class TvVideoPlaybackStarter(
             // Suppressed for Start Over / retry (request flag) and Watch Together
             // (roomId); the one rewound value drives both the server seek and the
             // player start so a transcode cut and the player position never disagree.
-            val suppressRewind = request.suppressResumeRewind || request.roomId != null || room != null ||
+            val suppressRewind = request.suppressResumeRewind || request.roomId != null || room != null || channel != null ||
                 org.siloserver.silo.model.playback.isExplicitStartOver(request.resumePositionOverride)
             // Per-profile setting (default 7; 0 = off). Read once per start.
             val rewindSeconds = playerSettingsStore.resumeRewindSecondsFlow.first().toDouble()
@@ -304,7 +319,9 @@ class TvVideoPlaybackStarter(
             }
             // A room starts at the room position, including an explicit zero;
             // personal resume never applies.
+            // A channel starts where the channel is when this request is built.
             val startRequestPosition = room?.positionSeconds
+                ?: request.channelStartPosition(channelResume)
                 ?: request.resumePositionOverride?.takeIf { request.remoteAttempt != null }
                 ?: rewound(
                 resolvePlaybackStartRequestPosition(
@@ -350,6 +367,14 @@ class TvVideoPlaybackStarter(
                     // asks Silo Direct: the shared start decides that, for the request as for the stream.
                     allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
                     pausedTimeout = true,
+                    // A channel play owns its progress, so the server writes no
+                    // resume point, history or watched state for it.
+                    progressPersistence = if (channel != null) {
+                        org.siloserver.silo.model.playback.ProgressPersistenceV3.CLIENT
+                    } else {
+                        org.siloserver.silo.model.playback.ProgressPersistenceV3.SERVER
+                    },
+                    origin = org.siloserver.silo.model.playback.PLAYBACK_ORIGIN_TV.takeIf { channel != null },
                     headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
                     remoteAttempt = request.remoteAttempt,
@@ -359,7 +384,7 @@ class TvVideoPlaybackStarter(
                 )
             ) {
                 is ApiResult.Success -> r.data
-                is ApiResult.Error -> return failure(
+                is ApiResult.Error -> if (r.code == 404 && channel?.fallBackToSchedule() == true) return start(request.onScheduledFile(channelResume)) else return failure(
                     request.contentId,
                     // direct_unavailable keeps the English it was answered with for the logs;
                     // the screen shows the Direct-unavailable stop.
@@ -374,7 +399,7 @@ class TvVideoPlaybackStarter(
                     if (r.exception is org.siloserver.silo.common.player.DirectPlanNotOpenedException) {
                         SERVER_TERMINAL_FALLBACK_MESSAGE
                     } else {
-                        TvPlayerErrors.NETWORK_PREFIX + r.exception.message
+                        TvPlayerErrors.network(r)
                     },
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
@@ -387,12 +412,15 @@ class TvVideoPlaybackStarter(
                     serverTerminalUserMessage(v3Start.message),
                     diagnosticsCode = PlaybackDiagnosticsCode.serverTerminal(v3Start.reason),
                     terminalReason = v3Start.reason,
-                    messageRes = terminalUserMessageRes(v3Start),
+                    messageRes = channelRefusalMessageRes(channel, v3Start.reason, watchDetail.versions)
+                        ?: terminalUserMessageRes(v3Start),
+                    retryable = v3Start.retryable,
                 )
                 VideoSessionStartV3.ServerUpgradeRequired -> return failure(
                     request.contentId,
                     TvPlayerErrors.SERVER_UPGRADE_MEDIA3,
                     diagnosticsCode = PlaybackDiagnosticsCode.SERVER_UPGRADE_REQUIRED,
+                    retryable = false,
                 )
             }
             val resolved = readyV3.session
@@ -405,6 +433,7 @@ class TvVideoPlaybackStarter(
             val effectiveFileId = resolved.mediaFileId.takeIf { it > 0 }
                 ?: readyV3.plan.effectiveMediaFileId
                 ?: version.fileId
+            channel?.play(effectiveFileId)
             if ((room != null && effectiveFileId != room.fileId) ||
                 (request.remoteAttempt != null && effectiveFileId != request.preferredFileId)
             ) {
@@ -438,16 +467,18 @@ class TvVideoPlaybackStarter(
             val playerStartPos = resolvePlaybackStartPosition(
                 // A reanchored stream may legitimately expose player time 0
                 // for a non-zero source time. Only Start Over's explicit zero
-                // may override that server-defined player coordinate.
+                // may override that server-defined player coordinate. A
+                // channel's zero is a place in it, not a Start Over.
                 overridePosition = request.resumePositionOverride
-                    .takeIf(::isExplicitStartOver),
+                    .takeIf { channel == null && isExplicitStartOver(it) },
                 sessionPosition = serverPlayerStartPos,
                 detailPosition = null,
             )
             val serverSourceStartPos = readyV3.plan.timeline.sourceStartSeconds
                 .takeIf { it.isFinite() && it >= 0.0 }
                 ?: resolved.position.coerceAtLeast(0.0)
-            val sourceStartPos = resolveTvSourceStartPosition(
+            // A channel asked for a moment of the version it chose; the server's answer is in the one that plays.
+            val sourceStartPos = if (channel != null) serverSourceStartPos else resolveTvSourceStartPosition(
                 startRequestPosition = startRequestPosition,
                 serverSourceStartPosition = serverSourceStartPos,
                 playerStartPosition = playerStartPos,
@@ -470,6 +501,7 @@ class TvVideoPlaybackStarter(
                         preparingParty = room?.preparation != null,
                         clientPlaybackContext = readyV3.clientPlaybackContext,
                         allowAlternateVersions = allowAlternateVersions,
+                        writesProgress = request.channel == null,
                     ),
                     session = resolved,
                     deferPublication = true,
@@ -499,7 +531,8 @@ class TvVideoPlaybackStarter(
             val result = VideoPlaybackStartResult.Ready(
                 contentId = request.contentId,
                 fileId = effectiveFileId,
-                versions = watchDetail.versions,
+                // A channel has one version: the one on air.
+                versions = if (channel != null) listOfNotNull(effectiveVersion) else watchDetail.versions,
                 fileResolution = effectiveVersion?.resolution
                     ?: readyV3.plan.effectiveRecipe.height?.let { "${it}p" },
                 sessionId = resolved.sessionId,
@@ -529,30 +562,31 @@ class TvVideoPlaybackStarter(
                     plannedTracks = resolved.subtitleUrls.orEmpty(),
                 ),
                 preferredAudioLanguage = effectivePreferredAudioLanguage,
-                // Blank normalizes to null on every rung: a canonical row
-                // holding JSON null ("no preference") arrives here as a
-                // present-but-empty string, and TV auto-selection reads a
-                // non-null blank language as an explicit "subtitles off".
-                preferredTextLanguage = watchDetail.effectiveSubtitleLanguage.orNullIfBlank()
-                    ?: activeProfile?.subtitleLanguage.orNullIfBlank(),
+                // An empty language is the viewer's own None (the server omits one
+                // nobody ever set), so the profile's language must not replace it.
+                preferredTextLanguage = (watchDetail.effectiveSubtitleLanguage ?: activeProfile?.subtitleLanguage)
+                    .orNullIfBlank(),
+                fallbackTextLanguage = watchDetail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
                 preferredSubtitleMode = watchDetail.effectiveSubtitleMode.orNullIfBlank()
                     ?: activeProfile?.subtitleMode.orNullIfBlank(),
                 showForcedSubtitles = watchDetail.effectiveShowForcedSubtitles
                     ?: activeProfile?.showForcedSubtitles
                     ?: true,
                 preferredSubtitleTrackSignature = watchDetail.effectiveSubtitleTrackSignature,
-                intro = effectiveVersion?.intro,
-                credits = effectiveVersion?.credits,
-                recap = effectiveVersion?.recap,
-                preview = effectiveVersion?.preview,
-                markerSegments = effectiveVersion?.markerSegments,
+                // Skip prompts and the next episode belong to a library
+                // title; a channel moves on by its schedule.
+                intro = effectiveVersion?.intro.takeIf { channel == null },
+                credits = effectiveVersion?.credits.takeIf { channel == null },
+                recap = effectiveVersion?.recap.takeIf { channel == null },
+                preview = effectiveVersion?.preview.takeIf { channel == null },
+                markerSegments = effectiveVersion?.markerSegments.takeIf { channel == null },
                 chapters = effectiveVersion?.chapters.orEmpty(),
-                seriesId = watchDetail.seriesId,
+                seriesId = watchDetail.seriesId.takeIf { channel == null },
                 seriesTitle = watchDetail.seriesTitle,
                 year = watchDetail.year,
                 contentType = watchDetail.type,
-                seasonNumber = watchDetail.seasonNumber,
-                episodeNumber = watchDetail.episodeNumber,
+                seasonNumber = watchDetail.seasonNumber.takeIf { channel == null },
+                episodeNumber = watchDetail.episodeNumber.takeIf { channel == null },
                 episodeLabels = watchDetail.episodeLabels,
                 airDate = watchDetail.airDate,
                 watchDetail = watchDetail,
@@ -566,7 +600,7 @@ class TvVideoPlaybackStarter(
         } catch (e: Exception) {
             discardUnpublishedSession(unpublishedSessionId, lifecycleAdopted)
             Log.e(TAG, "Error loading content", e)
-            failure(request.contentId, TvPlayerErrors.UNEXPECTED_PREFIX + e.message, e, PlaybackDiagnosticsCode.UNEXPECTED)
+            failure(request.contentId, TvPlayerErrors.PLAYBACK_FAILED, e, PlaybackDiagnosticsCode.UNEXPECTED)
         }
     }
 
@@ -597,9 +631,10 @@ class TvVideoPlaybackStarter(
         terminalReason: String? = null,
         @StringRes messageRes: Int? = null,
         directUnavailable: Boolean = false,
+        retryable: Boolean = true,
     ): VideoPlaybackStartResult.Error {
-        // Log the throwable here instead of stashing it on the (unread) result —
-        // the message already carries the human-facing detail.
+        // Log the throwable here: the message leaves its detail out, since the
+        // screen shows the message.
         if (cause != null) Log.w(TAG, "Playback start failed: $message", cause)
         return VideoPlaybackStartResult.Error(
             contentId = contentId,
@@ -608,6 +643,7 @@ class TvVideoPlaybackStarter(
             terminalReason = terminalReason,
             messageRes = messageRes,
             directUnavailable = directUnavailable,
+            retryable = retryable,
         )
     }
 
@@ -670,6 +706,9 @@ fun resolveTvPlaybackStartSelection(
     /** A start from the beginning opens a multi-part item at its first part. */
     fromBeginning: Boolean = false,
     targetVariants: List<org.siloserver.silo.model.catalog.PlaybackVariant> = emptyList(),
+    preferredSubtitleLanguage: String? = null,
+    subtitleMode: String? = null,
+    fallbackSubtitleLanguage: String? = null,
 ): ResolvedEpisodeSelection {
     require(targetVersions.isNotEmpty()) { "targetVersions must not be empty" }
 
@@ -690,6 +729,9 @@ fun resolveTvPlaybackStartSelection(
             catalogTracks = selectedVersion.subtitleTracks.orEmpty(),
             plannedTracks = emptyList(),
         ),
+        preferredLanguage = preferredSubtitleLanguage,
+        subtitleMode = subtitleMode,
+        fallbackLanguage = fallbackSubtitleLanguage,
     )
     // Audio travels the same way subtitles do — by what the track IS, not where
     // it sat. The next episode's list is a different list, so a remembered

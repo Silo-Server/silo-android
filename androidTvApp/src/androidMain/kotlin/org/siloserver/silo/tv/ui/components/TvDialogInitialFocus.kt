@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.components
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -10,11 +11,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.delay
 import org.siloserver.silo.tv.ui.focus.TvFocusAcquisitionBudgetMillis
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.theme.mirroredEntry
 
 private const val TvDialogInitialFocusRetryDelayMillis = 60L
 
@@ -77,5 +86,34 @@ internal fun rememberTvDialogInitialFocus(
             runCatching { focusManager.moveFocus(FocusDirection.Enter) }
         }
     }
-    return Modifier.onFocusChanged { overlayHasFocus = it.hasFocus }
+    // Android focuses a new window's top left item before [target] is asked for. In a
+    // mirrored layout that is the last item of its row, so [target] takes that focus.
+    val mirroredEntry = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
+        Modifier.mirroredEntry(target).focusGroup()
+    } else {
+        Modifier
+    }
+    return Modifier
+        .onFocusChanged { overlayHasFocus = it.hasFocus }
+        .then(mirroredEntry)
+}
+
+private val SelectKeys = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
+
+/**
+ * Swallows what is left of the Select press that opened an overlay. A hold
+ * opens it while Select is still down, and its first row takes focus at once,
+ * so the repeats and the key-up would act on that row as a fresh selection. A
+ * press that begins in the overlay is the viewer's own and ends the wait. A
+ * new [key] starts another wait, for a row that focus is sent to again.
+ */
+@Composable
+internal fun Modifier.ignoreOpeningSelectPress(key: Any? = Unit): Modifier {
+    var awaitingRelease by remember(key) { mutableStateOf(true) }
+    return onPreviewKeyEvent { event ->
+        if (!awaitingRelease || event.key !in SelectKeys) return@onPreviewKeyEvent false
+        val newPress = event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0
+        if (newPress || event.type == KeyEventType.KeyUp) awaitingRelease = false
+        !newPress
+    }
 }

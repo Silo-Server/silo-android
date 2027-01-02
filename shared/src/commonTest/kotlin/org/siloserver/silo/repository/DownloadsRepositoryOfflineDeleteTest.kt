@@ -63,6 +63,9 @@ private class FakeApi(
         log += "delete:$id"
         return deleteResult(id)
     }
+    /** As the server does: an entry it already has for the file, or a new one. */
+    override suspend fun create(request: org.siloserver.silo.model.download.DownloadRequest, scope: org.siloserver.silo.network.AuthScopeSnapshot?) =
+        ApiResult.Success(serverList.firstOrNull { it.mediaFileId == request.fileId } ?: rec("new", request.fileId!!).also { serverList += it })
 }
 
 class DownloadsRepositoryOfflineDeleteTest {
@@ -94,6 +97,58 @@ class DownloadsRepositoryOfflineDeleteTest {
         api.serverList = emptyList()
         repo.refresh(serverId = "s", profileId = "p")
         assertEquals(listOf("foreign", "legacy"), rows.map { it.recordId })
+    }
+
+    @Test
+    fun `a download deleted offline and asked for again gets a new entry and the delete waits for the old file`() = runTest {
+        val scope = org.siloserver.silo.network.AuthScopeSnapshot("s", "p", "https://example.invalid", null, identityGeneration = 0)
+        val authority = org.siloserver.silo.network.DurableLoginAuthority("login", scope)
+        val owners = object : org.siloserver.silo.network.DurableLoginAuthorityProvider {
+            override suspend fun snapshotDurableLoginAuthority() = authority
+        }
+        val devices = object : org.siloserver.silo.network.DeviceMetadataProvider {
+            override suspend fun current() = org.siloserver.silo.network.SiloDeviceMetadata("device", "test", "android")
+        }
+        val queued = FakeDeletionPort()
+        val port = object : DownloadDeletionPort by queued {
+            override suspend fun pendingForScope(serverId: String, accountId: String, profileId: String) =
+                queued.pendingForScope(serverId, accountId, profileId)
+                    .map { it.copy(loginId = "login", origin = scope.serverUrl, deviceId = "device") }
+        }
+        val api = FakeApi(serverList = listOf(rec("old", 1)))
+        api.deleteResult = { id -> api.serverList = api.serverList.filterNot { it.id == id }; ApiResult.Success(Unit) }
+        val cleanup = FakeCleanup(mutableListOf(), succeeds = false)
+        val repo = DownloadsRepository(api, port, owners, devices, org.siloserver.silo.network.DefaultIdentityTransitionBarrier(), cleanup)
+        repo.enqueueDurableDelete("s", "", "p", "old", mediaFileId = 1)
+
+        repo.create(org.siloserver.silo.model.download.DownloadRequest(contentId = "tt1", fileId = 1))
+        repo.refresh(serverId = "s", profileId = "p")
+
+        assertEquals(listOf("new"), repo.records.first().map { it.id })
+        assertEquals(setOf("old"), port.allPendingRecordIds())
+
+        cleanup.succeeds = true
+        repo.refresh(serverId = "s", profileId = "p")
+        assertEquals(emptySet(), port.allPendingRecordIds())
+    }
+
+    @Test
+    fun `a profile switch while saved downloads are read keeps them out of the next profile`() = runTest {
+        fun login(profileId: String) = org.siloserver.silo.network.DurableLoginAuthority(
+            "login", org.siloserver.silo.network.AuthScopeSnapshot("s", profileId, "https://example.invalid", null, identityGeneration = 0))
+        var active = login("first")
+        val owners = object : org.siloserver.silo.network.DurableLoginAuthorityProvider {
+            override suspend fun snapshotDurableLoginAuthority() = active
+        }
+        val repo = DownloadsRepository(FakeApi(), FakeDeletionPort(), owners,
+            identityTransitions = org.siloserver.silo.network.DefaultIdentityTransitionBarrier())
+
+        val switchedDuringRead = repo.seedSaved("s", "", "first") { active = login("second"); listOf(rec("first-only", 1)) }
+        val switchedBeforeRead = repo.seedSaved("s", "", "first") { listOf(rec("first-only", 1)) }
+
+        assertEquals(emptySet(), switchedDuringRead + switchedBeforeRead)
+        assertEquals(emptyList(), repo.records.first())
+        assertEquals(setOf("second-own"), repo.seedSaved("s", "", "second") { listOf(rec("second-own", 2)) })
     }
 
     @Test

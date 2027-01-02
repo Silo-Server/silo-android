@@ -97,6 +97,45 @@ class SiloDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migration17To18KeepsDownloadsAndLeavesOldFailuresWithoutAReason() {
+        val name = "migration-17-to-18"
+        migrationHelper.createDatabase(name, 17).use { database ->
+            database.execSQL(
+                "INSERT INTO downloads (serverId, accountId, profileId, mediaFileId, recordId, contentId, title, mediaType, status, kind, " +
+                    "fileSize, bytesSent, createdAt, updatedAtMs) VALUES ('s', 'a', 'p', 7, 'r7', 'movie', 'T', 'movie', 'failed', " +
+                    "'queued', 1, 1, '2026-10-01T00:00:00Z', 1)",
+            )
+        }
+        migrationHelper.runMigrationsAndValidate(name, 18, true).use { database ->
+            database.query("SELECT recordId, status, failureCode FROM downloads").use { cursor ->
+                assertEquals(true, cursor.moveToFirst())
+                assertEquals("r7", cursor.getString(0))
+                assertEquals("failed", cursor.getString(1))
+                assertEquals(true, cursor.isNull(2))
+            }
+        }
+    }
+
+    @Test
+    fun migration18To19ReplacesTheUnusedSubscriptionsAndKeepsDownloads() {
+        val name = "migration-18-to-19"
+        migrationHelper.createDatabase(name, 18).use { database ->
+            database.execSQL(
+                "INSERT INTO downloads (serverId, accountId, profileId, mediaFileId, recordId, contentId, title, mediaType, status, kind, " +
+                    "fileSize, bytesSent, createdAt, updatedAtMs) VALUES ('s', 'a', 'p', 7, 'r7', 'movie', 'T', 'movie', 'completed', " +
+                    "'queued', 1, 1, '2026-10-01T00:00:00Z', 1)",
+            )
+        }
+        migrationHelper.runMigrationsAndValidate(name, 19, true).use { database ->
+            database.query("SELECT recordId, batchId FROM downloads").use { cursor ->
+                assertEquals(true, cursor.moveToFirst())
+                assertEquals("r7", cursor.getString(0))
+                assertEquals(true, cursor.isNull(1))
+            }
+        }
+    }
+
     @get:Rule
     val migrationHelper =
         MigrationTestHelper(

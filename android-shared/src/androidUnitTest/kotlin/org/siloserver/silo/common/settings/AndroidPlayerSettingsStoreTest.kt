@@ -40,6 +40,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -435,6 +436,35 @@ class AndroidPlayerSettingsStoreTest {
         assertTrue(store.autoSkipCreditsFlow.first())
     }
 
+    // ---- Live TV buffer (revision 39) ----------------------------------
+
+    @Test
+    fun `the live buffer is a number of this device and unknown to an older server`() = runTest {
+        val key = PlaybackSettingsKeys.LiveBufferSeconds
+        var revision = capabilitiesAt(38)
+        val api = FakeSettingsApi(effective = mapOf(defaulted(key, JsonPrimitive(5))))
+        val store = brightnessStore({ revision }, api, "live_buffer")
+        store.refreshFromServer()
+        assertFalse(key in api.requestedKeys, "one unknown key fails the whole read")
+        assertNull(store.liveBufferSecondsFlow.first())
+
+        revision = capabilitiesAt(39)
+        store.refreshFromServer()
+        assertEquals(5, store.liveBufferSecondsFlow.first())
+        assertFalse(key in store.deviceOverrideKeysFlow.first())
+
+        store.setLiveBufferSeconds(10)
+        assertEquals(10, store.liveBufferSecondsFlow.first())
+        assertTrue(key in store.deviceOverrideKeysFlow.first())
+        val write = fakeFlusher.calls.last()
+        assertEquals(JsonPrimitive(10), encodeSettingWireValue(write.key, requireNotNull(write.value)))
+
+        store.setLiveBufferSeconds(null)
+        assertTrue(fakeFlusher.calls.last().let { it.isDelete && it.key == key })
+        assertEquals(5, store.liveBufferSecondsFlow.first())
+        assertFalse(key in store.deviceOverrideKeysFlow.first())
+    }
+
     // ---- Subtitle brightness (revision 32) -----------------------------
 
     private fun brightnessStore(
@@ -729,7 +759,7 @@ private class FakeServerSettingsFlusher : ServerSettingsFlusher {
 
     /** Keys whose write is still queued after a flush, as offline would leave them. */
     var pending: Set<String> = emptySet()
-    override fun pendingKeys(profileId: String): Set<String> = pending
+    override fun pendingKeys(ownerKey: String): Set<String> = pending
 }
 
 /**

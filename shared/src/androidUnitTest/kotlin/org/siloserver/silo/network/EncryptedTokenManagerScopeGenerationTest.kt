@@ -256,6 +256,33 @@ class EncryptedTokenManagerScopeGenerationTest {
         assertEquals("account-b-refresh", manager.getRefreshToken())
     }
 
+    @Test
+    fun onlyAnUnusedServerIsRemovedAndARefusalIsNotAnnounced() = runTest {
+        val preferences = seededRegistryPreferences("server-a", AndroidServerRegistry.KEY_ACCOUNTS_MIGRATED to true)
+        val transitions = DefaultIdentityTransitionBarrier()
+        val registry = AndroidServerRegistry(preferences, identityTransitions = transitions)
+        val manager = EncryptedTokenManagerImpl(preferences, registry, identityTransitions = transitions)
+        manager.signIn("server-a", "access", "refresh")
+        val observed = mutableListOf<IdentityTransition>()
+        transitions.installObserverForTests(observed::add)
+
+        assertFalse(registry.removeIfUnused("server-a"))
+        assertTrue(observed.isEmpty())
+        assertEquals("access", manager.getAccessToken())
+
+        assertTrue(registry.removeIfUnused("server-b"))
+        assertEquals(listOf("server-a"), registry.entries.value.map { it.id })
+    }
+
+    /** Signed out by a version with one account per server, which kept its data for the next account there. */
+    @Test
+    fun aServerWhoseDataNobodyClaimedYetIsNotUnused() = runTest {
+        val registry = AndroidServerRegistry(seededRegistryPreferences(activeServerId = "server-a"))
+
+        assertFalse(registry.removeIfUnused("server-b"))
+        assertEquals(setOf("server-a", "server-b"), registry.entries.value.map { it.id }.toSet())
+    }
+
     // accessTokenExpiresWithin: whether the approver renews a scope's token
     // before looking a TV's code up (TV sign-in spec).
 

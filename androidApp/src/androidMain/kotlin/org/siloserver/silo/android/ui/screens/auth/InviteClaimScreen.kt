@@ -20,6 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -38,6 +39,8 @@ import org.siloserver.silo.android.ui.components.marquee.MarqueeSeparator
 import org.siloserver.silo.android.ui.components.marquee.MarqueeStage
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTextField
 import org.siloserver.silo.android.ui.components.marquee.MarqueeWordmark
+import org.siloserver.silo.android.ui.components.marquee.discardingAutofill
+import org.siloserver.silo.android.ui.components.marquee.settlingAutofill
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.common.ui.marquee.MarqueeScrimStyle
@@ -54,9 +57,12 @@ fun InviteClaimScreen(
     token: String,
     onNavigateToLogin: () -> Unit,
     onClaimComplete: () -> Unit,
+    onLeave: () -> Unit,
     viewModel: InviteClaimViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val settleAutofill = settlingAutofill()
+    val claim = { viewModel.onClaimClick(settleAutofill) }
 
     LaunchedEffect(serverUrl, token) {
         viewModel.load(serverUrl, token)
@@ -75,7 +81,7 @@ fun InviteClaimScreen(
             body = stringResourceWithNames(CommonR.string.account_invite_cleartextBody, ServerBranding.hostLabel(origin)),
             confirmLabel = stringResource(CommonR.string.setup_cleartext_connect),
             destructive = false,
-            onConfirm = viewModel::onConfirmCleartext,
+            onConfirm = { viewModel.onConfirmCleartext(settleAutofill) },
             onDismiss = viewModel::onCancelCleartext,
         )
     }
@@ -83,6 +89,8 @@ fun InviteClaimScreen(
     MarqueeStage(
         scrim = MarqueeScrimStyle.BottomDeep,
         frostStart = 0.40f,
+        onBack = discardingAutofill(onLeave),
+        blockBack = state.isSubmitting,
         topBar = { MarqueeWordmark() },
     ) {
         when {
@@ -175,7 +183,9 @@ fun InviteClaimScreen(
                         onValueChange = viewModel::onPasswordChanged,
                         icon = Icons.Outlined.Lock,
                         placeholder = stringResource(CommonR.string.tvSignIn_form_passwordPlaceholder),
+                        contentType = ContentType.NewPassword,
                         isSecure = true,
+                        enabled = !state.isSubmitting,
                     )
                     MarqueeSeparator()
                     MarqueeTextField(
@@ -183,15 +193,17 @@ fun InviteClaimScreen(
                         onValueChange = viewModel::onConfirmPasswordChanged,
                         icon = Icons.Outlined.Lock,
                         placeholder = stringResource(CommonR.string.account_invite_confirmPassword),
+                        contentType = ContentType.NewPassword,
                         isSecure = true,
                         imeAction = ImeAction.Go,
-                        onImeAction = viewModel::onClaimClick,
+                        onImeAction = claim,
+                        enabled = !state.isSubmitting,
                     )
                 }
                 state.error?.let { MarqueeErrorText(it.text(), Modifier.padding(top = 10.dp)) }
                 MarqueeButton(
                     text = stringResource(if (state.isSubmitting) CommonR.string.account_create_creating else CommonR.string.account_create_submit),
-                    onClick = viewModel::onClaimClick,
+                    onClick = claim,
                     isLoading = state.isSubmitting,
                     enabled = !state.isSubmitting,
                     modifier = Modifier.padding(top = 14.dp),

@@ -22,6 +22,10 @@ data class WatchPartyPlaybackContext(
     val preparation: WatchPartyPreparation? = null,
 )
 
+/** Whether both are the same title and file of the same room, wherever playback stands. Two nulls match. */
+fun WatchPartyPlaybackContext?.sameEpochAs(other: WatchPartyPlaybackContext?): Boolean =
+    this?.roomId == other?.roomId && this?.selectionRevision == other?.selectionRevision && this?.fileId == other?.fileId
+
 /**
  * The playback context for a playing room, or null when the room is not
  * playing or has not resolved its file yet.

@@ -38,6 +38,7 @@ import org.koin.core.parameter.parametersOf
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.components.rememberProfileServerUrl
+import org.siloserver.silo.common.watchparty.WatchPartyPreviews
 import org.siloserver.silo.common.watchparty.watchPartyNameList
 import org.siloserver.silo.model.watchtogether.ItemMemberState
 import org.siloserver.silo.model.watchtogether.MemberRole
@@ -47,6 +48,7 @@ import org.siloserver.silo.model.watchtogether.Suggestion
 import org.siloserver.silo.repository.WatchTogetherRepository
 import org.siloserver.silo.tv.ui.focus.TvControlState
 import org.siloserver.silo.tv.ui.focus.TvRestoreFocusOnModalDismiss
+import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
@@ -78,7 +80,6 @@ fun TvWatchPartyLobbyScreen(
     /** Opened because the host stopped playback. */
     hostStopped: Boolean,
     onOpenPlayer: (WatchPartyDestination.Player) -> Unit,
-    onOpenDetail: (contentId: String) -> Unit,
     onEnded: () -> Unit,
     onLeft: () -> Unit,
     onBack: () -> Unit,
@@ -87,6 +88,7 @@ fun TvWatchPartyLobbyScreen(
         parameters = { parametersOf(roomId) },
     ),
     repository: WatchTogetherRepository = koinInject(),
+    previews: WatchPartyPreviews = koinInject(),
 ) {
     val state by viewModel.state.collectAsState()
     val destination by viewModel.destination.collectAsState()
@@ -148,7 +150,16 @@ fun TvWatchPartyLobbyScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val latestActionableIds by rememberUpdatedState(actionableIds)
     val latestSuggestionIds by rememberUpdatedState(suggestions.map { it.id })
-    val anchorKey = room?.let { tvPartyAnchorKey(it, state.features, suggestions) } ?: PARTY_KEY_BACK
+    val staged = rememberTvStagedPreview(
+        contentId = room?.selectedContentId,
+        fileId = room?.selectedFileId,
+        libraryId = room?.selectedLibraryId,
+        suggestions = suggestions,
+        refreshKey = room?.phase,
+    )
+    val anchorKey = room
+        ?.let { tvPartyAnchorKey(it, state.features, suggestions, staged?.unavailable == true) }
+        ?: PARTY_KEY_BACK
     val latestAnchorKey by rememberUpdatedState(anchorKey)
 
     // Remember which card had focus, so a card that vanishes under focus
@@ -189,13 +200,19 @@ fun TvWatchPartyLobbyScreen(
     // lands); while the viewer still sits on the old one, focus follows.
     var initialFocusClaimed by rememberSaveable { mutableStateOf(false) }
     var previousAnchor by remember { mutableStateOf<String?>(null) }
+    // Read while composing: when the old anchor's button goes away (the title
+    // turns out to be refused), its focus is gone before the effect runs.
+    val satOnOldAnchor = remember(anchorKey) { focus.isFocused(previousAnchor) }
     LaunchedEffect(room != null, anchorKey, modalOpen) {
         if (room == null || modalOpen) return@LaunchedEffect
         val previous = previousAnchor
         previousAnchor = anchorKey
-        val follow = previous != null && previous != anchorKey && focus.isFocused(previous)
+        val follow = previous != null && previous != anchorKey && (satOnOldAnchor || focus.isFocused(previous))
         if (initialFocusClaimed && !follow) return@LaunchedEffect
         val target = focus.requester(anchorKey)
+        // At once: the new anchor is often on screen already, and waiting for the
+        // first retry shows focus passing through whichever button took it.
+        if (follow) target.claimFocusOrReport(target = "watch_party_lobby_anchor", action = "follow")
         requestFocusUntilObserved(
             maxAttempts = 20,
             awaitAttempt = { delay(60) },
@@ -247,13 +264,6 @@ fun TvWatchPartyLobbyScreen(
             showStopped = false
         }
     }
-    val staged = rememberTvStagedPreview(
-        contentId = room?.selectedContentId,
-        fileId = room?.selectedFileId,
-        libraryId = room?.selectedLibraryId,
-        suggestions = suggestions,
-        refreshKey = room?.phase,
-    )
     val stagedId = room?.selectedContentId?.takeIf { it.isNotBlank() }
     val memberState by produceState<ItemMemberState?>(initialValue = null, stagedId) {
         value = null
@@ -307,7 +317,7 @@ fun TvWatchPartyLobbyScreen(
                     onVote = viewModel::vote,
                     onQueue = { suggestion ->
                         queuedCard = suggestion
-                        queue(viewModel, suggestion)
+                        queue(viewModel, previews, suggestion)
                     },
                     onSuggestionMenu = { suggestion ->
                         if (suggestionMenuRows(room, suggestion, state.features).isNotEmpty()) {
@@ -324,20 +334,16 @@ fun TvWatchPartyLobbyScreen(
         // Host-pick hosts stage their pick; everyone else suggests.
         val stages = purpose == PICK_SELECT && state.features?.stagedSelection == true
         TvWatchPartyPicker(
-            stages = stages,
+            mode = if (stages) TvPartyPickMode.Stage else TvPartyPickMode.Suggest,
             members = room.members,
             memberState = if (state.features?.memberState == true) viewModel::memberState else null,
             onPick = { item ->
                 pickerPurpose = null
-                TvWatchPartyPreviews.put(item)
+                previews.put(item)
                 if (stages) {
                     opener = PARTY_KEY_PRIMARY
                     viewModel.stage(item)
                 } else viewModel.suggest(item)
-            },
-            onOpenSeries = { contentId ->
-                pickerPurpose = null
-                onOpenDetail(contentId)
             },
             onDismiss = { pickerPurpose = null },
         )
@@ -403,7 +409,7 @@ fun TvWatchPartyLobbyScreen(
                             SuggestionMenuRow.StartThisOne -> viewModel.promote(menuSuggestion)
                             SuggestionMenuRow.Queue -> {
                                 opener = PARTY_KEY_PRIMARY
-                                queue(viewModel, menuSuggestion)
+                                queue(viewModel, previews, menuSuggestion)
                             }
                             SuggestionMenuRow.Remove -> viewModel.remove(menuSuggestion)
                         }
@@ -447,8 +453,8 @@ private const val PICK_SELECT = "select"
 private const val PICK_SUGGEST = "suggest"
 internal const val PARTY_KEY_BACK = "back"
 
-private fun queue(viewModel: WatchPartyLobbyViewModel, suggestion: Suggestion) {
-    TvWatchPartyPreviews.put(
+private fun queue(viewModel: WatchPartyLobbyViewModel, previews: WatchPartyPreviews, suggestion: Suggestion) {
+    previews.put(
         WatchPartyItem(
             contentId = suggestion.contentId,
             contentType = suggestion.contentType,

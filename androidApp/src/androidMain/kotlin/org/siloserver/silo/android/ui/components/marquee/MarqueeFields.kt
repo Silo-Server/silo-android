@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.LocalAutofillHighlightColor
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.outlined.Visibility
@@ -35,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -42,7 +44,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -58,6 +62,10 @@ private val LocalMarqueeFieldGrouped = compositionLocalOf { false }
 /**
  * Frosted text field with a leading icon. Inside [MarqueeFieldGroup] it drops
  * its own background so the group draws one rounded block with separators.
+ *
+ * [contentType] says what the field holds, so password managers can fill and
+ * save it. A form that uses it closes through [discardingAutofill] unless the
+ * server accepted it.
  */
 @Composable
 fun MarqueeTextField(
@@ -74,6 +82,7 @@ fun MarqueeTextField(
     isError: Boolean = false,
     enabled: Boolean = true,
     focusRequester: FocusRequester? = null,
+    contentType: ContentType? = null,
 ) {
     val grouped = LocalMarqueeFieldGrouped.current
     val interaction = remember { MutableInteractionSource() }
@@ -120,26 +129,32 @@ fun MarqueeTextField(
             if (value.isEmpty()) {
                 Text(placeholder, style = textStyle.copy(color = MarqueeColors.InkTertiary), maxLines = 1)
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                    .semantics { contentDescription = placeholder },
-                enabled = enabled,
-                singleLine = true,
-                textStyle = textStyle,
-                cursorBrush = SolidColor(Color(0xFF0A84FF)),
-                visualTransformation = if (isSecure && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (isSecure) KeyboardType.Password else keyboardType,
-                    imeAction = imeAction,
-                    autoCorrectEnabled = false,
-                ),
-                keyboardActions = siloKeyboardActions(onImeAction),
-                interactionSource = interaction,
-            )
+            // Android's yellow autofill highlight covers only the text, not the field.
+            CompositionLocalProvider(LocalAutofillHighlightColor provides Color.Transparent) {
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                        .semantics {
+                            contentDescription = placeholder
+                            contentType?.let { this.contentType = it }
+                        },
+                    enabled = enabled,
+                    singleLine = true,
+                    textStyle = textStyle,
+                    cursorBrush = SolidColor(Color(0xFF0A84FF)),
+                    visualTransformation = if (isSecure && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (isSecure) KeyboardType.Password else keyboardType,
+                        imeAction = imeAction,
+                        autoCorrectEnabled = false,
+                    ),
+                    keyboardActions = siloKeyboardActions(onImeAction),
+                    interactionSource = interaction,
+                )
+            }
         }
         if (isSecure) {
             Icon(
@@ -165,6 +180,31 @@ fun MarqueeTextField(
             )
         }
     }
+}
+
+/**
+ * [action], for a way out of a form the server hasn't accepted. Compose offers
+ * marked fields for saving whenever they leave the screen; this drops what was
+ * typed first, so a refused password is never offered.
+ */
+@Composable
+fun discardingAutofill(action: () -> Unit): () -> Unit {
+    val autofill = LocalAutofillManager.current
+    return {
+        autofill?.cancel()
+        action()
+    }
+}
+
+/**
+ * Tells Android what became of a form while its fields are still filled, before
+ * the form empties, closes or navigates: what was typed is offered for saving if
+ * the server accepted it, and dropped if not.
+ */
+@Composable
+fun settlingAutofill(): (accepted: Boolean) -> Unit {
+    val autofill = LocalAutofillManager.current
+    return { accepted -> if (accepted) autofill?.commit() else autofill?.cancel() }
 }
 
 /** Username and password as one block, like grouped fields on iOS. */

@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,15 +22,17 @@ import org.siloserver.silo.tv.ui.focus.rememberTvFlatReturnRestoration
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 import org.siloserver.silo.tv.ui.components.TvCatalogEmptyState
 import org.siloserver.silo.tv.ui.components.TvCatalogGrid
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvLoadingScreen
+import org.siloserver.silo.repository.PinnableCollection
+import org.siloserver.silo.tv.ui.screens.library.TvCollectionTitleRow
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.tvPresetGridColumns
+import org.siloserver.silo.viewmodel.CollectionPlacementArgs
 import org.siloserver.silo.common.R as CommonR
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -72,7 +73,7 @@ fun TvCollectionDetailScreen(
         itemIds = state.items.map { it.contentId },
         hasMore = state.hasMore,
         isLoadingMore = state.isLoadingMore,
-        errorMessage = state.error?.text(),
+        errorMessage = (state.error ?: state.loadMoreError)?.text(),
         surfaceKey = collectionId,
         onLoadMore = viewModel::loadMore,
         scrollToItem = { itemIndex -> gridState.scrollToItem(itemIndex) },
@@ -85,32 +86,27 @@ fun TvCollectionDetailScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        androidx.compose.foundation.layout.Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-        ) {
-            Text(
-                text = state.name.ifBlank { title },
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.weight(1f),
-            )
-            if (
-                state.items.isNotEmpty() &&
-                shuffleLauncher.supports(org.siloserver.silo.model.shuffle.ShuffleScopeKind.USER_COLLECTION)
-            ) {
-                org.siloserver.silo.tv.ui.screens.library.TvShufflePill(
-                    onClick = {
-                        shuffleLauncher.start(
-                            org.siloserver.silo.model.shuffle.ShuffleScopeKind.USER_COLLECTION,
-                            collectionId,
-                        )
-                    },
-                )
-            }
-        }
+        TvCollectionTitleRow(
+            title = state.name.ifBlank { title },
+            args = CollectionPlacementArgs(PinnableCollection(collectionId, isUserCollection = true)),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+            focusPin = state.items.isEmpty() && !state.isLoading && state.error == null,
+            actions = {
+                if (
+                    state.items.isNotEmpty() &&
+                    shuffleLauncher.supports(org.siloserver.silo.model.shuffle.ShuffleScopeKind.USER_COLLECTION)
+                ) {
+                    org.siloserver.silo.tv.ui.screens.library.TvShufflePill(
+                        onClick = {
+                            shuffleLauncher.start(
+                                org.siloserver.silo.model.shuffle.ShuffleScopeKind.USER_COLLECTION,
+                                collectionId,
+                            )
+                        },
+                    )
+                }
+            },
+        )
 
         when {
             state.isLoading && state.items.isEmpty() -> TvLoadingScreen()
@@ -120,8 +116,10 @@ fun TvCollectionDetailScreen(
             )
             else -> TvCatalogGrid(
                 items = state.items,
-                isLoading = state.isLoadingMore,
+                // An expired cursor starts the list over behind the titles it has.
+                isLoading = state.isLoading || state.isLoadingMore,
                 hasMore = state.hasMore,
+                loadMoreFailed = state.loadMoreError != null,
                 onItemClick = { contentId ->
                     restoration.onItemClicked(
                         itemId = contentId,

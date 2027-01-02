@@ -7,18 +7,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -39,6 +39,9 @@ import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.overlays.OverlayDataExtractor
 import org.siloserver.silo.tv.ui.focus.TvFocusLog
+import org.siloserver.silo.tv.ui.focus.TvFocusTarget
+import org.siloserver.silo.tv.ui.focus.TvTargetSlot
+import org.siloserver.silo.tv.ui.focus.rememberTvRowPlace
 import org.siloserver.silo.tv.ui.theme.TvRailScrollBehavior
 import org.siloserver.silo.tv.ui.theme.tvRailPinOnFocus
 import org.siloserver.silo.tv.ui.theme.Spacing
@@ -48,7 +51,9 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsKeyCollection
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
 import org.siloserver.silo.common.i18n.isRightToLeftText
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.platform.LocalConfiguration
+import org.siloserver.silo.model.catalog.cardYears
 
 /** Visual style of cards inside a [TvMediaRow]. */
 enum class TvRowStyle { Poster, Backdrop }
@@ -97,7 +102,6 @@ fun TvMediaRow(
     onItemClick: (contentId: String) -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    onSeeAllClick: (() -> Unit)? = null,
     showProgress: Boolean = false,
     /**
      * This profile's own unwatched state per content id, when [items] carry
@@ -127,7 +131,7 @@ fun TvMediaRow(
     firstItemFocusRequester: FocusRequester? = null,
     firstItemFocusRequest: Int = 0,
     /** Targets the LazyRow GROUP itself (not a card). Programmatic requests
-     *  that cross this row's focusRestorer toward a descendant card are
+     *  that cross into this row toward a descendant card are
      *  cancelled by its `enter` interception; a request on the group is
      *  honored, letting callers hop onto the row before targeting card 0. */
     rowContainerFocusRequester: FocusRequester? = null,
@@ -136,8 +140,9 @@ fun TvMediaRow(
      *  can restore focus to the exact card that launched a detail page. While
      *  set it also becomes the row restorer's enter fallback, so the FIRST
      *  enter after this row is recreated lands directly on that card instead
-     *  of card 0. Callers should only pass it while a restore is pending. */
-    restoreFocusIndex: Int = -1,
+     *  of card 0. Callers should only pass it while a restore is pending.
+     *  Read when needed: Home moves it with every press. */
+    restoreFocusIndex: () -> Int = { -1 },
     restoreFocusRequester: FocusRequester? = null,
     /** Nonzero only while an exact-card return is pending. The row uses its
      *  private horizontal state to compose [restoreFocusIndex] before focus is
@@ -176,6 +181,7 @@ fun TvMediaRow(
      * series on to its next episode updates the card in place and keeps focus.
      */
     keyEpisodesBySeries: Boolean = false,
+    customCard: (@Composable (SectionItem, Modifier) -> Unit)? = null,
 ) {
     val diagnosticsKeySnapshot = remember(items) {
         DiagnosticsListSnapshot.fromKeys(items.map { it.contentId })
@@ -187,7 +193,10 @@ fun TvMediaRow(
         )
     }
     if (items.isEmpty()) return
-    val rowState = rememberLazyListState()
+    val rowState = rememberTvRowState()
+    val drawTurns = LocalTvDrawTurns.current
+    val place = rememberTvRowPlace()
+    val returnSlot = remember { TvTargetSlot() }
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
     // The configuration: shelf years are written in the app's digits when the model is built.
     val configuration = LocalConfiguration.current
@@ -221,10 +230,6 @@ fun TvMediaRow(
             )
         }
     }
-    // The caller counts positions in the list it handed us; we render a
-    // deduplicated one, which can be shorter. Translate through contentId so a
-    // duplicate earlier in the row cannot shift the restored card.
-    val restoreFocusContentId = items.getOrNull(restoreFocusIndex)?.contentId
     // Outbound focus reports also speak the caller's list. distinctBy keeps
     // first occurrences, so a rendered item's first raw index is itself.
     val rawIndexByContentId = remember(items) {
@@ -235,22 +240,28 @@ fun TvMediaRow(
         }
     }
     val hasExploreAll = onExploreAllClick != null
-    val restoresExploreAll = hasExploreAll && restoreFocusIndex == items.size
-    val resolvedRestoreFocusIndex = remember(rowItems, restoreFocusContentId, restoresExploreAll) {
-        if (restoresExploreAll) {
-            rowItems.size
-        } else {
-            restoreFocusContentId
-                ?.let { contentId -> rowItems.indexOfFirst { it.item.contentId == contentId } }
-                ?: -1
+    // The caller counts positions in the list it handed us; we render a
+    // deduplicated one, which can be shorter. Translate through contentId so a
+    // duplicate earlier in the row cannot shift the restored card.
+    val resolvedRestoreFocusIndex by remember(items, rowItems, hasExploreAll, restoreFocusIndex) {
+        derivedStateOf {
+            val index = restoreFocusIndex()
+            if (hasExploreAll && index == items.size) {
+                rowItems.size
+            } else {
+                items.getOrNull(index)?.contentId
+                    ?.let { contentId -> rowItems.indexOfFirst { it.item.contentId == contentId } }
+                    ?: -1
+            }
         }
     }
     val focusSlotCount = rowItems.size + if (hasExploreAll) 1 else 0
 
-    LaunchedEffect(restoreFocusRequest, resolvedRestoreFocusIndex, restoreFocusContentId) {
+    val requestedRestoreIndex = if (restoreFocusRequest > 0) resolvedRestoreFocusIndex else -1
+    LaunchedEffect(restoreFocusRequest, requestedRestoreIndex, rowItems.getOrNull(requestedRestoreIndex)?.slotKey) {
         val scrolled = prepareTvMediaRowFocusRestore(
             requestId = restoreFocusRequest,
-            restoreFocusIndex = resolvedRestoreFocusIndex,
+            restoreFocusIndex = requestedRestoreIndex,
             itemCount = focusSlotCount,
             scrollToItem = rowState::scrollToItem,
         )
@@ -261,7 +272,7 @@ fun TvMediaRow(
         if (restoreFocusRequest > 0 || scrolled) {
             TvFocusLog.d {
                 "rail restore scroll request=$restoreFocusRequest " +
-                    "index=$resolvedRestoreFocusIndex scrolled=$scrolled"
+                    "index=$requestedRestoreIndex scrolled=$scrolled"
             }
         }
     }
@@ -281,7 +292,6 @@ fun TvMediaRow(
                 title = title,
                 icon = icon,
                 iconSize = if (showProgress) 22.dp else 18.dp,
-                onSeeAllClick = onSeeAllClick,
                 eyebrow = eyebrow,
                 modifier = Modifier.padding(start = startPadding, end = endPadding),
             )
@@ -289,13 +299,13 @@ fun TvMediaRow(
         TvRailScrollBehavior {
         LazyRow(
             state = rowState,
-            // focusRestorer remembers the last-focused card inside this row.
-            // After the user UPs to the menu and DOWNs back to the row,
-            // focus returns to that exact card instead of jumping back to
-            // index 0. The fallback (used the very first time, when nothing
-            // is remembered yet) is the explicit firstItemFocusRequester
-            // attached to index 0 — or Compose's default first-focusable
-            // search if the row wasn't given one.
+            // The row remembers its last-focused card (see TvRowPlace). After
+            // the user UPs to the menu and DOWNs back to the row, focus returns
+            // to that exact card instead of jumping back to index 0. The very
+            // first time, when nothing is remembered yet, it enters at the
+            // explicit firstItemFocusRequester attached to index 0 — or
+            // Compose's default first-focusable search if the row wasn't given
+            // one.
             modifier = Modifier
                 .then(
                     if (rowContainerFocusRequester != null) {
@@ -313,9 +323,13 @@ fun TvMediaRow(
                         Modifier
                     },
                 )
-                .focusRestorer(
-                    restoreFocusRequester ?: firstItemFocusRequester ?: FocusRequester.Default,
-                ),
+                .then(
+                    place.row(
+                        returning = { restoreFocusRequester.takeIf { resolvedRestoreFocusIndex >= 0 } },
+                        first = firstItemFocusRequester,
+                    ),
+                )
+                .then(returnSlot.follow { resolvedRestoreFocusIndex }),
             horizontalArrangement = Arrangement.spacedBy(itemSpacing),
             contentPadding = PaddingValues(
                 start = startPadding,
@@ -325,22 +339,17 @@ fun TvMediaRow(
             ),
         ) {
             /**
-             * Restore target, Up handling, and rail pinning for the slot at
-             * [index]: the same for a card and for the "Explore all" card.
+             * The row's memory of its place, restore target, Up handling, and
+             * rail pinning for the slot at [index]: the same for a card and for
+             * the "Explore all" card.
              */
             @Composable
-            fun slotFocusModifier(index: Int, isRestoreFocusTarget: Boolean): Modifier = Modifier.then(
-                if (restoreFocusRequester != null && index == resolvedRestoreFocusIndex) {
-                    Modifier.focusRequester(restoreFocusRequester)
-                } else {
-                    Modifier
-                },
-            ).then(
+            fun slotFocusModifier(slotKey: String, index: Int, isRestoreFocusTarget: Boolean): Modifier = place.card(slotKey).then(
                 if (isRestoreFocusTarget && onRestoreFocusTargetPlaced != null) {
                     // Caller's coordinates, matching Disposed below: the
                     // consumer compares this against the index it passed in.
                     Modifier.onGloballyPositioned {
-                        onRestoreFocusTargetPlaced(restoreFocusRequest, restoreFocusIndex)
+                        onRestoreFocusTargetPlaced(restoreFocusRequest, restoreFocusIndex())
                     }
                 } else {
                     Modifier
@@ -396,20 +405,21 @@ fun TvMediaRow(
                     // Report the position the caller asked about, not ours. It
                     // compares this against the index it passed in, and after
                     // deduplication the two coordinate spaces can differ.
-                    DisposableEffect(restoreFocusRequest, restoreFocusIndex) {
+                    val callerIndex = restoreFocusIndex()
+                    DisposableEffect(restoreFocusRequest, callerIndex) {
                         onDispose {
-                            onRestoreFocusTargetDisposed(restoreFocusRequest, restoreFocusIndex)
+                            onRestoreFocusTargetDisposed(restoreFocusRequest, callerIndex)
                         }
                     }
                 }
                 // Always anchor firstItemFocusRequester to index 0 so it can
-                // serve as a stable fallback target for focusRestorer and for
+                // serve as the row's stable entry point and for
                 // imperative requestFocus() calls from parent screens.
                 val itemFocusRequester = firstItemFocusRequester.takeIf { index == 0 }
                 val appliedCardModifier = itemCardModifier.then(
                     if (index == 0) firstItemCardModifier else Modifier,
                 ).then(
-                    slotFocusModifier(index, isRestoreFocusTarget),
+                    slotFocusModifier(rowItem.slotKey, index, isRestoreFocusTarget),
                 ).then(
                     if (playKeyStartsCards) {
                         Modifier.tvCardPlayKey(item.contentId, item.type, playLibraryId, item.positionSeconds)
@@ -427,6 +437,12 @@ fun TvMediaRow(
                         Modifier
                     },
                 )
+                if (customCard != null) {
+                    TvFocusTarget(restoreFocusRequester, isTarget = returnSlot.isAt(index), Modifier.drawsInTurn(drawTurns)) {
+                        customCard(item, if (itemFocusRequester == null) appliedCardModifier else appliedCardModifier.focusRequester(itemFocusRequester))
+                    }
+                    return@itemsIndexed
+                }
                 // Memoised per item: the producer builds a fresh action bundle
                 // (four fresh lambdas) on every call, and TvMediaCardActions is
                 // a data class comparing those lambdas by identity — so without
@@ -446,78 +462,79 @@ fun TvMediaRow(
                     DetailSeeds.offer(item)
                     onItemClick(item.contentId)
                 }
-                when (cardLayout) {
-                    TvRowCardLayout.ReferenceShelf -> TvReferenceShelfCard(
-                        hideArtwork = rowItem.hidesArtwork,
-                        title = rowItem.shelfTitle,
-                        imageUrl = rowItem.backdropUrl,
-                        imageThumbhash = rowItem.backdropThumbhash,
-                        subtitle = rowItem.shelfEpisodeTag
-                            ?.let { tag ->
-                                listOfNotNull(tag.tagText(), rowItem.shelfSubtitle?.let { bidiIsolated(it, isRightToLeftText()) })
-                                    .joinToString(" • ")
-                            }
-                            ?: rowItem.shelfSubtitle,
-                        detail = if (showProgress) rowItem.remainingMinutes?.let { stringResource(CommonR.string.shell_card_minutesLeft, it) } else null,
-                        mediaType = item.type,
-                        progress = rowItem.progress,
-                        onClick = openItem,
-                        focusRequester = itemFocusRequester,
-                        cardModifier = appliedCardModifier,
-                        userState = item.userState,
-                        actions = itemActions,
-                        contentKey = item.contentId,
-                        onLongClick = itemLongClick,
-                    )
-                    TvRowCardLayout.Default -> when (style) {
-                        TvRowStyle.Backdrop -> TvEpisodeCard(
-                            title = item.title,
-                            stillUrl = rowItem.backdropUrl,
-                            stillThumbhash = rowItem.backdropThumbhash,
-                            hideStill = rowItem.hidesArtwork,
-                            seriesTitle = item.seriesTitle,
-                            seasonNumber = item.seasonNumber,
-                            episodeNumber = item.episodeNumber,
-                            episodeLabels = item.episodeLabels,
-                            airDate = item.airDate,
+                TvFocusTarget(restoreFocusRequester, isTarget = returnSlot.isAt(index), Modifier.drawsInTurn(drawTurns)) {
+                    when (cardLayout) {
+                        TvRowCardLayout.ReferenceShelf -> TvReferenceShelfCard(
+                            hideArtwork = rowItem.hidesArtwork,
+                            title = rowItem.shelfTitle,
+                            imageUrl = rowItem.backdropUrl,
+                            imageThumbhash = rowItem.backdropThumbhash,
+                            subtitle = rowItem.shelfEpisodeTag
+                                ?.let { tag ->
+                                    listOfNotNull(tag.tagText(), rowItem.shelfSubtitle?.let { bidiIsolated(it, isRightToLeftText()) })
+                                        .joinToString(" • ")
+                                }
+                                ?: rowItem.shelfSubtitle,
+                            detail = if (showProgress) rowItem.remainingMinutes?.let { stringResource(CommonR.string.shell_card_minutesLeft, it) } else null,
                             mediaType = item.type,
                             progress = rowItem.progress,
-                            year = item.year.takeIf { it > 0 },
                             onClick = openItem,
                             focusRequester = itemFocusRequester,
                             cardModifier = appliedCardModifier,
                             userState = item.userState,
-                            overlay = rowItem.overlay,
                             actions = itemActions,
                             contentKey = item.contentId,
                             onLongClick = itemLongClick,
                         )
-                        TvRowStyle.Poster -> TvMediaCard(
-                            hideArtwork = rowItem.hidesPoster,
-                            title = rowItem.episodeLabel?.seriesTitle ?: item.title,
-                            caption = rowItem.episodeLabel?.let {
-                                tvEpisodeTitleLine(item.seasonNumber, item.episodeNumber, it.episodeTitle.orEmpty(), item.episodeLabels, item.airDate)
-                            },
-                            // An episode caption stays on one line, so a long title cannot make its card taller than the row.
-                            captionMaxLines = 1,
-                            posterUrl = item.posterUrl,
-                            posterThumbhash = item.posterThumbhash,
-                            year = item.year.takeIf { it > 0 },
-                            userState = item.userState,
-                            progress = rowItem.progress,
-                            mediaType = item.type,
-                            width = posterWidth ?: tvCardWidth(),
-                            onClick = openItem,
-                            focusRequester = itemFocusRequester,
-                            cardModifier = appliedCardModifier,
-                            overlay = rowItem.overlay,
-                            actions = itemActions,
-                            contentKey = item.contentId,
-                            onLongClick = itemLongClick,
-                            // Bottom corner: the top corners hold the quality overlays and watched check.
-                            cornerLabel = markedBadge.takeIf { item.contentId == markedContentId },
-                            highlighted = markedContentId != null && item.contentId == markedContentId,
-                        )
+                        TvRowCardLayout.Default -> when (style) {
+                            TvRowStyle.Backdrop -> TvEpisodeCard(
+                                title = item.title,
+                                stillUrl = rowItem.backdropUrl,
+                                stillThumbhash = rowItem.backdropThumbhash,
+                                hideStill = rowItem.hidesArtwork,
+                                seriesTitle = item.seriesTitle,
+                                seasonNumber = item.seasonNumber,
+                                episodeNumber = item.episodeNumber,
+                                episodeLabels = item.episodeLabels,
+                                airDate = item.airDate,
+                                mediaType = item.type,
+                                progress = rowItem.progress,
+                                years = item.cardYears()?.text(),
+                                onClick = openItem,
+                                focusRequester = itemFocusRequester,
+                                cardModifier = appliedCardModifier,
+                                userState = item.userState,
+                                overlay = rowItem.overlay,
+                                actions = itemActions,
+                                contentKey = item.contentId,
+                                onLongClick = itemLongClick,
+                            )
+                            TvRowStyle.Poster -> TvMediaCard(
+                                hideArtwork = rowItem.hidesPoster,
+                                title = rowItem.episodeLabel?.seriesTitle ?: item.title,
+                                caption = rowItem.episodeLabel?.let {
+                                    tvEpisodeTitleLine(item.seasonNumber, item.episodeNumber, it.episodeTitle.orEmpty(), item.episodeLabels, item.airDate)
+                                } ?: item.cardYears()?.text(),
+                                // A caption stays on one line, so a long title cannot make its card taller than the row.
+                                captionMaxLines = 1,
+                                posterUrl = item.posterUrl,
+                                posterThumbhash = item.posterThumbhash,
+                                userState = item.userState,
+                                progress = rowItem.progress,
+                                mediaType = item.type,
+                                width = posterWidth ?: tvCardWidth(),
+                                onClick = openItem,
+                                focusRequester = itemFocusRequester,
+                                cardModifier = appliedCardModifier,
+                                overlay = rowItem.overlay,
+                                actions = itemActions,
+                                contentKey = item.contentId,
+                                onLongClick = itemLongClick,
+                                // Bottom corner: the top corners hold the quality overlays and watched check.
+                                cornerLabel = markedBadge.takeIf { item.contentId == markedContentId },
+                                highlighted = markedContentId != null && item.contentId == markedContentId,
+                            )
+                        }
                     }
                 }
             }
@@ -526,29 +543,32 @@ fun TvMediaRow(
                     val index = rowItems.size
                     val isRestoreFocusTarget = restoreFocusRequest > 0 && index == resolvedRestoreFocusIndex
                     if (isRestoreFocusTarget && onRestoreFocusTargetDisposed != null) {
-                        DisposableEffect(restoreFocusRequest, restoreFocusIndex) {
+                        val callerIndex = restoreFocusIndex()
+                        DisposableEffect(restoreFocusRequest, callerIndex) {
                             onDispose {
-                                onRestoreFocusTargetDisposed(restoreFocusRequest, restoreFocusIndex)
+                                onRestoreFocusTargetDisposed(restoreFocusRequest, callerIndex)
                             }
                         }
                     }
-                    TvExploreAllCard(
-                        style = style,
-                        cardLayout = cardLayout,
-                        // Square like the row's cards when they are (audiobooks).
-                        artworkAspectRatio = tvArtworkAspectRatioForMediaType(rowItems.lastOrNull()?.item?.type),
-                        posterWidth = posterWidth ?: tvCardWidth(),
-                        onClick = onExploreAllClick,
-                        cardModifier = itemCardModifier
-                            .then(slotFocusModifier(index, isRestoreFocusTarget))
-                            .then(
-                                if (onExploreAllFocused != null) {
-                                    Modifier.onFocusChanged { if (it.isFocused) onExploreAllFocused() }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    )
+                    TvFocusTarget(restoreFocusRequester, isTarget = returnSlot.isAt(index), Modifier.drawsInTurn(drawTurns)) {
+                        TvExploreAllCard(
+                            style = style,
+                            cardLayout = cardLayout,
+                            // Square like the row's cards when they are (audiobooks).
+                            artworkAspectRatio = tvArtworkAspectRatioForMediaType(rowItems.lastOrNull()?.item?.type),
+                            posterWidth = posterWidth ?: tvCardWidth(),
+                            onClick = onExploreAllClick,
+                            cardModifier = itemCardModifier
+                                .then(slotFocusModifier(TvExploreAllItemKey, index, isRestoreFocusTarget))
+                                .then(
+                                    if (onExploreAllFocused != null) {
+                                        Modifier.onFocusChanged { if (it.isFocused) onExploreAllFocused() }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                        )
+                    }
                 }
             }
         }

@@ -32,7 +32,10 @@ data class DownloadSidecar(
     val posterThumbhash: String? = null,
     /** Null on older downloads; episode artwork is protected conservatively. */
     val posterIsEpisodeStill: Boolean? = null,
+    /** What the profile had watched of it at [userDataReadAtMs], or when the download started. Any title, not only episodes. */
     val episodeUserData: LeafItemUserData? = null,
+    /** When [episodeUserData] was last read from the server; null when it still is what the download started with. */
+    val userDataReadAtMs: Long? = null,
     val year: Int? = null,
     val seriesTitle: String? = null,
     /** Stable parent series/show content id — the rename-safe grouping key for the
@@ -72,6 +75,9 @@ data class DownloadSidecar(
      *  used to send `If-Range` when resuming an interrupted transfer so a changed
      *  source file restarts cleanly instead of corrupting. Null/absent = none. */
     val resumeValidator: String? = null,
+    /** Why a `failed` download failed: a stable code the app words when it shows
+     *  it. Null for every other status and for failures saved before it existed. */
+    val failureCode: String? = null,
     /** Audio tracks of the downloaded file and the subtitle sidecars saved beside
      *  it, captured from the offline manifest when the download completed. Null
      *  for downloads completed before this existed (legacy offline playback). */
@@ -88,4 +94,6 @@ data class DownloadSidecar(
     /** Wall-clock millis when the sidecar was last written. Diagnostic only;
      *  helps debug stale-file scenarios via `ls -la`. */
     val updatedAtMs: Long,
+    /** When this copy was complete, by the server's clock. Null on older downloads, when the server didn't say the time, and when it was already watched by then. */
+    val savedAtMs: Long? = null,
 )

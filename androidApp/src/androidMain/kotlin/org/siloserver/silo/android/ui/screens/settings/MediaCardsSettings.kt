@@ -17,6 +17,7 @@ import org.siloserver.silo.model.settings.CardPosterSize
 @Composable
 fun MediaCardsSettings(
     state: CardPresentationUiState,
+    saveFailed: Boolean,
     onPosterSizeSelected: (CardPosterSize) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -38,5 +39,6 @@ fun MediaCardsSettings(
             onIndexSelected = { onPosterSizeSelected(CardPosterSize.entries[it]) },
             showDivider = false,
         )
+        if (saveFailed) SettingsProse(body = stringResource(CommonR.string.settings_cards_posterSizeSaveFailed))
     }
 }

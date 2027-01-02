@@ -89,6 +89,13 @@ data class PlayerSubtitleInfo(
     @SerialName("hls_rendition") val hlsRendition: SubtitleHlsRendition? = null,
     /** The inventory's `sync_key`: present when the server can sync this track to the audio. */
     @SerialName("sync_key") val syncKey: String? = null,
+    /** The server's file of this track, also set where the stream carries the track and [url] is blank. */
+    @SerialName("sidecar_url") val sidecarUrl: String? = null,
+    /**
+     * The inventory's `font_bundle_url`: the fonts attached to the video, for
+     * drawing this ASS track when it is delivered as a sidecar.
+     */
+    @SerialName("font_bundle_url") val fontBundleUrl: String? = null,
     /**
      * No route can show this server track ([isUnplayableSubtitle]). Pickers
      * list it disabled and Auto never picks it; the row stays so the

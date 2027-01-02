@@ -13,9 +13,8 @@ enum class SharedString(val key: String) {
     // Requests the server didn't answer.
     NetworkError("catalog.error.network"),
     NetworkErrorPleaseCheck("catalog.error.networkPleaseCheck"),
-    NetworkErrorDetail("catalog.error.networkDetail"),
-    NetworkErrorUnknown("catalog.error.networkUnknown"),
     RequestTimeout("catalog.error.timeout"),
+    ServerErrorTryAgain("error.internal_error"),
     ServerUpdateRequired("update.body"),
 
     // Choose a new password (temporary passwords).
@@ -37,6 +36,16 @@ enum class SharedString(val key: String) {
     // Profile forms and the household PIN.
     ProfileChooseLibrary("profiles.access.error.chooseLibrary"),
     ProfileAnyRating("profiles.access.anyRating"),
+    ProfileRatingG("newProfile.rating.g"),
+    ProfileRatingPg("newProfile.rating.pg"),
+    ProfileRatingPg13("newProfile.rating.pg13"),
+    ProfileRatingR("newProfile.rating.r"),
+    ProfileNoLimit("profiles.edit.noLimit"),
+    AllowedTitlesFailed("web.profiles.allowedTitles.titlesFailed"),
+    AllowedCollectionsFailed("web.profiles.allowedTitles.collectionsFailed"),
+    AllowedTitlesSearchFailed("web.profiles.allowedTitles.searchFailed"),
+    AllowTitleFailed("web.profiles.allowances.setTitleFailed"),
+    AllowCollectionFailed("web.profiles.allowances.setCollectionFailed"),
     ProfileCeilingAny("profiles.access.ceilingAny"),
     ProfileCeiling("profiles.access.ceiling"),
     ProfileLibrariesFailed("newProfile.librariesFailed"),
@@ -45,6 +54,10 @@ enum class SharedString(val key: String) {
     PinWrong("pin.wrong"),
     PinIncorrect("pin.error.incorrect"),
     PinNetworkError("pin.error.network"),
+
+    // Card captions.
+    CardYearRange("shell.card.yearRange"),
+    CardYearsToPresent("shell.card.yearsToPresent"),
 
     // Load errors.
     HomeLoadFailed("home.error.loadFailed"),
@@ -56,12 +69,13 @@ enum class SharedString(val key: String) {
     CalendarSignedOut("calendar.error.signedOut"),
     BoxSetLoadFailed("boxSets.error.loadFailed"),
     CollectionsLoadFailed("collections.error.loadCollections"),
+    CollectionChangeUnconfirmed("collections.error.unconfirmedChange"),
+    CollectionPinUpdateFailed("collections.pin.updateFailed"),
     RecommendationsLoadFailed("home.forYou.loadFailed"),
     RecommendationsSignedOut("home.forYou.signedOut"),
     RowLoadFailed("rowPage.loadFailed"),
     RowSignedOut("rowPage.signedOut"),
     PersonalListLoadFailed("personal.error.loadFailed"),
-    HistoryLoadFailed("personal.history.error.loadFailed"),
     HistoryExpired("personal.history.error.expired"),
     HistoryInvalidPagination("personal.history.error.invalidPagination"),
 
@@ -292,6 +306,7 @@ enum class SharedString(val key: String) {
     LanguageUnset("settings.languageUnset"),
     AudioLanguageUnset("settingsManifest.playback.audio_language.unsetLabel"),
     SubtitleLanguageUnset("settingsManifest.playback.subtitle_language.unsetLabel"),
+    SubtitleFallbackLanguageUnset("settingsManifest.playback.subtitle_fallback_language.unsetLabel"),
     MetadataLanguageUnset("settingsManifest.catalog.metadata_language.unsetLabel"),
     AppLanguageUnset("settingsManifest.ui.app_language.unsetLabel"),
 
@@ -358,6 +373,19 @@ enum class SharedString(val key: String) {
     OverlayCancelled("overlays.cancelled"),
     OverlayUpcoming("overlays.upcoming"),
     OverlayCertifiedFresh("overlays.certifiedFresh"),
+
+    // Player notices about a remote command.
+    PlayerAdminPausedTitle("player.notice.adminPausedTitle"),
+    PlayerAdminPaused("player.notice.adminPaused"),
+    PlayerAdminResumedTitle("player.notice.adminResumedTitle"),
+    PlayerAdminResumed("player.notice.adminResumed"),
+    PlayerAdminSeekedTitle("player.notice.adminSeekedTitle"),
+    PlayerAdminSeeked("player.notice.adminSeeked"),
+    PlayerAdminMessageTitle("player.notice.adminMessageTitle"),
+    PlayerAdminStopped("player.notice.adminStopped"),
+    PlayerAdminEnded("player.notice.adminEnded"),
+    PlayerServerMessageTitle("player.notice.serverMessageTitle"),
+    PlayerServerMessage("player.notice.serverMessage"),
 }
 
 /**

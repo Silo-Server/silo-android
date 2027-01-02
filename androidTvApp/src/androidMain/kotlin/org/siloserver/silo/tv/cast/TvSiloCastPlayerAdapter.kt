@@ -8,8 +8,9 @@ class TvSiloCastPlayerAdapter(
     private val playPause: () -> Boolean,
     private val seek: (Double) -> Boolean,
     private val stop: () -> Unit,
-    private val selectAudio: (Long) -> Unit,
-    private val selectSubtitle: (Long?) -> Unit,
+    /** False for a track that is not in the menu any more, so the phone hears that nothing changed. */
+    private val selectAudio: (Long) -> Boolean,
+    private val selectSubtitle: (Long?) -> Boolean,
     private val setPlaybackSpeed: (Double) -> Unit,
     private val setQuality: (String) -> Unit,
     private val setVideoGravity: (String) -> Unit,
@@ -39,8 +40,8 @@ class TvSiloCastPlayerAdapter(
             SiloCastControlCommand.PlayPause -> return playPause()
             SiloCastControlCommand.Stop -> stop()
             SiloCastControlCommand.Seek -> return command.seconds?.takeIf { it.isFinite() && it >= 0 }?.let(seek) == true
-            SiloCastControlCommand.SelectAudioTrack -> command.trackId?.let(selectAudio) ?: return false
-            SiloCastControlCommand.SelectSubtitleTrack -> selectSubtitle(command.trackId)
+            SiloCastControlCommand.SelectAudioTrack -> return command.trackId?.let(selectAudio) == true
+            SiloCastControlCommand.SelectSubtitleTrack -> return selectSubtitle(command.trackId)
             SiloCastControlCommand.SetQuality -> command.value?.let(setQuality) ?: return false
             SiloCastControlCommand.SetPlaybackSpeed -> command.speed?.let(setPlaybackSpeed) ?: return false
             SiloCastControlCommand.SetVideoGravity -> command.value?.let(setVideoGravity) ?: return false

@@ -20,6 +20,7 @@ data class CurationCapabilities(
     @SerialName("item_metadata_reset") val reset: Boolean = false,
     @SerialName("image_slot_locks") val slotLocks: Boolean = false,
     @SerialName("episode_stills") val stills: Boolean = false,
+    @SerialName("lock_changes") val lockChanges: Boolean = false,
 )
 
 @Serializable

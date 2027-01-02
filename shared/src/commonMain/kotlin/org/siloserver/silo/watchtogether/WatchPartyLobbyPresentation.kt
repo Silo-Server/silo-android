@@ -94,6 +94,9 @@ sealed interface WatchPartyPrimaryAction {
     /** The room is playing; this device can go back to the player. */
     data object ReturnToPlayback : WatchPartyPrimaryAction
 
+    /** Host whose player reached the end of the title: bring everyone back to pick again. */
+    data object ReturnToLobby : WatchPartyPrimaryAction
+
     data object None : WatchPartyPrimaryAction
 }
 
@@ -115,14 +118,20 @@ fun watchPartyCanStart(room: RoomSnapshot?, features: WatchPartyFeatures?, sugge
     }
 }
 
+/** [playbackEnded] is this device's player sitting at the end of the title. */
 fun watchPartyPrimaryAction(
     room: RoomSnapshot,
     features: WatchPartyFeatures?,
     suggestions: List<Suggestion>,
     selectionUnavailable: Boolean = false,
+    playbackEnded: Boolean = false,
 ): WatchPartyPrimaryAction {
     val manages = room.managedBySelf
     if (room.phase == RoomPhase.Playing) {
+        // A finished player has nothing to return to.
+        if (playbackEnded) {
+            return if (manages && features?.stopPlayback == true) WatchPartyPrimaryAction.ReturnToLobby else WatchPartyPrimaryAction.None
+        }
         return if (selectionUnavailable && !manages) WatchPartyPrimaryAction.None else WatchPartyPrimaryAction.ReturnToPlayback
     }
     if (!room.confirmedLobby) return WatchPartyPrimaryAction.None
@@ -143,12 +152,22 @@ fun watchPartyPrimaryAction(
     return WatchPartyPrimaryAction.None
 }
 
-/** The secondary lobby action beside the primary one, if any. */
-enum class WatchPartySecondaryAction { ChangeTitle, Suggest }
+/** The secondary action beside the primary one, if any. */
+enum class WatchPartySecondaryAction {
+    ChangeTitle,
+
+    /** The host replaces what the party is playing. */
+    ChooseSomethingElse,
+    Suggest,
+}
 
 fun watchPartySecondaryAction(room: RoomSnapshot, primary: WatchPartyPrimaryAction): WatchPartySecondaryAction? {
-    if (!room.confirmedLobby) return null
     val manages = room.managedBySelf
+    if (room.phase == RoomPhase.Playing) {
+        // A voting room refuses a direct pick.
+        return WatchPartySecondaryAction.ChooseSomethingElse.takeIf { manages && room.selectionMode == RoomSelectionMode.HostPick }
+    }
+    if (!room.confirmedLobby) return null
     return when {
         manages && room.selectionMode == RoomSelectionMode.HostPick && !room.selectedContentId.isNullOrBlank() &&
             primary is WatchPartyPrimaryAction.Start -> WatchPartySecondaryAction.ChangeTitle

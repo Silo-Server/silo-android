@@ -23,8 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Favorite
@@ -40,10 +40,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -52,15 +52,19 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.ui.plainBackground
+import org.siloserver.silo.common.ui.plainClip
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.tv.ui.shell.TvLibraryPill
 import org.siloserver.silo.tv.ui.shell.TvLibraryTabType
@@ -68,6 +72,7 @@ import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.DarkBackground
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import org.siloserver.silo.tv.ui.theme.inLayout
 
 internal val CascadeLibraryColumnWidth = 230.dp
 internal val CascadeFlyoutWidth = 150.dp
@@ -493,11 +498,12 @@ fun TvCascadeSelector(
 
 @Composable
 private fun CascadePanelFooter(isSingleLibrary: Boolean) {
-    CascadePanelFooter(
-        caption = stringResource(
-            if (isSingleLibrary) CommonR.string.menu_cascade_hintSingle else CommonR.string.menu_cascade_hint,
-        ),
+    val hint = stringResource(
+        if (isSingleLibrary) CommonR.string.menu_cascade_hintSingle else CommonR.string.menu_cascade_hint,
     )
+    // The sections open to the left in a mirrored layout, and text doesn't flip its arrows.
+    val mirrored = LocalLayoutDirection.current == LayoutDirection.Rtl
+    CascadePanelFooter(caption = if (mirrored) hint.replace('→', '←') else hint)
 }
 
 /** Hairline + hint caption closing a Skyline panel; shared with the anchored selector menu. */
@@ -546,6 +552,7 @@ private fun CascadeLibraryRow(
     onMoveRight: () -> Boolean,
     onSelect: () -> Boolean,
 ) {
+    val layoutDirection = LocalLayoutDirection.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     LaunchedEffect(isFocused) { onFocusChanged(isFocused) }
@@ -553,7 +560,7 @@ private fun CascadeLibraryRow(
     CascadeRowChrome(
         icon = type.icon,
         title = library.name,
-        trailingIcon = if (isCurrent) Icons.Filled.Check else Icons.Filled.ChevronRight,
+        trailingIcon = if (isCurrent) Icons.Filled.Check else Icons.AutoMirrored.Filled.KeyboardArrowRight,
         isFocused = isFocused,
         interactionSource = interactionSource,
         focusRequester = focusRequester,
@@ -567,7 +574,7 @@ private fun CascadeLibraryRow(
         verticalPadding = CascadeRowPaddingVertical,
         cornerRadius = CascadeRowCornerRadius,
         onKey = { event ->
-            when (event.key) {
+            when (event.key.inLayout(layoutDirection)) {
                 // Commit on key-UP and consume BOTH phases of Center/Enter. The
                 // key-DOWN is swallowed (returns true) so the trailing key-UP that
                 // would otherwise reach the newly-focused content card after
@@ -596,6 +603,7 @@ private fun CascadeSectionRow(
     onMoveLeft: () -> Boolean,
     onSelect: () -> Boolean,
 ) {
+    val layoutDirection = LocalLayoutDirection.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     LaunchedEffect(isFocused) { onFocusChanged(isFocused) }
@@ -617,7 +625,7 @@ private fun CascadeSectionRow(
         verticalPadding = CascadeFlyoutRowPaddingVertical,
         cornerRadius = CascadeFlyoutRowCornerRadius,
         onKey = { event ->
-            when (event.key) {
+            when (event.key.inLayout(layoutDirection)) {
                 // Same commit-on-UP + consume-both contract as the library row so
                 // committing a section can't bleed the key-up into content.
                 Key.DirectionCenter, Key.Enter -> {
@@ -703,8 +711,8 @@ private fun CascadeRowChrome(
     var rowModifier = Modifier
         .fillMaxWidth()
         .padding(vertical = 2.dp)
-        .clip(shape)
-        .background(if (isFocused) SiloOnSurface else Color.Transparent)
+        .plainClip(shape)
+        .plainBackground(if (isFocused) SiloOnSurface else Color.Transparent, RectangleShape)
 
     if (onTopChanged != null) {
         rowModifier = rowModifier.onGloballyPositioned { onTopChanged(it.positionInParent().y) }
@@ -729,7 +737,7 @@ private fun CascadeRowChrome(
             tint = contentColor,
             modifier = Modifier.size(iconSize),
         )
-        Text(
+        TvText(
             text = title,
             color = contentColor,
             fontWeight = FontWeight.SemiBold,
@@ -743,7 +751,7 @@ private fun CascadeRowChrome(
             Icon(
                 imageVector = trailingIcon,
                 contentDescription = null,
-                tint = contentColor.copy(alpha = if (isFocused) 1f else 0.5f),
+                    tint = contentColor.copy(alpha = if (isFocused) 1f else 0.5f),
                 modifier = Modifier.size(trailingIconSize),
             )
         }

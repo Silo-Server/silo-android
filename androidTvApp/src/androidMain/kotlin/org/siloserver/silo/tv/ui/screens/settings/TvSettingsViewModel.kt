@@ -11,7 +11,9 @@ import org.siloserver.silo.common.settings.CardPresentationSupport
 import org.siloserver.silo.common.settings.EpisodeSpoilerSetting
 import org.siloserver.silo.common.settings.EpisodeSpoilerState
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
+import org.siloserver.silo.common.settings.LiveBuffer
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.common.settings.liveBufferFlow
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
@@ -26,6 +28,7 @@ import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.domain.settings.ProfileSettingsController
+import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.model.settings.QualityPresets
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
@@ -48,6 +51,7 @@ import org.siloserver.silo.tv.data.preferences.SubtitleMode
 import org.siloserver.silo.tv.data.preferences.SubtitleSize
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.tv.watchnext.WatchNextSeeder
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -57,7 +61,9 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.siloserver.silo.common.settings.SettingsPage
 import org.siloserver.silo.common.settings.SettingsSaveError
+import org.siloserver.silo.common.settings.UnsavedSettings
 
 /**
  * ViewModel for the TV settings screen. Server-managed device settings
@@ -90,6 +96,7 @@ class TvSettingsViewModel(
     private val playbackConnection: PlaybackConnectionRepository? = null,
     bandwidthProbe: BandwidthProbeScheduler? = null,
     private val advisoryAgeStore: AdvisoryAgeStore? = null,
+    private val liveTvStore: LiveTvStore? = null,
 ) : ViewModel() {
 
     /**
@@ -142,6 +149,11 @@ class TvSettingsViewModel(
         val maxBitrateKbps: Int? = null,
         val subtitleMode: SubtitleMode = SubtitleMode.Auto,
         val subtitleLanguage: String = "",
+        /** False until the server or this device has said which language the profile has, or that it has none. */
+        val subtitleLanguageKnown: Boolean = false,
+        val subtitleFallbackLanguage: String = "",
+        /** False until the server says it has the setting. */
+        val subtitleFallbackSupported: Boolean = false,
         val subtitleLanguageSuggestions: List<String> = emptyList(),
         // Metadata AI: preferred description/metadata language ("" = server default).
         val metadataLanguage: String = "",
@@ -172,6 +184,8 @@ class TvSettingsViewModel(
         val bufferingQualityMode: BufferingQualityMode = BufferingQualityMode.Default,
         /** The server's settings manifest is known to define the buffering mode: its row shows only then. */
         val bufferingQualityModeSupported: Boolean = false,
+        /** Null where the server has no such setting or no live channels: its row shows only otherwise. */
+        val liveBuffer: LiveBuffer? = null,
         /**
          * The limit the server learned for this device on this connection
          * after buffering, or null when there is none or the server does not
@@ -182,6 +196,10 @@ class TvSettingsViewModel(
         /** True after a reset the server did not confirm, until the next attempt. */
         val learnedLimitResetFailed: Boolean = false,
         val hdrEnabled: Boolean = true,
+        val unsaved: UnsavedSettings = UnsavedSettings(),
+        /** Discard Held Change couldn't read the server, so nothing was dropped. */
+        val discardNeedsServer: Boolean = false,
+        val cardSaveFailed: Boolean = false,
         val matchContentFrameRate: Boolean = false,
         val dolbyVisionEnabled: Boolean = true,
         val showAudiobooksTab: Boolean = true,
@@ -253,6 +271,7 @@ class TvSettingsViewModel(
         loadUser()
         loadSettings()
         observePlayerSettings()
+        observeUnsavedSettings()
         observeCardPresentation()
         observeEpisodeSpoilers()
         observeAdvisoryAge()
@@ -375,23 +394,36 @@ class TvSettingsViewModel(
      * running from the device-scoped store.
      */
     fun loadProfileSettings() {
-        viewModelScope.launch {
-            val result = profileSettings.load()
-            _uiState.update { state ->
-                val snapshot = result.snapshot ?: return@update state.copy(
-                    settingsAvailability = result.availability,
-                )
-                state.copy(
-                    settingsAvailability = result.availability,
-                    subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
-                    subtitleLanguage = snapshot.subtitleLanguage,
-                    metadataLanguage = snapshot.metadataLanguage,
-                    showForcedSubtitles = snapshot.showForcedSubtitles,
-                    audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
-                    subtitleLanguageSuggestions = snapshot.subtitleLanguageSuggestions,
-                    metadataLanguageSuggestions = snapshot.metadataLanguageSuggestions,
-                )
-            }
+        viewModelScope.launch { applyLoaded(profileSettings.load()) }
+    }
+
+    private fun applyLoaded(result: ProfileSettingsController.LoadResult) {
+        _uiState.update { state ->
+            val snapshot = result.shown(
+                ProfileSettingsController.Snapshot(
+                    subtitleLanguage = state.subtitleLanguage,
+                    subtitleFallbackLanguage = state.subtitleFallbackLanguage,
+                    subtitleMode = state.subtitleMode.wireValue,
+                    showForcedSubtitles = state.showForcedSubtitles,
+                    metadataLanguage = state.metadataLanguage,
+                    audioLanguageSuggestions = state.audioLanguageSuggestions,
+                    subtitleLanguageSuggestions = state.subtitleLanguageSuggestions,
+                    metadataLanguageSuggestions = state.metadataLanguageSuggestions,
+                ),
+            )
+            state.copy(
+                settingsAvailability = result.availability,
+                subtitleFallbackSupported = result.subtitleFallbackSupported ?: state.subtitleFallbackSupported,
+                subtitleLanguageKnown = state.subtitleLanguageKnown || result.knowsSubtitleLanguage,
+                subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
+                subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
+                metadataLanguage = snapshot.metadataLanguage,
+                showForcedSubtitles = snapshot.showForcedSubtitles,
+                audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
+                subtitleLanguageSuggestions = snapshot.subtitleLanguageSuggestions,
+                metadataLanguageSuggestions = snapshot.metadataLanguageSuggestions,
+            )
         }
     }
 
@@ -425,6 +457,7 @@ class TvSettingsViewModel(
             state.copy(
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
                 metadataLanguage = snapshot.metadataLanguage,
                 showForcedSubtitles = snapshot.showForcedSubtitles,
                 audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
@@ -503,6 +536,11 @@ class TvSettingsViewModel(
         viewModelScope.launch {
             playerSettingsStore.bufferingQualityModeSupportedFlow.collect { supported ->
                 _uiState.update { it.copy(bufferingQualityModeSupported = supported) }
+            }
+        }
+        viewModelScope.launch {
+            liveTvStore?.let(playerSettingsStore::liveBufferFlow)?.collect { buffer ->
+                _uiState.update { it.copy(liveBuffer = buffer) }
             }
         }
         viewModelScope.launch {
@@ -658,6 +696,9 @@ class TvSettingsViewModel(
     /** Mirror the card-presentation store into UI state (single source of truth). */
     private fun observeCardPresentation() {
         viewModelScope.launch {
+            cardPresentationStore.saveFailed.collect { failed -> _uiState.update { it.copy(cardSaveFailed = failed) } }
+        }
+        viewModelScope.launch {
             cardPresentationStore.state.collect { cardState ->
                 _uiState.update {
                     it.copy(
@@ -705,13 +746,15 @@ class TvSettingsViewModel(
     // scope=profile, one key per edit. They used to be named columns sent
     // together on PUT /profiles/{id}, where one failed write reverted all
     // three. Each applies optimistically and rolls back only if state still
-    // holds the value it wrote — a newer edit mid-request wins.
+    // holds the value it wrote — a newer edit mid-request wins. A change that
+    // isn't saved yet but is kept for another try stays on screen.
 
     fun onSubtitleModeChanged(value: SubtitleMode) {
         val previous = _uiState.value.subtitleMode
         _uiState.update { it.copy(subtitleMode = value) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleMode(value.wireValue)
+            if (result.waiting) return@launch
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.subtitleMode == value) it.copy(subtitleMode = previous) else it
@@ -722,11 +765,34 @@ class TvSettingsViewModel(
         }
     }
 
+    /** Always on and the preferred [language] it needs, saved together. */
+    fun onAlwaysOnWithLanguage(language: String) {
+        val mode = SubtitleMode.Always
+        val previous = _uiState.value
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = mode) }
+        viewModelScope.launch {
+            val result = profileSettings.setAlwaysOnWithLanguage(language)
+            if (result.waiting) return@launch
+            if (!result.succeeded) {
+                _uiState.update {
+                    it.copy(
+                        subtitleLanguage = if (it.subtitleLanguage == language) previous.subtitleLanguage else it.subtitleLanguage,
+                        subtitleMode = if (it.subtitleMode == mode) previous.subtitleMode else it.subtitleMode,
+                    )
+                }
+            } else {
+                applyResolved(result.snapshot, edited = language) { it.subtitleLanguage }
+                applyResolved(result.snapshot, edited = mode.wireValue) { it.subtitleMode }
+            }
+        }
+    }
+
     fun onMetadataLanguageChanged(value: String) {
         val previous = _uiState.value.metadataLanguage
         _uiState.update { it.copy(metadataLanguage = value) }
         viewModelScope.launch {
             val result = profileSettings.setMetadataLanguage(value)
+            if (result.waiting) return@launch
             if (!result.succeeded) {
                 _uiState.update { current ->
                     if (current.metadataLanguage == value) current.copy(metadataLanguage = previous) else current
@@ -742,12 +808,30 @@ class TvSettingsViewModel(
         _uiState.update { it.copy(subtitleLanguage = value) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleLanguage(value)
+            if (result.waiting || result.succeeded) _uiState.update { it.copy(subtitleLanguageKnown = true) }
+            if (result.waiting) return@launch
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.subtitleLanguage == value) it.copy(subtitleLanguage = previous) else it
                 }
             } else {
                 applyResolved(result.snapshot, edited = value) { it.subtitleLanguage }
+            }
+        }
+    }
+
+    fun onSubtitleFallbackLanguageChanged(value: String) {
+        val previous = _uiState.value.subtitleFallbackLanguage
+        _uiState.update { it.copy(subtitleFallbackLanguage = value) }
+        viewModelScope.launch {
+            val result = profileSettings.setSubtitleFallbackLanguage(value)
+            if (result.waiting) return@launch
+            if (!result.succeeded) {
+                _uiState.update {
+                    if (it.subtitleFallbackLanguage == value) it.copy(subtitleFallbackLanguage = previous) else it
+                }
+            } else {
+                applyResolved(result.snapshot, edited = value) { it.subtitleFallbackLanguage }
             }
         }
     }
@@ -766,6 +850,7 @@ class TvSettingsViewModel(
         _uiState.update { it.copy(showForcedSubtitles = enabled) }
         viewModelScope.launch {
             val result = profileSettings.setShowForcedSubtitles(enabled)
+            if (result.waiting) return@launch
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.showForcedSubtitles == enabled) it.copy(showForcedSubtitles = previous) else it
@@ -961,6 +1046,10 @@ class TvSettingsViewModel(
         viewModelScope.launch { playerSettingsStore.setBufferingQualityMode(value) }
     }
 
+    fun onLiveBufferSelected(seconds: Int?) {
+        viewModelScope.launch { playerSettingsStore.setLiveBufferSeconds(seconds) }
+    }
+
     /**
      * Forgets the learned limit, then reads the connection again so the row
      * goes and the Connection group's Auto budget, which the limit capped,
@@ -998,6 +1087,49 @@ class TvSettingsViewModel(
 
     fun onNextUpPromptSecondsChanged(value: Int) {
         viewModelScope.launch { playerSettingsStore.setNextUpPromptSeconds(value) }
+    }
+
+    private fun observeUnsavedSettings() {
+        viewModelScope.launch {
+            playerSettingsStore.unsavedSettingsFlow.collect { unsaved ->
+                val before = _uiState.value.unsaved
+                // No longer held, or refused by a retry: the server's value counts again.
+                val settled = (before.held - unsaved.held) + (unsaved.refused - before.refused)
+                _uiState.update {
+                    it.copy(unsaved = unsaved, discardNeedsServer = it.discardNeedsServer && unsaved.held.isNotEmpty())
+                }
+                // The profile's own settings live here, not in the player settings store.
+                if (settled.any { SettingsPage.General.shows(it) || SettingsPage.Subtitles.shows(it) }) loadProfileSettings()
+            }
+        }
+    }
+
+    fun retryUnsavedSettings(page: SettingsPage) {
+        val keys = _uiState.value.unsaved.on(page).held
+        _uiState.update { it.copy(discardNeedsServer = false) }
+        viewModelScope.launch { playerSettingsStore.retryUnsavedSettings(keys) }
+    }
+
+    private var discarding: Job? = null
+
+    fun discardUnsavedSettings(page: SettingsPage) {
+        if (discarding?.isActive == true) return
+        val keys = _uiState.value.unsaved.on(page).held
+        discarding = viewModelScope.launch {
+            val result = profileSettings.discarding(_uiState.value.settingsAvailability) {
+                playerSettingsStore.discardUnsavedSettings(keys)
+            }
+            _uiState.update { it.copy(discardNeedsServer = result == null) }
+            result?.let(::applyLoaded)
+        }
+    }
+
+    fun dismissRefusedSettings(page: SettingsPage) {
+        val keys = _uiState.value.unsaved.on(page).refused
+        viewModelScope.launch {
+            playerSettingsStore.dismissRefusedSettings(keys)
+            loadProfileSettings()
+        }
     }
 
     /**

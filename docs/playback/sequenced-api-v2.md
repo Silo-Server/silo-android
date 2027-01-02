@@ -164,9 +164,9 @@ to another origin, session, path or changed subtitle query.
 The actual subtitle data source uses those captured headers only for issued
 references. Auxiliary redirects and automatic connection-failure retries are
 disabled. Existing signed `/stream/subtitles/{token}/...` references and API
-executor references with opaque `st` remain separate URL families. Android has
-no runtime font-bundle loader in this path; DTO inventory does not establish
-`/fonts` consumption or justify creating one. The URL-only Cast receiver cannot
+executor references with opaque `st` remain separate URL families. Font bundles
+never use this path: the server issues `font_bundle_url` on its own address, and
+[the player loads it from there](README.md#hls-subtitle-renditions). The URL-only Cast receiver cannot
 supply the proxy header contract; Cast starts do not ask for header-authenticated
 media, and Cast preparation refuses proxy v3 routes before its existing
 query-signing step rather than appending an access token.

@@ -32,6 +32,7 @@ data class SectionItem(
     val studios: List<String> = emptyList(),
     val networks: List<String> = emptyList(),
     @SerialName("show_status") val showStatus: String? = null,
+    @SerialName("last_air_date") val lastAirDate: String? = null,
     @SerialName("overlay_summary") val overlaySummary: OverlaySummary? = null,
     val overview: String? = null,
     @SerialName("item_source") val itemSource: String? = null,
@@ -65,10 +66,11 @@ data class ResolvedSection(
     @SerialName("section_type") val sectionType: String,
     val title: String,
     /**
-     * The shared catalog key whose English is [title] (`home.section.*`),
-     * present only while the title is the server's own text, with its named
-     * arguments. A client that has the key shows its translation; otherwise
-     * [title]. Absent on servers that predate it and for titles someone typed.
+     * The shared catalog key whose English is [title] (`home.section.*`, or
+     * `home.recipe.*.name` for a gallery preset's name), present only while
+     * the title is the server's own text, with its named arguments. A client
+     * that has the key shows its translation; otherwise [title].
+     * Absent on servers that predate it and for titles someone typed.
      */
     @SerialName("title_key") val titleKey: String? = null,
     @SerialName("title_args") val titleArgs: Map<String, String>? = null,
@@ -102,6 +104,9 @@ data class ResolvedSection(
     /** A row whose cards are collections, not titles (`collection_posters`). */
     val isCollectionRow: Boolean get() = sectionType == COLLECTION_POSTERS_SECTION_TYPE
 
+    /** A row of one collection's titles (`collection`). */
+    val listsCollection: Boolean get() = sectionType == COLLECTION_SECTION_TYPE
+
     /**
      * Whether the row has anything to show: its collections for a row of
      * collections, its titles for every other row.
@@ -111,6 +116,7 @@ data class ResolvedSection(
 
 /** `section_type` of a row of collections. */
 const val COLLECTION_POSTERS_SECTION_TYPE = "collection_posters"
+const val COLLECTION_SECTION_TYPE = "collection"
 
 /**
  * One card of a row of collections. A [SOURCE_LIBRARY] card opens the server
@@ -207,6 +213,8 @@ data class LibraryCollection(
     /** Creator profile id for user-collection-kind entries. Null for
      *  admin-curated library collections. */
     @SerialName("creator_profile_id") val creatorProfileId: String? = null,
+    /** Every library whose page lists this server collection. Empty when the server didn't say. */
+    @SerialName("library_ids") val libraryIds: List<Int> = emptyList(),
 )
 
 /**

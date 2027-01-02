@@ -1,5 +1,12 @@
 package org.siloserver.silo.common.player.video
 
+import org.siloserver.silo.model.catalog.FileVersion
+import org.siloserver.silo.model.playback.ClientCodecCapabilities
+import org.siloserver.silo.model.playback.PlaybackSourceDescriptorV3
+import org.siloserver.silo.player.isDolbyVision
+
+private val transportStreamContainers = listOf("ts", "mpegts", "mpeg-ts")
+
 /**
  * Containers Media3 opens directly for video sources.
  *
@@ -17,8 +24,7 @@ val media3OriginalVideoContainers: List<String> =
     listOf(
         "mp4", "m4v", "mov", "qt",
         "webm", "mkv", "matroska", "avi",
-        "ts", "mpegts", "mpeg-ts",
-    )
+    ) + transportStreamContainers
 
 /**
  * Bare audio containers Media3 opens directly, via its own extractors — Mp3,
@@ -52,3 +58,23 @@ fun normalizedPlaybackContainer(container: String?): String? =
         ?.trimStart('.')
         ?.lowercase()
         ?.takeIf { it.isNotBlank() }
+
+// Media3's TsExtractor skips private PES video registered as DOVI. Audio
+// still reaches READY, so a decoder-error fallback never gets a chance.
+// Withdraw only the original TS container for this file. The server can
+// keep Dolby Vision when it repackages the video for HLS.
+fun ClientCodecCapabilities.forVideoSource(version: FileVersion): ClientCodecCapabilities =
+    if (normalizedPlaybackContainer(version.container) in transportStreamContainers &&
+        (version.isDolbyVision() || version.videoTracks.orEmpty().any {
+            it.videoRangeType?.startsWith("DOVI", ignoreCase = true) == true
+        })
+    ) withoutTransportStreams() else this
+
+// A route refresh may replace the initial probe during a replan or seek.
+internal fun ClientCodecCapabilities.forVideoSource(source: PlaybackSourceDescriptorV3): ClientCodecCapabilities =
+    if (normalizedPlaybackContainer(source.container) in transportStreamContainers &&
+        (source.dolbyVisionProfile != null || source.dynamicRange.equals("dolby_vision", ignoreCase = true))
+    ) withoutTransportStreams() else this
+
+private fun ClientCodecCapabilities.withoutTransportStreams(): ClientCodecCapabilities =
+    copy(containers = containers.filterNot { normalizedPlaybackContainer(it) in transportStreamContainers })

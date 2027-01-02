@@ -2,6 +2,10 @@ package org.siloserver.silo.android.ui.navigation
 
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -116,6 +120,15 @@ private class DetailPageState(val isPulling: () -> Boolean) {
 
 private val LocalDetailPage = staticCompositionLocalOf<DetailPageState?> { null }
 
+/** Time for a whole page width. Letting go part way takes only what is left of it. */
+private const val BackSwipeDurationMs = 300
+
+/** Linear, because the gesture seeks through it: any easing would pull the page away from the finger. */
+internal fun slideOutWithBackSwipe(swipeEdge: Int): ExitTransition =
+    slideOutHorizontally(tween(BackSwipeDurationMs, easing = LinearEasing)) { width ->
+        if (swipeEdge == NavigationEvent.EDGE_RIGHT) -width else width
+    }
+
 /** Keep the gesture outside the moving surface, including the header and loading states. */
 internal fun NavGraphBuilder.detailPage(
     input: DetailPullNavigation?,
@@ -160,9 +173,15 @@ private fun BindDetailFeed(feed: ScrollableState) {
 }
 
 /** Predictive Back pauses the entry even when the viewer stays on the page.
- * Do not reload or clear track choices on that pause/resume pair. */
+ * Do not reload or clear track choices on that pause/resume pair.
+ * [onSmallVideoEnded] is the return from a video the page stayed in front of. */
 @Composable
-internal fun DetailLifecycleEffect(onResume: () -> Unit, onPause: () -> Unit = {}) {
+internal fun DetailLifecycleEffect(
+    onResume: () -> Unit,
+    onPause: () -> Unit = {},
+    onSmallVideoEnded: () -> Unit = onResume,
+) {
+    SmallVideoEndedEffect(onSmallVideoEnded)
     val owner = LocalLifecycleOwner.current
     val page = LocalDetailPage.current
     val resume by rememberUpdatedState(onResume)

@@ -4,12 +4,18 @@ import android.view.KeyEvent
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.media3.common.Player
+import org.siloserver.silo.common.player.clearFailedSessionStream
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
@@ -66,15 +72,29 @@ internal fun tvPlayerRootKeyRevealsControls(
  */
 @Composable
 internal fun TvPlayerErrorScreen(
+    /** The shared session player and the stream this screen last put on it. */
+    player: Player?,
+    ownMountInstanceId: Long?,
     message: String,
-    onRetry: () -> Unit,
+    onRetry: (() -> Unit)?,
     secondaryActionLabel: String?,
     onSecondaryAction: (() -> Unit)?,
+    onGoBack: () -> Unit,
+    /** Set in a Watch Party, where Go Back opens the party panel, as Back does. */
+    onOpenPartyPanel: (() -> Unit)?,
     focusRequester: FocusRequester,
     hasFocus: () -> Boolean,
     onHasFocusChange: (Boolean) -> Unit,
 ) {
-    LaunchedEffect(focusRequester, secondaryActionLabel) {
+    // A failed skip or reload leaves the last stream on the player, sound and all.
+    LaunchedEffect(player) { clearFailedSessionStream(player, ownMountInstanceId) }
+    // The root loses focus as this screen appears, and Android then focuses a
+    // button by itself, before the button listens for focus. It would have focus
+    // without showing it, for good where it is the only one. So no button takes
+    // focus until the request below.
+    var buttonsTakeFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(focusRequester, secondaryActionLabel, onRetry == null) {
+        buttonsTakeFocus = true
         var asked = false
         requestFocusUntilObserved(
             maxAttempts = TvContentInitialFocusMaxAttempts,
@@ -96,10 +116,12 @@ internal fun TvPlayerErrorScreen(
         onRetry = onRetry,
         secondaryActionLabel = secondaryActionLabel,
         onSecondaryAction = onSecondaryAction,
+        onGoBack = onOpenPartyPanel ?: onGoBack,
         // A requester on the screen's own (non-focusable) box focuses its
         // first focusable child, in composition order: the first button.
         modifier = Modifier
             .focusRequester(focusRequester)
-            .onFocusChanged { onHasFocusChange(it.hasFocus) },
+            .onFocusChanged { onHasFocusChange(it.hasFocus) }
+            .focusProperties { canFocus = buttonsTakeFocus },
     )
 }

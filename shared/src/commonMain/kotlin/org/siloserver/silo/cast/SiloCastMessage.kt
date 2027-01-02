@@ -242,6 +242,12 @@ data class SiloCastHandoffOffer(
     val serverName: String? = null,
     val profileId: String,
     val profileName: String? = null,
+    /**
+     * The server's user ID for the phone's account. [profileId] doesn't always
+     * say whose profile it is: every account from before profiles has one with
+     * the ID "default". Older phones omit it.
+     */
+    val userId: String? = null,
     /** Display-only: what the phone is about to launch. Older peers omit and ignore it. */
     val title: String? = null,
     /** The deployment identity the phone verified at [serverURL]. */
@@ -393,6 +399,8 @@ data class SiloCastPlaybackState(
     val posterUrl: String? = null,
     /** Synopsis of the playing title. Omitted when unknown. */
     val overview: String? = null,
+    /** False while the title plays at one speed only, as a channel does. Older peers ignore it. */
+    val supportsPlaybackSpeed: Boolean? = null,
     val contextActions: List<SiloCastContextAction>? = null,
     val revision: Long? = null,
 )

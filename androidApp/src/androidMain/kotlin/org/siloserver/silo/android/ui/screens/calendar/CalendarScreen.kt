@@ -15,9 +15,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import org.siloserver.silo.android.ui.components.RetryWhenServerReturns
 import org.siloserver.silo.android.ui.theme.SiloPageBackground
 import org.siloserver.silo.android.ui.components.TopBarRowTopInset
 import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
+import org.siloserver.silo.android.ui.components.TopBarGlassButton
 import org.siloserver.silo.android.ui.components.TabHeaderRowHeight
 import org.siloserver.silo.android.ui.components.SiloMenuItem
 import org.siloserver.silo.android.ui.components.SiloGlassCapsule
@@ -51,6 +53,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
@@ -73,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
@@ -89,10 +93,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.theme.siloPageBackdrop
 import org.siloserver.silo.android.ui.components.ErrorView
@@ -102,6 +109,8 @@ import org.siloserver.silo.android.ui.components.LocalTabHeaderCollapse
 import org.siloserver.silo.android.ui.components.slidesAwayWith
 import org.siloserver.silo.android.ui.components.tabHeaderTravelPx
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
+import org.siloserver.silo.android.ui.screens.home.SeriesWarmTarget
+import org.siloserver.silo.android.ui.screens.home.startSeriesWarmup
 import org.siloserver.silo.common.calendar.localDisplayAirTime
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
@@ -111,7 +120,9 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.calendar.calendarBadgeLabel
 import org.siloserver.silo.model.calendar.CalendarFilter
 import org.siloserver.silo.model.calendar.CalendarItem
+import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.viewmodel.CalendarViewModel
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import java.time.LocalDate
 import java.util.Locale
@@ -148,16 +159,36 @@ private val CardVerticalPadding = 12.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalendarScreen(
-    onItemClick: (String) -> Unit,
+    onItemClick: (CalendarItem) -> Unit,
     headerActions: @Composable (glass: HazeState, pageAction: @Composable () -> Unit) -> Unit = { _, _ -> },
+    /** Set where Calendar is a page of its own rather than a tab. */
+    onBackClick: (() -> Unit)? = null,
     viewModel: CalendarViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.onShown() }
     val listState = rememberLazyListState()
     ReportBottomNavPageTop(listState)
+    OnTabReselected { listState.animateScrollToItem(0) }
     val bottomNavPageMovedItself = LocalBottomNavPageMovedItself.current
     val density = LocalDensity.current
     val locale = currentFormatLocale()
+
+    val catalogRepository: CatalogRepository = koinInject()
+    val tapWarmupScope = rememberCoroutineScope()
+    val openItem: (CalendarItem) -> Unit = { item ->
+        // A series page opened on an episode reads its saved lists first, and a
+        // list saved before the episode was added lacks it. Start the live reads
+        // now, as Home does, so the page joins them.
+        val seriesId = item.seriesId?.takeIf { it.isNotBlank() }
+        if (item.isEpisode && seriesId != null && item.seasonNumber != null) {
+            tapWarmupScope.startSeriesWarmup(
+                catalogRepository,
+                SeriesWarmTarget(seriesId, item.seasonNumber, item.contentId),
+            )
+        }
+        onItemClick(item)
+    }
 
     val glass = rememberHazeState()
     val headerHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
@@ -203,6 +234,7 @@ fun CalendarScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        RetryWhenServerReturns(failed = state.error != null, onRetry = viewModel::load)
         val pullState = rememberPullToRefreshState()
         PullToRefreshBox(
             isRefreshing = state.isRefreshing,
@@ -263,7 +295,7 @@ fun CalendarScreen(
                             DayShelf(
                                 heading = sectionHeading(date, today = state.today, locale = locale),
                                 items = state.itemsFor(date),
-                                onItemClick = onItemClick,
+                                onItemClick = openItem,
                             )
                         }
                     }
@@ -308,6 +340,14 @@ fun CalendarScreen(
                 .padding(horizontal = TopBarEdgeMargin),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onBackClick != null) {
+                TopBarGlassButton(glass, onBackClick, Modifier.padding(end = SmallPadding)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(CommonR.string.common_navigateBack),
+                    )
+                }
+            }
             // Takes over from the large title. Screen readers skip it while it is transparent.
             Text(
                 text = monthLabel(state.weekDates, locale),
@@ -619,7 +659,7 @@ private fun DayCell(
 private fun DayShelf(
     heading: String,
     items: List<CalendarItem>,
-    onItemClick: (String) -> Unit,
+    onItemClick: (CalendarItem) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -664,7 +704,7 @@ private fun DayShelf(
                 contentPadding = PaddingValues(horizontal = SafePadding),
             ) {
                 items(items, key = { it.contentId }) { item ->
-                    CalendarEventCard(item = item, onClick = { onItemClick(item.detailContentId) })
+                    CalendarEventCard(item = item, onClick = { onItemClick(item) })
                 }
             }
             }
@@ -678,7 +718,7 @@ private fun DayShelf(
  * Poster card for a single calendar event. Mirrors CalendarEventCard.swift
  * (iOS phone): a 120x198 poster with a corner-radius clip, badge pills
  * (top-leading), watched check (top-trailing), and an air-time pill
- * (bottom-trailing); a two-line title + context subtitle caption below.
+ * (bottom-trailing); a title of up to two lines and a context subtitle below.
  */
 @Composable
 private fun CalendarEventCard(
@@ -759,13 +799,11 @@ private fun CalendarEventCard(
             }
         }
 
-        // Caption: two-line title reserved + context subtitle.
         Text(
             text = item.title,
             fontSize = 14.sp, // iOS siloSubheadline = 14 bold
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-            minLines = 2, // iOS lineLimit(2, reservesSpace: true)
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )

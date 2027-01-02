@@ -34,8 +34,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.siloserver.silo.cast.SiloCastCloseReason
 import org.siloserver.silo.cast.SiloCastContextAction
+import org.siloserver.silo.cast.SiloCastError
 import org.siloserver.silo.cast.SiloCastFeature
+import org.siloserver.silo.cast.SiloCastHandoffCancel
+import org.siloserver.silo.cast.SiloCastHandoffCancelReason
 import org.siloserver.silo.cast.SiloCastHandoffChallenge
 import org.siloserver.silo.cast.SiloCastHandoffOffer
 import org.siloserver.silo.cast.SiloCastHandoffReady
@@ -530,12 +534,78 @@ class SiloCastFollowedTvTest {
         phone.controller.connect(real.target)
         val text = SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart)
         phone.eventually("the viewer hears of it") { phone.isAt(real) && phone.controller.state.value.let { it.playbackState != null && it.error == text } }
-        repeat(3) { real.reportAgain(); Thread.sleep(100) }
-        assertEquals(text, phone.controller.state.value.error, "it stays while the TV reports")
+        phone.keepsTheErrorOf(real, text)
         assertTrue(real.offers.isEmpty() && real.launches.isEmpty())
-        ShadowSystemClock.advanceBy(Duration.ofSeconds(6))
-        real.reportAgain()
-        phone.eventually("it goes") { phone.controller.state.value.error == null }
+    }
+
+    @Test fun aRefusedPlaysErrorStaysWhileTheTvReports() {
+        val phone = Phone()
+        phone.controller.connect(bedroom.target)
+        phone.eventually("the TV says what it plays") { phone.controller.state.value.playbackState != null }
+        bedroom.failsWith = "Remote playback handoff failed."
+        phone.plays("next")
+        phone.keepsTheErrorOf(bedroom, SiloCastText.Verbatim("Remote playback handoff failed."))
+
+        phone.plays("next")
+        phone.eventually("it is turned down again") { bedroom.offers.size == 2 && phone.controller.state.value.error != null }
+        bedroom.failsWith = null
+        phone.plays("next")
+        assertNull(phone.controller.state.value.error, "another Play takes the error away at once")
+        phone.eventually("the film starts") { phone.controller.state.value.playbackState?.contentId == "next" }
+        assertNull(phone.controller.state.value.error)
+    }
+
+    @Test fun soDoesTheErrorOfAPlayThatFailedOnTheTv() {
+        bedroom.signedIn = true
+        val phone = Phone()
+        phone.controller.connect(bedroom.target)
+        phone.eventually("the TV says what it plays") { phone.controller.state.value.playbackState != null }
+        bedroom.reports = false
+        phone.plays("next")
+        phone.eventually("the TV gets the film") { bedroom.launches == listOf("next") }
+        bedroom.complains("This title can't be played.")
+        phone.keepsTheErrorOf(bedroom, SiloCastText.Verbatim("This title can't be played."))
+    }
+
+    @Test fun anErrorThatStaysGoesByItselfWhenTheTvFallsSilent() {
+        bedroom.failsWith = "Remote playback handoff failed."
+        val phone = Phone(dispatcher = StandardTestDispatcher(clock))
+        // The phone's time stands still meanwhile.
+        fun soon(what: String, condition: () -> Boolean) = phone.eventually(what) {
+            clock.runCurrent()
+            condition()
+        }
+        phone.controller.connect(bedroom.target)
+        soon("the TV says what it plays") { phone.controller.state.value.playbackState != null }
+        phone.plays("next")
+        soon("the viewer hears why") { phone.controller.state.value.error != null }
+        // A Roku and an Apple TV say once that their title ended, and no more after that.
+        bedroom.film = "ended"
+        bedroom.reportAgain()
+        soon("the phone hears of it") { phone.controller.state.value.playbackState?.contentId == "ended" }
+        assertNotNull(phone.controller.state.value.error, "it stays for now")
+        pass(6.0)
+        assertNull(phone.controller.state.value.error)
+    }
+
+    @Test fun anErrorThatStaysGoesWithTheConnection() {
+        bedroom.failsWith = "Remote playback handoff failed."
+        val phone = Phone()
+        fun failsAPlay() {
+            phone.controller.connect(bedroom.target)
+            phone.eventually("the TV says what it plays") { phone.controller.state.value.playbackState != null }
+            phone.plays("next")
+            phone.eventually("the viewer hears why") { phone.controller.state.value.error != null }
+        }
+        failsAPlay()
+        phone.controller.disconnect()
+        assertNull(phone.controller.state.value.error, "the viewer disconnects")
+        phone.eventually("the TV hears of it") { bedroom.goodbyes == 1 }
+
+        failsAPlay()
+        bedroom.disconnects()
+        phone.eventually("the TV disconnects") { phone.controller.state.value.connectedTarget == null }
+        phone.eventually("the error goes too") { phone.controller.state.value.error == null }
     }
 
     @Test fun aQueuedPlayDoesNotLeadBackFromTheTvPickedAfterIt() {
@@ -647,6 +717,21 @@ class SiloCastFollowedTvTest {
         assertTrue(secondsUntil("it dials") { bedroom.dialled == 4 } < 1.0, "now it held again")
     }
 
+    @Test fun anOlderTvsErrorNeverShowsTheServersAddress() {
+        val phone = Phone()
+        phone.controller.connect(bedroom.target)
+        phone.eventually("it connects") { phone.controller.state.value.isConnected }
+        fun shownFor(message: String): SiloCastText? {
+            bedroom.failsWith = message
+            phone.plays("next")
+            phone.eventually("the launch ends") { phone.controller.state.value.let { it.launch == null && it.error != null } }
+            return phone.controller.state.value.error
+        }
+        assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), shownFor("Failed to connect to /10.0.2.2:18642"))
+        assertEquals(SiloCastText.Res(CommonR.string.catalog_error_network), shownFor("This TV can't reach fixture.example."))
+        assertEquals(SiloCastText.Verbatim("This TV can't reach Home."), shownFor("This TV can't reach Home."))
+    }
+
     private fun film(id: String) = SiloCastPlaybackRequest(contentId = id, startFromBeginning = true)
 
     private inner class Phone(paired: SiloCastRememberedRoku? = null, dispatcher: CoroutineDispatcher = Dispatchers.IO) {
@@ -744,6 +829,16 @@ class SiloCastFollowedTvTest {
             assertTrue(tv.launches.isEmpty())
         }
 
+        /** It outlasts the reports of [tv], then goes with one. */
+        fun keepsTheErrorOf(tv: Tv, error: SiloCastText) {
+            eventually("the viewer hears why") { controller.state.value.let { it.launch == null && it.error == error } }
+            repeat(3) { tv.reportAgain(); Thread.sleep(100) }
+            assertEquals(error, controller.state.value.error, "it stays while the TV reports")
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(6))
+            tv.reportAgain()
+            eventually("it goes") { controller.state.value.error == null }
+        }
+
         fun eventually(what: String, condition: () -> Boolean) {
             val until = System.nanoTime() + 15_000_000_000
             while (!condition()) {
@@ -779,6 +874,8 @@ class SiloCastFollowedTvTest {
         @Volatile var reports = true
         /** It answers an offer only once this is over. */
         @Volatile var thinks = false
+        /** It turns every offer down with this text. */
+        @Volatile var failsWith: String? = null
         @Volatile var approved = false
         @Volatile var cancelled = false
         val offers = CopyOnWriteArrayList<SiloCastHandoffOffer>()
@@ -883,7 +980,9 @@ class SiloCastFollowedTvTest {
                         val offer = message.handoffOffer
                         cancelled = false
                         offers += offer
-                        if (signedIn || takesTokens && offer.resumeToken == "token-$id") ready(offer.requestId)
+                        val failure = failsWith
+                        if (failure != null) say(SiloCastMessage.HandoffCancel(SiloCastHandoffCancel(offer.requestId, SiloCastHandoffCancelReason.HandoffFailed, failure)))
+                        else if (signedIn || takesTokens && offer.resumeToken == "token-$id") ready(offer.requestId)
                         else {
                             thread(isDaemon = true) {
                                 while (thinks) Thread.sleep(10)
@@ -915,9 +1014,14 @@ class SiloCastFollowedTvTest {
             contextActions = actions,
         )
 
-        fun reportAgain() = lines.last().write(
-            json.encodeToString(SiloCastMessage.serializer(), SiloCastMessage.State(playing(film, session))).encodeToByteArray(),
-        )
+        fun reportAgain() = say(SiloCastMessage.State(playing(film, session)))
+
+        fun complains(text: String) = say(SiloCastMessage.Error(SiloCastError("launch_failed", text)))
+
+        fun disconnects() = say(SiloCastMessage.Close.withReason(SiloCastCloseReason.TvDisconnected))
+
+        private fun say(message: SiloCastMessage) =
+            lines.last().write(json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray())
 
         /** The network drops every connection without a goodbye. */
         fun drop() = open.toList().forEach { open -= it; it.close() }
@@ -935,6 +1039,7 @@ class SiloCastFollowedTvTest {
             "getActiveEntry" -> MutableStateFlow(entry)
             "getActiveServerId" -> MutableStateFlow(entry.id)
             "getEntries" -> MutableStateFlow(listOf(entry))
+            "getActiveAccount" -> MutableStateFlow(null)
             else -> error(method.name)
         }
     } as ServerRegistry

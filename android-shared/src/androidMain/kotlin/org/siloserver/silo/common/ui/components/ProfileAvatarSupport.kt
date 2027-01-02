@@ -16,6 +16,9 @@ import org.siloserver.silo.model.profile.farmAvatarPath
 import org.siloserver.silo.model.profile.isSignedFarmAvatar
 import org.siloserver.silo.network.ServerRegistry
 import org.koin.core.context.GlobalContext
+import org.siloserver.silo.common.i18n.currentInterfaceLocale
+import org.siloserver.silo.util.firstInitial
+import java.util.Locale
 
 /**
  * Scheme the server uses for an avatar the user uploaded, e.g.
@@ -208,16 +211,18 @@ private fun stableSignedCacheKey(avatarRef: String, url: String): String {
     return withoutQuery.ifBlank { avatarRef }
 }
 
+/** An emoji [avatar] itself, otherwise the initials of [name] in the interface language, also after it changes. */
+@Composable
 fun profileAvatarDisplayText(avatar: String?, name: String): String {
-    val trimmedAvatar = avatar?.trim().orEmpty()
-    return if (trimmedAvatar.isNotEmpty() && !isImageAvatar(trimmedAvatar)) {
-        trimmedAvatar
-    } else {
-        name.profileInitials()
+    val locale = currentInterfaceLocale()
+    return remember(avatar, name, locale) {
+        val trimmedAvatar = avatar?.trim().orEmpty()
+        if (trimmedAvatar.isNotEmpty() && !isImageAvatar(trimmedAvatar)) trimmedAvatar else name.profileInitials(locale)
     }
 }
 
 /** [profileAvatarDisplayText] for call sites that already hold a [ProfileAvatarRef]. */
+@Composable
 fun profileAvatarDisplayText(avatar: ProfileAvatarRef, name: String): String =
     profileAvatarDisplayText(avatar.avatar, name)
 
@@ -307,13 +312,13 @@ fun rememberProfileAvatarImage(avatar: ProfileAvatarRef): ProfileAvatarImage? {
  */
 private val avatarRetryDelaysMs = listOf(5_000L, 20_000L, 60_000L)
 
-fun String.profileInitials(): String {
+private fun String.profileInitials(locale: Locale): String {
     val trimmed = trim()
     if (trimmed.isEmpty()) return "?"
 
     val parts = trimmed.split("\\s+".toRegex())
     return when {
-        parts.size >= 2 -> "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
-        else -> "${trimmed.first().uppercaseChar()}"
+        parts.size >= 2 -> parts.take(2).mapNotNull { it.firstInitial(locale) }.joinToString("")
+        else -> trimmed.firstInitial(locale) ?: "?"
     }
 }

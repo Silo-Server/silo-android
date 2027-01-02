@@ -9,6 +9,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.EnglishText
 import org.siloserver.silo.common.i18n.getStringWithNames
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.model.server.hostFromUrl
 
 /**
  * Text the remote shows: a catalog message resolved when it is drawn, so a
@@ -76,3 +77,33 @@ internal fun Throwable.castTextOrNull(): SiloCastText? =
 
 internal fun Throwable.castText(@StringRes fallback: Int): SiloCastText =
     castTextOrNull() ?: SiloCastText.Res(fallback)
+
+/**
+ * What to show for an error a TV reports. An older Android TV sends a network
+ * error's own message, server address included, and it or an Apple TV names an
+ * unnamed server by the host in [serverUrl]; both show as the catalog's
+ * network error. Any other text is shown as sent, and so is a Roku's, which
+ * only sends its own sentences.
+ */
+internal fun tvErrorText(message: String, isRoku: Boolean, serverUrl: String? = null): SiloCastText {
+    // A host with no dot ("tv", "silo") can be an ordinary word, so it only counts in the TV's own sentence.
+    val namesHost = serverUrl?.let(::hostFromUrl)?.let { host ->
+        if ('.' in host) message.contains(host, ignoreCase = true) else message.endsWith(" TV can't reach $host.")
+    } == true
+    val hasAddress = namesHost || NETWORK_ADDRESS.containsMatchIn(message)
+    return if (hasAddress && !isRoku) {
+        SiloCastText.Res(CommonR.string.catalog_error_network)
+    } else {
+        SiloCastText.Verbatim(message)
+    }
+}
+
+/** A URL, an IP address, a host with its port, or a system error that names a bare host. */
+private val NETWORK_ADDRESS = Regex(
+    "://" +
+        """|(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)""" +
+        """|(?:[0-9a-f]{1,4}:){4}|[0-9a-f]{0,4}::[0-9a-f]""" +
+        """|[a-z][\w.-]{0,252}:\d{2,5}\b""" +
+        """|Unable to resolve host |CLEARTEXT communication |Hostname \S{1,253} not verified""",
+    RegexOption.IGNORE_CASE,
+)

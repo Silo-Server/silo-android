@@ -7,9 +7,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.siloserver.silo.audiobook.newestAgainst
+import org.siloserver.silo.audiobook.newestAgainstStored
+import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.personal.SyncProgressItem
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.network.apiv2.HistoryContinuationV2
@@ -23,6 +27,7 @@ import org.siloserver.silo.repository.port.CatalogCachePort
 import org.siloserver.silo.repository.port.CatalogCacheWriteLease
 import org.siloserver.silo.repository.port.NoOpCatalogCachePort
 import org.siloserver.silo.repository.port.NoOpUserItemStatePort
+import org.siloserver.silo.repository.port.PersonalWriteIntent
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.repository.port.canServeCache
 
@@ -185,13 +190,37 @@ open class PersonalDataRepository(
 
     // -- Progress --
 
+    /**
+     * The user data of the audiobook [contentId] with its newest place: this
+     * device's last one, or the server's. [detail] is what its live detail just
+     * gave. The player and the detail pages both ask here, so Resume and where
+     * it starts agree.
+     *
+     * [live] false: [detail] is a stored answer, so ask nothing more.
+     */
+    suspend fun audiobookUserData(
+        contentId: String,
+        detail: LeafItemUserData?,
+        live: Boolean = true,
+    ): LeafItemUserData? {
+        val local = userItemStatePort.localPositionForContent(contentId) ?: return detail
+        if (!live) return local.newestAgainstStored(detail)
+        val newest = local.newestAgainst(detail) {
+            (personalDataApi.progressSince(contentId, local.sampledAtMs) as? ApiResult.Success)?.data
+        }
+        if (newest.detailHasIt && local.acknowledged && !local.seenOnServer) {
+            userItemStatePort.markSeenOnServer(contentId, local)
+        }
+        return newest.userData
+    }
+
     /** Legacy sessionless convenience path: admitted playback uses sequenced v2 progress. */
     open suspend fun syncProgress(items: List<SyncProgressItem>): ApiResult<Unit> =
         ApiResult.Error(0, "playback_unavailable", "Progress needs an admitted v2 playback session. Start playback again.")
 
     // -- Ratings --
 
-    /** Sets or updates the user's star rating (integer 1-5) for a specific item. */
+    /** Sets the profile's rating of an item, 1 to 10 (stars times two). */
     suspend fun setRating(itemId: String, rating: Int): ApiResult<Unit> =
         writePersonal(org.siloserver.silo.repository.port.PersonalWrite.Rating(itemId, rating))
 
@@ -212,22 +241,34 @@ open class PersonalDataRepository(
 
     private val personalDispatchMutex = Mutex()
     private val consumedPersonalIntents = mutableSetOf<Long>()
-    private var personalSequence = 0L
-    private val latestPersonalIntents = mutableMapOf<Pair<String, String>, org.siloserver.silo.repository.port.PersonalWriteIntent>()
 
-    private fun personalIntentKey(command: org.siloserver.silo.repository.port.PersonalWrite) = command.itemId to
-        when (command) {
-            is org.siloserver.silo.repository.port.PersonalWrite.Watched -> "watched"
-            is org.siloserver.silo.repository.port.PersonalWrite.Rating -> "rating"
-        }
+    /** One value, because watched actions begin on the UI thread and ratings in their store's own scope. */
+    private data class PersonalIntents(
+        val sequence: Long = 0,
+        val latest: Map<Pair<String, String>, PersonalWriteIntent> = emptyMap(),
+    )
+    private val personalIntents = MutableStateFlow(PersonalIntents())
+
+    private fun personalIntentKey(command: org.siloserver.silo.repository.port.PersonalWrite) = command.itemId to command.kind
 
     fun beginWatched(itemId: String, watched: Boolean) = beginPersonal(org.siloserver.silo.repository.port.PersonalWrite.Watched(itemId, watched))
-    fun beginRating(itemId: String, rating: Int?) = beginPersonal(org.siloserver.silo.repository.port.PersonalWrite.Rating(itemId, rating))
-    private fun beginPersonal(command: org.siloserver.silo.repository.port.PersonalWrite) =
-        org.siloserver.silo.repository.port.PersonalWriteIntent(command, identityTransitions.generation.value, ++personalSequence)
-            .also { latestPersonalIntents[personalIntentKey(command)] = it }
-    fun isCurrent(intent: org.siloserver.silo.repository.port.PersonalWriteIntent) =
-        intent.identityGeneration == identityTransitions.generation.value && latestPersonalIntents[personalIntentKey(intent.command)] == intent
+
+    /** [identityGeneration] is the one the viewer rated under; the write is refused once it is no longer active. */
+    fun beginRating(itemId: String, rating: Int?, identityGeneration: Long) =
+        beginPersonal(org.siloserver.silo.repository.port.PersonalWrite.Rating(itemId, rating), identityGeneration)
+    private fun beginPersonal(
+        command: org.siloserver.silo.repository.port.PersonalWrite,
+        identityGeneration: Long = identityTransitions.generation.value,
+    ): PersonalWriteIntent {
+        val key = personalIntentKey(command)
+        return personalIntents.updateAndGet { intents ->
+            val sequence = intents.sequence + 1
+            PersonalIntents(sequence, intents.latest + (key to PersonalWriteIntent(command, identityGeneration, sequence)))
+        }.latest.getValue(key)
+    }
+
+    fun isCurrent(intent: PersonalWriteIntent) =
+        intent.identityGeneration == identityTransitions.generation.value && personalIntents.value.latest[personalIntentKey(intent.command)] == intent
 
     private suspend fun writePersonal(command: org.siloserver.silo.repository.port.PersonalWrite): ApiResult<Unit> =
         performPersonalWrite(beginPersonal(command))

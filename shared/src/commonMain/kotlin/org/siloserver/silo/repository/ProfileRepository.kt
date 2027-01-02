@@ -1,9 +1,15 @@
 package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.personal.UserLibrary
+import org.siloserver.silo.model.profile.AllowanceKind
+import org.siloserver.silo.model.profile.AllowedCollection
+import org.siloserver.silo.model.profile.AllowedTitle
+import org.siloserver.silo.model.profile.AllowedTitlesPage
 import org.siloserver.silo.model.profile.CreateProfileRequest
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.ProfilesResponse
+import org.siloserver.silo.model.profile.TitleAllowanceCapability
+import org.siloserver.silo.model.profile.TitleStanding
 import org.siloserver.silo.model.profile.UpdateProfileRequest
 import org.siloserver.silo.model.profile.VerifyPinResponse
 import org.siloserver.silo.network.ApiResult
@@ -17,6 +23,7 @@ import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.isSameHttpOrigin
 import org.siloserver.silo.network.api.ProfileApi
 import org.siloserver.silo.network.map
+import org.siloserver.silo.repository.HouseholdManagementSession.Companion.cancelledError
 
 /** Outcome of a scope-guarded profile commit. */
 enum class ProfileCommitResult {
@@ -75,13 +82,20 @@ open class ProfileRepository(
         captureScope = { tokenManager.snapshotCurrentScope() },
     )
 
-    /** Creates a new profile, as the household manager while manage mode is on. */
-    open suspend fun createProfile(request: CreateProfileRequest): ApiResult<Profile> =
-        householdManagement.run { profileApi.createProfile(request, it) }
+    /**
+     * Creates a new profile as the household manager, for a form opened in the
+     * management session of [openedIn] ([HouseholdManagementSession.run]).
+     */
+    suspend fun createProfile(request: CreateProfileRequest, openedIn: Int): ApiResult<Profile> =
+        householdManagement.run(openedIn) { profileApi.createProfile(request, it) }
 
-    /** Updates an existing profile, as the household manager while manage mode is on. */
-    open suspend fun updateProfile(id: String, request: UpdateProfileRequest): ApiResult<Profile> =
-        householdManagement.run { profileApi.updateProfile(id, request, it) }
+    /** Updates an existing profile as the household manager; [openedIn] as in [createProfile]. */
+    open suspend fun updateProfile(id: String, request: UpdateProfileRequest, openedIn: Int): ApiResult<Profile> =
+        householdManagement.run(openedIn) { profileApi.updateProfile(id, request, it) }
+
+    /** Uploads a profile's picture as the household manager; [openedIn] as in [createProfile]. */
+    open suspend fun uploadAvatar(id: String, jpeg: ByteArray, openedIn: Int): ApiResult<Profile> =
+        householdManagement.run(openedIn) { profileApi.uploadAvatar(id, jpeg, it) }
 
     /** Updates the selected profile as itself, even while manage mode is on. */
     suspend fun updateActiveProfile(request: UpdateProfileRequest): ApiResult<Profile> {
@@ -98,9 +112,42 @@ open class ProfileRepository(
     open suspend fun listAssignableLibraries(): ApiResult<List<UserLibrary>> =
         profileApi.listAssignableLibraries()
 
-    /** Deletes a profile by ID, as the household manager while manage mode is on. */
+    /** Deletes a profile by ID, as the household manager; refused outside manage mode. */
     suspend fun deleteProfile(id: String): ApiResult<Unit> =
-        householdManagement.run { profileApi.deleteProfile(id, it) }
+        householdManagement.run(householdManagement.generation) { manager ->
+            if (manager == null) cancelledError() else profileApi.deleteProfile(id, manager)
+        }
+
+    /** Whether the server lets the household manager allow titles above a profile's limit. */
+    open suspend fun titleAllowanceCapability(openedIn: Int): ApiResult<TitleAllowanceCapability> =
+        householdManagement.runAsManager(openedIn) { profileApi.titleAllowanceCapability(it) }
+
+    open suspend fun allowedTitles(profileId: String, cursor: String?, openedIn: Int): ApiResult<AllowedTitlesPage> =
+        householdManagement.runAsManager(openedIn) { profileApi.allowedTitles(profileId, cursor, it) }
+
+    open suspend fun allowedCollections(
+        profileId: String,
+        kind: AllowanceKind,
+        openedIn: Int,
+    ): ApiResult<List<AllowedCollection>> =
+        householdManagement.runAsManager(openedIn) { profileApi.allowedCollections(profileId, kind, it) }
+
+    open suspend fun setAllowance(
+        profileId: String,
+        kind: AllowanceKind,
+        id: String,
+        allow: Boolean,
+        openedIn: Int,
+    ): ApiResult<Unit> =
+        householdManagement.runAsManager(openedIn) { profileApi.setAllowance(profileId, kind, id, allow, it) }
+
+    /** What lets [profileId] watch a title. 404 when the household manager can't see the title. */
+    open suspend fun titleStanding(profileId: String, titleId: String, openedIn: Int): ApiResult<TitleStanding> =
+        householdManagement.runAsManager(openedIn) { profileApi.titleStanding(profileId, titleId, it) }
+
+    /** Movies and series the household manager can allow. */
+    open suspend fun searchTitlesToAllow(query: String, openedIn: Int): ApiResult<List<AllowedTitle>> =
+        householdManagement.runAsManager(openedIn) { profileApi.searchTitlesToAllow(query, it) }
 
     /**
      * Verifies a profile's PIN.
@@ -329,6 +376,51 @@ open class ProfileRepository(
         return current != null &&
             current.serverId == pinned.serverId &&
             current.identityGeneration == pinned.identityGeneration + transitionsSinceCheck
+    }
+
+    /**
+     * Closes the profile [opened] was captured under
+     * ([captureIdentityScope]), for a caller that had to wait in between:
+     * a notification can open another account or profile meanwhile. That one
+     * stays open, and [opened]'s profile still closes where it is saved.
+     * Returns whether [opened]'s profile was still the one open, so the
+     * caller knows whose screens it would be leaving.
+     */
+    suspend fun closeProfile(opened: AuthScopeSnapshot?): Boolean {
+        if (opened == null) {
+            clearProfile()
+            return true
+        }
+        while (true) {
+            val generation = identityTransitions.generation.value
+            // Null in either case: someone else became active first, so look
+            // again. The gates must not run for them.
+            if (isOpen(opened)) {
+                identityTransitions.changing(generation, IdentityTransitionKind.PROFILE_SWITCH) { tokenManager.closeProfile(opened) }
+                    ?.let { return it }
+            } else {
+                // Not an identity change for whoever is open now, but nobody
+                // may become active while it runs.
+                identityTransitions.withCurrentGeneration(generation) { tokenManager.closeProfile(opened) }?.let { return false }
+            }
+        }
+    }
+
+    private suspend fun isOpen(opened: AuthScopeSnapshot): Boolean {
+        val current = tokenManager.snapshotCurrentScope() ?: return false
+        return current.serverId == opened.serverId && current.accountId == opened.accountId &&
+            current.profileId == opened.profileId
+    }
+
+    /**
+     * Whether the account [opened] was captured from is active with no
+     * profile open. Reads the registry without suspending, so a caller on the
+     * main thread can act on the answer before anything else navigates.
+     */
+    fun isAccountOpenWithoutProfile(opened: AuthScopeSnapshot?): Boolean {
+        val active = serverRegistry?.activeEntry?.value ?: return true
+        if (opened == null) return true
+        return active.id == opened.serverId && active.accountId == opened.accountId && active.profileId.isNullOrBlank()
     }
 
     /** Clears the active profile selection and its token. */

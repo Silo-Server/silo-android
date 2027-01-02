@@ -27,7 +27,7 @@ data class FinalPlaybackPosition(
      * and are cleared instead of recording this one.
      */
     val serverTrackedAtMs: Long? = null,
-    /** When the downloaded playback run this position ends started; see `UserItemStatePort.recordPosition`. */
+    /** When the download or audiobook run this position belongs to started; see `UserItemStatePort.recordPosition`. */
     val runStartedAtMs: Long? = null,
     /** When the position was taken, so a write that runs late is not sent as newer. */
     val eventTimeMs: Long = System.currentTimeMillis(),
@@ -36,8 +36,9 @@ data class FinalPlaybackPosition(
 )
 
 /**
- * Application-owned final-position queue. Submission never waits for Room;
- * pending updates for the same identity/content/file and playback run collapse to the newest snapshot.
+ * Application-owned final-position queue. Submission never waits for Room.
+ * Pending updates for the same identity and title collapse to the newest
+ * snapshot, one for each playback run, or for each file outside a run.
  */
 class FinalPlaybackPositionWriter(
     scope: CoroutineScope,
@@ -47,10 +48,14 @@ class FinalPlaybackPositionWriter(
     private data class Key(
         val scope: PlaybackWriteScope,
         val contentId: String,
-        val fileId: Int,
-        // Each downloaded playback run's last position is its own event.
+        // Null in a run: an audiobook's run crosses files, and only its last place counts.
+        val fileId: Int?,
+        // Each run's last position is its own event.
         val runStartedAtMs: Long?,
     )
+
+    private fun FinalPlaybackPosition.key() =
+        Key(scope, contentId, fileId.takeIf { runStartedAtMs == null }, runStartedAtMs)
 
     private val lock = Any()
     private val pending = linkedMapOf<Key, FinalPlaybackPosition>()
@@ -120,17 +125,14 @@ class FinalPlaybackPositionWriter(
      */
     private fun requeue(snapshot: FinalPlaybackPosition) {
         synchronized(lock) {
-            pending.putIfAbsent(
-                Key(snapshot.scope, snapshot.contentId, snapshot.fileId, snapshot.runStartedAtMs),
-                snapshot,
-            )
+            pending.putIfAbsent(snapshot.key(), snapshot)
         }
     }
 
     fun submit(snapshot: FinalPlaybackPosition): Boolean {
         if (!snapshot.isValid()) return false
         synchronized(lock) {
-            pending[Key(snapshot.scope, snapshot.contentId, snapshot.fileId, snapshot.runStartedAtMs)] = snapshot
+            pending[snapshot.key()] = snapshot
         }
         wakeUp.trySend(Unit)
         return true

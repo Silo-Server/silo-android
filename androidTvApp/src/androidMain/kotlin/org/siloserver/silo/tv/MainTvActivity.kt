@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -35,6 +36,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import org.siloserver.silo.repository.SavedServerCheck
+import org.siloserver.silo.repository.SavedServerValidator
 import org.siloserver.silo.common.diagnostics.DiagnosticsLifecycleLogger
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.AppLocales
@@ -52,7 +55,10 @@ import org.siloserver.silo.network.IdentityTransition
 import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionPhase
 import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.tv.ui.components.LocalTvTweens
+import org.siloserver.silo.tv.ui.components.rememberTvTweens
 import org.siloserver.silo.tv.ui.focus.TvFocusLog
+import org.siloserver.silo.tv.ui.focus.quietAccessibilityWhileMoving
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.requiresApproval
 import org.siloserver.silo.repository.AccountProfilesRefresher
@@ -116,6 +122,11 @@ class MainTvActivity : ComponentActivity() {
         // instead (see resolveStartDestination).
         @Volatile
         private var hasResolvedLaunchProfile = false
+
+        // Whether that launch asked who's watching. Until a profile is picked
+        // the question stands, also after the page for an unusable server.
+        @Volatile
+        private var launchAskedForProfile = false
 
         /** Shared with [TvAppNavigation]'s consumer so intake and consumption
          * of a deep link line up in one logcat filter. */
@@ -184,11 +195,28 @@ class MainTvActivity : ComponentActivity() {
         setContent {
             var startRoute by remember { mutableStateOf<String?>(null) }
             var splashPlaybackComplete by remember { mutableStateOf(hasShownColdSplash) }
+            var serverCheck by remember { mutableStateOf<SavedServerCheck?>(null) }
 
             LaunchedEffect(Unit) {
+                // Also after Back closed Silo while its process stayed, which
+                // plays no splash. Not when Android recreates this screen.
+                val opened = !splashPlaybackComplete || savedInstanceState == null
                 val route = resolveStartDestination()
                 startRoute = route
                 launchAuthenticatedStartupWarmup(route)
+                // While the splash plays, ask whether the server can still be
+                // used (silo-apple `checkInitialState`). The launch never
+                // waits for this: an answer after the splash replaces the
+                // saved route only while its first screen still shows.
+                // Change Account needs no server.
+                if (opened) {
+                    val needsServer = route != TvRoute.ServerSetup.route && route != TvRoute.ChangeAccount().route
+                    serverCheck = if (needsServer) {
+                        get<SavedServerValidator>(SavedServerValidator::class.java).check()
+                    } else {
+                        SavedServerCheck.Undecided
+                    }
+                }
             }
 
             // Profile Selection: from the moment Silo returns and the setting
@@ -213,9 +241,11 @@ class MainTvActivity : ComponentActivity() {
                                 TvFocusLog.d { "key swallowed by splash gate" }
                             }
                             splashVisible || profileCoverVisible
-                        },
+                        }
+                        .quietAccessibilityWhileMoving(),
                 ) {
-                    if (resolvedRoute != null) {
+                    val tweens = rememberTvTweens()
+                    if (resolvedRoute != null) CompositionLocalProvider(LocalTvTweens provides tweens) {
                         // Compose the real app UNDER the splash overlay so Home
                         // fetches, paints its rows/hero art, and settles entry
                         // focus while the animation plays. Lifting the overlay
@@ -224,6 +254,9 @@ class MainTvActivity : ComponentActivity() {
                         // first frame after startup splash".
                         TvAppNavigation(
                             startDestination = resolvedRoute,
+                            serverCheck = serverCheck,
+                            coveredBySplash = { !splashPlaybackComplete },
+                            resolveLaunchRoute = ::resolveStartDestination,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -472,9 +505,14 @@ class MainTvActivity : ComponentActivity() {
 
         val launchPreferences = get<ProfileLaunchPreferences>(ProfileLaunchPreferences::class.java)
         val requiresSelection = if (processStart) {
-            launchPreferences.requiresSelectionAtLaunch()
+            launchPreferences.requiresSelectionAtLaunch().also { launchAskedForProfile = it }
         } else {
-            get<ProfileAwayTracker>(ProfileAwayTracker::class.java).selectionRequired.value
+            // Also an interval still recorded with no request up: one that
+            // ended while the page for an unusable server was showing.
+            val tracker = get<ProfileAwayTracker>(ProfileAwayTracker::class.java)
+            tracker.selectionRequired.value ||
+                (launchAskedForProfile && tokenManager.getProfileId().isNullOrBlank()) ||
+                (launchPreferences.requiresSelectionAfterBackground() && !tracker.keepsProfileActive())
         }
 
         // Automatic reopens the last tile, on whichever server and account

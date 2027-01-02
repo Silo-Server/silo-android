@@ -59,7 +59,6 @@ fun WatchPartyLobbyScreen(
     onPartyEnded: () -> Unit,
     /** This device left (Leave, End, or elsewhere). */
     onLeft: () -> Unit,
-    onOpenDetail: (contentId: String) -> Unit,
     viewModel: WatchPartyLobbyViewModel = koinViewModel(parameters = { parametersOf(roomId) }),
 ) {
     val state by viewModel.state.collectAsState()
@@ -127,7 +126,8 @@ fun WatchPartyLobbyScreen(
     }
 
     val connection = state.connection
-    val reconnectSince = (connection as? WatchPartyConnectionStatus.Reconnecting)?.sinceMs
+    val reconnecting = connection as? WatchPartyConnectionStatus.Reconnecting
+    val reconnectSince = reconnecting?.sinceMs
     val showReconnect = rememberWatchPartyReconnectNotice(
         disconnected = room != null && reconnectSince != null,
         since = reconnectSince,
@@ -212,7 +212,7 @@ fun WatchPartyLobbyScreen(
         eligibility = eligibility,
         connected = connection is WatchPartyConnectionStatus.Connected,
         showReconnect = showReconnect,
-        firstConnect = reconnectSince == 0L,
+        firstConnect = reconnecting?.firstConnect == true,
         actions = actions,
         onBack = onBack,
         extraBanner = state.suggestionRetry?.let { draft ->
@@ -254,7 +254,6 @@ fun WatchPartyLobbyScreen(
                 handoff.rememberPreview(item)
                 if (mode == WatchPartyPickMode.Stage) viewModel.stage(item) else viewModel.suggest(item)
             },
-            onOpenSeries = onOpenDetail,
             onDismiss = { pickerMode = null },
         )
     }

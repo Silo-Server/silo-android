@@ -1,16 +1,21 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.tv.ui.theme.InterFamily
+import org.siloserver.silo.tv.ui.theme.startTextAlign
 
 /**
  * The TV player's visual language: tvOS's glass over the picture, Paper for
@@ -42,8 +47,11 @@ internal object TvPlayerChrome {
     val PanelStroke = Color.White.copy(alpha = 0.10f)
 
     /** Transport buttons at rest: a dark disc and a ring, so they read on letterbox bars. */
-    val ButtonRest = Color.Black.copy(alpha = 0.35f)
-    val ButtonRing = Color.White.copy(alpha = 0.22f)
+    val ButtonRest = Color.Black.copy(alpha = 0.42f)
+    val ButtonRing = Color.White.copy(alpha = 0.20f)
+
+    /** Behind a word over the picture, such as "Paused": tvOS `capsuleFill`. */
+    val CapsuleFill = Color(0xFF141414).copy(alpha = 0.72f)
 
     /** A selected row that does not have focus. */
     val Selected = Color.White.copy(alpha = 0.075f)
@@ -57,7 +65,8 @@ internal object TvPlayerChrome {
     /** Lifts text off a bright picture where the shade behind it is light. */
     val TextShadow = Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 1f), blurRadius = 4f)
 
-    val SideInset = 48.dp
+    /** tvOS `TVPlayerMetrics.margin`. */
+    val SideInset = 40.dp
     val BottomInset = 26.dp
 }
 
@@ -66,12 +75,12 @@ internal object TvPlayerChrome {
  * chrome at tvOS half scale, approved as is: the
  * uppercase eyebrow above titles and sections, and the SDH/FORCED chips.
  */
-internal object TvPlayerType {
+internal class TvPlayerTypeStyles(startAlign: TextAlign) {
     private val base = TextStyle(
         fontFamily = InterFamily,
         color = TvPlayerChrome.Paper,
         textDirection = TextDirection.Content,
-        textAlign = TextAlign.Left,
+        textAlign = startAlign,
     )
 
     val Eyebrow = base.copy(
@@ -81,6 +90,21 @@ internal object TvPlayerType {
         letterSpacing = 0.14.em,
         color = TvPlayerChrome.Graphite,
     )
+    /**
+     * The controls over the picture and their rows, at tvOS's own sizes. The
+     * theme scales text by 0.86 and a dp is two of tvOS's points, so a size
+     * here is the tvOS one divided by 1.72.
+     */
+    val HeaderTitle = base.copy(fontSize = 25.6.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.018).em)
+    val HeaderLine = base.copy(fontSize = 15.7.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
+    val Clock = base.copy(fontSize = 19.8.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+    val TimeRow = base.copy(fontSize = 15.7.sp, lineHeight = 18.6.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+    val ControlLabel = base.copy(fontSize = 14.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+    val ShelfTitle = base.copy(fontSize = 17.4.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+    val CardName = base.copy(fontSize = 15.1.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+    val CardTitle = base.copy(fontSize = 14.sp, lineHeight = 16.7.sp, fontWeight = FontWeight.SemiBold)
+    val CardDetail = base.copy(fontSize = 12.2.sp, lineHeight = 14.6.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+
     val Title = base.copy(fontSize = 27.sp, lineHeight = 33.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.018).em)
     val Time = base.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
     val ButtonLabel = base.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -105,3 +129,12 @@ internal object TvPlayerType {
     val Body = base.copy(fontSize = 15.sp, lineHeight = 22.sp, color = TvPlayerChrome.Graphite)
     val Button = base.copy(fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
 }
+
+private val PlayerType = TvPlayerTypeStyles(LayoutDirection.Ltr.startTextAlign)
+private val MirroredPlayerType = TvPlayerTypeStyles(LayoutDirection.Rtl.startTextAlign)
+
+/** The player's text styles, aligned to the side the layout starts from. */
+internal val TvPlayerType: TvPlayerTypeStyles
+    @Composable
+    @ReadOnlyComposable
+    get() = if (LocalLayoutDirection.current == LayoutDirection.Rtl) MirroredPlayerType else PlayerType

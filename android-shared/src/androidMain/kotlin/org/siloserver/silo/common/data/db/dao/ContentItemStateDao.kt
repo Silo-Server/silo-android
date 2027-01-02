@@ -36,6 +36,12 @@ interface ContentItemStateDao {
     )
     suspend fun getForContentIds(serverId: String, accountId: String, profileId: String, contentIds: List<String>): List<ContentItemStateEntity>
 
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM content_item_state " +
+            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND watchedUpdatedAtMs >= :sinceMs)",
+    )
+    suspend fun hasWatchedMarkSince(serverId: String, accountId: String, profileId: String, sinceMs: Long): Boolean
+
     // Revert a single optimistic field to "unknown" after its outbox op is dropped
     // (terminal server rejection) — the overlay then defers to server state.
     @Query("UPDATE content_item_state SET watched = NULL, watchedUpdatedAtMs = NULL WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND contentId = :contentId")

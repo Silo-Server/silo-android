@@ -311,6 +311,7 @@ class TvNextUpSelectionHandoffTest {
     fun explicitOffRemainsOffAcrossNextUpRefresh() = runDetailTest {
         val scenario = Scenario(suffix = "-off")
         TvDetailTrackSelectionSession.remember(
+            0L,
             scenario.episodeTwoId,
             fileId = 201,
             audio = null,
@@ -381,6 +382,7 @@ class TvNextUpSelectionHandoffTest {
             val title = "After $exitSeconds"
             scenario.episodeOneResponses.addLast(DetailResponse(null, detailWithUserData(title, serverUserData)))
             TvDetailTrackSelectionSession.rememberPlaybackReturn(
+                identityGeneration = 0L,
                 contentId = scenario.episodeOneId,
                 // Played the director's cut on Auto, with its English subtitles.
                 fileId = 102,
@@ -469,7 +471,7 @@ class TvNextUpSelectionHandoffTest {
         advanceToEpisodeTwo(fixture.viewModel, scenario)
 
         assertTrue(fixture.userState.writes.none { it.contentId == scenario.episodeTwoId })
-        assertNull(TvDetailTrackSelectionSession.recall(scenario.episodeTwoId))
+        assertNull(TvDetailTrackSelectionSession.recall(0L, scenario.episodeTwoId))
     }
 
     @Test

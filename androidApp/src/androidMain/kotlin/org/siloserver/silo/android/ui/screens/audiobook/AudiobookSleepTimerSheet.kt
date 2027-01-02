@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Check
@@ -23,23 +25,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.player.SleepTimerChoice
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
+import org.siloserver.silo.common.audiobook.AudiobookText
 
 /**
- * Sleep timer picker bottom sheet. Matches Apple's audiobook player:
- * minute presets only (15 / 30 / 60 min) plus "Off" to cancel — no
- * end-of-chapter / end-of-book boundary options.
+ * Sleep timer picker bottom sheet with Apple's choices: 15, 30 and 60
+ * minutes, the end of the chapter with the time it has left, and Off.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AudiobookSleepTimerSheet(
     currentChoice: SleepTimerChoice,
     minutesLeft: Int?,
+    /** Listening time left in the chapter playing; null when there is none, and the choice is not offered. */
+    chapterSecondsLeft: Double?,
     onChoiceSelected: (SleepTimerChoice) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -50,53 +56,69 @@ fun AudiobookSleepTimerSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
     ) {
-        Column(modifier = Modifier.padding(24.dp).fillMaxWidth()) {
+        // Scrolls, or Off is out of reach in a short window.
+        Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(24.dp).fillMaxWidth()) {
             Text(
                 text = stringResource(CommonR.string.player_sleepTimer_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            if (minutesLeft != null) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = pluralStringResource(CommonR.plurals.audiobook_sleepTimer_remaining, minutesLeft, minutesLeft),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            val items = listOf(
-                pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 15, 15) to SleepTimerChoice.Minutes(15),
-                pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 30, 30) to SleepTimerChoice.Minutes(30),
-                pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 60, 60) to SleepTimerChoice.Minutes(60),
-                stringResource(CommonR.string.audiobook_sleepTimer_off) to SleepTimerChoice.Off,
+            SleepTimerChoices(
+                currentChoice = currentChoice,
+                minutesLeft = minutesLeft,
+                chapterSecondsLeft = chapterSecondsLeft,
+                onChoiceSelected = { onChoiceSelected(it); onDismiss() },
             )
-
-            items.forEach { (label, choice) ->
-                ChoiceRow(
-                    label = label,
-                    selected = choiceEquals(currentChoice, choice),
-                    onClick = {
-                        onChoiceSelected(choice)
-                        onDismiss()
-                    },
-                )
-            }
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
 
-private fun choiceEquals(a: SleepTimerChoice, b: SleepTimerChoice): Boolean = when {
-    a is SleepTimerChoice.Off && b is SleepTimerChoice.Off -> true
-    a is SleepTimerChoice.Minutes && b is SleepTimerChoice.Minutes -> a.minutes == b.minutes
-    else -> false
+/** The running timer and the choices, for the sheet and the wide player's inspector. */
+@Composable
+internal fun SleepTimerChoices(
+    currentChoice: SleepTimerChoice,
+    minutesLeft: Int?,
+    chapterSecondsLeft: Double?,
+    onChoiceSelected: (SleepTimerChoice) -> Unit,
+) {
+    Column {
+        if (minutesLeft != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = pluralStringResource(CommonR.plurals.audiobook_sleepTimer_remaining, minutesLeft, minutesLeft),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+
+        val items = listOfNotNull(
+            pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 15, 15) to SleepTimerChoice.Minutes(15),
+            pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 30, 30) to SleepTimerChoice.Minutes(30),
+            pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 60, 60) to SleepTimerChoice.Minutes(60),
+            chapterSecondsLeft?.let {
+                stringResource(CommonR.string.web_player_sleepTimer_endOfChapter) to SleepTimerChoice.EndOfChapter
+            },
+            stringResource(CommonR.string.audiobook_sleepTimer_off) to SleepTimerChoice.Off,
+        )
+
+        items.forEach { (label, choice) ->
+            ChoiceRow(
+                label = label,
+                detail = AudiobookText.timeLeft(LocalResources.current, chapterSecondsLeft)
+                    .takeIf { choice == SleepTimerChoice.EndOfChapter },
+                selected = choice == currentChoice,
+                onClick = { onChoiceSelected(choice) },
+            )
+        }
+    }
 }
 
 @Composable
 private fun ChoiceRow(
     label: String,
+    detail: String?,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -106,7 +128,7 @@ private fun ChoiceRow(
             .clip(RoundedCornerShape(12.dp))
             .background(
                 if (selected) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surface,
+                else Color.Transparent,
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -126,6 +148,15 @@ private fun ChoiceRow(
             color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
             else MaterialTheme.colorScheme.onSurface,
         )
+        if (detail != null) {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
+        }
         if (selected) {
             Icon(
                 imageVector = Icons.Filled.Check,

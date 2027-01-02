@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.data.repository
 
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import org.siloserver.silo.common.data.db.SiloDatabase
@@ -9,12 +11,19 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.port.PlaybackWriteScope
 import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
+import org.siloserver.silo.network.DurableLoginAuthority
+import org.siloserver.silo.network.DurableLoginAuthorityProvider
+import org.siloserver.silo.network.IdentityTransitionKind
+import org.siloserver.silo.repository.port.PersonalWrite
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 @RunWith(RobolectricTestRunner::class)
@@ -49,6 +58,27 @@ class RoomUserItemStateRepositoryTest {
         assertEquals(setOf("c2"), repo.contentIdsWithPendingOrNewerUserState(listOf("c1", "c2"), 2000L))
         currentSnapshot = AuthScopeSnapshot("s1", "p2", "https://s1.example", "pt2")
         assertEquals(emptySet(), repo.contentIdsWithPendingOrNewerUserState(listOf("c1", "c2"), 0L))
+    }
+
+    @Test
+    fun aWatchedMarkDoesNotWaitForTheLoginInsideItsTransaction() = runBlocking {
+        var reads = 0
+        val authorities = object : DurableLoginAuthorityProvider {
+            // Sign-out holds the login's lock, and can wait for this transaction to end.
+            override suspend fun snapshotDurableLoginAuthority(): DurableLoginAuthority {
+                if (++reads > 1) awaitCancellation()
+                return DurableLoginAuthority("login", currentSnapshot!!)
+            }
+        }
+        val barrier = DefaultIdentityTransitionBarrier()
+        val repository = RoomUserItemStateRepository(
+            db, { currentSnapshot }, ebookAuthorities = authorities, identityTransitions = barrier,
+        )
+        assertNotNull(withTimeout(5_000) { repository.beginPersonalWrite(PersonalWrite.Watched("c1", true)) })
+
+        reads = 0
+        barrier.changing(IdentityTransitionKind.PROFILE_SWITCH) { }
+        assertNull(repository.beginPersonalWrite(PersonalWrite.Watched("c1", true)), "the identity changed")
     }
 
     @Test
@@ -102,7 +132,7 @@ class RoomUserItemStateRepositoryTest {
 
         assertEquals(0, db.dirtyOperationDao().count())
         assertNull(repo.localPlaybackProgress("book"))
-        assertEquals(50.0, repo.localPositionForContent("book"))
+        assertEquals(50.0, repo.localPositionForContent("book")?.positionSeconds)
     }
 
     @Test
@@ -112,10 +142,9 @@ class RoomUserItemStateRepositoryTest {
 
         // The server has it, or may have it: online its answer stands.
         assertNull(repo.localPlaybackProgress("c1"))
-        assertNull(repo.localPositionForContent("c1", includeSent = false))
         // Offline it is still the newest position this device knows.
         assertEquals(456.0, repo.localPlaybackProgress("c1", includeSent = true)?.positionSeconds)
-        assertEquals(456.0, repo.localPositionForContent("c1", includeSent = true))
+        assertEquals(456.0, repo.localPositionForContent("c1")?.positionSeconds)
 
         repo.recordDownload("c1", fileId = 7, positionSeconds = 470.0, durationSeconds = 3600.0)
         assertEquals(470.0, repo.localPlaybackProgress("c1")?.positionSeconds)

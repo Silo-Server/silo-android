@@ -6,7 +6,7 @@ package org.siloserver.silo.repository.port
  * manifest metadata and its offline assets. [DownloadsRepository][org.siloserver.silo.repository.DownloadsRepository]
  * calls it from every registry read, and sends `DELETE /api/v2/downloads/{id}`
  * only after it returns true, so the server never records a removal that did
- * not happen.
+ * not happen. It also finishes a delete by the user that stopped halfway.
  *
  * commonMain port with an Android implementation bound in the phone app; the
  * default is for platforms that keep no local download copies.

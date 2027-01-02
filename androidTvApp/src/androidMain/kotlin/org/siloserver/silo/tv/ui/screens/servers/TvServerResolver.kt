@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import kotlinx.coroutines.CancellationException
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
+import org.siloserver.silo.common.ui.marquee.SignInHandoff
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
@@ -45,6 +46,9 @@ class TvServerResolver(
      * promoted the most recently used one (or none) and wiped the removed
      * server's tokens; the screens behind still show the removed server, so
      * the caller must navigate to the returned destination.
+     *
+     * The removal left no profile open on the promoted server, so Who's
+     * Watching asks, whatever Profile Selection says.
      */
     suspend fun remove(serverId: String): Removal {
         val wasActive = serverRegistry.activeServerId.value == serverId
@@ -63,7 +67,9 @@ class TvServerResolver(
         // promoted server's identity and v2 contract verdict (it is
         // idempotent when the registry is already there).
         authRepository.switchToServer(promotedId)
-        return Removal.Removed(activeDestination())
+        val destination = activeDestination()
+        if (destination == TvServerSwitchDestination.ProfileSelection) SignInHandoff.skipsSingleProfilePicker = true
+        return Removal.Removed(destination)
     }
 
     /**

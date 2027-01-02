@@ -14,6 +14,7 @@ import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
 import org.siloserver.silo.viewmodel.withLocalContentState
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.port.LocalContentState
@@ -46,6 +47,8 @@ data class BrowseUiState(
     /** The server's title for the page; null shows the default Browse title. */
     val title: String? = null,
     val error: UiText? = null,
+    /** A later page failed; the titles stay and paging can be retried. */
+    val loadMoreError: UiText? = null,
 )
 
 /**
@@ -72,7 +75,7 @@ class BrowseViewModel(
     private val letterJumpController = CatalogLetterJump(
         scope = viewModelScope,
         repository = catalogRepository,
-        overlay = { overlayLocalState(it) },
+        overlay = ::overlayLocalState,
     )
     val letterJump: StateFlow<CatalogLetterJumpState?> = letterJumpController.state
 
@@ -138,13 +141,22 @@ class BrowseViewModel(
         _uiState.update { it.copy(catalogDensity = density) }
     }
 
+    private fun showError(message: UiText, firstPage: Boolean) = _uiState.update {
+        it.copy(
+            isLoading = false,
+            isLoadingMore = false,
+            error = if (firstPage) message else it.error,
+            loadMoreError = message.takeUnless { firstPage },
+        )
+    }
+
     /**
      * Loads the next page of items for infinite scroll.
      */
     fun loadMore() {
         val current = _uiState.value
         if (current.error != null || current.isLoading || current.isLoadingMore || !current.hasMore) return
-        loadItems(reset = false)
+        loadItems(reset = continuation == null)
     }
 
     /**
@@ -174,19 +186,19 @@ class BrowseViewModel(
     }
 
     /**
-     * Overlay local optimistic watched/favorite onto the grid items (local non-null
-     * wins), so a mutation made offline — or just-made online before the next
-     * refresh — shows immediately instead of the stale server snapshot. Mirrors
+     * Overlay local optimistic watched/favorite onto the grid items, so a mutation
+     * made offline — or just-made online, after the read that started at [readAtMs] —
+     * shows immediately instead of the stale server snapshot. Mirrors
      * [org.siloserver.silo.viewmodel.HomeViewModel]. No-op on the default port.
      */
-    private suspend fun overlayLocalState(items: List<BrowseItem>): List<BrowseItem> {
+    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> {
         val ids = items.map { it.contentId }.distinct()
         if (ids.isEmpty()) return items
         val local: Map<String, LocalContentState> = userItemState.localContentStates(ids)
         if (local.isEmpty()) return items
         return items.map { item ->
             val ls = local[item.contentId] ?: return@map item
-            item.copy(userState = item.userState.withLocalContentState(ls))
+            item.copy(userState = item.userState.withLocalContentState(ls, readAtMs))
         }
     }
 
@@ -206,11 +218,12 @@ class BrowseViewModel(
             val currentState = _uiState.value
             val cursor = if (reset) null else continuation
             _uiState.update {
-                if (reset) it.copy(isLoading = true, error = null)
-                else it.copy(isLoadingMore = true, error = null)
+                if (reset) it.copy(isLoading = true, error = null, loadMoreError = null)
+                else it.copy(isLoadingMore = true, loadMoreError = null)
             }
 
             val filters = currentState.filterState
+            var readAtMs = System.currentTimeMillis()
             val result = catalogRepository.browse(
                 libraryId = currentState.libraryId,
                 sort = filters.sort,
@@ -222,14 +235,17 @@ class BrowseViewModel(
                 queryGroups = CatalogFilterQueryBuilder.buildGroups(filters),
                 match = CatalogFilterQueryBuilder.matchParam(filters)
                     .takeIf { filters.hasActiveFilters },
+                // The saved page can predate any change made here.
+                onCached = { readAtMs = 0L },
             )
 
+            if (result.isExpiredCursor) continuation = null
             when (result) {
                 is ApiResult.Success -> {
                     val response = result.data
                     // Overlay local optimistic watched/favorite so an offline mutation
                     // shows immediately on the cached grid (mirrors Home).
-                    val overlaid = overlayLocalState(response.items)
+                    val overlaid = overlayLocalState(response.items, readAtMs)
                     // An empty first page of a library only says this view matched
                     // nothing (#451): with nothing narrowing it, the page was the
                     // whole library; otherwise one unfiltered item decides.
@@ -266,24 +282,8 @@ class BrowseViewModel(
                         )
                     }
                 }
-                is ApiResult.Error -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            isLoadingMore = false,
-                            error = result.errorText(CommonR.string.library_error_loadCatalog),
-                        )
-                    }
-                }
-                is ApiResult.NetworkError -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            isLoadingMore = false,
-                            error = UiText.Res(CommonR.string.catalog_error_network),
-                        )
-                    }
-                }
+                is ApiResult.Error -> showError(result.errorText(CommonR.string.library_error_loadCatalog), firstPage = reset)
+                is ApiResult.NetworkError -> showError(UiText.Res(CommonR.string.catalog_error_network), firstPage = reset)
             }
         }
     }

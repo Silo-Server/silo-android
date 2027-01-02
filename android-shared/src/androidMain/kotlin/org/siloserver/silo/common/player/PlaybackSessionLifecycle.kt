@@ -16,7 +16,6 @@ import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlaybackSessionResponse
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.HealthApi
-import org.siloserver.silo.playback.ADMIN_ENDED_PLAYBACK_NOTICE
 import org.siloserver.silo.repository.PersonalDataRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +23,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -113,6 +113,9 @@ class PlaybackSessionLifecycle(
         DiagnosticsPlaybackSessionRecording.None
 
     private var reporterJob: Job? = null
+
+    /** Cuts the reporter's wait short; see [reportNow]. */
+    private val reportNowRequests = Channel<Unit>(Channel.CONFLATED)
     private val recoveryJobLock = Any()
     private var recoveryJob: Job? = null
     private var outageJob: Job? = null
@@ -571,6 +574,15 @@ class PlaybackSessionLifecycle(
     }
 
     /**
+     * Sends the latest [reportPosition] sample now instead of at the next
+     * tick, for an app that may not get to run then. The reporter itself sends
+     * it, so progress samples stay in order.
+     */
+    fun reportNow() {
+        reportNowRequests.trySend(Unit)
+    }
+
+    /**
      * Stops the session this caller believes is playing.
      *
      * This lifecycle is a process-scoped singleton, and teardown is deferred
@@ -827,10 +839,12 @@ class PlaybackSessionLifecycle(
 
     private fun startProgressReporter() {
         reporterJob?.cancel()
+        // One left from a session that is gone has nothing to send.
+        reportNowRequests.tryReceive()
         reporterJob = scope.launch {
             var sequencedFailures = 0
             while (isActive) {
-                delay(PROGRESS_REPORT_INTERVAL_MS)
+                withTimeoutOrNull(PROGRESS_REPORT_INTERVAL_MS) { reportNowRequests.receive() }
                 val sess = (_state.value as? SessionState.Active)?.session ?: continue
                 // The server lost it, and its replacement is on the way.
                 if (recoveringFromMissingSession == sess.sessionId) continue
@@ -957,7 +971,7 @@ class PlaybackSessionLifecycle(
                 if (sessionManager.isSequenced(staleSessionId)) {
                     val dropped = sessionManager.dropLostSession(staleSessionId)
                     if (dropped !is ApiResult.Success) Log.w(TAG, "the lost session stays in the journal: $dropped")
-                } else {
+                } else if (params.writesProgress) {
                     syncProgressSnapshot(
                         contentId = params.contentId,
                         position = persistencePosition,
@@ -1097,6 +1111,7 @@ class PlaybackSessionLifecycle(
             return
         }
         val params = lastStartParams ?: return
+        if (!params.writesProgress) return
         syncProgressSnapshot(
             contentId = params.contentId,
             position = sample.persistencePosition ?: sample.position,
@@ -1240,6 +1255,11 @@ data class StartParams(
      * session's.
      */
     val allowAlternateVersions: Boolean? = null,
+    /**
+     * False for a Live TV channel play, which never writes where a title
+     * resumes. The session's own progress reports are not affected.
+     */
+    val writesProgress: Boolean = true,
     val preparingParty: Boolean = false,
 )
 
@@ -1262,7 +1282,7 @@ enum class PlaybackServerEnd(val problemCode: String) {
     /** The notice the player shows as it leaves. */
     val exitNotice: UiText
         get() = when (this) {
-            ADMIN -> UiText.Raw(ADMIN_ENDED_PLAYBACK_NOTICE)
+            ADMIN -> UiText.Res(R.string.player_notice_adminEnded)
             PAUSED_TIMEOUT -> UiText.Res(R.string.player_notice_pausedTimeout)
         }
 }

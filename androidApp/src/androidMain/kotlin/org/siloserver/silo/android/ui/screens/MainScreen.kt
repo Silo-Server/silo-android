@@ -1,5 +1,13 @@
 package org.siloserver.silo.android.ui.screens
 
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.siloserver.silo.android.ui.components.LocalOpenCalendar
+import org.siloserver.silo.android.ui.components.TopBarProfileButton
+import org.siloserver.silo.android.ui.screens.livetv.LiveTvDestination
+import org.siloserver.silo.android.ui.screens.livetv.openLiveTabFor
+import org.siloserver.silo.common.livetv.LiveViewer
+import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.R as CommonR
@@ -13,6 +21,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
@@ -64,10 +73,12 @@ import org.siloserver.silo.android.ui.metadata.LocalManagement
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavScrolledToTop
+import org.siloserver.silo.android.ui.navigation.LocalTabReselections
 import org.siloserver.silo.android.ui.navigation.SiloBottomNavBar
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.navigation.Route
+import org.siloserver.silo.android.ui.navigation.SoloPlayer
 import org.siloserver.silo.android.ui.navigation.routeAfterSignOut
 import org.siloserver.silo.android.ui.navigation.Tab
 import org.siloserver.silo.android.ui.navigation.tabForRoute
@@ -78,6 +89,7 @@ import org.siloserver.silo.android.ui.navigation.sectionCollectionCardRoute
 import org.siloserver.silo.android.ui.navigation.scopedLocalDownloadBytes
 import org.siloserver.silo.android.ui.navigation.shouldShowDownloadsTab
 import org.siloserver.silo.android.ui.navigation.visibleMobileTabs
+import org.siloserver.silo.android.ui.navigation.calendarDetailRoute
 import org.siloserver.silo.android.ui.navigation.continueWatchingDetailRoute
 import org.siloserver.silo.android.ui.screens.calendar.CalendarScreen
 import org.siloserver.silo.android.ui.screens.home.HomeScreen
@@ -113,6 +125,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.viewmodel.HomeViewModel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
@@ -130,8 +143,11 @@ import org.siloserver.silo.android.cast.engagedStatus
 fun MainScreen(
     navController: NavHostController,
     currentTab: Tab,
+    /** The channel playing in the Live tab, for the app around it. */
+    livePlayback: MutableStateFlow<LiveViewer?>,
 ) {
     val context = LocalContext.current
+    val soloPlayer: SoloPlayer = koinInject()
     val headerViewModel = koinViewModel<MainHeaderViewModel>()
     val headerState by headerViewModel.uiState.collectAsState()
     val siloCastController: SiloCastController = koinInject()
@@ -155,7 +171,8 @@ fun MainScreen(
         if (launchedRemotely) {
             navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true }
         } else {
-            navController.navigate(
+            soloPlayer.open(
+                context,
                 Route.Player(
                     contentId = contentId,
                     fileId = fileId,
@@ -249,6 +266,7 @@ fun MainScreen(
         navTracker.expand()
         bottomNavMinimizedState = false
     }
+    val tabReselections = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val bottomNavScrolledToTop: () -> Unit = remember(navTracker, tabHeader) {
         {
             navTracker.onScrolledToTop()
@@ -304,10 +322,20 @@ fun MainScreen(
     val shuffleFeatureStore: org.siloserver.silo.model.feature.ShuffleFeatureStore = koinInject()
     val ratingSourcesStore: org.siloserver.silo.model.feature.RatingSourcesStore = koinInject()
     val signOutTeardown: org.siloserver.silo.android.auth.SignOutTeardown = koinInject()
-    val switchProfile = org.siloserver.silo.android.ui.navigation.LocalProfileSwitch.current
     val switchTab = org.siloserver.silo.android.ui.navigation.LocalTabSwitch.current
     val reachabilityState by reachabilityMonitor.state.collectAsState()
     val requestsEnabled by requestsFeatureStore.isEnabled.collectAsState()
+    val liveTvStore: org.siloserver.silo.livetv.LiveTvStore = koinInject()
+    val liveTvAvailable by liveTvStore.available.collectAsState()
+    val liveTvKnownUnavailable by liveTvStore.knownUnavailable.collectAsState()
+    // A link or a restored back stack can open the tab before the server has said whether there is Live TV.
+    val showLiveTv = liveTvAvailable || (currentTab == Tab.LiveTv && !liveTvKnownUnavailable)
+    // The Live tab's full player covers the tab bar, as does its picture in the small window.
+    val liveViewer = if (currentTab == Tab.LiveTv) viewModel<LiveViewer>() else null
+    val inSmallWindow by koinInject<SiloPictureInPictureCoordinator>().isInPictureInPictureMode.collectAsState()
+    val livePlayerFillsScreen = liveViewer != null &&
+        (liveViewer.fillsScreen || (inSmallWindow && liveViewer.channel != null))
+    LaunchedEffect(livePlayerFillsScreen) { if (livePlayerFillsScreen) expandBottomNav() }
     val reachabilityScope = rememberCoroutineScope()
     val activeEntry by serverRegistry.activeEntry.collectAsState()
     // Drives the initial load and every re-load. Keyed on the active server,
@@ -357,16 +385,27 @@ fun MainScreen(
             profileId = activeEntry?.profileId ?: headerState.activeProfile?.id,
         )
     }
-    val visibleTabs = remember(mediaCapabilities, downloadRecords, activeScopeLocalBytes) {
+    val monitoredSeries by koinInject<org.siloserver.silo.common.downloads.SeriesMonitors>().monitors.collectAsState(initial = emptyList())
+    val visibleTabs = remember(
+        mediaCapabilities, downloadRecords, activeScopeLocalBytes, monitoredSeries.size, showLiveTv, bottomNavCanMinimize,
+    ) {
         val hasAnyDownload = shouldShowDownloadsTab(
             serverRecordCount = downloadRecords.size,
             activeScopeLocalBytes = activeScopeLocalBytes,
+            // A series that only waits for its next episode has no download yet.
+            monitoredSeriesCount = monitoredSeries.size,
         )
         visibleMobileTabs(
             capabilities = mediaCapabilities,
             showDownloads = hasAnyDownload,
+            showLiveTv = showLiveTv,
+            hasRoomForSixTabs = !bottomNavCanMinimize,
         )
     }
+
+    // Live took Calendar's place while the viewer was on it, as when a foldable is folded. They stay on
+    // the same screen, with their week and place in it: Back stands in for the tab bar.
+    val calendarIsPage = currentTab == Tab.Calendar && currentTab !in visibleTabs
 
     // For You and Downloads scroll beneath the same floating header.
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -388,10 +427,10 @@ fun MainScreen(
         val anchorRoute = navController.bottomMostTabRoute()
         val anchorTab = anchorRoute?.let(::tabForRoute)
         val vanished = when {
-            currentTab !in visibleTabs -> currentTab
+            currentTab !in visibleTabs && !calendarIsPage -> currentTab
             // The ANCHOR can vanish while the user is on some other tab. Nothing
             // above it changed, so this is the only chance to notice.
-            anchorTab != null && anchorTab !in visibleTabs -> anchorTab
+            anchorTab != null && anchorTab !in visibleTabs && anchorTab != currentTab -> anchorTab
             else -> null
         } ?: return@LaunchedEffect
 
@@ -437,6 +476,9 @@ fun MainScreen(
         metadataAiFeatureStore.refresh()
         shuffleFeatureStore.reset()
         shuffleFeatureStore.refresh()
+        // A profile switch already dropped the previous profile's Live TV
+        // state (LiveTvForegroundStarter); this reads the entry's answer.
+        liveTvStore.refreshCapability()
     }
 
     fun signOutFromProfileMenu(removeServer: Boolean) {
@@ -454,18 +496,6 @@ fun MainScreen(
         }
     }
 
-    /**
-     * Profile-menu "Switch Profile": pushes pending settings while this
-     * profile is still active, then leaves the shell and drops the per-profile
-     * caches (see [org.siloserver.silo.android.auth.ProfileSwitchTeardown]).
-     * Runs in the navigation host's scope ([org.siloserver.silo.android.ui.navigation.LocalProfileSwitch]).
-     */
-    fun switchProfileFromMenu() = switchProfile()
-
-    /** Profile-menu "Change account": every saved server's accounts, over the shell so Back returns. */
-    fun changeAccountFromMenu() {
-        navController.navigate(Route.ChangeAccount().route) { launchSingleTop = true }
-    }
     val requestsMenuAction: (() -> Unit)? = if (requestsEnabled) {
         { navController.navigate(Route.Requests.route) }
     } else {
@@ -537,7 +567,7 @@ fun MainScreen(
     }
     Scaffold(
         bottomBar = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!livePlayerFillsScreen && !calendarIsPage) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 // Include the retry button in the measured bottom bar so it
                 // cannot cover a tab's first row or block the last item.
                 if (reachabilityState.status == ServerReachabilityStatus.Unreachable) {
@@ -552,16 +582,18 @@ fun MainScreen(
                 // chrome.
                 SiloBottomNavBar(
                     currentTab = currentTab,
-                    hazeState = hazeState,
+                    // Below the small Live player there is nothing for the glass to show.
+                    hazeState = hazeState.takeUnless { liveViewer?.docked == true },
                     minimizedToCurrentTab = bottomNavMinimized,
                     onTabSelected = { tab ->
-                        if (tab == currentTab) {
-                            // The minimized control remains tappable. A tap on
-                            // the current tab expands the full capsule without
-                            // navigating or moving the page's scroll position.
+                        if (tab != currentTab) {
+                            switchTab(tab.route)
+                        } else if (bottomNavMinimized) {
+                            // The minimized control only expands the capsule;
+                            // the page keeps its scroll position.
                             expandBottomNav()
                         } else {
-                            switchTab(tab.route)
+                            tabReselections.tryEmit(Unit)
                         }
                     },
                     tabs = visibleTabs,
@@ -578,7 +610,8 @@ fun MainScreen(
         // Read only through these: the bar's measured height changes every
         // frame while it moves, and reading it in composition here would
         // recompose the whole tab body on each of them.
-        val liveChrome = remember(padding) { { padding.calculateBottomPadding() } }
+        val pageInset = if (calendarIsPage) WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp
+        val liveChrome = remember(padding, pageInset) { { maxOf(padding.calculateBottomPadding(), pageInset) } }
         val configuration = LocalConfiguration.current
         val contentChromeInset by rememberNonShrinking(
             configuration.screenWidthDp,
@@ -599,6 +632,12 @@ fun MainScreen(
                 LocalBottomNavScrolledToTop provides bottomNavScrolledToTop,
                 LocalBottomNavPageMovedItself provides navTracker::onPageMovedItself,
                 LocalTabHeaderCollapse provides tabHeader,
+                LocalTabReselections provides tabReselections,
+                LocalOpenCalendar provides if (Tab.Calendar in visibleTabs || calendarIsPage) {
+                    null
+                } else {
+                    { navController.navigate(Route.CalendarPage.route) { launchSingleTop = true } }
+                },
             ) {
             // The tab content is the blur source for both the floating pill and
             // the shared top bar. Both effects sit outside this Box (bottomBar,
@@ -610,14 +649,24 @@ fun MainScreen(
                     .fillMaxSize()
                     .onSizeChanged { navTracker.viewportHeight = it.height.toFloat() }
                     .nestedScroll(navScrollConnection)
-                    .hazeSource(hazeState)
+                    // The Live tab gives the glass its guide only: a video surface can't be drawn into it.
+                    .then(if (currentTab == Tab.LiveTv) Modifier else Modifier.hazeSource(hazeState))
                     .siloPageBackdrop(),
             ) {
                 when (currentTab) {
                     // Keep curation in the title menu while browsing Home and Libraries.
                     Tab.Home -> CompositionLocalProvider(LocalManagement provides null) {
                         val homeViewModel = koinViewModel<HomeViewModel>()
+                        fun openLiveTv(row: org.siloserver.silo.model.livetv.TvHomeRow, channelId: String? = null) {
+                            if (!liveTvStore.available.value) return
+                            switchTab(Route.LiveTv.route)
+                            // The switch brings back a page left open over the guide; the row names the guide itself.
+                            navController.popBackStack(Route.LiveTv.route, inclusive = false)
+                            navController.openLiveTabFor(row, channelId)
+                        }
                         HomeScreen(
+                            onLiveRowClick = if (liveTvAvailable) ({ row -> openLiveTv(row) }) else null,
+                            onLiveChannelClick = { row, channelId -> openLiveTv(row, channelId) },
                             onItemClick = { contentId, libraryId ->
                                 navController.navigate(Route.ItemDetail(contentId, libraryId = libraryId).route)
                             },
@@ -628,7 +677,13 @@ fun MainScreen(
                                 playVideo(contentId, resumePositionSeconds = resumePositionSeconds, libraryId = libraryId)
                             },
                             onExploreSection = { section ->
-                                navController.navigate(Route.SectionBrowse(section.id, context.sectionTitle(section)).route)
+                                navController.navigate(
+                                    Route.SectionBrowse(
+                                        section.id,
+                                        context.sectionTitle(section),
+                                        isCollection = section.listsCollection,
+                                    ).route,
+                                )
                             },
                             onCollectionClick = { card ->
                                 sectionCollectionCardRoute(card)?.let { navController.navigate(it) }
@@ -640,14 +695,13 @@ fun MainScreen(
                             onRequestsClick = requestsMenuAction,
                             onWatchPartyClick = watchPartyMenuAction,
                             onSettingsClick = { navController.navigate(Route.Settings.route) },
-                            onSwitchProfileClick = ::switchProfileFromMenu,
-                            onChangeAccountClick = ::changeAccountFromMenu,
                             onSignOutClick = ::signOutFromProfileMenu,
                         )
                     }
                     Tab.Libraries -> CompositionLocalProvider(LocalManagement provides null) {
                         val shuffleLauncher = org.siloserver.silo.android.ui.screens.shuffle.rememberShuffleLauncher { shuffle ->
-                            navController.navigate(
+                            soloPlayer.open(
+                                context,
                                 org.siloserver.silo.android.ui.screens.shuffle.shufflePlayerRoute(
                                     shuffle,
                                     libraryId = shuffle.scope.id.toIntOrNull(),
@@ -669,7 +723,13 @@ fun MainScreen(
                             },
                             onExploreSection = { section, libraryId, mediaScope ->
                                 navController.navigate(
-                                    Route.SectionBrowse(section.id, context.sectionTitle(section), libraryId, mediaScope).route,
+                                    Route.SectionBrowse(
+                                        section.id,
+                                        context.sectionTitle(section),
+                                        libraryId,
+                                        mediaScope,
+                                        section.listsCollection,
+                                    ).route,
                                 )
                             },
                             viewModel = requireNotNull(librariesViewModel),
@@ -679,8 +739,6 @@ fun MainScreen(
                             onRequestsClick = requestsMenuAction,
                             onWatchPartyClick = watchPartyMenuAction,
                             onSettingsClick = { navController.navigate(Route.Settings.route) },
-                            onSwitchProfileClick = ::switchProfileFromMenu,
-                            onChangeAccountClick = ::changeAccountFromMenu,
                             onSignOutClick = ::signOutFromProfileMenu,
                         )
                     }
@@ -697,9 +755,9 @@ fun MainScreen(
                     Tab.Calendar -> {
                         // Calendar draws its own header, whose title scrolls with the page.
                         CalendarScreen(
-                            onItemClick = { contentId ->
-                                navController.navigate(Route.ItemDetail(contentId).route)
-                            },
+                            onItemClick = { item -> navController.navigate(calendarDetailRoute(item)) },
+                            onBackClick = { if (!navController.popBackStack()) switchTab(Route.Home.route) }
+                                .takeIf { calendarIsPage },
                             headerActions = { glass, pageAction ->
                                 TabTopBarActions(
                                     glass = glass,
@@ -710,13 +768,28 @@ fun MainScreen(
                                     onRequestsClick = requestsMenuAction,
                                     onWatchPartyClick = watchPartyMenuAction,
                                     onSettingsClick = { navController.navigate(Route.Settings.route) },
-                                    onSwitchProfileClick = ::switchProfileFromMenu,
-                                    onChangeAccountClick = ::changeAccountFromMenu,
                                     onSignOutClick = ::signOutFromProfileMenu,
                                 )
                             },
                         )
                     }
+                    Tab.LiveTv -> LiveTvDestination(
+                        activePlayback = livePlayback,
+                        navController = navController,
+                        onExit = { if (!navController.popBackStack()) switchTab(Route.Home.route) },
+                        onOpenInLibrary = { contentId -> navController.navigate(Route.ItemDetail(contentId).route) },
+                        tabGlass = hazeState,
+                        profileMenu = {
+                            TopBarProfileButton(
+                                glass = null,
+                                activeProfile = headerState.activeProfile,
+                                onRequestsClick = requestsMenuAction,
+                                onWatchPartyClick = watchPartyMenuAction,
+                                onSettingsClick = { navController.navigate(Route.Settings.route) },
+                                onSignOutClick = ::signOutFromProfileMenu,
+                            )
+                        },
+                    )
                     Tab.Downloads -> CompositionLocalProvider(LocalTabHeaderScrim provides headerScrim) {
                         org.siloserver.silo.android.ui.screens.downloads.DownloadsScreen(
                             // Tap on a downloaded row goes directly to the right
@@ -741,7 +814,8 @@ fun MainScreen(
                                     } else {
                                         // Downloads are explicitly local/offline;
                                         // bypass playVideo's active-cast redirect.
-                                        navController.navigate(
+                                        soloPlayer.open(
+                                            context,
                                             Route.Player(
                                                 contentId = item.contentId,
                                                 fileId = item.fileId,
@@ -753,13 +827,14 @@ fun MainScreen(
                             onReadEbook = { contentId, fileId ->
                                 navController.navigate(Route.BookReader(contentId, fileId).route)
                             },
+                            onMonitoredClick = { navController.navigate(Route.MonitoredSeries.route) },
                             contentTopPadding = tabContentTop,
                         )
                     }
                 }
             }
 
-            // Home, Libraries and Calendar place their own headers.
+            // Home, Libraries, Calendar and Live place their own headers.
             // Downloads and For You use the shared iOS-style top chrome.
             if (currentTab == Tab.Downloads || currentTab == Tab.ForYou) {
                 MainAppTopBar(
@@ -771,8 +846,6 @@ fun MainScreen(
                     onRequestsClick = requestsMenuAction,
                     onWatchPartyClick = watchPartyMenuAction,
                     onSettingsClick = { navController.navigate(Route.Settings.route) },
-                    onSwitchProfileClick = ::switchProfileFromMenu,
-                    onChangeAccountClick = ::changeAccountFromMenu,
                     onSignOutClick = ::signOutFromProfileMenu,
                     sectionMenu = { if (forYou != null) ForYouSectionMenu(forYou) },
                     leadingContent = {

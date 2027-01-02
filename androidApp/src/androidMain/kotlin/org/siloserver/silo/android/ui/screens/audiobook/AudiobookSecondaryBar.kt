@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,10 +57,11 @@ fun AudiobookSecondaryBar(
 ) {
     // iOS optionsRow: HStack(spacing: 12), centered group of translucent
     // capsule chips. (The skip chip is an Android-only extra kept inline.)
-    Row(
+    // It wraps when large text or long labels need more than one line.
+    FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         ChipButton(icon = Icons.Filled.Speed, label = speedLabel, onClick = onSpeedClick, isActive = speedActive, accent = accent)
         ChipButton(icon = Icons.Filled.Replay, label = skipLabel, onClick = onSkipClick)

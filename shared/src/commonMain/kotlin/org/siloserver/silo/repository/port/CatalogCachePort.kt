@@ -88,6 +88,15 @@ interface CatalogCachePort {
     }
     suspend fun getCachedItemDetail(contentId: String): ItemDetail? = null
 
+    /** Changes every copy held of an item's detail page, whatever screen size each was made for. */
+    suspend fun updateItemDetail(
+        contentId: String,
+        lease: CatalogCacheWriteLease,
+        change: (ItemDetail) -> ItemDetail,
+    ) {
+        getCachedItemDetail(contentId)?.let { cacheItemDetail(contentId, change(it), lease) }
+    }
+
     /**
      * Cache a series' season list + a season's episode list (offline series
      * detail). Episodes are kept per [ArtworkSurface] they are drawn on.

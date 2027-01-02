@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.watchparty
 
+import androidx.compose.ui.draw.drawBehind
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.watchparty.text
 import org.siloserver.silo.common.i18n.text
@@ -35,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -84,6 +86,9 @@ import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
+import org.siloserver.silo.tv.ui.theme.mirrored
+import org.siloserver.silo.common.i18n.currentInterfaceLocale
+import org.siloserver.silo.util.firstInitial
 import org.siloserver.silo.watchtogether.WatchPartyConnectionTone
 import org.siloserver.silo.watchtogether.watchPartyAvatarIndex
 import org.siloserver.silo.watchtogether.WatchPartySeatState
@@ -187,30 +192,40 @@ internal fun TvPartyBackdrop(
     modifier: Modifier = Modifier,
     /** Spoiler protection hides this artwork: an unwatched episode's still. */
     hidden: Boolean = false,
+    /** Whose artwork this is, where a larger copy may follow. The first stays up until then. */
+    contentId: String? = null,
 ) {
     Box(modifier = modifier.fillMaxSize().background(DarkBackground)) {
         if (!url.isNullOrBlank() || !thumbhash.isNullOrBlank()) {
-            SpoilerImage(
-                url = url,
-                thumbhash = thumbhash,
-                hidden = hidden,
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (isPoster) Modifier.blur(14.dp).alpha(0.7f) else Modifier),
-            )
+            // Another title's artwork, or a sharp poster, must not stand in.
+            key(contentId, isPoster) {
+                SpoilerImage(
+                    url = url,
+                    thumbhash = thumbhash,
+                    hidden = hidden,
+                    contentDescription = null,
+                    holdPreviousImage = contentId != null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (isPoster) Modifier.blur(14.dp).alpha(0.7f) else Modifier),
+                )
+            }
         }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color.Black.copy(alpha = 0.92f),
-                        0.34f to Color.Black.copy(alpha = 0.78f),
-                        0.62f to Color.Black.copy(alpha = 0.25f),
-                        1f to Color.Black.copy(alpha = 0.05f),
-                    ),
-                ),
+                .drawBehind {
+                    mirrored {
+                        drawRect(
+                            Brush.horizontalGradient(
+                                0f to Color.Black.copy(alpha = 0.92f),
+                                0.34f to Color.Black.copy(alpha = 0.78f),
+                                0.62f to Color.Black.copy(alpha = 0.25f),
+                                1f to Color.Black.copy(alpha = 0.05f),
+                            ),
+                        )
+                    }
+                },
         )
         Box(
             modifier = Modifier
@@ -511,7 +526,7 @@ internal fun TvPartySeat(member: RoomMember, state: WatchPartySeatState, size: D
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = watchPartyDisplayName(member.displayName.trim()).take(1).uppercase(),
+                    text = watchPartyDisplayName(member.displayName.trim()).firstInitial(currentInterfaceLocale()).orEmpty(),
                     fontSize = (size.value * 0.36f / 0.86f).sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SiloOnSurface,

@@ -350,13 +350,21 @@ fun TvUsePhoneCard(text: String) {
  * address, and whether the connection is encrypted.
  */
 @Composable
-fun TvMarqueeServerCard(name: String, address: String, markUrl: String?, secure: Boolean, modifier: Modifier = Modifier) {
+fun TvMarqueeServerCard(
+    name: String,
+    address: String,
+    markUrl: String?,
+    modifier: Modifier = Modifier,
+    secure: Boolean = true,
+    /** What is wrong with the server, shown as a warning in place of the connection badge. */
+    status: String? = null,
+) {
     val shape = RoundedCornerShape(15.dp)
     val spoken = stringResourceWithNames(
         CommonR.string.shell_marquee_serverSpoken,
         name,
         address,
-        stringResource(if (secure) CommonR.string.firstRun_badge_secure else CommonR.string.firstRun_badge_http),
+        status ?: stringResource(if (secure) CommonR.string.firstRun_badge_secure else CommonR.string.firstRun_badge_http),
     )
     Row(
         modifier
@@ -375,7 +383,7 @@ fun TvMarqueeServerCard(name: String, address: String, markUrl: String?, secure:
             Text(name, color = MarqueeColors.Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(address, color = MarqueeColors.InkTertiary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        val warning = !secure
+        val warning = !secure || status != null
         Row(
             Modifier
                 .height(19.dp)
@@ -386,7 +394,7 @@ fun TvMarqueeServerCard(name: String, address: String, markUrl: String?, secure:
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                stringResource(if (secure) CommonR.string.shell_marquee_secureBadge else CommonR.string.firstRun_badge_http),
+                status ?: stringResource(if (secure) CommonR.string.shell_marquee_secureBadge else CommonR.string.firstRun_badge_http),
                 color = if (warning) MarqueeColors.Warning else MarqueeColors.Ink,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.SemiBold,

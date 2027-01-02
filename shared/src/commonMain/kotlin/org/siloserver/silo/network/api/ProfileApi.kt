@@ -2,6 +2,8 @@ package org.siloserver.silo.network.api
 
 import io.ktor.client.*
 import io.ktor.client.request.*
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
 import io.ktor.http.*
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.model.profile.*
@@ -13,6 +15,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.map
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.OwnerPolicy
+import org.siloserver.silo.network.apiv2.PageInfo
 import org.siloserver.silo.network.apiv2.identityChanged
 import org.siloserver.silo.network.apiv2.ownedV2Call
 import org.siloserver.silo.network.apiv2.MaxPlaybackQuality
@@ -143,11 +146,94 @@ class ProfileApi(
             setBody(update.toJsonObject())
         }.map { profile -> profile.toProfile() }
 
+    /** Replaces a profile's picture. Set only when [ProfilesResponse.avatarUploadEnabled]; never replayed. */
+    suspend fun uploadAvatar(id: String, jpeg: ByteArray, actingAs: HouseholdManager? = null): ApiResult<Profile> =
+        exchange<ProfileV2>(
+            "/api/v2/profiles/${id.encodeURLPathPart()}/avatar", HttpMethod.Put, HttpStatusCode.OK,
+            nonRetryable = true, actingAs = actingAs,
+        ) {
+            setBody(MultiPartFormDataContent(formData {
+                append("avatar", jpeg, Headers.build {
+                    append(HttpHeaders.ContentType, ContentType.Image.JPEG.toString())
+                    append(HttpHeaders.ContentDisposition, "filename=\"avatar.jpg\"")
+                })
+            }))
+        }.map { it.toProfile() }
+
     suspend fun deleteProfile(id: String, actingAs: HouseholdManager? = null): ApiResult<Unit> =
         exchange(
             "/api/v2/profiles/${id.encodeURLPathPart()}", HttpMethod.Delete, HttpStatusCode.NoContent,
             nonRetryable = true, actingAs = actingAs,
         )
+
+    /** Whether this account can allow limited profiles titles above their limits. */
+    suspend fun titleAllowanceCapability(actingAs: HouseholdManager): ApiResult<TitleAllowanceCapability> =
+        exchange<TitleAllowanceCapabilityV2>(
+            "/api/v2/capabilities/title-allowances", HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs,
+        ).map { TitleAllowanceCapability(it.state == "available", it.serverCollections) }
+
+    suspend fun allowedTitles(
+        profileId: String,
+        cursor: String?,
+        actingAs: HouseholdManager,
+    ): ApiResult<AllowedTitlesPage> =
+        exchange<AllowedTitlesV2>(
+            allowancePath(profileId, AllowanceKind.Title), HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs,
+        ) {
+            parameter("limit", ALLOWED_TITLES_PAGE_SIZE)
+            parameter("cursor", cursor)
+        }.map { AllowedTitlesPage(it.items, it.page?.nextCursor?.takeIf { next -> it.page.hasMore && next != cursor }) }
+
+    suspend fun allowedCollections(
+        profileId: String,
+        kind: AllowanceKind,
+        actingAs: HouseholdManager,
+    ): ApiResult<List<AllowedCollection>> =
+        exchange<AllowedCollectionsV2>(
+            allowancePath(profileId, kind), HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs,
+        ).map { it.items }
+
+    /** Allows or stops allowing [id]. Repeating either changes nothing on the server. */
+    suspend fun setAllowance(
+        profileId: String,
+        kind: AllowanceKind,
+        id: String,
+        allow: Boolean,
+        actingAs: HouseholdManager,
+    ): ApiResult<Unit> =
+        exchange(
+            "${allowancePath(profileId, kind)}/${id.encodeURLPathPart()}",
+            if (allow) HttpMethod.Put else HttpMethod.Delete, HttpStatusCode.NoContent,
+            nonRetryable = true, actingAs = actingAs,
+        )
+
+    /** What lets the profile watch [titleId]. 404 when the manager can't see the title. */
+    suspend fun titleStanding(profileId: String, titleId: String, actingAs: HouseholdManager): ApiResult<TitleStanding> =
+        exchange<TitleStandingsV2>(
+            "/api/v2/catalog/items/${titleId.encodeURLPathPart()}/title-allowances",
+            HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs,
+        ).map { standings ->
+            when (standings.items.firstOrNull { it.profileId == profileId }?.state) {
+                "allowed" -> TitleStanding.Allowed
+                "allowed_by_collection" -> TitleStanding.AllowedByCollection
+                else -> TitleStanding.NotAllowed
+            }
+        }
+
+    /**
+     * Movies and series named like [query] that the manager can see. Searched as
+     * the manager, since the device's own profile may be limited itself, or none
+     * may be selected.
+     */
+    suspend fun searchTitlesToAllow(query: String, actingAs: HouseholdManager): ApiResult<List<AllowedTitle>> =
+        exchange<AllowedTitlesV2>("/api/v2/catalog", HttpMethod.Get, HttpStatusCode.OK, actingAs = actingAs) {
+            parameter("source", "query")
+            parameter("q", query)
+            parameter("limit", 10)
+        }.map { found -> found.items.filter { it.type == "movie" || it.type == "series" } }
+
+    private fun allowancePath(profileId: String, kind: AllowanceKind) =
+        "/api/v2/profiles/${profileId.encodeURLPathPart()}/${kind.path}"
 
     /**
      * The libraries a household profile can be given: the account's own, read
@@ -210,6 +296,7 @@ internal fun AuthScopeSnapshot.isSameAccountAs(current: AuthScopeSnapshot?): Boo
     return current.credentialEpoch == credentialEpoch
 }
 
+private const val ALLOWED_TITLES_PAGE_SIZE = 50
 private const val PROFILE_ID_HEADER = "X-Profile-Id"
 private const val PROFILE_TOKEN_HEADER = "X-Profile-Token"
 
@@ -224,6 +311,12 @@ internal fun UpdateProfileRequest.toProfileUpdate(): ProfileUpdate = ProfileUpda
     pin = clearable(pin),
     isChild = Patch.ofOptional(isChild),
     maxContentRating = clearable(maxContentRating),
+    maxAdvisoryAge = when (maxAdvisoryAge) {
+        null -> Patch.Omit
+        0 -> Patch.Clear
+        else -> Patch.Set(maxAdvisoryAge)
+    },
+    requireAdvisoryAge = Patch.ofOptional(requireAdvisoryAge),
     qualityPreference = Patch.ofOptional(qualityPreference?.let(::QualityPreference)),
     language = clearable(language),
     subtitleLanguage = clearable(subtitleLanguage),
@@ -259,6 +352,8 @@ internal fun ProfileV2.toProfile(): Profile = Profile(
     hasPin = hasPin,
     isChild = isChild,
     maxContentRating = maxContentRating.ifEmpty { null },
+    maxAdvisoryAge = maxAdvisoryAge,
+    requireAdvisoryAge = requireAdvisoryAge,
     qualityPreference = qualityPreference.wire,
     language = language.ifEmpty { null },
     subtitleLanguage = subtitleLanguage.ifEmpty { null },
@@ -277,6 +372,25 @@ internal fun ProfileV2.toProfile(): Profile = Profile(
 )
 
 @Serializable
+private data class TitleAllowanceCapabilityV2(
+    val state: String,
+    @SerialName("server_collections") val serverCollections: Boolean = false,
+)
+
+@Serializable
+private data class AllowedTitlesV2(val items: List<AllowedTitle>, val page: PageInfo? = null)
+
+/** How a title stands for each other profile on the account. */
+@Serializable
+private data class TitleStandingsV2(val items: List<TitleStandingV2>)
+
+@Serializable
+private data class TitleStandingV2(@SerialName("profile_id") val profileId: String, val state: String)
+
+@Serializable
+private data class AllowedCollectionsV2(val items: List<AllowedCollection>)
+
+@Serializable
 private data class ProfileChildStatuses(val items: List<ProfileChildStatus>)
 
 @Serializable
@@ -291,12 +405,21 @@ private data class ProfileCollectionV2(
     /** How many profiles the account may have; absent when the server did not say. */
     @SerialName("max_profiles") val maxProfiles: Int? = null,
     @SerialName("farm_avatars_supported") val farmAvatarsSupported: Boolean = false,
+    @SerialName("avatar_upload_enabled") val avatarUploadEnabled: Boolean = false,
     @SerialName("requests_allowed_supported") val requestsAllowedSupported: Boolean = false,
+    @SerialName("max_advisory_age_supported") val maxAdvisoryAgeSupported: Boolean = false,
+    @SerialName("require_advisory_age_supported") val requireAdvisoryAgeSupported: Boolean = false,
 ) {
     fun toResponse() = ProfilesResponse(
         profiles = items.map { it.toProfile() },
         maxProfiles = maxProfiles,
         farmAvatarsSupported = farmAvatarsSupported,
+        avatarUploadEnabled = avatarUploadEnabled,
         requestsAllowedSupported = requestsAllowedSupported,
+        advisoryAgeSupport = when {
+            !maxAdvisoryAgeSupported -> AdvisoryAgeSupport.None
+            !requireAdvisoryAgeSupported -> AdvisoryAgeSupport.LimitOnly
+            else -> AdvisoryAgeSupport.LimitAndRequire
+        },
     )
 }

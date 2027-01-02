@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -57,6 +59,8 @@ data class TvDialogOption(
      * leading slot where a choice shows its check: a check means "selected".
      */
     val icon: ImageVector? = null,
+    /** Its action is in flight: a spinner takes the leading slot. The row keeps focus. */
+    val busy: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -68,6 +72,9 @@ fun TvOptionDialog(
     onDismiss: () -> Unit,
     /** The option to focus first, when it is enabled; otherwise the selected or first enabled one. */
     initialFocusKey: String? = null,
+    /** A line under the title: what is loading, went wrong or is empty. */
+    message: String? = null,
+    maxListHeight: Dp = 300.dp,
 ) {
     val firstRowFocus = remember { FocusRequester() }
     val focusedKey = initialFocusKey?.takeIf { key -> options.any { it.key == key && it.enabled } }
@@ -119,11 +126,20 @@ fun TvOptionDialog(
                     modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
                 )
 
+                message?.let {
+                    Text(
+                        text = it,
+                        style = TvPlayerType.RowDetail,
+                        color = TvPlayerChrome.Graphite,
+                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                    )
+                }
+
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 300.dp),
+                        .heightIn(max = maxListHeight),
                 ) {
                     items(
                         options,
@@ -136,6 +152,7 @@ fun TvOptionDialog(
                             selected = option.selected,
                             enabled = option.enabled,
                             icon = option.icon,
+                            busy = option.busy,
                             onClick = option.onClick,
                             modifier = if (option.key == focusedKey) {
                                 Modifier.focusRequester(firstRowFocus)
@@ -170,6 +187,7 @@ private fun TvOptionDialogRow(
     selected: Boolean,
     enabled: Boolean,
     icon: ImageVector?,
+    busy: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -214,7 +232,9 @@ private fun TvOptionDialogRow(
             // for the current choice, an icon for an action.
             Box(modifier = Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) {
                 val leadingIcon = icon ?: if (selected) Icons.Rounded.Check else null
-                if (leadingIcon != null) {
+                if (busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(17.dp), color = content, strokeWidth = 2.dp)
+                } else if (leadingIcon != null) {
                     Icon(
                         imageVector = leadingIcon,
                         contentDescription = null,

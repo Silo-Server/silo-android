@@ -1,7 +1,6 @@
 package org.siloserver.silo.tv.ui.theme
 
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.max
 import org.siloserver.silo.network.ArtworkWidths
 import org.siloserver.silo.repository.ArtworkLayout
 import org.siloserver.silo.repository.ArtworkSurface
@@ -16,8 +15,16 @@ object TvArtworkDimens {
     val HeroArtWidth = 960.dp * 0.64f
     val HeroArtHeight = 540.dp * 0.70f
 
-    /** The width a 16:9 backdrop needs to fill the hero box when cropped: 672dp. */
-    val HeroBackdropWidth = max(HeroArtWidth, HeroArtHeight * 16f / 9f)
+    /**
+     * The backdrop width the heroes ask for. Filling the box takes 672dp, but
+     * the server's 1280 and 2560 px versions are just short of that at a 1080p
+     * and a 4K UI. The next ones up have over twice the pixels to load and
+     * decode, for a 5% enlargement nobody can see.
+     */
+    val HeroBackdropWidth = 640.dp
+
+    /** A Watch Party's backdrop fills the screen. */
+    val WatchPartyBackdropWidth = 960.dp
 
     /** The focus marquee's title logo slot. */
     val MarqueeLogoWidth = 440.dp
@@ -62,6 +69,12 @@ class TvArtworkLayout(
                 backdrop = TvArtworkDimens.HeroBackdropWidth.value,
                 logo = TvArtworkDimens.DetailLogoWidth.value,
                 photo = TvArtworkDimens.CastPhotoSize.value,
+            )
+            ArtworkSurface.WATCH_PARTY -> ArtworkWidths.ofDp(density, backdrop = TvArtworkDimens.WatchPartyBackdropWidth.value)
+            ArtworkSurface.WATCH_PARTY_HOME -> ArtworkWidths.ofDp(
+                density,
+                poster = RowDimens.DensePosterWidth.value * cardScale,
+                backdrop = TvArtworkDimens.WatchPartyBackdropWidth.value,
             )
             ArtworkSurface.EPISODES -> ArtworkWidths.ofDp(density, still = RowDimens.BackdropWidth.value * cardScale)
             ArtworkSurface.SEASON_EPISODES ->

@@ -35,7 +35,7 @@ class HouseholdManagementSessionTest {
         session.begin(primary, "old", null)
         val tokensSent = mutableListOf<String?>()
         val result = async {
-            session.run<Unit> { manager ->
+            session.run<Unit>(session.generation) { manager ->
                 tokensSent += manager?.profileToken
                 if (manager?.profileToken == "old") stale else ApiResult.Success(Unit)
             }
@@ -82,7 +82,7 @@ class HouseholdManagementSessionTest {
         )
         switching.begin(primary, "old", accountA)
         var calls = 0
-        val result = async { switching.run<Unit> { calls++; stale } }
+        val result = async { switching.run<Unit>(switching.generation) { calls++; stale } }
         runCurrent()
         switching.submitPin("1234")
         runCurrent()

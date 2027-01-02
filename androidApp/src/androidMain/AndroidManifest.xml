@@ -55,6 +55,10 @@
         <receiver
             android:name=".cast.SiloCastMediaIntentReceiver"
             android:exported="false" />
+        <receiver
+            android:name="org.siloserver.silo.common.downloads.DownloadCancelReceiver"
+            android:exported="false" />
+        <!-- Picture in Picture here is Live TV's, which plays inside the app. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -78,12 +82,26 @@
                 <data android:host="item" />
                 <data android:host="play" />
                 <data android:host="downloads" />
+                <!-- Live TV: silo://live (the guide) and silo://live/<channelId>.
+                     live-tv is the older name, kept for saved links. -->
+                <data android:host="live" />
+                <data android:host="live-tv" />
                 <!-- Watch Party invitation: silo://watch-party?server=…&token=… -->
                 <data android:host="watch-party" />
                 <!-- A Roku's pairing link: silo://cast?v=2&host=…&port=…&id=… -->
                 <data android:host="cast" />
             </intent-filter>
         </activity>
+
+        <!-- Solo video, in a window of its own so Picture in Picture leaves the
+             app open to browse. One instance: another title replaces the video. -->
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|locale|layoutDirection"
+            android:launchMode="singleTask"
+            android:supportsPictureInPicture="true"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- External sign-in (OIDC) redirect: the server sends the browser to
              org.siloserver.silo:/auth/callback when a native sign-in ends

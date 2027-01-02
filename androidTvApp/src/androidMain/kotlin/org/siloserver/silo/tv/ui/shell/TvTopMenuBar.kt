@@ -2,20 +2,25 @@ package org.siloserver.silo.tv.ui.shell
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,31 +40,42 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Border
-import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
@@ -75,12 +91,14 @@ import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.DarkBackground
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.TvSkyline
+import org.siloserver.silo.tv.ui.theme.mirrored
 import org.siloserver.silo.tv.ui.theme.navRailLabel
 
 // tvOS `TVTopMenuBar` (silo-apple #1195): 120 ms before the first preview,
 // and a showing menu swaps at once when focus reaches a neighbouring menu tab.
 private const val TopMenuInitialPreviewDelayMillis = 120L
 private const val TopMenuPanelSwitchDelayMillis = 0L
+private val TabLineHeight = TvSkyline.tabLabelSize * 1.2f
 
 /**
  * How long a non-anchor focus must hold before it disarms dwell suppression.
@@ -108,6 +126,9 @@ object TvTopMenuLayout {
     /** Top bar row height — see [TvSkyline.barHeight]. */
     val barHeight: Dp = TvSkyline.barHeight
 
+    /** Where the row of tabs ends. */
+    val barBottom: Dp = barTopInset + barHeight
+
     /** Horizontal chrome inset — see [TvSkyline.safeAreaX]. */
     val leadingInset: Dp = TvSkyline.safeAreaX
     val trailingInset: Dp = TvSkyline.safeAreaX
@@ -132,6 +153,7 @@ private sealed class TvTopMenuFocus {
     data class Tab(val type: TvLibraryTabType) : TvTopMenuFocus()
     data object ForYou : TvTopMenuFocus()
     data object Calendar : TvTopMenuFocus()
+    data object LiveTv : TvTopMenuFocus()
     data object Search : TvTopMenuFocus()
     data object Profile : TvTopMenuFocus()
 }
@@ -173,6 +195,12 @@ fun TvTopMenuBar(
     onSelectRoot: (TvRootDestination) -> Unit,
     onSelectTab: (TvLibraryTabType) -> Unit = {},
     onSearchClick: () -> Unit,
+    /**
+     * Opens Live TV, a full-screen page outside the shell. Non-null adds a
+     * Live TV tab after the fixed roots; null (the profile has no Live TV)
+     * leaves the bar as it is.
+     */
+    onLiveTvClick: (() -> Unit)? = null,
     onProfileClick: () -> Unit,
     onProfileDwell: () -> Unit,
     onProfileBlur: () -> Unit,
@@ -197,6 +225,7 @@ fun TvTopMenuBar(
     onInstallAnchorFocus: ((TvTopMenuPanel?) -> Boolean) -> Unit = {},
     profileFocusRequest: Int = 0,
     isSearchActive: Boolean = false,
+    isLiveTvActive: Boolean = false,
     visibility: Float = 1f,
     openPanel: TvTopMenuPanel? = null,
     onDwell: (TvTopMenuPanel?) -> Unit = {},
@@ -206,6 +235,7 @@ fun TvTopMenuBar(
 ) {
     val homeFocusRequester = remember { FocusRequester() }
     val calendarFocusRequester = remember { FocusRequester() }
+    val liveTvFocusRequester = remember { FocusRequester() }
     val forYouFocusRequester = remember { FocusRequester() }
     val searchFocusRequester = remember { FocusRequester() }
     val profileFocusRequester = remember { FocusRequester() }
@@ -230,18 +260,28 @@ fun TvTopMenuBar(
     // before the explicit request lands, so Back visibly flashed through search
     // on its way to the anchor. Taking the other buttons out of focus search for
     // that one window leaves the recovery nowhere to go but the anchor itself.
-    val handoffAnchor = dwellSuppressedButton?.takeIf { it != focusedButton }
+    // The window ends once the anchor has focus. The dwell suppression outlives
+    // it, so it can't stand for the window: the next tab would lose the focus
+    // it just got.
+    var pendingHandoff by remember { mutableStateOf<TvTopMenuFocus?>(null) }
+    val handoffAnchor = pendingHandoff?.takeIf { it == dwellSuppressedButton && it != focusedButton }
     fun canFocusButton(focus: TvTopMenuFocus): Boolean =
         !isFocusSuppressed && (handoffAnchor == null || handoffAnchor == focus)
 
-    // The anchor focusing clears handoffAnchor and cancels this. If the request
+    fun beginHandoff(anchor: TvTopMenuFocus?) {
+        dwellSuppressedButton = anchor
+        pendingHandoff = anchor
+    }
+
+    // The anchor focusing ends the handoff and cancels this wait. If the request
     // never lands, release the restriction rather than leaving the bar with a
     // single focusable button.
-    LaunchedEffect(handoffAnchor) {
+    LaunchedEffect(pendingHandoff, handoffAnchor) {
         if (handoffAnchor != null) {
             delay(TopMenuHandoffTimeoutMillis)
             if (dwellSuppressedButton == handoffAnchor) dwellSuppressedButton = null
         }
+        pendingHandoff = null
     }
 
     fun focusForRoot(root: TvRootDestination): TvTopMenuFocus = when (root) {
@@ -261,6 +301,7 @@ fun TvTopMenuBar(
         is TvTopMenuFocus.Tab -> tabFocusRequesters[focus.type] ?: homeFocusRequester
         TvTopMenuFocus.ForYou -> forYouFocusRequester
         TvTopMenuFocus.Calendar -> calendarFocusRequester
+        TvTopMenuFocus.LiveTv -> liveTvFocusRequester
         TvTopMenuFocus.Search -> searchFocusRequester
         TvTopMenuFocus.Profile -> profileFocusRequester
     }
@@ -277,7 +318,11 @@ fun TvTopMenuBar(
         TvRootDestination.Calendar -> calendarFocusRequester
         is TvRootDestination.LibraryType -> tabFocusRequesters[root.type] ?: homeFocusRequester
         TvRootDestination.ForYou -> forYouFocusRequester
-        null -> if (isSearchActive) searchFocusRequester else homeFocusRequester
+        null -> when {
+            isLiveTvActive && onLiveTvClick != null -> liveTvFocusRequester
+            isSearchActive -> searchFocusRequester
+            else -> homeFocusRequester
+        }
     }
 
     // Focus the selected tab when `focusRequest` actually changes (the
@@ -317,7 +362,7 @@ fun TvTopMenuBar(
                 // Back-close wants that. Arming it for every targeted request
                 // meant an ordinary content-to-bar Up — which also carries a
                 // target — left that tab unable to reopen its own cascade.
-                dwellSuppressedButton = explicitFocus.takeIf { focusRequestSuppressesDwell }
+                beginHandoff(explicitFocus.takeIf { focusRequestSuppressesDwell })
                 val requester = explicitFocus?.let(::requesterForFocus) ?: selectedEntryRequester()
                 requestTopMenuFocusUntilApplied(
                     awaitFrame = { androidx.compose.runtime.withFrameNanos { } },
@@ -343,11 +388,12 @@ fun TvTopMenuBar(
     // on first compose.
     LaunchedEffect(profileFocusRequest) {
         if (profileFocusRequest > 0) {
-            dwellSuppressedButton = TvTopMenuFocus.Profile
+            beginHandoff(TvTopMenuFocus.Profile)
             runCatching { profileFocusRequester.requestFocus() }
         }
     }
 
+    val mirrored = LocalLayoutDirection.current == LayoutDirection.Rtl
     // Dwell-to-preview (tvOS `TVTopMenuBar` per-tab dwell timer): focus resting
     // on a library-type tab opens its cascade panel in preview; moving focus
     // re-keys this effect (auto-cancelling the pending delay). The first open
@@ -390,6 +436,10 @@ fun TvTopMenuBar(
             delay(if (openPanel == null) TopMenuInitialPreviewDelayMillis else TopMenuPanelSwitchDelayMillis)
             onDwell(TvTopMenuPanel.Root(TvRootDestination.ForYou))
         } else if (focus == TvTopMenuFocus.Profile) {
+            // While one page replaces another, Compose parks focus on the screen's
+            // top left control. Mirrored, that is the avatar, and its menu would
+            // open over the new page. Only a move along the bar may preview it.
+            if (mirrored && !isMenuFocused) return@LaunchedEffect
             delay(TopMenuInitialPreviewDelayMillis)
             onProfileDwell()
         } else if (focus != null) {
@@ -434,14 +484,23 @@ fun TvTopMenuBar(
             // does separate a claim that took from one that definitely needs
             // the deferred retry. Arm the suppression only on acceptance;
             // otherwise the state-request fallback arms it a frame later.
-            if (accepted) dwellSuppressedButton = target
+            if (accepted) beginHandoff(target)
             accepted
         }
     }
 
 
-    // Single full-width Row (wordmark · flexible gap · search+centered tabs ·
-    // flexible gap · trailing profile) so D-pad Left/Right traverse the whole bar
+    // Let larger labels grow into the top inset. Keep the bar's bottom edge and
+    // menu anchors fixed so the controls never cover the first row of content.
+    val barHeight = with(LocalDensity.current) {
+        (TabLineHeight.toDp() + TvSkyline.tabPaddingVertical * 2).coerceAtLeast(TvSkyline.barHeight)
+    }
+    val tabs = rememberScrollState()
+    LaunchedEffect(isLiveTvActive, isMenuFocused) {
+        if (isLiveTvActive && !isMenuFocused) tabs.scrollTo(0)
+    }
+    // Single full-width Row (wordmark · search+centered tabs ·
+    // trailing profile) so D-pad Left/Right traverse the whole bar
     // in one ordered focus group — the three-zone `align` layout couldn't be
     // crossed by Compose's 2D focus search (Right off the last tab, or Left off
     // search, escaped into content instead of moving along the bar).
@@ -456,17 +515,16 @@ fun TvTopMenuBar(
                 // dims when content owns focus AND slides out on scroll.
                 translationY = -size.height * (1f - visibility)
                 alpha = visibility * dimAlpha
+                // The dimmed bar never changes while someone browses below it.
+                // Keep its picture: fading it live draws it all again, through a
+                // temporary layer, in every frame.
+                compositingStrategy = CompositingStrategy.Offscreen
             }
             // No background band of its own: the SHELL draws a fixed top
             // scrim behind the bar, so the focus dim below only affects the
             // labels — content stays legibly scrimmed even while the bar is
             // dimmed (QA 2026-07-08).
-            .focusGroup()
             .focusProperties {
-                // Suppression must remove the bar from focus search, not merely
-                // ignore explicit requester bumps. Otherwise Android's initial
-                // focus pass can still choose Home while content is composing.
-                canFocus = !isFocusSuppressed
                 // While a Back-close handoff is in flight, the anchor is the
                 // entry point — not the selected tab. Closing a cascade removes
                 // the focused node and Compose recovers focus into the bar; if
@@ -474,8 +532,17 @@ fun TvTopMenuBar(
                 // search icon and Back visibly flashes through search before the
                 // explicit request lands.
                 enter = {
-                    dwellSuppressedButton?.let(::requesterForFocus) ?: barEntryRequester
+                    handoffAnchor?.let(::requesterForFocus) ?: barEntryRequester
                 }
+            }
+            .focusGroup()
+            .focusProperties {
+                // Suppression must remove the bar from focus search, not merely
+                // ignore explicit requester bumps. Otherwise Android's initial
+                // focus pass can still choose Home while content is composing.
+                // Never true: that wins over what is inside, and the scrolling
+                // strip would take the focus itself, with nothing to show for it.
+                if (isFocusSuppressed) canFocus = false
             }
             .onPreviewKeyEvent { event ->
                 val focus = focusedButton
@@ -487,11 +554,21 @@ fun TvTopMenuBar(
                         // (tvOS parity, silo-apple #1195). Home/Calendar/Search keep
                         // the move-to-content behavior.
                         val panel = panelForFocus(focus)
-                        if (focus == TvTopMenuFocus.Profile) {
+                        if (focus == TvTopMenuFocus.LiveTv && isLiveTvActive) {
+                            onMoveDown()
+                        } else if (focus == TvTopMenuFocus.LiveTv && onLiveTvClick != null) {
+                            onLiveTvClick()
+                        } else if (focus == TvTopMenuFocus.Profile) {
                             onEnterProfileMenu()
                         } else if (panel != null) {
                             dwellSuppressedButton = null
                             onEnterPanel(panel)
+                        } else if (isLiveTvActive && focus == TvTopMenuFocus.Home) {
+                            onSelectRoot(TvRootDestination.Home)
+                        } else if (isLiveTvActive && focus == TvTopMenuFocus.Calendar) {
+                            onSelectRoot(TvRootDestination.Calendar)
+                        } else if (isLiveTvActive && focus == TvTopMenuFocus.Search) {
+                            onSearchClick()
                         } else {
                             onMoveDown()
                         }
@@ -517,20 +594,29 @@ fun TvTopMenuBar(
         Box(
             modifier = Modifier
                 .padding(start = TvSkyline.safeAreaX)
-                .height(TvSkyline.barHeight),
+                .height(barHeight),
             contentAlignment = Alignment.Center,
         ) {
             TvSiloWordmark()
         }
-
-        Spacer(modifier = Modifier.weight(1f))
 
         // Center cluster: Search · Home · library-type tabs · Calendar.
         // tvOS parity (TVTopMenuBar.tabCluster): search sits just left of Home,
         // and an invisible same-size twin at the trailing end keeps the tab
         // group itself screen-centered.
         Row(
-            modifier = Modifier.height(TvSkyline.barHeight),
+            // Give the avatar its intrinsic width before the tab
+            // group. Large fonts or extra media tabs can scroll within the rest.
+            // Live TV is the last tab. Anchor the strip at that end even when
+            // library tabs arrive after the viewer has entered from Home.
+            modifier = Modifier.height(barHeight).weight(1f)
+                .padding(horizontal = TvSkyline.barTrailingSpacing)
+                .wrapContentWidth()
+                .tabEdgeFade(
+                    start = if (isLiveTvActive) tabs.canScrollForward else tabs.canScrollBackward,
+                    end = if (isLiveTvActive) tabs.canScrollBackward else tabs.canScrollForward,
+                )
+                .horizontalScroll(tabs, reverseScrolling = isLiveTvActive),
             horizontalArrangement = Arrangement.spacedBy(TvSkyline.tabSpacing),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -635,18 +721,34 @@ fun TvTopMenuBar(
                 }
             }
 
+            if (onLiveTvClick != null) {
+                TvTopMenuTab(
+                    label = stringResource(CommonR.string.tv_title),
+                    isSelected = isLiveTvActive,
+                    isFocused = focusedButton == TvTopMenuFocus.LiveTv,
+                    canFocus = canFocusButton(TvTopMenuFocus.LiveTv),
+                    focusRequester = liveTvFocusRequester,
+                    onFocusChanged = { hasFocus ->
+                        focusedButton = if (hasFocus) {
+                            TvTopMenuFocus.LiveTv
+                        } else {
+                            focusedButton.takeUnless { it == TvTopMenuFocus.LiveTv }
+                        }
+                    },
+                    onClick = onLiveTvClick,
+                )
+            }
+
             // Invisible twin of the search button so the tab group stays
             // centered on screen with search sitting to its left.
             Spacer(modifier = Modifier.size(TvSkyline.barIconSize))
         }
 
-        Spacer(modifier = Modifier.weight(1f))
-
         // Trailing cluster: profile avatar.
         Row(
             modifier = Modifier
                 .padding(end = TvSkyline.safeAreaX)
-                .height(TvSkyline.barHeight),
+                .height(barHeight),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(TvSkyline.barTrailingSpacing),
         ) {
@@ -660,6 +762,25 @@ fun TvTopMenuBar(
                     if (!hasFocus) onProfileBlur()
                 },
                 onClick = onProfileClick,
+            )
+        }
+    }
+}
+
+/** Mark an incomplete tab at either edge without fading the adjacent logo or actions. */
+private fun Modifier.tabEdgeFade(start: Boolean, end: Boolean): Modifier {
+    if (!start && !end) return this
+    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+        drawContent()
+        mirrored {
+            drawRect(
+                Brush.horizontalGradient(
+                    0f to if (start) Color.Transparent else Color.Black,
+                    .1f to Color.Black,
+                    .9f to Color.Black,
+                    1f to if (end) Color.Transparent else Color.Black,
+                ),
+                blendMode = BlendMode.DstIn,
             )
         }
     }
@@ -704,11 +825,7 @@ private const val TvSiloWordmarkAspect = 764f / 400f
  * - focused → solid `SiloOnSurface` capsule, text in the background color;
  * - selected (not focused) → low-alpha [ChromeSelectedFill] capsule;
  * - resting → bare label at reduced opacity.
- *
- * The TV surface's own focus scale/halo is disabled (`focusedScale = 1f`, no
- * focused border) so the capsule inversion is the sole focus affordance.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvTopMenuTab(
     label: String,
@@ -720,70 +837,38 @@ private fun TvTopMenuTab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isInteractionFocused by interactionSource.collectIsFocusedAsState()
-    LaunchedEffect(isInteractionFocused) { onFocusChanged(isInteractionFocused) }
-
-    val shape = RoundedCornerShape(percent = 50)
-    val containerColor = when {
-        isFocused -> SiloOnSurface
-        isSelected -> ChromeSelectedFill
-        else -> Color.Transparent
-    }
-    val borderColor = when {
-        isFocused -> Color.Transparent
-        isSelected -> ChromeSelectedBorder
-        else -> Color.Transparent
-    }
-    val textColor = when {
-        isFocused -> DarkBackground
-        isSelected -> SiloOnSurface
-        else -> SiloOnSurface.copy(alpha = 0.62f)
-    }
-
-    Surface(
+    TvTopMenuButton(
+        shape = RoundedCornerShape(percent = 50),
+        canFocus = canFocus,
+        focusRequester = focusRequester,
+        onFocusChanged = onFocusChanged,
         onClick = onClick,
-        interactionSource = interactionSource,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = containerColor,
-            contentColor = textColor,
-            // Keep the inverted look while focused/pressed; the capsule is the
-            // only focus cue, so the focused container matches our own fill.
-            focusedContainerColor = SiloOnSurface,
-            focusedContentColor = DarkBackground,
-            pressedContainerColor = SiloOnSurface,
-            pressedContentColor = DarkBackground,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, borderColor), shape = shape),
-            focusedBorder = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-        ),
-        modifier = modifier
-            .focusProperties { this.canFocus = canFocus }
-            .focusRequester(focusRequester)
-            .height(TvSkyline.tabPillHeight),
+        modifier = modifier.heightIn(min = TvSkyline.tabPillHeight),
+        fill = when {
+            isFocused -> SiloOnSurface
+            isSelected -> ChromeSelectedFill
+            else -> Color.Transparent
+        },
+        border = if (isSelected && !isFocused) ChromeSelectedBorder else Color.Transparent,
     ) {
-        Box(
-            modifier = Modifier
-                .padding(
-                    horizontal = TvSkyline.tabPaddingHorizontal,
-                    vertical = TvSkyline.tabPaddingVertical,
-                )
-                .fillMaxHeight(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                style = navRailLabel,
-                fontSize = TvSkyline.tabLabelSize,
-                fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = label,
+            modifier = Modifier.padding(
+                horizontal = TvSkyline.tabPaddingHorizontal,
+                vertical = TvSkyline.tabPaddingVertical,
+            ),
+            style = navRailLabel,
+            fontSize = TvSkyline.tabLabelSize,
+            lineHeight = TabLineHeight,
+            fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
+            color = when {
+                isFocused -> DarkBackground
+                isSelected -> SiloOnSurface
+                else -> SiloOnSurface.copy(alpha = 0.62f)
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -792,7 +877,6 @@ private fun TvTopMenuTab(
  * solid `SiloOnSurface` circle with a background-colored glyph while
  * focused, bare otherwise.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvTopMenuIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -803,44 +887,21 @@ private fun TvTopMenuIconButton(
     onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isInteractionFocused by interactionSource.collectIsFocusedAsState()
-    LaunchedEffect(isInteractionFocused) { onFocusChanged(isInteractionFocused) }
-
-    val shape = CircleShape
-    val containerColor = if (isFocused) SiloOnSurface else Color.Transparent
-    val iconColor = if (isFocused) DarkBackground else SiloOnSurface.copy(alpha = 0.62f)
-
-    Surface(
+    TvTopMenuButton(
+        shape = CircleShape,
+        canFocus = canFocus,
+        focusRequester = focusRequester,
+        onFocusChanged = onFocusChanged,
         onClick = onClick,
-        interactionSource = interactionSource,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = containerColor,
-            contentColor = iconColor,
-            focusedContainerColor = SiloOnSurface,
-            focusedContentColor = DarkBackground,
-            pressedContainerColor = SiloOnSurface,
-            pressedContentColor = DarkBackground,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-            focusedBorder = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-        ),
-        modifier = Modifier
-            .focusProperties { this.canFocus = canFocus }
-            .focusRequester(focusRequester)
-            .size(TvSkyline.barIconSize),
+        modifier = Modifier.size(TvSkyline.barIconSize),
+        fill = if (isFocused) SiloOnSurface else Color.Transparent,
     ) {
-        Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = iconColor,
-                modifier = Modifier.size(19.dp),
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isFocused) DarkBackground else SiloOnSurface.copy(alpha = 0.62f),
+            modifier = Modifier.size(19.dp),
+        )
     }
 }
 
@@ -849,7 +910,6 @@ private fun TvTopMenuIconButton(
  * affordance is a solid ring around the circle (mirroring the tvOS avatar's
  * focused stroke), so it stays visually distinct from the capsule tabs.
  */
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvTopMenuProfileButton(
     accountState: TvAccountState,
@@ -859,41 +919,69 @@ private fun TvTopMenuProfileButton(
     onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
+    TvTopMenuButton(
+        shape = CircleShape,
+        canFocus = canFocus,
+        focusRequester = focusRequester,
+        onFocusChanged = onFocusChanged,
+        onClick = onClick,
+        modifier = Modifier.size(TvSkyline.barIconSize),
+    ) {
+        TvTopMenuAvatar(
+            accountState = accountState,
+            isFocused = isFocused,
+        )
+    }
+}
+
+/**
+ * A button on the bar: a filled [shape], whose colors are its only focus cue.
+ * Material's TV surface brings layers for a lift and a glow as well, and
+ * Android walks every layer once per frame while the page below moves.
+ */
+@Composable
+private fun TvTopMenuButton(
+    shape: Shape,
+    canFocus: Boolean,
+    focusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    fill: Color = Color.Transparent,
+    border: Color = Color.Transparent,
+    content: @Composable BoxScope.() -> Unit,
+) {
     val interactionSource = remember { MutableInteractionSource() }
     val isInteractionFocused by interactionSource.collectIsFocusedAsState()
     LaunchedEffect(isInteractionFocused) { onFocusChanged(isInteractionFocused) }
 
-    val shape = CircleShape
-
-    Surface(
-        onClick = onClick,
-        interactionSource = interactionSource,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent,
-            contentColor = SiloOnSurface,
-            focusedContainerColor = Color.Transparent,
-            focusedContentColor = SiloOnSurface,
-            pressedContainerColor = Color.Transparent,
-            pressedContentColor = SiloOnSurface,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-            focusedBorder = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-        ),
-        modifier = Modifier
+    Box(
+        modifier = modifier
             .focusProperties { this.canFocus = canFocus }
             .focusRequester(focusRequester)
-            .size(TvSkyline.barIconSize),
-    ) {
-        Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(), contentAlignment = Alignment.Center) {
-            TvTopMenuAvatar(
-                accountState = accountState,
-                isFocused = isFocused,
-            )
-        }
-    }
+            .onKeyEvent { event ->
+                val isSelect = event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter
+                if (isSelect && event.type == KeyEventType.KeyUp) onClick()
+                isSelect
+            }
+            .focusable(interactionSource = interactionSource)
+            .semantics(mergeDescendants = true) {
+                onClick {
+                    onClick()
+                    true
+                }
+            }
+            .drawWithCache {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                val stroke = Stroke(width = 1.dp.toPx())
+                onDrawBehind {
+                    drawOutline(outline, fill)
+                    drawOutline(outline, border, style = stroke)
+                }
+            },
+        contentAlignment = Alignment.Center,
+        content = content,
+    )
 }
 
 @Composable
@@ -902,9 +990,7 @@ private fun TvTopMenuAvatar(
     isFocused: Boolean,
 ) {
     val displayName = accountState.shownName()
-    val avatarText = remember(accountState.avatar, displayName) {
-        profileAvatarDisplayText(accountState.avatar, displayName)
-    }
+    val avatarText = profileAvatarDisplayText(accountState.avatar, displayName)
     val avatarImage = rememberProfileAvatarImage(accountState.avatar)
     // The avatar circle plus a decorative unread badge anchored to its top-end
     // corner. The badge is purely informational — the profile Surface stays the

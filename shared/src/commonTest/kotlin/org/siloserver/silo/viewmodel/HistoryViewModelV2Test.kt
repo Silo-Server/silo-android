@@ -8,6 +8,8 @@ import io.ktor.http.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
+import kotlinx.io.IOException
+import org.siloserver.silo.common.i18n.english
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.api.PersonalDataApi
 import org.siloserver.silo.repository.PersonalDataRepository
@@ -51,6 +53,42 @@ class HistoryViewModelV2Test {
             vm.retry(); settled(vm)
             assertEquals(null, cursors.last()); assertNull(vm.uiState.value.error)
             assertTrue(vm.uiState.value.items.isEmpty()); assertTrue(vm.uiState.value.historyWatches.isEmpty())
+        } finally { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin(); client.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun anUnreachableServerIsReportedWithoutItsAddress() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val client = HttpClient(MockEngine { throw IOException("Failed to connect to /203.0.113.7:8080") })
+        val vm = HistoryViewModel(PersonalDataRepository(PersonalDataApi(client)))
+        try {
+            settled(vm)
+            assertEquals("Network error. Check your connection.", vm.uiState.value.error?.english())
+        } finally { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin(); client.close(); Dispatchers.resetMain() }
+    }
+
+    @Test fun loadingMoreCardsReadsPastPagesThatAddNone() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val cursors = mutableListOf<String?>()
+        val client = HttpClient(MockEngine { request ->
+            val cursor = request.url.parameters["cursor"]; cursors += cursor
+            respond(when (cursor) {
+                null -> page("show", "duplicate")
+                "duplicate" -> page("show", "empty")
+                "empty" -> page(null, "new")
+                "new" -> page("film", "last")
+                else -> page("show")
+            }, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+        val vm = HistoryViewModel(PersonalDataRepository(PersonalDataApi(client)))
+        try {
+            settled(vm)
+            vm.loadMoreCards(); settled(vm)
+            assertEquals(listOf("show", "film"), vm.uiState.value.items.map { it.contentId })
+            assertEquals(listOf(null, "duplicate", "empty", "new"), cursors)
+            // The last page adds none either: the list ends instead of failing.
+            vm.loadMoreCards(); settled(vm)
+            assertFalse(vm.uiState.value.hasMore); assertNull(vm.uiState.value.error)
+            assertEquals(2, vm.uiState.value.items.size)
         } finally { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin(); client.close(); Dispatchers.resetMain() }
     }
 

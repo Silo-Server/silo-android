@@ -1,6 +1,11 @@
 package org.siloserver.silo.common.diagnostics
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.supervisorScope
 import org.siloserver.silo.model.diagnostics.DiagnosticsAvailabilityStatus
 import org.siloserver.silo.model.diagnostics.DiagnosticsErrorCode
 import org.siloserver.silo.model.diagnostics.DiagnosticsReportType
@@ -329,6 +334,42 @@ class DefaultDiagnosticsUploader(
         return decision
     }
 
+    /**
+     * Makes the request [send] unless [refusal] finds a reason not to. The
+     * checks hold the identity lock and the privacy barrier, so nothing changes
+     * between them and the request being admitted. The request holds neither: it
+     * can take minutes, and profile switches, sign-out and token saves wait for
+     * the identity lock. A change of identity or consent stops it instead.
+     *
+     * Returns null when the identity changed, before or during the request, and
+     * [revoked] when something else stopped it.
+     */
+    private suspend fun <T : Any> request(
+        operationGeneration: Long,
+        refusal: suspend () -> T?,
+        revoked: T,
+        send: suspend () -> T,
+    ): T? = supervisorScope {
+        val request = async(start = CoroutineStart.LAZY) { send() }
+        try {
+            var refused: T? = null
+            identityTransitions.withCurrentGeneration(operationGeneration) {
+                privacyBarrier.withTransport {
+                    refused = refusal()
+                    if (refused == null) privacyBarrier.admit(request)
+                }
+                true
+            } ?: return@supervisorScope null
+            refused ?: request.await()
+        } catch (stopped: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            // Waits for an identity change that stopped it to finish.
+            identityTransitions.withCurrentGeneration(operationGeneration) { revoked }
+        } finally {
+            request.cancel()
+        }
+    }
+
     private suspend fun uploadSelfHosted(
         report: PendingReport,
         bundle: DiagnosticsBundle,
@@ -337,8 +378,9 @@ class DefaultDiagnosticsUploader(
         operationGeneration: Long,
         requireAlwaysConsent: Boolean,
     ): DiagnosticsUploadDecision {
-        val uploadAttempt = identityTransitions.withCurrentGeneration(operationGeneration) {
-            privacyBarrier.withTransport {
+        val uploadAttempt = request(
+            operationGeneration = operationGeneration,
+            refusal = {
                 when {
                     !report.canUploadUnder(expectedIdentity) ||
                         !authorization.matches(expectedIdentity, operationGeneration) ->
@@ -350,27 +392,26 @@ class DefaultDiagnosticsUploader(
                     ) -> SelfHostedUploadAttempt.Revoked
                     reports.load(report.id) == null -> SelfHostedUploadAttempt.ReportRemoved
                     reports.load(report.id)?.state?.errorCode == "delivery_uncertain" -> SelfHostedUploadAttempt.Uncertain
-                    else -> {
-                        // Keep the request bound to the exact identity that approved
-                        // this report. Privacy and identity revocations either happen
-                        // before this lease and prevent the POST, or wait for it.
-                        // Persist before dispatch: process death or a lost receipt cannot
-                        // authorize a second non-retryable POST.
-                        val attempt = reports.beginServerUpload(report.id)
-                            ?: return@withTransport SelfHostedUploadAttempt.Uncertain
-                        val result = api.upload(
-                            bundle.manifestBytes,
-                            bundle.bytes,
-                            report.binding.profileId,
-                            authorization,
-                        )
-                        if (result is DiagnosticsUploadResult.Failure && result.httpStatus in 400..499 && result.httpStatus != 408) {
-                            reports.rejectServerUpload(report.id, attempt)
-                        }
-                        SelfHostedUploadAttempt.Sent(result)
-                    }
+                    else -> null
                 }
+            },
+            // The server may have received it by the time it was stopped.
+            revoked = SelfHostedUploadAttempt.Uncertain,
+        ) {
+            // Persist before dispatch: process death, a lost receipt or a
+            // revocation that stops it cannot authorize a second non-retryable
+            // POST. One stopped before this point was never sent and may retry.
+            val attempt = reports.beginServerUpload(report.id) ?: return@request SelfHostedUploadAttempt.Uncertain
+            val result = api.upload(
+                bundle.manifestBytes,
+                bundle.bytes,
+                report.binding.profileId,
+                authorization,
+            )
+            if (result is DiagnosticsUploadResult.Failure && result.httpStatus in 400..499 && result.httpStatus != 408) {
+                reports.rejectServerUpload(report.id, attempt)
             }
+            SelfHostedUploadAttempt.Sent(result)
         } ?: return DiagnosticsUploadDecision.KeptIdentityChanged
         val result = when (uploadAttempt) {
             SelfHostedUploadAttempt.IdentityChanged -> return DiagnosticsUploadDecision.KeptIdentityChanged
@@ -458,8 +499,9 @@ class DefaultDiagnosticsUploader(
         requireAlwaysConsent: Boolean,
     ): DiagnosticsUploadDecision {
         val hostedApi = hostedApi ?: return DiagnosticsUploadDecision.KeptUnavailable
-        val createAttempt = identityTransitions.withCurrentGeneration(operationGeneration) {
-            privacyBarrier.withTransport {
+        val createAttempt = request(
+            operationGeneration = operationGeneration,
+            refusal = {
                 when {
                     !report.canUploadUnder(expectedIdentity) -> HostedCreateAttempt.IdentityChanged
                     !transportPolicy.permits(
@@ -468,19 +510,22 @@ class DefaultDiagnosticsUploader(
                         requireAlwaysConsent,
                     ) -> HostedCreateAttempt.Revoked
                     reports.load(report.id) == null -> HostedCreateAttempt.ReportRemoved
-                    else -> HostedCreateAttempt.Sent(
-                        hostedApi.createReport(
-                            installationToken = credentials.installationToken,
-                            request = HostedDiagnosticsCreateReportRequest(
-                                reportId = wireReportId,
-                                manifest = bundle.manifest,
-                                bundleBytes = bundle.bytes.size.toLong(),
-                                bundleSha256 = bundle.manifest.archive.sha256,
-                            ),
-                        ),
-                    )
+                    else -> null
                 }
-            }
+            },
+            revoked = HostedCreateAttempt.Revoked,
+        ) {
+            HostedCreateAttempt.Sent(
+                hostedApi.createReport(
+                    installationToken = credentials.installationToken,
+                    request = HostedDiagnosticsCreateReportRequest(
+                        reportId = wireReportId,
+                        manifest = bundle.manifest,
+                        bundleBytes = bundle.bytes.size.toLong(),
+                        bundleSha256 = bundle.manifest.archive.sha256,
+                    ),
+                ),
+            )
         } ?: return DiagnosticsUploadDecision.KeptIdentityChanged
         val createResult = when (createAttempt) {
             HostedCreateAttempt.IdentityChanged -> return DiagnosticsUploadDecision.KeptIdentityChanged
@@ -515,8 +560,9 @@ class DefaultDiagnosticsUploader(
             markPermanent(report.id, "invalid_response")
             return DiagnosticsUploadDecision.KeptInvalid
         }
-        val uploadAttempt = identityTransitions.withCurrentGeneration(operationGeneration) {
-            privacyBarrier.withTransport {
+        val uploadAttempt = request(
+            operationGeneration = operationGeneration,
+            refusal = {
                 when {
                     !report.canUploadUnder(expectedIdentity) -> HostedUploadAttempt.IdentityChanged
                     !transportPolicy.permits(
@@ -525,20 +571,19 @@ class DefaultDiagnosticsUploader(
                         requireAlwaysConsent,
                     ) -> HostedUploadAttempt.Revoked
                     reports.load(report.id) == null -> HostedUploadAttempt.ReportRemoved
-                    else -> {
-                        // Starting the full-bundle PUT is itself a privacy boundary.
-                        // A revocation either prevents it or waits for it to finish.
-                        HostedUploadAttempt.Sent(
-                            hostedApi.uploadBundle(
-                                installationToken = credentials.installationToken,
-                                reportId = wireReportId,
-                                uploadToken = created.uploadToken,
-                                bundle = bundle.bytes,
-                            ),
-                        )
-                    }
+                    else -> null
                 }
-            }
+            },
+            revoked = HostedUploadAttempt.Revoked,
+        ) {
+            HostedUploadAttempt.Sent(
+                hostedApi.uploadBundle(
+                    installationToken = credentials.installationToken,
+                    reportId = wireReportId,
+                    uploadToken = created.uploadToken,
+                    bundle = bundle.bytes,
+                ),
+            )
         } ?: return DiagnosticsUploadDecision.KeptIdentityChanged
         val uploaded = when (uploadAttempt) {
             HostedUploadAttempt.IdentityChanged -> return DiagnosticsUploadDecision.KeptIdentityChanged
@@ -595,8 +640,9 @@ class DefaultDiagnosticsUploader(
             return DiagnosticsUploadDecision.KeptIdentityChanged
         }
 
-        val statusAttempt = identityTransitions.withCurrentGeneration(operationGeneration) {
-            privacyBarrier.withTransport {
+        val statusAttempt = request(
+            operationGeneration = operationGeneration,
+            refusal = {
                 when {
                     !transportPolicy.permits(
                         report.binding,
@@ -604,11 +650,14 @@ class DefaultDiagnosticsUploader(
                         requireAlwaysConsent,
                     ) -> HostedStatusAttempt.Revoked
                     reports.load(report.id) == null -> HostedStatusAttempt.ReportRemoved
-                    else -> HostedStatusAttempt.Sent(
-                        hostedApi.reportStatus(credentials.installationToken, wireReportId),
-                    )
+                    else -> null
                 }
-            }
+            },
+            revoked = HostedStatusAttempt.Revoked,
+        ) {
+            HostedStatusAttempt.Sent(
+                hostedApi.reportStatus(credentials.installationToken, wireReportId),
+            )
         } ?: return DiagnosticsUploadDecision.KeptIdentityChanged
         val statusResult = when (statusAttempt) {
             HostedStatusAttempt.Revoked -> return DiagnosticsUploadDecision.KeptConsentReviewRequired
@@ -687,8 +736,9 @@ class DefaultDiagnosticsUploader(
             return DiagnosticsUploadDecision.KeptRetryable
         }
         val api = hostedApi ?: return DiagnosticsUploadDecision.KeptUnavailable
-        val statusAttempt = identityTransitions.withCurrentGeneration(operationGeneration) {
-            privacyBarrier.withTransport {
+        val statusAttempt = request(
+            operationGeneration = operationGeneration,
+            refusal = {
                 when {
                     !transportPolicy.permits(
                         report.binding,
@@ -696,11 +746,14 @@ class DefaultDiagnosticsUploader(
                         false,
                     ) -> HostedStatusAttempt.Revoked
                     reports.load(report.id) == null -> HostedStatusAttempt.ReportRemoved
-                    else -> HostedStatusAttempt.Sent(
-                        reportHostedStatusWithFallback(api, credentials, wireReportId),
-                    )
+                    else -> null
                 }
-            }
+            },
+            revoked = HostedStatusAttempt.Revoked,
+        ) {
+            HostedStatusAttempt.Sent(
+                reportHostedStatusWithFallback(api, credentials, wireReportId),
+            )
         } ?: return DiagnosticsUploadDecision.KeptIdentityChanged
         val result = when (statusAttempt) {
             HostedStatusAttempt.Revoked -> return DiagnosticsUploadDecision.KeptConsentReviewRequired
@@ -805,8 +858,9 @@ class DefaultDiagnosticsUploader(
         requireAlwaysConsent: Boolean,
     ): DiagnosticsUploadDecision {
         val api = hostedApi ?: return DiagnosticsUploadDecision.KeptUnavailable
-        val statusAttempt = identityTransitions.withCurrentGeneration(operationGeneration) {
-            privacyBarrier.withTransport {
+        val statusAttempt = request(
+            operationGeneration = operationGeneration,
+            refusal = {
                 when {
                     !report.canUploadUnder(expectedIdentity) -> HostedStatusAttempt.Revoked
                     !transportPolicy.permits(
@@ -815,11 +869,14 @@ class DefaultDiagnosticsUploader(
                         requireAlwaysConsent,
                     ) -> HostedStatusAttempt.Revoked
                     reports.load(report.id) == null -> HostedStatusAttempt.ReportRemoved
-                    else -> HostedStatusAttempt.Sent(
-                        reportHostedStatusWithFallback(api, credentials, wireReportId),
-                    )
+                    else -> null
                 }
-            }
+            },
+            revoked = HostedStatusAttempt.Revoked,
+        ) {
+            HostedStatusAttempt.Sent(
+                reportHostedStatusWithFallback(api, credentials, wireReportId),
+            )
         } ?: return DiagnosticsUploadDecision.KeptIdentityChanged
         val result = when (statusAttempt) {
             HostedStatusAttempt.Revoked -> return DiagnosticsUploadDecision.KeptConsentReviewRequired

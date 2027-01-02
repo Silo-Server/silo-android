@@ -204,6 +204,8 @@ internal fun TvAnchoredSelectorMenu(
     connectedFillWidth: Boolean = false,
     /** Compact fixed bands keep their value stable instead of growing on focus. */
     connectedExpandValue: Boolean = true,
+    /** Draws the trigger in place of [triggerStyle]; it takes the requester and the click. */
+    trigger: (@Composable (FocusRequester, onClick: () -> Unit) -> Unit)? = null,
 ) {
     var expansionRequested by remember { mutableStateOf(false) }
     // Derived, not deferred: a LaunchedEffect would leave the dropdown drawn
@@ -224,7 +226,9 @@ internal fun TvAnchoredSelectorMenu(
     // popup at the trigger's layout position (the menu inherits the anchor's
     // top-start), so it opens at/under the pill rather than as a centered modal.
     Box(modifier = modifier) {
-        when (triggerStyle) {
+        if (trigger != null) {
+            trigger(triggerFr) { if (interactive) expansionRequested = true }
+        } else when (triggerStyle) {
             TvSelectorTriggerStyle.CircularAction -> TvSquareToggleButton(
                 icon = icon,
                 iconActive = icon,

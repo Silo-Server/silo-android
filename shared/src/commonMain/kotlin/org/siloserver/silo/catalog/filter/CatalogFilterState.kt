@@ -125,6 +125,10 @@ data class CatalogFilterState(
     val canResetFilters: Boolean
         get() = hasActiveFilters || !matchAll
 
+    /** Whether marking a title watched or unwatched can add it to this list or take it out. */
+    val dependsOnWatched: Boolean
+        get() = valuesFor(CatalogFacet.WatchStatus).any { it == "unwatched" || it == "inProgress" || it == "watched" }
+
     fun valuesFor(facet: CatalogFacet): Set<String> = selections[facet].orEmpty()
 
     fun toggle(facet: CatalogFacet, value: String): CatalogFilterState {

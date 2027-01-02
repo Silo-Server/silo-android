@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.timelineOffsetMs
 import org.siloserver.silo.common.player.video.MarkerSkipTarget
 import android.os.Handler
 import android.os.Looper
@@ -36,6 +37,7 @@ import org.siloserver.silo.common.player.watchparty.watchPartyNoticeText
 import org.siloserver.silo.repository.WatchTogetherRepository
 import org.siloserver.silo.model.watchtogether.RoomPhase
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.playback.PlaybackAction
 import org.siloserver.silo.watchtogether.RoomPlayerObservation
 import org.siloserver.silo.watchtogether.RoomPlayerPort
@@ -64,6 +66,8 @@ data class TvRoomRefusal(
     val message: String,
     /** When set, the error screen shows this catalog string for [message]. */
     @androidx.annotation.StringRes val messageRes: Int? = null,
+    /** False when the server said that trying again cannot help. */
+    val retryable: Boolean = true,
 )
 
 /** The room playback-control port, mapped onto the TV player's ViewModel. */
@@ -164,7 +168,7 @@ internal class TvWatchPartyScreenController(
      * the room's permission decision; Stop and terminate end only this
      * device's engagement. Returns whether the command was accepted.
      */
-    fun onRemoteTransport(action: PlaybackAction, exit: (notice: String?) -> Unit): Boolean = when (action) {
+    fun onRemoteTransport(action: PlaybackAction, exit: (notice: UiText?) -> Unit): Boolean = when (action) {
         PlaybackAction.Pause -> setPlaying(play = false)
         PlaybackAction.Unpause -> setPlaying(play = true)
         PlaybackAction.TogglePlayPause -> togglePlayPause()
@@ -208,11 +212,16 @@ internal class TvWatchPartyScreenController(
         departed = true
     }
 
-    /** Publish what the player is actually doing. */
+    /**
+     * Publish what the player is actually doing. [player] is the
+     * MediaController, which reports the title's time; the sample is the
+     * stream's.
+     */
     fun sample(player: Player) {
+        val offsetMs = player.currentMediaItem?.timelineOffsetMs ?: 0L
         viewModel.onRoomPlayerSample(
-            positionMs = player.currentPosition,
-            bufferedPositionMs = player.bufferedPosition,
+            positionMs = player.currentPosition - offsetMs,
+            bufferedPositionMs = player.bufferedPosition - offsetMs,
             playWhenReady = player.playWhenReady,
             isPlaying = player.isPlaying,
             playbackState = player.playbackState,
@@ -519,11 +528,10 @@ internal fun tvRoomPlayerState(playbackState: Int?, hasMedia: Boolean): RoomPlay
 
 /**
  * The speed a SiloCast `setPlaybackSpeed` may apply, or null to refuse it.
- * A Watch Party plays at 1x (plus the room's own correction), so a phone
- * cannot change it there.
+ * Both scheduled channels and Watch Parties own their playback clock.
  */
-internal fun tvSiloCastPlaybackSpeed(inWatchParty: Boolean, requested: Double): Double? =
-    requested.takeIf { !inWatchParty && it.isFinite() && it > 0.0 }
+internal fun tvSiloCastPlaybackSpeed(inWatchParty: Boolean, isChannel: Boolean, requested: Double): Double? =
+    requested.takeIf { !inWatchParty && !isChannel && it.isFinite() && it > 0.0 }
 
 /**
  * One step down the same file's quality ladder: the highest rung below the

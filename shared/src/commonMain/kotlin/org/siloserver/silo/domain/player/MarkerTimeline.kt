@@ -25,6 +25,9 @@ class MarkerTimeline private constructor(private val regions: List<Pair<MarkerKi
     /** Valid occurrences of [kind], ordered by start then end. */
     fun ranges(kind: MarkerKind): List<TimeRange> = regions.filter { it.first == kind }.map { it.second }
 
+    /** Every occurrence, for saving; [resolve] reads them back unchanged. */
+    fun toSegments(): List<MarkerSegment> = regions.map { (kind, range) -> MarkerSegment(kind.wire, range.start, range.end) }
+
     /** The occurrence of [kind] playing at [position]; ranges are end-exclusive. */
     fun active(kind: MarkerKind, position: Double): TimeRange? {
         if (!position.isFinite()) return null

@@ -101,28 +101,47 @@ interface ServerRegistry {
      */
     suspend fun setVerifiedServerId(serverId: String, verifiedServerId: String?) {}
 
-    /** Remove an entry entirely. If it was active, fall back to the next-MRU server. */
+    /**
+     * Remove an entry entirely. If it was active, fall back to the next-MRU
+     * server, whose account opens with no profile as in [switchToAccount].
+     */
     suspend fun remove(serverId: String)
+
+    /**
+     * [remove]s [serverId] only while it has no account and no data waiting
+     * for one ([ServerEntry.legacyDataUnclaimed]). A sign-in that is being
+     * saved counts: this waits for it. Returns whether it removed the server.
+     * The default removes nothing, so single-purpose fakes need not decide.
+     */
+    suspend fun removeIfUnused(serverId: String): Boolean = false
 
     /** Sign out — keep the entry but drop its profileId. Tokens are dropped by [TokenManager.signOutCurrentServer]. */
     suspend fun signOut(serverId: String)
 
     /**
      * Switch the active server. Updates [activeServerId] and bumps lastUsedAt.
-     * The server's most recently used account becomes active; use
-     * [switchToAccount] to choose one.
+     * The server's most recently used account becomes active, with no profile
+     * open as in [switchToAccount]; use that to choose one.
      *
      * Implementations must coordinate with [TokenManager.switchActiveServer]
      * before this returns so that subsequent reads target the new server's slot.
      */
     suspend fun switchTo(serverId: String)
 
+    /** [switchTo] with [keepsProfile] as in [switchToAccount]. Single-purpose fakes need only the other one. */
+    suspend fun switchTo(serverId: String, keepsProfile: Boolean) { switchTo(serverId) }
+
     /**
      * Make [accountId] (and its server) active and bump both lastUsedAt
      * stamps. A null [accountId] activates [serverId] with no account, the
      * state a sign-in for a new account starts from.
+     *
+     * Another account opens with no profile: the same save closes the one last
+     * open there, PIN proof included, because nobody has chosen it.
+     * [keepsProfile] is for a caller that opens that very profile or applies
+     * Profile Selection itself. The account already open keeps its profile.
      */
-    suspend fun switchToAccount(serverId: String, accountId: String?) { switchTo(serverId) }
+    suspend fun switchToAccount(serverId: String, accountId: String?, keepsProfile: Boolean = false) { switchTo(serverId, keepsProfile) }
 
     /** Bump the active server's lastUsedAt — call after a successful API hit. */
     suspend fun touchActive()
@@ -155,4 +174,12 @@ suspend fun ServerRegistry.signedInEntries(tokenManager: TokenManager): List<Ser
     return entries.value
         .filter { it.url.isNotBlank() && !tokenManager.getAccessTokenForScope(it.id).isNullOrBlank() }
         .sortedWith(compareByDescending<ServerEntry> { it.id == activeId }.thenByDescending { it.lastUsedAtEpochMs })
+}
+
+/** What [block] returns, or null when another server or account became active while it ran. */
+suspend fun <T : Any> ServerRegistry.unlessSwitched(block: suspend () -> T): T? {
+    val server = activeServerId.value
+    val account = activeAccountId.value
+    val result = block()
+    return result.takeIf { activeServerId.value == server && activeAccountId.value == account }
 }

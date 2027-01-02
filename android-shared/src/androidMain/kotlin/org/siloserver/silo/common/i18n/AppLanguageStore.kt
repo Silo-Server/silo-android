@@ -34,11 +34,14 @@ import java.lang.ref.WeakReference
  * @property choice this device's effective value for the active profile, as
  *   stored (it may be a language this build doesn't ship); null is Match device.
  * @property languages the languages this build ships.
+ * @property saveRefused the server refused the last choice, so the profile's
+ *   own language is back. Cleared by the next choice.
  */
 data class AppLanguageState(
     val supported: Boolean = false,
     val choice: String? = null,
     val languages: List<String> = listOf(AppLanguage.DEFAULT),
+    val saveRefused: Boolean = false,
 )
 
 /**
@@ -146,6 +149,9 @@ class AppLanguageStore(
 
     @Volatile private var known: Known? = null
 
+    /** The profile whose last choice the server refused. */
+    @Volatile private var refusedFor: String? = null
+
     /** Bumped by every save that lands; a read that began before one is stale. */
     @Volatile private var writes = 0L
 
@@ -234,6 +240,7 @@ class AppLanguageStore(
             }
             return
         }
+        refusedFor = null
         scope.launch {
             val chosen = tag.orEmpty()
             val identity = lock.withLock {
@@ -257,6 +264,8 @@ class AppLanguageStore(
             val userChanged = ledger != null && !ledger.applying && current != ledger.observed
             // Without the profile's value only a user change can be acted on.
             if (known == null && pending == null && !userChanged) return
+            // A choice made in the system settings replaces the refused one.
+            if (userChanged) refusedFor = null
             val stored = if (pending != null) pending.tag.ifEmpty { null } else known?.value
             val decision = AppLocaleReconciler.reconcile(
                 current = current,
@@ -360,7 +369,10 @@ class AppLanguageStore(
                 is ApiResult.NetworkError -> false
             }
         }
-        if (refused) reconcile()
+        if (refused) {
+            refusedFor = identity
+            reconcile()
+        }
     }
 
     private suspend fun authorityFor(identity: String): AuthScopeSnapshot? =
@@ -374,6 +386,7 @@ class AppLanguageStore(
             supported = known?.supported == true,
             choice = if (pending != null) pending.tag.ifEmpty { null } else known?.value,
             languages = shipped,
+            saveRefused = refusedFor == identity,
         )
     }
 

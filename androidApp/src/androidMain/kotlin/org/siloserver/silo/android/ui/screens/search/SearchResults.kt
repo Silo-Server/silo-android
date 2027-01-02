@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.components.BoxSetCard
 import org.siloserver.silo.android.ui.components.MediaCard
@@ -72,6 +73,7 @@ fun SearchResults(
     onPersonClick: (Long) -> Unit,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
+    bottomContentInset: Dp = 0.dp,
     footer: (@Composable () -> Unit)? = null,
 ) {
     val gridState = rememberLazyGridState()
@@ -107,7 +109,7 @@ fun SearchResults(
     LazyVerticalGrid(
         columns = GridCells.Adaptive(gridCellMinWidth),
         state = gridState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp + bottomContentInset),
         horizontalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridHorizontalSpacing),
         verticalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridVerticalSpacing),
         modifier = modifier,
@@ -185,9 +187,8 @@ fun SearchResults(
                 posterThumbhash = item.posterThumbhash,
                 detailBackdropUrl = seriesBackdrop?.url ?: item.backdropUrl,
                 detailBackdropThumbhash = if (seriesBackdrop != null) seriesBackdrop.thumbhash else item.backdropThumbhash,
-                year = item.year,
-                subtitle = caption.line,
-                subtitleMaxLines = 1,
+                subtitle = caption.episode ?: caption.years,
+                subtitleMaxLines = if (caption.episode != null) 1 else Int.MAX_VALUE,
                 type = item.type,
                 userState = userState,
                 onClick = {

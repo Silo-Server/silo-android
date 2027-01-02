@@ -44,6 +44,9 @@ class Media3VideoPlaybackBackend(
     override val connectionPath: kotlinx.coroutines.flow.Flow<org.siloserver.silo.common.player.ConnectionPathLabel?>
         get() = playerFactory.connectionPath
 
+    override val loadingSubtitleFonts: kotlinx.coroutines.flow.Flow<Boolean>
+        get() = playerFactory.loadingSubtitleFonts
+
     override fun mount(
         spec: VideoPlayerMediaSpec,
         startPositionMs: Long,

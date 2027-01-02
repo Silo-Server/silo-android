@@ -24,10 +24,13 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -56,6 +59,9 @@ import org.siloserver.silo.android.ui.theme.MenuDimens
  * It opens over a button, covering it. On something wider, such as a settings
  * row, it opens at [press] (window pixels) instead, so it stays near the finger.
  * [atPress] does so at any width, for a card held to open its menu.
+ *
+ * @param onClosed Called once a closed menu's window is gone. Whatever slides in next should wait for it: two windows
+ *   of glass, and then one torn down mid-slide, drop frames. The menu closes a little faster for it.
  */
 @Composable
 internal fun SiloMenuPopup(
@@ -65,12 +71,27 @@ internal fun SiloMenuPopup(
     press: IntOffset? = null,
     atPress: Boolean = false,
     scrollState: ScrollState = rememberScrollState(),
+    onClosed: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // Keeps the panel composed while it shrinks away.
     val visibility = remember { MutableTransitionState(false) }
     visibility.targetState = expanded
-    if (!visibility.currentState && !visibility.targetState) return
+    val closed = !visibility.currentState && !visibility.targetState
+    if (onClosed != null) {
+        val currentOnClosed by rememberUpdatedState(onClosed)
+        var opened by remember { mutableStateOf(false) }
+        LaunchedEffect(closed) {
+            if (closed && opened) {
+                // One frame removes the window, and the next has drawn without it.
+                repeat(2) { withFrameNanos {} }
+                currentOnClosed()
+            }
+            opened = !closed
+        }
+    }
+    if (closed) return
+    val closeMs = if (onClosed != null) QuickCloseMs else CloseMs
     // The caller's press is gone once the menu closes; it shrinks back to where it opened.
     val openedAt = remember { arrayOf(press) }
     if (expanded) openedAt[0] = press
@@ -101,11 +122,11 @@ internal fun SiloMenuPopup(
     )
     val transition = rememberTransition(visibility, label = "menu")
     val scale by transition.animateFloat(
-        transitionSpec = { if (targetState) spring(dampingRatio = 0.78f, stiffness = 520f) else tween(140) },
+        transitionSpec = { if (targetState) spring(dampingRatio = 0.78f, stiffness = 520f) else tween(closeMs) },
         label = "menuScale",
     ) { if (it) 1f else 0.72f }
     val opacity by transition.animateFloat(
-        transitionSpec = { tween(if (targetState) 120 else 140) },
+        transitionSpec = { tween(if (targetState) 120 else closeMs) },
         label = "menuOpacity",
     ) { if (it) 1f else 0f }
 
@@ -156,6 +177,8 @@ internal fun SiloMenuPopup(
 // Unclipped, because the shadow of a menu over the header reaches under the status bar.
 private val MenuPopupProperties = PopupProperties(focusable = true, clippingEnabled = false)
 private val MenuShape = RoundedCornerShape(MenuDimens.cornerRadius)
+private const val CloseMs = 140
+private const val QuickCloseMs = 90
 private val MaxWidth = 320.dp
 private val ScreenMargin = 10.dp
 // How far a menu reaches past its button's outer edge.

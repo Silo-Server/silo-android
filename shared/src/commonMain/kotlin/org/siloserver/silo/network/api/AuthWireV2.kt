@@ -79,6 +79,10 @@ internal data class DeviceCapabilityV2(
     )
 }
 
+/** `getPasswordResetCapability`: `available`, `disabled` or `not_configured`. */
+@Serializable
+internal data class PasswordResetCapabilityV2(val state: String = "")
+
 internal fun HttpResponse.requireAuthStatus(expected: Int): HttpResponse = also {
     check(!status.isSuccess() || status.value == expected) { "Unexpected authentication response status" }
 }

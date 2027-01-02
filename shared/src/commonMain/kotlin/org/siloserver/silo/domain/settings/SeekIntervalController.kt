@@ -80,7 +80,7 @@ class SeekIntervalController(
         ) {
             is ApiResult.Success -> SaveResult.Saved(seconds)
             is ApiResult.Error -> SaveResult.Failed(result.message)
-            is ApiResult.NetworkError -> SaveResult.Failed(result.exception.message)
+            is ApiResult.NetworkError -> SaveResult.Failed(null)
         }
     }
 

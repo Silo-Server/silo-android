@@ -53,6 +53,28 @@ class PersonalWriteJournalTest {
         assertNull(db.contentItemStateDao().get("server", "", "profile", "item"))
     }
 
+    @Test fun aRatingAndAWatchedChangeOfOneTitleBothSettleInEitherOrder() = runTest {
+        for (watchedStartsFirst in listOf(true, false)) for (watchedAnswersFirst in listOf(true, false)) {
+            val case = "watched starts first: $watchedStartsFirst, answers first: $watchedAnswersFirst"
+            val item = "item-$watchedStartsFirst-$watchedAnswersFirst"
+            val repo = repo()
+            repo.completePersonalWrite(assertNotNull(repo.beginPersonalWrite(PersonalWrite.Watched(item, true))))
+
+            val writes = listOf(PersonalWrite.Watched(item, false), PersonalWrite.Rating(item, 8))
+            val (watched, rating) = (if (watchedStartsFirst) writes else writes.reversed())
+                .map { assertNotNull(repo.beginPersonalWrite(it), case) }
+                .sortedBy { it.command is PersonalWrite.Rating }
+            for (answered in if (watchedAnswersFirst) listOf(watched, rating) else listOf(rating, watched)) {
+                repo.completePersonalWrite(answered)
+            }
+
+            val saved = db.contentItemStateDao().get("server", "", "profile", item)
+            assertEquals(false, saved?.watched, case)
+            assertEquals(8, saved?.ratingValue, case)
+            assertEquals(0, db.dirtyOperationDao().count(), case)
+        }
+    }
+
     @Test fun acknowledgementCannotOverwriteNewerLocalProjectionOrResume() = runTest {
         val repo = repo()
         val handle = assertNotNull(repo.beginPersonalWrite(PersonalWrite.Watched("item", true)))

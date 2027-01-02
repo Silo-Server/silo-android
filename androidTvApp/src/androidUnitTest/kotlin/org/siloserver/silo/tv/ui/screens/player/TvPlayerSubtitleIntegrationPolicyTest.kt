@@ -5,12 +5,24 @@ import kotlin.test.assertEquals
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
+import org.siloserver.silo.model.playback.SubtitleMediaIdentity
 import org.siloserver.silo.playback.audioTrackFingerprint
 import org.siloserver.silo.playback.encodeSubtitleIdentityPreference
 import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import kotlin.test.assertIs
 
 class TvPlayerSubtitleIntegrationPolicyTest {
+    @Test
+    fun `decoder recovery retains a committed subtitle until Media3 selects it`() {
+        val embedded = SubtitleIdentity.Embedded(0, SubtitleMediaIdentity(), containerTrackId = "3")
+        assertEquals(0, tvRecoverySubtitleIndex(null, -1, embedded))
+        assertEquals(8, tvRecoverySubtitleIndex(null, null, SubtitleIdentity.ServerSidecar(8)))
+        assertEquals(2, tvRecoverySubtitleIndex(null, 2, embedded))
+        assertEquals(-1, tvRecoverySubtitleIndex(-1, 2, embedded))
+        assertEquals(-1, tvRecoverySubtitleIndex(null, -1, SubtitleIdentity.Off))
+        assertEquals(null, tvRecoverySubtitleIndex(null, null, SubtitleIdentity.Off))
+    }
+
     @Test
     fun `resolved audio during subtitle persistence writes the exact fingerprint`() {
         // The committed value is an ORDINAL. Resolving it against

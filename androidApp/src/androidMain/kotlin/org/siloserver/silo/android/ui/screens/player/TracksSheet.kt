@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,10 +29,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.player.subtitle.SecondarySubtitles
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.playback.SubtitleTimingActions
 import org.siloserver.silo.player.formatSubtitleTrackDisplayLabel
+import org.siloserver.silo.player.orderTraits
+import org.siloserver.silo.player.subtitleDisplayOrder
 
 /** The two HUD buttons share track rows and actions, but open separate lists. */
 enum class TrackPicker { Subtitles, Audio }
@@ -42,6 +47,8 @@ fun TracksSheet(
     selectedAudioIndex: Int,
     subtitles: List<PlayerSubtitleInfo>,
     selectedSubtitleIndex: Int,
+    /** The subtitle language whose tracks lead the list; null when there is none. */
+    preferredSubtitleLanguage: String?,
     onSelectAudio: (Int) -> Unit,
     onSelectSubtitle: (Int) -> Unit,
     onDismiss: () -> Unit,
@@ -54,6 +61,11 @@ fun TracksSheet(
     onSyncSubtitle: (String) -> Unit = {},
     onResetTiming: (String) -> Unit = {},
     tabletopPaneHeight: Dp? = null,
+    /** The AI subtitle on screen while it is being made, in place of the selected one. */
+    liveSubtitleLabel: String? = null,
+    secondarySubtitles: SecondarySubtitles.State = SecondarySubtitles.State(),
+    /** Null for off. */
+    onSelectSecondarySubtitle: (PlayerSubtitleInfo?) -> Unit = {},
 ) {
     if (picker == null) return
 
@@ -92,14 +104,34 @@ fun TracksSheet(
         )
         when (picker) {
             TrackPicker.Subtitles -> {
+                val languageLocale = LocaleFormat.interfaceLocale()
+                // Rows move, but each keeps its place in [subtitles]: that is what is selected.
+                val order = remember(subtitles, preferredSubtitleLanguage, languageLocale) {
+                    subtitleDisplayOrder(
+                        subtitles.map(PlayerSubtitleInfo::orderTraits),
+                        preferredSubtitleLanguage,
+                        languageLocale,
+                    )
+                }
                 PlayerMenuScrollColumn {
                     PlayerTrackRow(
                         title = stringResource(CommonR.string.player_tracks_subtitlesOff),
-                        selected = selectedSubtitleIndex == -1,
+                        selected = selectedSubtitleIndex == -1 && liveSubtitleLabel == null,
                         onClick = { choose { onSelectSubtitle(-1) } },
                     )
+                    if (liveSubtitleLabel != null) {
+                        PlayerTrackRow(title = liveSubtitleLabel, selected = true, onClick = { controller.dismiss() })
+                    }
                     val unsupportedFormat = stringResource(CommonR.string.subtitle_trackUnsupportedFormat)
-                    subtitles.forEachIndexed { index, subtitle ->
+                    @Composable
+                    fun SubtitleRow(
+                        subtitle: PlayerSubtitleInfo,
+                        index: Int,
+                        selected: Boolean,
+                        enabled: Boolean,
+                        revealSelected: Boolean = true,
+                        onSelect: () -> Unit,
+                    ) {
                         // A track no route can show stays listed, disabled, so
                         // the rows keep their places and the viewer sees why.
                         val status = if (subtitle.unplayable) unsupportedFormat else subtitleStatus(subtitle)?.text()
@@ -109,10 +141,44 @@ fun TracksSheet(
                             chips = presentation.chips + presentation.formatAndSource,
                             detail = presentation.detail,
                             maxLines = Int.MAX_VALUE,
-                            selected = index == selectedSubtitleIndex,
-                            enabled = !subtitle.unplayable,
-                            onClick = { choose { onSelectSubtitle(index) } },
+                            selected = selected,
+                            enabled = enabled,
+                            revealSelected = revealSelected,
+                            onClick = { choose(onSelect) },
                         )
+                    }
+                    order.forEach { index ->
+                        val subtitle = subtitles[index]
+                        SubtitleRow(
+                            subtitle = subtitle,
+                            index = index,
+                            selected = index == selectedSubtitleIndex && liveSubtitleLabel == null,
+                            enabled = !subtitle.unplayable,
+                            onSelect = { onSelectSubtitle(index) },
+                        )
+                    }
+                    if (secondarySubtitles.choices.isNotEmpty()) {
+                        PlayerSectionHeader(stringResource(CommonR.string.player_tracks_secondarySubtitles))
+                        PlayerTrackRow(
+                            title = stringResource(CommonR.string.player_tracks_subtitlesOff),
+                            selected = secondarySubtitles.selected == null,
+                            revealSelected = false,
+                            onClick = { choose { onSelectSecondarySubtitle(null) } },
+                        )
+                        subtitleDisplayOrder(
+                            secondarySubtitles.choices.map(PlayerSubtitleInfo::orderTraits),
+                            preferredSubtitleLanguage,
+                            languageLocale,
+                        ).map(secondarySubtitles.choices::get).forEach { subtitle ->
+                            SubtitleRow(
+                                subtitle = subtitle,
+                                index = subtitles.indexOf(subtitle),
+                                selected = subtitle == secondarySubtitles.selected,
+                                enabled = subtitle != secondarySubtitles.primary,
+                                revealSelected = false,
+                                onSelect = { onSelectSecondarySubtitle(subtitle) },
+                            )
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                 }

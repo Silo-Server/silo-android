@@ -23,7 +23,7 @@ fun capturedProxyAuxiliaryHeaders(headers: Map<String, String>): Map<String, Str
     return mapOf("Authorization" to authorization, "X-Profile-Id" to profile)
 }
 
-/** Validate without rebuilding the issued URL or its immutable query pins. Fonts have no native caller. */
+/** Validate without rebuilding the issued URL or its immutable query pins. The server issues font bundles on its own address, never here. */
 fun validateProxySubtitleUrl(raw: String, streamUrl: String, sessionId: String) {
     require(raw.startsWith("https://") || raw.startsWith("http://"))
     val url = Url(raw)

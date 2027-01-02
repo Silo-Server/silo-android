@@ -147,7 +147,8 @@ class InviteClaimViewModel(
         _uiState.update { it.copy(confirmPassword = value, error = null) }
     }
 
-    fun onClaimClick() {
+    /** [onClosing] runs just before the form closes, still filled: whether the server is known to have accepted it. */
+    fun onClaimClick(onClosing: (accepted: Boolean) -> Unit = {}) {
         val current = _uiState.value
         if (current.isSubmitting || current.pendingCleartextOrigin != null || current.claimSuccess ||
             current.signInRequiredUsername != null || current.acceptanceUncertain ||
@@ -173,11 +174,12 @@ class InviteClaimViewModel(
                 }
                 return@launch
             }
-            submitClaim(generation, origin, claimToken, current.password)
+            submitClaim(generation, origin, claimToken, current.password, onClosing)
         }
     }
 
-    fun onConfirmCleartext() {
+    /** Continues what the question held up; [onClosing] as in [onClaimClick]. */
+    fun onConfirmCleartext(onClosing: (accepted: Boolean) -> Unit = {}) {
         val current = _uiState.value
         val origin = current.pendingCleartextOrigin ?: return
         if (current.isSubmitting) return
@@ -208,7 +210,7 @@ class InviteClaimViewModel(
         claimJob = viewModelScope.launch {
             cleartextConsentStore.approve(origin)
             if (generation != lookupGeneration.value) return@launch
-            submitClaim(generation, origin, claimToken, current.password)
+            submitClaim(generation, origin, claimToken, current.password, onClosing)
         }
     }
 
@@ -224,21 +226,31 @@ class InviteClaimViewModel(
         }
     }
 
-    private suspend fun submitClaim(generation: Long, origin: String, claimToken: String, password: String) {
+    private suspend fun submitClaim(
+        generation: Long,
+        origin: String,
+        claimToken: String,
+        password: String,
+        onClosing: (accepted: Boolean) -> Unit,
+    ) {
         val tokenInBody = _uiState.value.invitation?.tokenInBody == true
         val result = authRepository.acceptInvitation(origin, claimToken, password, tokenInBody) {
             generation == lookupGeneration.value
         }
         if (generation != lookupGeneration.value) return
         when (result) {
-            is ApiResult.Success -> _uiState.update {
-                it.copy(isSubmitting = false, claimSuccess = result.data.signedIn,
-                    signInRequiredUsername = result.data.username.takeUnless { result.data.signedIn },
-                    password = "", confirmPassword = "")
+            is ApiResult.Success -> {
+                onClosing(true)
+                _uiState.update {
+                    it.copy(isSubmitting = false, claimSuccess = result.data.signedIn,
+                        signInRequiredUsername = result.data.username.takeUnless { result.data.signedIn },
+                        password = "", confirmPassword = "")
+                }
             }
             is ApiResult.Error -> {
                 val invalid = result.code == 404
                 val uncertain = !result.isUnspentRefusal()
+                if (invalid || uncertain) onClosing(false)
                 _uiState.update {
                     it.copy(isSubmitting = false, invitationInvalid = invalid,
                         acceptanceUncertain = uncertain,
@@ -246,9 +258,12 @@ class InviteClaimViewModel(
                             else result.errorText(CommonR.string.account_invite_error_failed))
                 }
             }
-            is ApiResult.NetworkError -> _uiState.update {
-                it.copy(isSubmitting = false, acceptanceUncertain = true,
-                    error = uiText(CommonR.string.account_invite_error_unconfirmed))
+            is ApiResult.NetworkError -> {
+                onClosing(false)
+                _uiState.update {
+                    it.copy(isSubmitting = false, acceptanceUncertain = true,
+                        error = uiText(CommonR.string.account_invite_error_unconfirmed))
+                }
             }
         }
     }

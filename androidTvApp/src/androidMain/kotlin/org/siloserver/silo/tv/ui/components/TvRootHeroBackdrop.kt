@@ -6,22 +6,24 @@ import android.graphics.ComposeShader
 import android.graphics.Matrix
 import android.graphics.PorterDuff
 import android.os.Build
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,7 +31,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.LinearGradientShader
@@ -38,17 +42,24 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
+import org.siloserver.silo.common.ui.LocalDescribedAsWhole
+import org.siloserver.silo.common.ui.PlainImage
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.plainClipToBounds
 import org.siloserver.silo.model.section.SectionItem
 import kotlin.math.floor
+import org.siloserver.silo.tv.ui.theme.TvArtworkDimens
+import org.siloserver.silo.tv.ui.theme.mirrored
 
 /**
  * Page-level Skyline backdrop for tvOS-style root screens. Faithful Android
- * port of the reworked tvOS `TVRootHeroBackdrop` (§5.4): crisp (un-blurred)
+ * port of the reworked tvOS `TVRootHeroBackdrop` (§5.4), drawn flipped in a
+ * right-to-left layout ([mirrored]): crisp (un-blurred)
  * artwork anchored in the top-RIGHT corner at ~0.64w × 0.70h, faded out toward
  * the leading edge and the bottom by a two-axis corner mask into a color
  * sampled from the art itself, which is carried (dimmed) diagonally
@@ -61,45 +72,41 @@ import kotlin.math.floor
  */
 @Composable
 fun TvRootHeroBackdrop(
-    content: TvMarqueeContent?,
+    /** Read outside composition, so new content doesn't compose this again. */
+    content: () -> TvMarqueeContent?,
     modifier: Modifier = Modifier,
     emptyWashColor: Color? = null,
-    animateTransition: Boolean = true,
+    /** What [content] is about to become, to have its art ready by then. */
+    upNext: () -> TvMarqueeContent? = { null },
 ) {
+    val latestContent by rememberUpdatedState(content)
     val tintState = LocalAmbientBackdropTint.current
-    val ambientAccent = tintState.accent
+    // A new accent only redraws the wash; it doesn't compose this again.
+    val hasAccent by remember(tintState) { derivedStateOf { tintState.accent != null } }
 
     // tvOS first-frame parity: the FIRST artwork/tint to arrive snaps in with
     // no animation — a cold entry paints the finished hero instead of fading
     // it up from the black background. Only content-to-content swaps (normal
     // D-pad browsing) keep the ambient crossfade.
-    var hasDisplayedArtwork by remember { mutableStateOf(false) }
-    val snapInitialArtwork = content != null && !hasDisplayedArtwork
-    LaunchedEffect(content != null) {
-        if (content != null) hasDisplayedArtwork = true
-    }
-    var hasDisplayedTint by remember { mutableStateOf(false) }
-    val snapInitialTint = ambientAccent != null && !hasDisplayedTint
-    LaunchedEffect(ambientAccent != null) {
-        if (ambientAccent != null) hasDisplayedTint = true
-    }
+    val hasDisplayedArtwork = rememberHasDisplayed { latestContent() != null }
 
-    val targetAccent = ambientAccent ?: emptyWashColor ?: MaterialTheme.colorScheme.background
-    // Kept as State and read only inside the Canvas draw lambda below: reading
-    // the animating colour here would recompose this whole backdrop (and its
-    // Crossfade subtree) on every frame of the 500ms tint tween.
-    val animatedTint = animateColorAsState(
-        targetValue = targetAccent,
-        animationSpec = tween(
-            durationMillis = if (snapInitialTint) 0 else TvMarqueeCrossfadeMs,
-            easing = TvMarqueeEasing,
-        ),
-        label = "tvRootHeroBackdropTint",
+    val background = MaterialTheme.colorScheme.background
+    val targetAccent = { tintState.accent ?: emptyWashColor ?: background }
+    var hasDisplayedTint by remember { mutableStateOf(false) }
+    val animatedTint = rememberTvColorTween(
+        easing = TvMarqueeEasing,
+        target = targetAccent,
+        millis = {
+            val isFirstTint = tintState.accent != null && !hasDisplayedTint
+            if (isFirstTint) hasDisplayedTint = true
+            if (isFirstTint) 0 else TvMarqueeCrossfadeMs
+        },
     )
 
-    val isVisible = content != null
-    val hasTintOnlyWash = !isVisible && ambientAccent != null
-    val hasEmptyWash = !isVisible && ambientAccent == null && emptyWashColor != null
+    val isVisible by remember { derivedStateOf { latestContent() != null } }
+    val hasFramedCover by remember { derivedStateOf { latestContent()?.coverAspect != null } }
+    val hasTintOnlyWash = !isVisible && hasAccent
+    val hasEmptyWash = !isVisible && !hasAccent && emptyWashColor != null
     val leadingWashAlpha = when {
         isVisible -> 1.0f
         hasTintOnlyWash -> 0.34f
@@ -119,12 +126,11 @@ fun TvRootHeroBackdrop(
         else -> 0.0f
     }
 
-    val background = MaterialTheme.colorScheme.background
     // Read only while drawing, so the 500ms tint tween redraws the wash
     // without recomposing the backdrop.
     val washStops = {
         smoothedWashStops(
-            tint = if (animateTransition) animatedTint.value else targetAccent,
+            tint = animatedTint(),
             background = background,
             leadingAlpha = leadingWashAlpha,
             midAlpha = midWashAlpha,
@@ -140,42 +146,36 @@ fun TvRootHeroBackdrop(
         // Diagonal sampled-tint wash: richest in the top-right behind the art,
         // carried dimmed to the bottom-left (tvOS stops 1.0 / 0.5 / 0.18).
         Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                ShaderBrush(
-                    washShader(
-                        stops = washStops(),
-                        from = Offset(size.width, 0f),
-                        to = Offset(0f, size.height),
-                    ),
-                ),
-            )
+            val stops = washStops()
+            val from = Offset(size.width, 0f)
+            val to = Offset(0f, size.height)
+            mirrored {
+                drawRect(ShaderBrush(washShader(stops, from, to)))
+                readyTint(stops) { washShader(stops, from, to, dithers = true) }
+            }
         }
 
         HeroArtCrossfade(
-            content = content,
-            animate = animateTransition,
-            snap = snapInitialArtwork,
-            label = "tvRootHeroBackdropArt",
+            content = latestContent,
+            upNext = upNext,
+            belongs = { it.coverAspect == null },
+            snaps = { !hasDisplayedArtwork() },
+            fading = CompositingStrategy.ModulateAlpha,
         ) { art ->
-            val url = art.heroBackdropUrl
-            if (url != null && art.coverAspect == null) {
-                CornerAnchoredArt(url = url, thumbhash = art.heroBackdropThumbhash)
-            } else {
-                Box(modifier = Modifier.fillMaxSize())
-            }
+            CornerAnchoredArt(url = art.heroBackdropUrl, thumbhash = art.heroBackdropThumbhash)
         }
 
         // Once over every art slot, so a crossfade blends the raw art as
         // before and an incoming slot whose image hasn't loaded doesn't
         // paint wash over the outgoing one. Pages that never show art
         // (Calendar) skip it.
-        if (content != null || hasDisplayedArtwork) {
+        if (isVisible || hasDisplayedArtwork()) {
             CornerFade(washStops = washStops)
         }
 
         // Older TVs lack shader dithering. Keep their grain below the framed
         // cover so it only breaks up bands in the surrounding wash.
-        if ((hasTintOnlyWash || hasEmptyWash || content?.coverAspect != null) && Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P && (hasTintOnlyWash || hasEmptyWash || hasFramedCover)) {
             DitheredWashOverlay(
                 alpha = if (hasEmptyWash) EmptyWashDitherAlpha else TintOnlyDitherAlpha,
                 modifier = Modifier.fillMaxSize(),
@@ -183,13 +183,14 @@ fun TvRootHeroBackdrop(
         }
 
         // Above the fade: a framed cover is drawn whole, and the fade would
-        // wash out its leading and bottom edges. Over an empty art slot the
-        // fade paints the page's own wash, so it leaves nothing behind here.
+        // wash out its leading and bottom edges.
         HeroArtCrossfade(
-            content = content,
-            animate = animateTransition,
-            snap = snapInitialArtwork,
-            label = "tvRootHeroBackdropCover",
+            content = latestContent,
+            upNext = upNext,
+            belongs = { it.coverAspect != null },
+            snaps = { !hasDisplayedArtwork() },
+            // The cover, its glow and its shadow overlap.
+            fading = CompositingStrategy.Auto,
         ) { art ->
             val url = art.heroBackdropUrl
             val aspect = art.coverAspect
@@ -202,8 +203,6 @@ fun TvRootHeroBackdrop(
                     // upgrades to the detail poster; blurred, the two look the same.
                     glowUrl = art.posterUrl ?: url,
                 )
-            } else {
-                Box(modifier = Modifier.fillMaxSize())
             }
         }
     }
@@ -212,36 +211,39 @@ fun TvRootHeroBackdrop(
 /**
  * One layer of the hero's art, crossfading with the focused item. The corner
  * art and the framed cover each get one, on either side of [CornerFade], with
- * the same timing so they move together.
+ * the same timing so they move together. [belongs] says which items' art this
+ * layer draws; the other layer has nothing to do for them.
  */
 @Composable
 private fun HeroArtCrossfade(
-    content: TvMarqueeContent?,
-    animate: Boolean,
-    snap: Boolean,
-    label: String,
+    content: () -> TvMarqueeContent?,
+    upNext: () -> TvMarqueeContent?,
+    belongs: (TvMarqueeContent) -> Boolean,
+    /** Whether content arriving now appears at once instead of fading in. */
+    snaps: () -> Boolean,
+    fading: CompositingStrategy,
     layer: @Composable (TvMarqueeContent) -> Unit,
 ) {
-    if (!animate) {
-        if (content != null) layer(content)
-        return
-    }
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
-    Crossfade(
-        targetState = content,
-        animationSpec = tween(if (snap) 0 else TvMarqueeCrossfadeMs, easing = TvMarqueeEasing),
-        label = label,
+    val latestContent by rememberUpdatedState(content)
+    TvPreparedCrossfade(
+        target = { latestContent()?.takeIf(belongs) },
+        next = { upNext()?.takeIf(belongs) },
+        millis = { if (snaps()) 0 else TvMarqueeCrossfadeMs },
+        fading = { fading },
     ) { value ->
-        val art = when {
-            value == null -> null
-            // Protection turning on for the item still shown hides
-            // its still at once instead of fading the sharp one out.
-            content != null && value.id == content.id ->
-                if (content.hidesStills && !value.hidesStills) content else value
-            // A departing item follows the current preferences too.
-            else -> value.underPrefs(spoilerPrefs)
+        // Derived, so a new item doesn't compose the one it replaces again.
+        val art by remember(value, spoilerPrefs) {
+            derivedStateOf {
+                latestContent()?.takeIf { it.id == value.id }
+                    // Protection turning on for the item still shown hides
+                    // its still at once instead of fading the sharp one out.
+                    ?.let { if (it.hidesStills && !value.hidesStills) it else value }
+                    // A departing item follows the current preferences too.
+                    ?: value.underPrefs(spoilerPrefs)
+            }
         }
-        if (art != null) layer(art) else Box(modifier = Modifier.fillMaxSize())
+        layer(art)
     }
 }
 
@@ -280,16 +282,15 @@ private fun CornerAnchoredArt(
     url: String?,
     thumbhash: String?,
 ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val artWidth = maxWidth * ArtWidthFraction
-        val artHeight = maxHeight * ArtHeightFraction
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize(),
-            contentAlignment = Alignment.TopEnd,
-        ) {
-            Box(modifier = Modifier.size(artWidth, artHeight)) {
+    val loaded = rememberLoadedImage(url, TvArtworkDimens.HeroArtWidth, TvArtworkDimens.HeroArtHeight)
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
+        val artBox = Modifier
+            .fillMaxWidth(ArtWidthFraction)
+            .fillMaxHeight(ArtHeightFraction)
+        if (loaded != null) {
+            PlainImage(loaded, artBox.plainClipToBounds(), contentScale = ContentScale.Crop)
+        } else {
+            CompositionLocalProvider(LocalDescribedAsWhole provides true) {
                 ThumbhashImage(
                     url = url,
                     thumbhash = thumbhash,
@@ -300,7 +301,7 @@ private fun CornerAnchoredArt(
                     // shared art + copy crossfade. A second Coil fade would
                     // make the image visibly lag behind the text.
                     crossfadeMillis = 0,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = artBox,
                 )
             }
         }
@@ -372,12 +373,13 @@ private fun CornerFade(washStops: () -> Array<WashStop>) {
                     onDrawBehind {
                         // Read per draw so the tint tween animates it; the
                         // ramp is the one the page wash just built.
-                        val wash = washShader(
-                            stops = washStops(),
-                            from = pageOrigin + Offset(pageWidth, 0f),
-                            to = pageOrigin + Offset(0f, pageHeight),
-                        )
-                        drawRect(ShaderBrush(ComposeShader(wash, mask, blend)))
+                        val stops = washStops()
+                        val from = pageOrigin + Offset(pageWidth, 0f)
+                        val to = pageOrigin + Offset(0f, pageHeight)
+                        mirrored {
+                            drawRect(ShaderBrush(ComposeShader(washShader(stops, from, to), mask, blend)))
+                            readyTint(stops) { ComposeShader(washShader(stops, from, to, dithers = true), mask, blend) }
+                        }
                     }
                 },
         )
@@ -393,12 +395,13 @@ private fun CornerFade(washStops: () -> Array<WashStop>) {
  *
  * So on Android 9 and later the ramp is worked out here ([washRamp]) and drawn
  * from two 8-bit strips the GPU interpolates in floating point: whole levels,
- * and the fraction of a level scaled up by 255. The fraction and
- * [WashDitherNoise] are scaled back down in the shader and added before the
- * result is rounded to 8 bits, so every level is dithered. 8-bit strips sample
- * the same on every GPU and need no colour conversion; half-float textures
- * don't (Android 9 reads them as linear light, and GLES 2 TVs may not filter
- * them at all).
+ * and the fraction of a level scaled up by 127. The fraction and
+ * [WashDitherNoise] are added, which fits 8 bits because each is at most half
+ * of them, then scaled back down together and added to the whole levels before
+ * the result is rounded to 8 bits, so every level is dithered. 8-bit
+ * strips sample the same on every GPU and need no colour conversion; half-float
+ * textures don't (Android 9 reads them as linear light, and GLES 2 TVs may not
+ * filter them at all).
  *
  * Where the GPU dithers too (Android 14), the two add up to about one level of
  * grain. The noise is anchored at [from], the page's top-right corner for both
@@ -410,11 +413,11 @@ private fun washShader(
     stops: Array<WashStop>,
     from: Offset,
     to: Offset,
+    dithers: Boolean = !stops.areFlat(),
 ): Shader {
-    val flat = stops.all { it.sameColourAs(stops.first()) }
     // The art's fade masks this shader, and composing composed shaders needs
     // the Android 9 renderer.
-    if (flat || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+    if (!dithers || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
         return LinearGradientShader(
             from = from,
             to = to,
@@ -440,20 +443,34 @@ private fun washShader(
     val noise = ImageShader(WashDitherNoise, TileMode.Repeated, TileMode.Repeated).apply {
         setLocalMatrix(Matrix().apply { setTranslate(from.x, from.y) })
     }
-    val oneLevel = LinearGradientShader(
+    val twoLevels = LinearGradientShader(
         from = Offset.Zero,
         to = Offset(1f, 0f),
-        colors = listOf(OneLevelGrey, OneLevelGrey),
+        colors = listOf(TwoLevelsGrey, TwoLevelsGrey),
     )
+    // Scaled once, after the sum: this runs for every pixel of the screen.
     val belowOneLevel = ComposeShader(
-        ComposeShader(fraction, oneLevel, PorterDuff.Mode.MULTIPLY),
-        ComposeShader(noise, oneLevel, PorterDuff.Mode.MULTIPLY),
-        PorterDuff.Mode.ADD,
+        ComposeShader(fraction, noise, PorterDuff.Mode.ADD),
+        twoLevels,
+        PorterDuff.Mode.MULTIPLY,
     )
     return ComposeShader(whole, belowOneLevel, PorterDuff.Mode.ADD)
 }
 
-/** The wash's ramp, split for [washShader]: whole 8-bit levels and the fraction of a level × 255. */
+private fun Array<WashStop>.areFlat(): Boolean = all { it.sameColourAs(first()) }
+
+/**
+ * While the page has no tint, draws a single pixel of [tinted], the shader of a
+ * wash that has one. The GPU takes two frames to build what that needs, and
+ * would otherwise do so when the first tint arrives, while the viewer browses.
+ * The pixel is the corner's, where the noise is too weak to show.
+ */
+private fun DrawScope.readyTint(stops: Array<WashStop>, tinted: () -> Shader) {
+    if (!stops.areFlat() || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+    drawRect(ShaderBrush(tinted()), topLeft = Offset(size.width - 1f, 0f), size = Size(1f, 1f))
+}
+
+/** The wash's ramp, split for [washShader]: whole 8-bit levels and the fraction of a level × 127. */
 private class WashRamp(val stops: Array<WashStop>, val whole: ImageBitmap, val fraction: ImageBitmap)
 
 /**
@@ -473,16 +490,28 @@ private fun washRamp(stops: Array<WashStop>): WashRamp {
         val start = stops[segment]
         val end = stops[segment + 1]
         val f = ((t - start.position) / (end.position - start.position)).coerceIn(0f, 1f)
-        fun level(startChannel: Float, endChannel: Float): Float =
-            ((startChannel + (endChannel - startChannel) * f) * 255f - 0.5f).coerceAtLeast(0f)
-        val r = level(start.red, end.red)
-        val g = level(start.green, end.green)
-        val b = level(start.blue, end.blue)
-        whole[i] = opaqueGrey(floor(r), floor(g), floor(b))
-        fraction[i] = opaqueGrey((r - floor(r)) * 255f, (g - floor(g)) * 255f, (b - floor(b)) * 255f)
+        // At most 254.5, so neither strip needs its channels clamped. This
+        // runs on every frame of a tint change.
+        val r = levelBetween(start.red, end.red, f)
+        val g = levelBetween(start.green, end.green, f)
+        val b = levelBetween(start.blue, end.blue, f)
+        val wholeR = r.toInt()
+        val wholeG = g.toInt()
+        val wholeB = b.toInt()
+        whole[i] = opaque(wholeR, wholeG, wholeB)
+        fraction[i] = opaque(fractionLevel(r - wholeR), fractionLevel(g - wholeG), fractionLevel(b - wholeB))
     }
     return WashRamp(stops, opaqueStrip(whole), opaqueStrip(fraction)).also { cachedWashRamp = it }
 }
+
+private fun levelBetween(start: Float, end: Float, f: Float): Float {
+    val level = (start + (end - start) * f) * 255f - 0.5f
+    return if (level > 0f) level else 0f
+}
+
+private fun fractionLevel(fraction: Float): Int = (fraction * 127f + 0.5f).toInt()
+
+private fun opaque(red: Int, green: Int, blue: Int): Int = (0xFF shl 24) or (red shl 16) or (green shl 8) or blue
 
 // The last ramp built. Used on the main thread only.
 private var cachedWashRamp: WashRamp? = null
@@ -491,12 +520,12 @@ private var cachedWashRamp: WashRamp? = null
 // 8-bit textures coarsely can't widen a whole-level step past a pixel.
 private const val WashRampSize = 2048
 
-/** One 8-bit level, opaque: multiplies a strip's 0..1 down to 0..1 level. */
-private val OneLevelGrey = Color(red = 1f / 255f, green = 1f / 255f, blue = 1f / 255f)
+/** Two 8-bit levels, opaque: multiplies a value stored × 127 down to 0..1 level. */
+private val TwoLevelsGrey = Color(red = 2f / 255f, green = 2f / 255f, blue = 2f / 255f)
 
 /**
- * Noise from 0 up to just under one level, stored × 255 like the ramp's
- * fraction (0..254, so it never adds a whole level). Interleaved gradient
+ * Noise from 0 up to just under one level, stored × 127 like the ramp's
+ * fraction (at most 254/255, so it never adds a whole level). Interleaved gradient
  * noise, so neighbouring pixels differ evenly instead of clumping.
  */
 private val WashDitherNoise: ImageBitmap by lazy {
@@ -504,7 +533,7 @@ private val WashDitherNoise: ImageBitmap by lazy {
     val pixels = IntArray(dimension * dimension) { index ->
         val x = index % dimension
         val y = index / dimension
-        val n = (fract(52.982918f * fract(0.06711056f * x + 0.00583715f * y)) * 255f).toInt().toFloat()
+        val n = (fract(52.982918f * fract(0.06711056f * x + 0.00583715f * y)) * 128f).toInt().toFloat()
         opaqueGrey(n, n, n)
     }
     Bitmap.createBitmap(pixels, dimension, dimension, Bitmap.Config.ARGB_8888).asImageBitmap()
@@ -552,7 +581,7 @@ fun TvRootHeroBackdrop(
     val content = remember(item, spoilers) {
         item?.let { TvMarqueeContent.from(it, rowTitle = "", spoilers = spoilers) }
     }
-    TvRootHeroBackdrop(content = content, modifier = modifier)
+    TvRootHeroBackdrop(content = { content }, modifier = modifier)
 }
 
 private const val ArtWidthFraction = 0.64f

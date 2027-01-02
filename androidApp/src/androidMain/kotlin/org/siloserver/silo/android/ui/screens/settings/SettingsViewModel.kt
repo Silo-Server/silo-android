@@ -13,14 +13,17 @@ import org.siloserver.silo.common.settings.EpisodeSpoilerSetting
 import org.siloserver.silo.common.settings.EpisodeSpoilerState
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.LibraryPlaybackPrefsStore
+import org.siloserver.silo.common.settings.LiveBuffer
 import org.siloserver.silo.common.settings.OverlayPrefsStore
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.common.settings.liveBufferFlow
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.domain.settings.ProfileSettingsController
+import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.download.DownloadQuality
@@ -43,6 +46,7 @@ import org.siloserver.silo.repository.NotificationsRepository
 import org.siloserver.silo.repository.PlaybackConnectionRepository
 import org.siloserver.silo.common.player.probe.BandwidthProbeScheduler
 import org.siloserver.silo.common.settings.ConnectionSpeedSettingsModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,7 +57,9 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.siloserver.silo.common.settings.SettingsPage
 import org.siloserver.silo.common.settings.SettingsSaveError
+import org.siloserver.silo.common.settings.UnsavedSettings
 import androidx.annotation.StringRes
 import org.siloserver.silo.common.R as CommonR
 
@@ -76,8 +82,8 @@ data class SettingsUiState(
     // Account
     val user: User? = null,
     val serverUrl: String = "",
-    // The account card shows the active profile's name and avatar, and the
-    // Server row the server's display name, as the Apple apps do.
+    // The account card shows the active profile's name and avatar, and it and
+    // the Accounts row the server's display name, as the Apple apps do.
     val activeProfile: Profile? = null,
     val serverName: String = "",
     val isLoadingUser: Boolean = false,
@@ -106,6 +112,8 @@ data class SettingsUiState(
     val bufferingQualityMode: BufferingQualityMode = BufferingQualityMode.Default,
     /** The server's settings manifest is known to define the buffering mode: its row shows only then. */
     val bufferingQualityModeSupported: Boolean = false,
+    /** Null where the server has no such setting or no live channels: its row shows only otherwise. */
+    val liveBuffer: LiveBuffer? = null,
     /**
      * The limit the server learned for this device on this connection after
      * buffering, or null when there is none or the server does not advertise
@@ -118,6 +126,10 @@ data class SettingsUiState(
     val autoSkipCredits: Boolean = false,
     val pictureInPictureEnabled: Boolean = true,
     val hdrEnabled: Boolean = true,
+    val unsaved: UnsavedSettings = UnsavedSettings(),
+    /** Discard Held Change couldn't read the server, so nothing was dropped. */
+    val discardNeedsServer: Boolean = false,
+    val cardSaveFailed: Boolean = false,
     val dolbyVisionEnabled: Boolean = true,
     val dvProfile7HDR10Fallback: Boolean = false,
     val subtitleMatchesDevice: Boolean = false,
@@ -168,6 +180,7 @@ data class SettingsUiState(
     val downloadsCapabilityAllowed: Boolean = true,
     val downloadsWifiOnly: Boolean = true,
     val keepWatchedDownloads: Boolean = false,
+    val deleteWatchedForNewMonitors: Boolean = false,
     val defaultDownloadQuality: String = DownloadQuality.Original.label,
     // The presets this account may request, labelled with the server's
     // resolution ceiling once the download capability has loaded.
@@ -176,6 +189,11 @@ data class SettingsUiState(
     // Subtitles
     // BCP 47 tag, "" = off. The picker converts to and from labels.
     val subtitleLanguage: String = "",
+    /** False until the server or this device has said which language the profile has, or that it has none. */
+    val subtitleLanguageKnown: Boolean = false,
+    val subtitleFallbackLanguage: String = "",
+    /** False until the server says it has the setting. */
+    val subtitleFallbackSupported: Boolean = false,
     val subtitleLanguageSuggestions: List<String> = emptyList(),
     // Metadata AI: preferred description/metadata language.
     // ISO 639-1 code; "" = inherit library metadata language.
@@ -227,15 +245,18 @@ class SettingsViewModel(
     private val playbackConnection: PlaybackConnectionRepository? = null,
     bandwidthProbe: BandwidthProbeScheduler? = null,
     private val advisoryAgeStore: AdvisoryAgeStore? = null,
+    private val liveTvStore: LiveTvStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
     private var subtitleLanguageEditGeneration = 0L
+    private var subtitleFallbackEditGeneration = 0L
     private var subtitleModeEditGeneration = 0L
     private var forcedSubtitlesEditGeneration = 0L
     private var subtitleLanguageConfirmedGeneration = 0L
+    private var subtitleFallbackConfirmedGeneration = 0L
     private var subtitleModeConfirmedGeneration = 0L
     private var forcedSubtitlesConfirmedGeneration = 0L
 
@@ -280,6 +301,7 @@ class SettingsViewModel(
         observeCardPresentation()
         observeEpisodeSpoilers()
         observeAdvisoryAge()
+        observeUnsavedSettings()
         // Opening Settings is a refresh edge for the seek-interval support probe.
         seekIntervals.refresh()
     }
@@ -327,22 +349,44 @@ class SettingsViewModel(
      */
     fun loadProfileSettings() {
         viewModelScope.launch {
-            val result = profileSettings.load()
-            _uiState.update { state ->
-                val snapshot = result.snapshot ?: return@update state.copy(
-                    settingsAvailability = result.availability,
-                )
-                state.copy(
-                    settingsAvailability = result.availability,
-                    subtitleLanguage = snapshot.subtitleLanguage,
-                    subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
-                    showForcedSubtitles = snapshot.showForcedSubtitles,
-                    metadataLanguage = snapshot.metadataLanguage,
-                    audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
-                    subtitleLanguageSuggestions = snapshot.subtitleLanguageSuggestions,
-                    metadataLanguageSuggestions = snapshot.metadataLanguageSuggestions,
-                )
-            }
+            applyLoaded(profileSettings.load())
+        }
+    }
+
+    /** After an unsaved change was saved, discarded or refused: what is left also goes to offline playback. */
+    private suspend fun reloadProfileSettings() {
+        val result = profileSettings.load()
+        applyLoaded(result)
+        activeProfileStore.update(result::appliedTo)
+    }
+
+    private fun applyLoaded(result: ProfileSettingsController.LoadResult) {
+        _uiState.update { state ->
+            val snapshot = result.shown(
+                ProfileSettingsController.Snapshot(
+                    subtitleLanguage = state.subtitleLanguage,
+                    subtitleFallbackLanguage = state.subtitleFallbackLanguage,
+                    subtitleMode = state.subtitleMode.wire,
+                    showForcedSubtitles = state.showForcedSubtitles,
+                    metadataLanguage = state.metadataLanguage,
+                    audioLanguageSuggestions = state.audioLanguageSuggestions,
+                    subtitleLanguageSuggestions = state.subtitleLanguageSuggestions,
+                    metadataLanguageSuggestions = state.metadataLanguageSuggestions,
+                ),
+            )
+            state.copy(
+                settingsAvailability = result.availability,
+                subtitleFallbackSupported = result.subtitleFallbackSupported ?: state.subtitleFallbackSupported,
+                subtitleLanguageKnown = state.subtitleLanguageKnown || result.knowsSubtitleLanguage,
+                subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
+                subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
+                showForcedSubtitles = snapshot.showForcedSubtitles,
+                metadataLanguage = snapshot.metadataLanguage,
+                audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
+                subtitleLanguageSuggestions = snapshot.subtitleLanguageSuggestions,
+                metadataLanguageSuggestions = snapshot.metadataLanguageSuggestions,
+            )
         }
     }
 
@@ -387,6 +431,9 @@ class SettingsViewModel(
         }.launchIn(viewModelScope)
         playerSettingsStore.downloadsWifiOnlyFlow.onEach { wifiOnly ->
             _uiState.update { it.copy(downloadsWifiOnly = wifiOnly) }
+        }.launchIn(viewModelScope)
+        playerSettingsStore.deleteWatchedForNewMonitorsFlow.onEach { delete ->
+            _uiState.update { it.copy(deleteWatchedForNewMonitors = delete) }
         }.launchIn(viewModelScope)
         playerSettingsStore.keepWatchedDownloadsFlow.onEach { keepWatched ->
             _uiState.update { it.copy(keepWatchedDownloads = keepWatched) }
@@ -453,6 +500,9 @@ class SettingsViewModel(
         playerSettingsStore.subtitleTextOpacitySupportedFlow.onEach { supported ->
             _uiState.update { it.copy(subtitleTextOpacitySupported = supported) }
         }.launchIn(viewModelScope)
+        liveTvStore?.let(playerSettingsStore::liveBufferFlow)?.onEach { buffer ->
+            _uiState.update { it.copy(liveBuffer = buffer) }
+        }?.launchIn(viewModelScope)
         playerSettingsStore.deviceOverrideKeysFlow.onEach { keys ->
             _uiState.update { it.copy(deviceOverrides = keys) }
         }.launchIn(viewModelScope)
@@ -466,6 +516,10 @@ class SettingsViewModel(
 
     fun setDownloadsWifiOnly(value: Boolean) {
         viewModelScope.launch { playerSettingsStore.setDownloadsWifiOnly(value) }
+    }
+
+    fun setDeleteWatchedForNewMonitors(value: Boolean) {
+        viewModelScope.launch { playerSettingsStore.setDeleteWatchedForNewMonitors(value) }
     }
 
     fun setKeepWatchedDownloads(value: Boolean) {
@@ -567,6 +621,9 @@ class SettingsViewModel(
         cardPresentationStore.state.onEach { state ->
             _uiState.update { it.copy(cardPresentation = state) }
         }.launchIn(viewModelScope)
+        cardPresentationStore.saveFailed.onEach { failed ->
+            _uiState.update { it.copy(cardSaveFailed = failed) }
+        }.launchIn(viewModelScope)
         // The provider above the nav graph hydrates too, but this screen can
         // be reached before any card rendered — make hydration unconditional.
         viewModelScope.launch { cardPresentationStore.hydrateIfNeeded() }
@@ -653,6 +710,52 @@ class SettingsViewModel(
         _uiState.update { it.copy(loggedOut = false) }
     }
 
+    // -- Changes the server doesn't have --
+
+    private fun observeUnsavedSettings() {
+        playerSettingsStore.unsavedSettingsFlow.onEach { unsaved ->
+            val before = _uiState.value.unsaved
+            // No longer held, or refused by a retry: the server's value counts again.
+            val settled = (before.held - unsaved.held) + (unsaved.refused - before.refused)
+            _uiState.update {
+                it.copy(unsaved = unsaved, discardNeedsServer = it.discardNeedsServer && unsaved.held.isNotEmpty())
+            }
+            // The profile's own settings live here, not in the player settings store.
+            if (settled.any { SettingsPage.General.shows(it) || SettingsPage.Subtitles.shows(it) }) reloadProfileSettings()
+        }.launchIn(viewModelScope)
+    }
+
+    fun retryUnsavedSettings(page: SettingsPage) {
+        val keys = _uiState.value.unsaved.on(page).held
+        _uiState.update { it.copy(discardNeedsServer = false) }
+        viewModelScope.launch { playerSettingsStore.retryUnsavedSettings(keys) }
+    }
+
+    private var discarding: Job? = null
+
+    fun discardUnsavedSettings(page: SettingsPage) {
+        if (discarding?.isActive == true) return
+        val keys = _uiState.value.unsaved.on(page).held
+        discarding = viewModelScope.launch {
+            val result = profileSettings.discarding(_uiState.value.settingsAvailability) {
+                playerSettingsStore.discardUnsavedSettings(keys)
+            }
+            _uiState.update { it.copy(discardNeedsServer = result == null) }
+            if (result != null) {
+                applyLoaded(result)
+                activeProfileStore.update(result::appliedTo)
+            }
+        }
+    }
+
+    fun dismissRefusedSettings(page: SettingsPage) {
+        val keys = _uiState.value.unsaved.on(page).refused
+        viewModelScope.launch {
+            playerSettingsStore.dismissRefusedSettings(keys)
+            reloadProfileSettings()
+        }
+    }
+
     // -- Playback --
 
     /** The resolution ceiling, independent of the bitrate. */
@@ -686,6 +789,10 @@ class SettingsViewModel(
 
     fun setBufferingQualityMode(mode: BufferingQualityMode) {
         viewModelScope.launch { playerSettingsStore.setBufferingQualityMode(mode) }
+    }
+
+    fun setLiveBuffer(seconds: Int?) {
+        viewModelScope.launch { playerSettingsStore.setLiveBufferSeconds(seconds) }
     }
 
     /**
@@ -799,13 +906,15 @@ class SettingsViewModel(
     // other three (which sending the whole triple every time did).
     //
     // Each applies optimistically and rolls back only if the state still shows
-    // the value it wrote — a newer edit landing during the request wins.
+    // the value it wrote — a newer edit landing during the request wins. A
+    // change that isn't saved yet but is kept for another try stays on screen.
 
     fun setMetadataLanguage(code: String) {
         val previous = _uiState.value.metadataLanguage
         _uiState.update { it.copy(metadataLanguage = code) }
         viewModelScope.launch {
             val result = profileSettings.setMetadataLanguage(code)
+            if (result.waiting) return@launch
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.metadataLanguage == code) it.copy(metadataLanguage = previous) else it
@@ -820,6 +929,7 @@ class SettingsViewModel(
     // the cached profile, which offline playback reads for its subtitle
     // preferences. Only a newer successful write to the same field supersedes
     // a confirmed value; pending or failed edits leave that value available.
+    // A change that is kept for another try counts too: it is what Settings shows.
 
     /** [language] is a BCP 47 tag, or "" for off. */
     fun setSubtitleLanguage(language: String) {
@@ -828,6 +938,11 @@ class SettingsViewModel(
         _uiState.update { it.copy(subtitleLanguage = language) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleLanguage(language)
+            if (result.waiting || result.succeeded) _uiState.update { it.copy(subtitleLanguageKnown = true) }
+            if (result.waiting) {
+                activeProfileStore.update { it.copy(subtitleLanguage = language) }
+                return@launch
+            }
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.subtitleLanguage == language) it.copy(subtitleLanguage = previous) else it
@@ -843,12 +958,43 @@ class SettingsViewModel(
         }
     }
 
+    /** [language] is a BCP 47 tag, or "" for none. */
+    fun setSubtitleFallbackLanguage(language: String) {
+        val editGeneration = ++subtitleFallbackEditGeneration
+        val previous = _uiState.value.subtitleFallbackLanguage
+        _uiState.update { it.copy(subtitleFallbackLanguage = language) }
+        viewModelScope.launch {
+            val result = profileSettings.setSubtitleFallbackLanguage(language)
+            if (result.waiting) {
+                if (editGeneration > subtitleFallbackConfirmedGeneration) {
+                    subtitleFallbackConfirmedGeneration = editGeneration
+                    activeProfileStore.update { it.copy(subtitleFallbackLanguage = language) }
+                }
+                return@launch
+            }
+            if (!result.succeeded) {
+                _uiState.update {
+                    if (it.subtitleFallbackLanguage == language) it.copy(subtitleFallbackLanguage = previous) else it
+                }
+            } else if (editGeneration > subtitleFallbackConfirmedGeneration) {
+                applyResolved(result.snapshot, edited = language) { it.subtitleFallbackLanguage }
+                subtitleFallbackConfirmedGeneration = editGeneration
+                val confirmed = result.snapshot?.subtitleFallbackLanguage ?: language
+                activeProfileStore.update { it.copy(subtitleFallbackLanguage = confirmed) }
+            }
+        }
+    }
+
     fun setSubtitleMode(mode: SubtitleMode) {
         val editGeneration = ++subtitleModeEditGeneration
         val previous = _uiState.value.subtitleMode
         _uiState.update { it.copy(subtitleMode = mode) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleMode(mode.wire)
+            if (result.waiting) {
+                activeProfileStore.update { it.copy(subtitleMode = mode.wire) }
+                return@launch
+            }
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.subtitleMode == mode) it.copy(subtitleMode = previous) else it
@@ -864,12 +1010,53 @@ class SettingsViewModel(
         }
     }
 
+    /** Always on and the preferred [language] it needs, saved together. */
+    fun setAlwaysOnWithLanguage(language: String) {
+        val languageGeneration = ++subtitleLanguageEditGeneration
+        val modeGeneration = ++subtitleModeEditGeneration
+        val mode = SubtitleMode.ALWAYS
+        val previous = _uiState.value
+        _uiState.update { it.copy(subtitleLanguage = language, subtitleMode = mode) }
+        viewModelScope.launch {
+            val result = profileSettings.setAlwaysOnWithLanguage(language)
+            if (result.waiting) {
+                activeProfileStore.update { it.copy(subtitleLanguage = language, subtitleMode = mode.wire) }
+                return@launch
+            }
+            if (!result.succeeded) {
+                _uiState.update {
+                    it.copy(
+                        subtitleLanguage = if (it.subtitleLanguage == language) previous.subtitleLanguage else it.subtitleLanguage,
+                        subtitleMode = if (it.subtitleMode == mode) previous.subtitleMode else it.subtitleMode,
+                    )
+                }
+                return@launch
+            }
+            if (languageGeneration > subtitleLanguageConfirmedGeneration) {
+                applyResolved(result.snapshot, edited = language) { it.subtitleLanguage }
+                subtitleLanguageConfirmedGeneration = languageGeneration
+                val confirmed = result.snapshot?.subtitleLanguage ?: language
+                activeProfileStore.update { it.copy(subtitleLanguage = confirmed) }
+            }
+            if (modeGeneration > subtitleModeConfirmedGeneration) {
+                applyResolved(result.snapshot, edited = mode.wire) { it.subtitleMode }
+                subtitleModeConfirmedGeneration = modeGeneration
+                val confirmed = result.snapshot?.subtitleMode ?: mode.wire
+                activeProfileStore.update { it.copy(subtitleMode = confirmed) }
+            }
+        }
+    }
+
     fun setShowForcedSubtitles(enabled: Boolean) {
         val editGeneration = ++forcedSubtitlesEditGeneration
         val previous = _uiState.value.showForcedSubtitles
         _uiState.update { it.copy(showForcedSubtitles = enabled) }
         viewModelScope.launch {
             val result = profileSettings.setShowForcedSubtitles(enabled)
+            if (result.waiting) {
+                activeProfileStore.update { it.copy(showForcedSubtitles = enabled) }
+                return@launch
+            }
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.showForcedSubtitles == enabled) it.copy(showForcedSubtitles = previous) else it
@@ -917,6 +1104,7 @@ class SettingsViewModel(
         _uiState.update { state ->
             state.copy(
                 subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleFallbackLanguage = snapshot.subtitleFallbackLanguage,
                 subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
                 showForcedSubtitles = snapshot.showForcedSubtitles,
                 metadataLanguage = snapshot.metadataLanguage,

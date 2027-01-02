@@ -49,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -106,6 +107,7 @@ import org.siloserver.silo.tv.ui.components.bidiIsolated
 import org.siloserver.silo.tv.ui.components.rememberAmbientBackdropTintState
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFocusAcquisitionBudgetMillis
+import org.siloserver.silo.tv.ui.focus.TvFocusTargetState
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.TvReturnRelocation
@@ -114,6 +116,7 @@ import org.siloserver.silo.tv.ui.focus.TvReturnSection
 import org.siloserver.silo.tv.ui.focus.TvReturnTarget
 import org.siloserver.silo.tv.ui.focus.TvReturnTargetSaver
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
+import org.siloserver.silo.tv.ui.focus.rememberTvRowPlace
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.focus.resolveTvReturnTarget
 import org.siloserver.silo.tv.ui.shell.TvTopMenuLayout
@@ -123,6 +126,7 @@ import org.siloserver.silo.tv.ui.theme.FocusedContent
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
 import org.siloserver.silo.tv.ui.theme.cardScaled
+import org.siloserver.silo.tv.ui.theme.mirroredEntry
 import org.siloserver.silo.tv.ui.theme.siloCardDefaults
 import org.siloserver.silo.viewmodel.CalendarViewModel
 import org.siloserver.silo.common.i18n.isRightToLeftText
@@ -205,22 +209,23 @@ fun TvCalendarScreen(
     var shelfFocusDay by remember { mutableStateOf<String?>(null) }
     var shelfFocusRequest by remember { mutableIntStateOf(0) }
     var shelfFocusItemIndex by remember { mutableIntStateOf(0) }
+    // The day alone ends a request. The counter only grows, so that a request
+    // made in the same frame still reads as a new one.
+    val retireShelfFocusRequest: () -> Unit = { shelfFocusDay = null }
 
     // Where the viewer was when they opened something. The day is the section
     // and the item's own contentId is its identity — NOT detailContentId, which
     // several episodes of one show share and which would therefore send focus
     // to whichever of them the week happens to list first.
-    var returnTarget by rememberSaveable(stateSaver = TvReturnTargetSaver) {
+    var openedCard by rememberSaveable(stateSaver = TvReturnTargetSaver) {
         mutableStateOf<TvReturnTarget?>(null)
     }
     // Recorded by a CLICK and by nothing else, which is what makes a target
     // mean "I opened something and I am coming back".
     //
-    // The pending flag is saveable and is the actual return signal. Inferring
-    // it from "a target survived this composition" required Calendar to have
-    // been disposed and recreated, which a fast Back during the outgoing
-    // transition does not do — the target would then sit unconsumed and make
-    // some later, ordinary tab re-selection look like a return instead.
+    // It holds from the click until the page is back: until it composes again,
+    // or resumes after a fast Back that never took it out of composition.
+    // Nothing else moves focus here meanwhile.
     //
     // The flat surfaces also record on focus, and that is right for them: they
     // are pushed routes where Back is the only way in, so a saved target can
@@ -229,23 +234,55 @@ fun TvCalendarScreen(
     // detail return, and restoring there would quietly defeat the shell's
     // documented reset to the controls. The cost is that process death while
     // merely browsing forgets the position — which is the lesser of the two.
-    var returnPending by rememberSaveable { mutableStateOf(false) }
-    // Bumped when the destination resumes, whether or not it was recreated.
-    var resumeGeneration by remember { mutableIntStateOf(0) }
-    CalendarResumeSignal { resumeGeneration++ }
+
+    // The return or relocation under way. Not saved, so it ends with the page,
+    // and the next entry from the menu starts at the controls.
+    var returnTarget by remember { mutableStateOf(openedCard) }
+    var returnPending by remember { mutableStateOf(openedCard != null) }
+    LaunchedEffect(Unit) { openedCard = null }
+    // Bumped when the destination resumes, whether or not it was recreated, and
+    // when a reload takes away the card that had focus.
+    var restoreGeneration by remember { mutableIntStateOf(0) }
+    CalendarResumeSignal {
+        openedCard?.let {
+            returnTarget = it
+            returnPending = true
+            openedCard = null
+        }
+        restoreGeneration++
+        viewModel.onShown()
+    }
     // What the restoration is waiting to see take focus, and what last did.
     // Confirmation is by identity: having called requestFocus() is not evidence
     // that anything received it.
-    var focusedItemId by remember { mutableStateOf<String?>(null) }
+    var focusedCard by remember { mutableStateOf<TvReturnTarget?>(null) }
 
-    val recordReturnTarget: (String, CalendarItem, Int) -> Unit = { date, item, index ->
-        returnPending = true
-        returnTarget = TvReturnTarget(
+    val cardTarget: (String, CalendarItem, Int) -> TvReturnTarget = { date, item, index ->
+        TvReturnTarget(
             sectionId = date,
             itemId = item.contentId,
             sectionIndex = state.weekDates.indexOf(date).coerceAtLeast(0),
             itemIndex = index,
         )
+    }
+
+    // Coming back reloads the week behind its rows, and the answer can move the
+    // focused card to another day or drop it after focus has settled there.
+    // Focus then goes where a return would send it. The card is read while
+    // composing because removing it can clear focusedCard before an effect runs.
+    val cardFocusedBeforeRows = remember(state.days) {
+        Snapshot.withoutReadObservation { focusedCard }
+    }
+    LaunchedEffect(state.days) {
+        val card = cardFocusedBeforeRows ?: return@LaunchedEffect
+        val index = state.itemsFor(card.sectionId).indexOfFirst { it.contentId == card.itemId }
+        // Still there, maybe at another place in its day.
+        if (index >= 0 && focusedCard == card) focusedCard = card.copy(itemIndex = index)
+        if (returnPending || index >= 0) return@LaunchedEffect
+        if (focusedCard == card) focusedCard = null
+        returnTarget = card
+        returnPending = true
+        restoreGeneration++
     }
 
     // Explicit shell-to-screen handoff. The shell bumps this token whenever
@@ -261,13 +298,13 @@ fun TvCalendarScreen(
     // seven dates while replacing everything inside them, so weekDates alone
     // could not tell a completed refresh from no change at all — and the effect
     // would never re-resolve.
-    LaunchedEffect(resumeGeneration, state.isLoading, state.isRefreshing, state.days) {
+    LaunchedEffect(restoreGeneration, state.isLoading, state.isRefreshing, state.days) {
         // isRefreshing as well as isLoading. Resolving mid-refresh answers
         // against cards the refresh is about to replace, and both
         // FollowAcrossSections and treatAbsenceAsFinal are claims about a FINAL
         // snapshot — applying them to a provisional one consumes the target on
         // an answer that was never authoritative.
-        if (!returnPending || state.isLoading || state.isRefreshing) return@LaunchedEffect
+        if (!returnPending || openedCard != null || state.isLoading || state.isRefreshing) return@LaunchedEffect
         val sections = state.weekDates.map { date ->
             TvReturnSection(id = date, itemIds = state.itemsFor(date).map { it.contentId })
         }
@@ -289,6 +326,7 @@ fun TvCalendarScreen(
             // its empty or error state.
             returnTarget = null
             returnPending = false
+            retireShelfFocusRequest()
             // Release the claim, exactly as the timeout path does. Waking the
             // shell effect is no use if it then finds the token already
             // applied and stands down again, which in the retained case leaves
@@ -310,24 +348,32 @@ fun TvCalendarScreen(
         // unattached requester, a shelf still composing, a focus transaction
         // that rolls back — and every one of those returns without telling us.
         val landed = withTimeoutOrNull(TvFocusAcquisitionBudgetMillis) {
-            // Settled on the target, not merely seen there. focusedItemId now
+            // Settled on the target, not merely seen there. focusedCard now
             // tracks CURRENT focus, but a snapshot of it is still only a moment
             // — focus traversal can pass through the target on its way
             // somewhere else, and a bare first { } would call that a landing.
             // Holding the value across a short window is what distinguishes
             // arriving from passing by.
-            snapshotFlow { focusedItemId }
-                .transformLatest { id ->
-                    if (id == located.itemId) {
+            snapshotFlow { focusedCard }
+                .transformLatest { card ->
+                    if (card != null && card.sectionId == located.sectionId && card.itemId == located.itemId) {
                         delay(TvCalendarReturnSettleMillis)
                         emit(Unit)
                     }
                 }
                 .first()
-        } != null
+        } != null ||
+            // Too late, but the viewer is on a card of the day in view, by
+            // their own key press or because that is as close as focus got.
+            // Better than pulling them up to the filter.
+            focusedCard?.sectionId == located.sectionId
 
         returnTarget = null
         returnPending = false
+        // The shelf's request ends here in either case. It can outlive its own
+        // attempts, and that day would replay it when it next composes and take
+        // focus from wherever the viewer is.
+        retireShelfFocusRequest()
         if (landed) {
             // Only now. Reporting the handoff on having ASKED would leave the
             // shell believing content owns focus while nothing does, and the
@@ -345,8 +391,10 @@ fun TvCalendarScreen(
     // the week failed to load, or came back empty — would otherwise leave the
     // screen with no claimant at all, because this effect had already run and
     // returned early. When the restoration does drive, it claims the token
-    // first, so the re-run stops at the line above instead.
-    LaunchedEffect(focusRequest, state.isLoading, returnPending) {
+    // first, so the re-run stops at the line above instead. restoreGeneration is
+    // a key because a restoration can start and give up within one frame, which
+    // leaves returnPending looking unchanged.
+    LaunchedEffect(focusRequest, state.isLoading, returnPending, restoreGeneration) {
         if (focusRequest == lastAppliedFocusRequest) return@LaunchedEffect
         if (state.isLoading) return@LaunchedEffect
         if (returnPending) return@LaunchedEffect
@@ -398,6 +446,19 @@ fun TvCalendarScreen(
     // to that day's shelf and kicks focus onto its first card. Only the most
     // recently selected day sees a changing, non-zero token, so exactly one
     // shelf claims focus.
+    //
+    // Using a control also ends a return or relocation still under way, which
+    // would otherwise pull focus back from what the viewer chose.
+    val endReturn: () -> Unit = {
+        if (returnPending) {
+            returnTarget = null
+            returnPending = false
+            retireShelfFocusRequest()
+            restoreGeneration++
+            lastAppliedFocusRequest = focusRequest
+            onInitialContentFocus()
+        }
+    }
     val snapControlsToInitialPosition: () -> Unit = {
         scope.launch { listState.animateScrollToItem(0) }
     }
@@ -426,7 +487,7 @@ fun TvCalendarScreen(
                 .onFocusChanged { if (!it.hasFocus) calendarFilterHasFocus = false },
         ) {
             TvRootHeroBackdrop(
-                content = null,
+                content = { null },
                 emptyWashColor = Color(0xFF14365A),
                 modifier = Modifier.fillMaxSize(),
             )
@@ -445,8 +506,9 @@ fun TvCalendarScreen(
                     selectedDayFocusRequester = selectedDayFocusRequester,
                     onControlFocused = onControlFocused,
                     includeTopInset = false,
-                    onSelectFilter = viewModel::setFilter,
+                    onSelectFilter = { filter -> endReturn(); viewModel.setFilter(filter) },
                     onSelectDay = { date ->
+                        endReturn()
                         viewModel.selectDay(date)
                         // A day with nothing scheduled has no card to focus,
                         // and the week strip scrolls away with it.
@@ -464,9 +526,9 @@ fun TvCalendarScreen(
                             shelfFocusRequest += 1
                         }
                     },
-                    onPrevWeek = viewModel::prevWeek,
-                    onNextWeek = viewModel::nextWeek,
-                    onToday = viewModel::goToToday,
+                    onPrevWeek = { endReturn(); viewModel.prevWeek() },
+                    onNextWeek = { endReturn(); viewModel.nextWeek() },
+                    onToday = { endReturn(); viewModel.goToToday() },
                 )
             }
 
@@ -480,6 +542,7 @@ fun TvCalendarScreen(
                 listState = listState,
                 controls = controls,
                 activeFilterFocusRequester = filterFocusRequesters[state.filter] ?: filterFocusRequester,
+                entersAtFilter = { !returnPending },
                 onControlFocused = { zone ->
                     // The flag this screen's filter claim is observed on. It was
                     // declared and never assigned, so it read false forever: the
@@ -488,7 +551,10 @@ fun TvCalendarScreen(
                     // delayed focus pass, the bar-suppression release and
                     // onInitialContentFocus() never ran.
                     calendarFilterHasFocus = zone == CalendarControlFocusZone.Filter
-                    if (zone != null) snapControlsToInitialPosition()
+                    // Not while focus is being restored to a card. Android parks
+                    // focus on a control when the focused card disappears, and
+                    // scrolling up to it would undo the scroll to the new card.
+                    if (zone != null && !returnPending) snapControlsToInitialPosition()
                 },
                 onFocusRequestAcknowledged = {
                     if (lastAppliedFocusRequest != focusRequest) {
@@ -511,24 +577,26 @@ fun TvCalendarScreen(
                 shelfFocusDay = shelfFocusDay,
                 shelfFocusRequest = shelfFocusRequest,
                 shelfFocusItemIndex = shelfFocusItemIndex,
-                onShelfFocusConsumed = {
-                    shelfFocusDay = null
-                    shelfFocusRequest = 0
-                    shelfFocusItemIndex = 0
-                },
-                onItemFocused = { _, item, _, focused ->
+                onShelfFocusConsumed = retireShelfFocusRequest,
+                isRestoringCard = { returnPending },
+                onItemFocused = { date, item, index, focused ->
                     if (focused) {
                         tintState.set(null, item.posterUrl)
-                        focusedItemId = item.contentId
-                    } else if (focusedItemId == item.contentId) {
+                        focusedCard = cardTarget(date, item, index)
+                    } else if (focusedCard?.sectionId == date && focusedCard?.itemId == item.contentId) {
                         // Only if this card is still the one on record. A gain
                         // elsewhere lands before this loss arrives, and an
                         // unconditional clear would wipe the new position.
-                        focusedItemId = null
+                        focusedCard = null
                     }
                 },
                 onItemClicked = { date, item, index ->
-                    recordReturnTarget(date, item, index)
+                    // Set aside for the way back. A return or relocation
+                    // still under way ends here and can't use it up.
+                    openedCard = cardTarget(date, item, index)
+                    returnPending = true
+                    retireShelfFocusRequest()
+                    restoreGeneration++
                 },
                 onOpenItemDetailSelection = onOpenItemDetailSelection,
             )
@@ -744,6 +812,8 @@ private fun WeekStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // Entering the strip lands on the selected day, not on the one below the filter.
+            .focusProperties { onEnter = { selectedDayFocusRequester.requestFocus() } }
             .focusGroup(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.md),
@@ -1030,6 +1100,8 @@ private fun CalendarList(
     listState: LazyListState,
     controls: @Composable ((CalendarControlFocusZone) -> Unit) -> Unit,
     activeFilterFocusRequester: FocusRequester,
+    /** False while focus is on its way back to a card, which must not end at the filter. */
+    entersAtFilter: () -> Boolean,
     /**
      * Which control zone holds focus, or null when the controls lose it.
      *
@@ -1046,6 +1118,12 @@ private fun CalendarList(
     shelfFocusRequest: Int,
     shelfFocusItemIndex: Int,
     onShelfFocusConsumed: () -> Unit,
+    /**
+     * True while the screen brings focus back to a card and has scrolled to its
+     * day itself. Android can park focus on another day in between, and
+     * snapping to that one would undo the scroll.
+     */
+    isRestoringCard: () -> Boolean,
     onItemFocused: (date: String, item: CalendarItem, index: Int, focused: Boolean) -> Unit,
     onItemClicked: (date: String, item: CalendarItem, index: Int) -> Unit,
     onOpenItemDetailSelection: (
@@ -1066,7 +1144,7 @@ private fun CalendarList(
     val firstFocusableDayIndex = state.weekDates.indexOfFirst { state.itemsFor(it).isNotEmpty() }
     val onShelfFocused: (Int) -> Unit = { index ->
         // Item zero is the filter/week control shell.
-        if (!isReturningToControls) {
+        if (!isReturningToControls && !isRestoringCard()) {
             snapScope.launch { listState.animateScrollToItem(index + 1) }
         }
     }
@@ -1169,6 +1247,8 @@ private fun CalendarList(
         modifier = Modifier
             .fillMaxSize()
             .padding(top = TvTopMenuLayout.contentTopInset)
+            // Focus that lands on a day instead ends the filter's own claim.
+            .mirroredEntry(activeFilterFocusRequester, steers = entersAtFilter)
             .focusGroup(),
         contentPadding = PaddingValues(
             top = Spacing.sm,
@@ -1226,6 +1306,7 @@ private fun CalendarList(
                 items = state.itemsFor(date),
                 focusRequest = if (date == shelfFocusDay) shelfFocusRequest else 0,
                 focusItemIndex = if (date == shelfFocusDay) shelfFocusItemIndex else 0,
+                isRestoringCard = isRestoringCard,
                 onFocusApplied = onShelfFocusConsumed,
                 onItemFocusChanged = { item, itemIndex, focused ->
                     onItemFocused(date, item, itemIndex, focused)
@@ -1266,6 +1347,8 @@ private fun DayShelf(
      * left behind when a return is being restored.
      */
     focusItemIndex: Int = 0,
+    /** Whether the token names one card. A day selection takes whichever is first. */
+    isRestoringCard: () -> Boolean,
     onFocusApplied: () -> Unit = {},
     onItemFocusChanged: (item: CalendarItem, index: Int, focused: Boolean) -> Unit,
     onItemClicked: (item: CalendarItem, index: Int) -> Unit = { _, _ -> },
@@ -1289,22 +1372,48 @@ private fun DayShelf(
     // — otherwise, after the shelf has been scrolled horizontally, the first
     // card may be off-screen and the request is dropped.
     val targetCardIndex = focusItemIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    val targetItemId by rememberUpdatedState(items.getOrNull(targetCardIndex)?.contentId)
     var shelfHasFocus by remember { mutableStateOf(false) }
+    var focusedItemId by remember { mutableStateOf<String?>(null) }
+    // Moving between days returns to the card each row was left on, or its first.
+    val place = rememberTvRowPlace()
 
+    // Another filter or a reload can move or remove that card while the row keeps
+    // its scroll. Only a card on screen can take focus, so bring the one the row
+    // is entered at back into view.
+    LaunchedEffect(items) {
+        if (items.isEmpty()) return@LaunchedEffect
+        // Past the layout of these items, not of the ones before them.
+        withFrameNanos { }
+        val shown = snapshotFlow { rowState.layoutInfo.visibleItemsInfo }.first { it.isNotEmpty() }
+        val entry = items.indexOfFirst { place.isAt(it.contentId) }.coerceAtLeast(0)
+        if (!shelfHasFocus && shown.none { it.index == entry }) rowState.scrollToItem(entry)
+    }
     LaunchedEffect(focusRequest) {
         if (focusRequest > 0 && items.isNotEmpty()) {
+            val requestedItemId = targetItemId
+            place.moveTo(requestedItemId)
             rowState.scrollToItem(targetCardIndex)
             // onFocusApplied() retires the pending request. Retiring it after a
             // claim that was dropped loses the request entirely — nothing
             // focused and nothing left to retry it — so it now fires only on
-            // observed acquisition. The shelf already reports its own focus.
+            // observed acquisition. By the card, not the shelf: on the way back
+            // from a title, Android can park focus on another card of this shelf
+            // first. A reload can also take the card away or shift it. A return
+            // ends there, and the screen asks again for where the card went. A
+            // day selection goes on with the card that is first now.
+            val targetStands = { targetItemId == requestedItemId || !isRestoringCard() }
             val landed = requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
                 awaitAttempt = { withFrameNanos { } },
                 requestFocus = targetCardFocusRequester::requestFocus,
-                isFocused = { shelfHasFocus },
+                isFocused = { targetStands() && focusedItemId != null && focusedItemId == targetItemId },
+                targetState = { if (targetStands()) TvFocusTargetState.Ready else TvFocusTargetState.Disposed },
             )
-            if (landed == TvObservedFocusResult.Focused) onFocusApplied()
+            //
+            // Nobody asks again for a day selection, so it ends here either
+            // way. Left over, it would take focus when this day next composes.
+            if (landed == TvObservedFocusResult.Focused || !isRestoringCard()) onFocusApplied()
         }
     }
     Column(
@@ -1331,6 +1440,7 @@ private fun DayShelf(
                 state = rowState,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(place.row(returning = { null }, first = targetCardFocusRequester))
                     .focusGroup(),
                 contentPadding = PaddingValues(
                     start = Spacing.safeArea,
@@ -1345,9 +1455,18 @@ private fun DayShelf(
                         item = item,
                         // The card the pending token names holds the requester,
                         // so one mechanism serves both a week-strip day
-                        // selection and a restored return.
+                        // selection and a restored return. Without a token that
+                        // is the first card, where a new row is entered.
                         focusRequester = targetCardFocusRequester.takeIf { index == targetCardIndex },
-                        onFocusChanged = { focused -> onItemFocusChanged(item, index, focused) },
+                        placeModifier = place.card(item.contentId),
+                        onFocusChanged = { focused ->
+                            if (focused) {
+                                focusedItemId = item.contentId
+                            } else if (focusedItemId == item.contentId) {
+                                focusedItemId = null
+                            }
+                            onItemFocusChanged(item, index, focused)
+                        },
                         onClick = {
                             onItemClicked(item, index)
                             // Identity still comes from the event contentId,
@@ -1431,6 +1550,7 @@ private val posterShape = RoundedCornerShape(10.dp)
 private fun CalendarEventCard(
     item: CalendarItem,
     focusRequester: FocusRequester?,
+    placeModifier: Modifier,
     onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
 ) {
@@ -1449,10 +1569,11 @@ private fun CalendarEventCard(
     // tvOS FocusableCalendarCard: the poster alone is the focus-lifted
     // button; the caption sits OUTSIDE it and brightens on focus.
     val posterFocus = siloCardDefaults(shape = posterShape)
+    // A watched entry dims its artwork and caption, never the badges, the
+    // check or the air time over the artwork: those must stay readable.
+    val watchedAlpha = if (item.watched) 0.65f else 1f
     Column(
-        modifier = Modifier
-            .width(posterWidth)
-            .alpha(if (item.watched) 0.65f else 1f),
+        modifier = Modifier.width(posterWidth),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Card(
@@ -1465,6 +1586,7 @@ private fun CalendarEventCard(
             colors = CardDefaults.colors(containerColor = Color.White.copy(alpha = 0.06f)),
             modifier = Modifier
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .then(placeModifier)
                 .size(posterWidth, posterHeight),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -1473,7 +1595,7 @@ private fun CalendarEventCard(
                     thumbhash = item.posterThumbhash,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().alpha(watchedAlpha),
                     defaultArtwork = DefaultArtworkKind.forItemType(item.type),
                 )
 
@@ -1537,7 +1659,10 @@ private fun CalendarEventCard(
 
         // Caption below the poster: titles may wrap to two lines, but a
         // one-line title does not reserve an empty second line before detail.
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(
+            modifier = Modifier.alpha(watchedAlpha),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = item.title,
                 style = MaterialTheme.typography.labelLarge.copy(

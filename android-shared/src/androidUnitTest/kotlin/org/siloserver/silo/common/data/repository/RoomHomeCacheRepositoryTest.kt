@@ -34,12 +34,13 @@ class RoomHomeCacheRepositoryTest {
     fun scopedHomeRejectsReplacementAuthority() = runTest {
         val owner = scope!!
         val rows = listOf(section("row", "item"))
-        repo.cacheHomeV2(rows, owner)
+        repo.cacheHomeV2(rows, owner, readAtMs = 1L)
         assertEquals(rows, repo.getCachedHomeV2(owner)?.sections)
-        assertEquals(1000L, repo.getCachedHomeV2(owner)?.cachedAtMs)
+        // When its server read started, not when it was saved.
+        assertEquals(1L, repo.getCachedHomeV2(owner)?.cachedAtMs)
         scope = owner.copy(profileToken = "new")
         assertNull(repo.getCachedHomeV2(scope!!)); assertNull(repo.getCachedHomeV2(owner))
-        repo.cacheHomeV2(rows, owner)
+        repo.cacheHomeV2(rows, owner, readAtMs = 1L)
         assertNull(repo.getCachedHomeV2(scope!!))
         scope = owner.copy(credentialEpoch = 2)
         assertNull(repo.getCachedHomeV2(scope!!))
@@ -59,7 +60,7 @@ class RoomHomeCacheRepositoryTest {
     fun oversizedHomeIsNotCachedAndDropsPriorRow() = runTest {
         val owner = scope!!
         // A good small cache exists first.
-        repo.cacheHomeV2(listOf(section("s-cw", "c1")), owner)
+        repo.cacheHomeV2(listOf(section("s-cw", "c1")), owner, readAtMs = 1L)
         assertEquals(1, repo.getCachedHomeV2(owner)?.sections?.size)
 
         // An oversized layout (> ~1.5MB serialized) must NOT be stored — a row
@@ -77,7 +78,7 @@ class RoomHomeCacheRepositoryTest {
                 },
             ),
         )
-        repo.cacheHomeV2(huge, owner)
+        repo.cacheHomeV2(huge, owner, readAtMs = 1L)
         assertNull(repo.getCachedHomeV2(owner))
     }
 }

@@ -23,7 +23,7 @@ class RoomDownloadDeletionStore(
     override suspend fun enqueue(serverId: String, accountId: String, profileId: String, recordId: String, mediaFileId: Int?) {
         val authority = authorities?.snapshotDurableLoginAuthority()
         val device = devices?.current()?.id
-        if (authorities != null) require(authority != null && authority.scope.serverId == serverId &&
+        if (authorities != null) check(authority != null && authority.scope.serverId == serverId &&
             authority.scope.accountId.orEmpty() == accountId &&
             authority.scope.profileId == profileId && !device.isNullOrBlank()) { "The download owner changed" }
         val row = DownloadDeletionEntity(serverId, accountId, profileId, recordId, mediaFileId, now(),

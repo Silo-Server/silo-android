@@ -50,9 +50,6 @@ fun AudiobookSpeedSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    // Local copy of the speed so the slider tracks user drags before
-    // they release; we still emit each value upstream for live preview.
-    var pending by remember(currentSpeed) { mutableFloatStateOf(currentSpeed) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -67,81 +64,97 @@ fun AudiobookSpeedSheet(
             )
             Spacer(modifier = Modifier.height(20.dp))
 
-            Text(
-                text = stringResource(CommonR.string.audiobook_speed_value, formatSpeedLabel(pending)),
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
+            SpeedChoices(currentSpeed = currentSpeed, onSpeedChanged = onSpeedChanged, onSetDefault = onSetDefault)
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
 
-            // 0.5x → 3.0x in 0.05 steps = 50 stops. Slider handles
-            // intermediate snapping; we round on emit so floating-point
-            // drift doesn't produce odd values.
-            Slider(
-                value = pending,
-                onValueChange = { raw ->
-                    val snapped = snapToStep(raw, step = 0.05f).coerceIn(0.5f, 3.0f)
-                    if (snapped != pending) {
-                        pending = snapped
-                        onSpeedChanged(snapped)
-                    }
-                },
-                valueRange = 0.5f..3.0f,
-                steps = 49,  // 50 stops → 49 intermediate ticks
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(CommonR.string.audiobook_speed_value, "0.5"), style = MaterialTheme.typography.labelSmall)
-                Text(stringResource(CommonR.string.audiobook_speed_value, "1"), style = MaterialTheme.typography.labelSmall)
-                Text(stringResource(CommonR.string.audiobook_speed_value, "2"), style = MaterialTheme.typography.labelSmall)
-                Text(stringResource(CommonR.string.audiobook_speed_value, "3"), style = MaterialTheme.typography.labelSmall)
-            }
+/** The speed slider, presets and default, for the sheet and the wide player's inspector. */
+@Composable
+internal fun SpeedChoices(
+    currentSpeed: Float,
+    onSpeedChanged: (Float) -> Unit,
+    onSetDefault: (Float) -> Unit,
+) {
+    // Local copy of the speed so the slider tracks user drags before
+    // they release; we still emit each value upstream for live preview.
+    var pending by remember(currentSpeed) { mutableFloatStateOf(currentSpeed) }
 
-            Spacer(modifier = Modifier.height(24.dp))
+    Column {
+        Text(
+            text = stringResource(CommonR.string.audiobook_speed_value, formatSpeedLabel(pending)),
+            style = MaterialTheme.typography.headlineLarge,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
 
-            Text(
-                text = stringResource(CommonR.string.audiobook_speed_presets),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            val presets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                presets.forEach { preset ->
-                    PresetChip(
-                        label = stringResource(CommonR.string.audiobook_speed_value, formatSpeedLabel(preset)),
-                        selected = pending == preset,
-                        onClick = {
-                            pending = preset
-                            onSpeedChanged(preset)
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
+        // 0.5x → 3.0x in 0.05 steps = 50 stops. Slider handles
+        // intermediate snapping; we round on emit so floating-point
+        // drift doesn't produce odd values.
+        Slider(
+            value = pending,
+            onValueChange = { raw ->
+                val snapped = snapToStep(raw, step = 0.05f).coerceIn(0.5f, 3.0f)
+                if (snapped != pending) {
+                    pending = snapped
+                    onSpeedChanged(snapped)
                 }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
+            },
+            valueRange = 0.5f..3.0f,
+            steps = 49,  // 50 stops → 49 intermediate ticks
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(stringResource(CommonR.string.audiobook_speed_value, "0.5"), style = MaterialTheme.typography.labelSmall)
+            Text(stringResource(CommonR.string.audiobook_speed_value, "1"), style = MaterialTheme.typography.labelSmall)
+            Text(stringResource(CommonR.string.audiobook_speed_value, "2"), style = MaterialTheme.typography.labelSmall)
+            Text(stringResource(CommonR.string.audiobook_speed_value, "3"), style = MaterialTheme.typography.labelSmall)
+        }
 
-            // Persist the current speed as the default applied to future
-            // audiobooks (live preview already applied it to this session).
-            TextButton(
-                onClick = { onSetDefault(pending) },
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    stringResource(
-                        CommonR.string.audiobook_speed_setDefault,
-                        stringResource(CommonR.string.audiobook_speed_value, formatSpeedLabel(pending)),
-                    ),
+        Spacer(modifier = Modifier.height(24.dp))
+
+        Text(
+            text = stringResource(CommonR.string.audiobook_speed_presets),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        val presets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            presets.forEach { preset ->
+                PresetChip(
+                    label = stringResource(CommonR.string.audiobook_speed_value, formatSpeedLabel(preset)),
+                    selected = pending == preset,
+                    onClick = {
+                        pending = preset
+                        onSpeedChanged(preset)
+                    },
+                    modifier = Modifier.weight(1f),
                 )
             }
-            Spacer(modifier = Modifier.height(16.dp))
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Persist the current speed as the default applied to future
+        // audiobooks (live preview already applied it to this session).
+        TextButton(
+            onClick = { onSetDefault(pending) },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                stringResource(
+                    CommonR.string.audiobook_speed_setDefault,
+                    stringResource(CommonR.string.audiobook_speed_value, formatSpeedLabel(pending)),
+                ),
+            )
         }
     }
 }

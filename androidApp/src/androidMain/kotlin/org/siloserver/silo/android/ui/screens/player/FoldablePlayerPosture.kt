@@ -67,9 +67,15 @@ internal fun calculateTabletopPlayerPaneLayout(
 }
 
 @Composable
-internal fun rememberTabletopPlayerPosture(activity: Activity?): TabletopPlayerPosture? {
+internal fun rememberTabletopPlayerPosture(activity: Activity?): TabletopPlayerPosture? =
+    rememberFoldBounds(activity) { isTabletopPlayerPosture(it.state, it.orientation, it.isSeparating) }
+        ?.let(::TabletopPlayerPosture)
+
+/** The bounds, in window coordinates, of the first fold that [matches]; null without one. */
+@Composable
+internal fun rememberFoldBounds(activity: Activity?, matches: (FoldingFeature) -> Boolean): Rect? {
     val lifecycleOwner = LocalLifecycleOwner.current
-    val posture by produceState<TabletopPlayerPosture?>(
+    val bounds by produceState<Rect?>(
         initialValue = null,
         activity,
         lifecycleOwner,
@@ -81,18 +87,10 @@ internal fun rememberTabletopPlayerPosture(activity: Activity?): TabletopPlayerP
                 .collect { layoutInfo ->
                     value = layoutInfo.displayFeatures
                         .filterIsInstance<FoldingFeature>()
-                        .firstOrNull { feature ->
-                            isTabletopPlayerPosture(
-                                state = feature.state,
-                                orientation = feature.orientation,
-                                isSeparating = feature.isSeparating,
-                            )
-                        }
-                        ?.let { feature ->
-                            TabletopPlayerPosture(foldBounds = Rect(feature.bounds))
-                        }
+                        .firstOrNull(matches)
+                        ?.let { Rect(it.bounds) }
                 }
         }
     }
-    return posture
+    return bounds
 }

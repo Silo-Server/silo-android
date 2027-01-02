@@ -4,7 +4,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
@@ -60,6 +62,10 @@ private val SiloTvShapes = Shapes(
 
 private const val TvUiFontScale = 0.86f
 
+/** How much larger the viewer's system font size makes text than the default, for a slot of fixed size around it. */
+@Composable
+internal fun tvTextGrowth(): Float = (LocalDensity.current.fontScale / TvUiFontScale).coerceAtLeast(1f)
+
 /** Missing-artwork marks may grow larger on TV posters than on phone. */
 private val TvDefaultArtworkMarkMaxSize = 64.dp
 
@@ -79,7 +85,10 @@ fun SiloTvTheme(
 
     MaterialTheme(
         colorScheme = SiloTvDarkColorScheme,
-        typography = SiloTvTypography,
+        typography = when (LocalLayoutDirection.current) {
+            LayoutDirection.Ltr -> SiloTvTypography
+            LayoutDirection.Rtl -> SiloTvMirroredTypography
+        },
         shapes = SiloTvShapes,
     ) {
         CompositionLocalProvider(

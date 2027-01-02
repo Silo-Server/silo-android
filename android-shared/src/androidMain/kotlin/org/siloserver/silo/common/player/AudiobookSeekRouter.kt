@@ -4,9 +4,9 @@ import org.siloserver.silo.model.settings.SeekDirection
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Hands relative seeks on an audiobook item from the media session (lock
- * screen, notification, headset, Bluetooth) to the audiobook player that owns
- * playback, so they move through the whole book like the in-app skip buttons.
+ * Hands seeks on an audiobook item from the media session (lock screen,
+ * notification, headset, Bluetooth) to the audiobook player that owns
+ * playback, so they move through the whole book like the in-app controls.
  *
  * A multi-part book plays one file at a time; a file-local seek stops at the
  * part boundary, while the audiobook view model's `seekBy` loads the part that
@@ -16,9 +16,16 @@ import java.util.concurrent.atomic.AtomicReference
  * Handlers run on the session player's application thread (main).
  */
 class AudiobookSeekRouter {
-    /** Returns true when it handled the seek. */
-    fun interface Handler {
+    /** All return true when they handled it. */
+    interface Handler {
+        /** By the listener's own interval. */
         fun seek(direction: SeekDirection): Boolean
+
+        /** From where the book is going, so quick presses add up. */
+        fun skip(deltaSeconds: Double): Boolean
+
+        /** [bookSeconds] is a position in the whole book, in any of its files. */
+        fun seekTo(bookSeconds: Double): Boolean
     }
 
     private val handler = AtomicReference<Handler?>(null)
@@ -34,4 +41,8 @@ class AudiobookSeekRouter {
     }
 
     fun seek(direction: SeekDirection): Boolean = handler.get()?.seek(direction) ?: false
+
+    fun skip(deltaSeconds: Double): Boolean = handler.get()?.skip(deltaSeconds) ?: false
+
+    fun seekTo(bookSeconds: Double): Boolean = handler.get()?.seekTo(bookSeconds) ?: false
 }

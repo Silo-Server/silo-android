@@ -26,6 +26,9 @@ object EpisodeRange {
     /** Whether [row]'s video plays more than one episode. */
     fun isMultiEpisode(row: EpisodeListItem): Boolean = end(row) != null
 
+    /** Whether this file plays more than one episode. Another version of the first one may not. */
+    fun isMultiEpisode(file: FileVersion): Boolean = file.multiEpisodeEnd > file.multiEpisodeStart
+
     /** How many episodes [row] plays: 1 for a single episode. */
     fun count(row: EpisodeListItem): Int = 1 + row.spannedEpisodes.size
 

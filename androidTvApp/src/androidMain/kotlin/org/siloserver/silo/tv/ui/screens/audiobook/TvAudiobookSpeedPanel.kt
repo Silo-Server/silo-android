@@ -4,12 +4,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +33,7 @@ import kotlin.math.abs
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.tv.ui.theme.LeftToRight
 
 private val SPEED_PRESETS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f)
 private const val SPEED_STEP = 0.05f
@@ -122,11 +122,17 @@ private fun SpeedFineAdjustRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(stringResource(CommonR.string.audiobook_speed_fineAdjust), style = MaterialTheme.typography.bodyLarge, color = fg, modifier = Modifier.weight(1f))
-        Text("◀", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.7f))
-        Spacer(Modifier.width(16.dp))
-        Text(formatSpeedLabel(speed), style = MaterialTheme.typography.bodyLarge, color = fg)
-        Spacer(Modifier.width(16.dp))
-        Text("▶", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.7f))
+        // Slower on the left, faster on the right, as the remote's keys work.
+        LeftToRight {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text("◀", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.7f))
+                Text(formatSpeedLabel(speed), style = MaterialTheme.typography.bodyLarge, color = fg)
+                Text("▶", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.7f))
+            }
+        }
     }
 }
 

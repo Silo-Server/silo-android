@@ -8,9 +8,15 @@ fixes separate. See `docs/playback/` for playback decisions.
 
 - Reading and ebooks are phone only. Phone navigation includes Home,
   Libraries, For You, Calendar and Downloads when the profile has downloads.
+  Show Live after Calendar only when the server reports it available to the
+  active profile. On phones, the bar holds five tabs, so Live takes Calendar's
+  place and Calendar moves to the profile menu; tablets and open foldables show
+  all six.
   Video, Audio and Reading are library modes.
 - TV keeps search on the left, then Home, the available media tabs, For You
-  with Watchlist and Favorites, Calendar and the profile avatar on the right.
+  with Watchlist and Favorites, then Calendar. Show Live TV after Calendar only
+  when the server reports it available to the active profile. Keep the profile
+  avatar at the far right.
 - When `requests_enabled` is set, expose Requests in search and the profile
   menu on both devices. Allow requesting, canceling one's own pending requests
   and checking status. Administration and moderation stay on the web. Keep

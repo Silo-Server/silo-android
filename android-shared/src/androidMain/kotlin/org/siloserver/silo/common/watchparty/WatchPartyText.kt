@@ -8,7 +8,11 @@ import org.siloserver.silo.watchtogether.WatchPartyPresence
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.isRightToLeftText
 import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.watchtogether.ItemMemberState
+import org.siloserver.silo.model.watchtogether.MemberWatchState
+import org.siloserver.silo.model.watchtogether.RoomMember
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 
 /*
  * Watch Party text both apps build the same way. Each is resolved in
@@ -47,10 +51,20 @@ fun watchPartyRuntimeText(minutes: Int): String =
         stringResource(R.string.overlays_runtimeMinutes, LocaleFormat.integer(minutes))
     }
 
-/** "S1 · E2", or the air date for a date-labeled series ([episodeLabels] `air_date`, sports). */
+/**
+ * "S1 · E2", or the air date for a date-labeled series ([episodeLabels] `air_date`, sports).
+ * With an [end] the range a multi-episode video plays, "S1·E4–E5".
+ */
 @Composable
-fun watchPartyEpisodeLine(season: Int, episode: Int, episodeLabels: String? = null, airDate: String? = null): String =
+fun watchPartyEpisodeLine(
+    season: Int,
+    episode: Int,
+    episodeLabels: String? = null,
+    airDate: String? = null,
+    end: Int? = null,
+): String =
     EpisodeLabel.airDate(episodeLabels, airDate)?.text()
+        ?: end?.let { EpisodeLabel.code(season, episode, EpisodeCodeStyle.Dotted, it).text() }
         ?: stringResource(R.string.watchParty_episodes_line, LocaleFormat.codeNumber(season), LocaleFormat.codeNumber(episode))
 
 /**
@@ -76,6 +90,26 @@ fun watchPartyHistoryLabel(watched: Boolean?, inProgress: Boolean, onWatchlist: 
         },
     )
     return if (onWatchlist) stringResource(R.string.watchParty_whoSeen_watchlist, label) else label
+}
+
+/** [watchPartyHistoryLabel] for a member's [state]; the server leaves out members it can't speak for. */
+@Composable
+fun watchPartyHistoryLabel(state: MemberWatchState?): String = watchPartyHistoryLabel(
+    watched = state?.let { it.state in setOf("watched", "completed", "played") },
+    inProgress = state != null &&
+        (state.state in setOf("in_progress", "inprogress") || (state.positionSeconds ?: 0.0) > 0.0),
+    onWatchlist = state?.onWatchlist == true,
+)
+
+/** What each member has seen of an episode, on one line: "Ana · Watched    Ben · Not watched". */
+@Composable
+fun watchPartyMemberSummary(members: List<RoomMember>, item: ItemMemberState): String {
+    val rtl = isRightToLeftText()
+    return members.map { member ->
+        val state = item.members.firstOrNull { it.userId == member.userId && it.profileId == member.profileId }
+        val name = watchPartyDisplayName(member.displayName.trim())
+        "${if (rtl) "\u2068$name\u2069" else name} · ${watchPartyHistoryLabel(state)}"
+    }.joinToString("    ")
 }
 
 /** The lobby's "Here now" summary: "only you so far", "2 of 3 ready". */

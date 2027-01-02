@@ -10,8 +10,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionBarrier
@@ -54,13 +54,26 @@ class HistoryViewModel(
 
     fun retry() = load(reset = true)
     fun refresh() = load(reset = true, refreshing = true)
-    fun loadMore() {
+
+    private fun canLoadMore(): Boolean {
         val current = state.value
-        if (current.isLoading || current.isLoadingMore || current.isRefreshing || current.error != null || !current.hasMore) return
+        return !current.isLoading && !current.isLoadingMore && !current.isRefreshing && current.error == null && current.hasMore
+    }
+
+    fun loadMore() {
+        if (!canLoadMore()) return
         load(reset = false)
     }
 
-    private fun load(reset: Boolean, refreshing: Boolean = false) {
+    /**
+     * [loadMore] until a page adds a card or the list ends. A page can hold only
+     * titles already listed, which a grid would take for a failed page.
+     */
+    fun loadMoreCards() {
+        if (canLoadMore()) load(reset = false, untilNewCard = true)
+    }
+
+    private fun load(reset: Boolean, refreshing: Boolean = false, untilNewCard: Boolean = false) {
         if (reset) {
             generation++
             loadJob?.cancel()
@@ -72,28 +85,34 @@ class HistoryViewModel(
         state.update { it.copy(isLoading = reset && !refreshing, isRefreshing = refreshing,
             isLoadingMore = !reset, error = null) }
         loadJob = viewModelScope.launch {
-            val result = repository.listHistory(continuation = cursor)
-            currentCoroutineContext().ensureActive()
-            if (requestGeneration != generation || requestIdentity != identityTransitions.generation.value) return@launch
-            when (result) {
+            var result = repository.listHistory(continuation = cursor)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                if (requestGeneration != generation || requestIdentity != identityTransitions.generation.value) return@launch
+                val page = (result as? ApiResult.Success)?.data
+                // The repository leaves out titles an earlier page had.
+                val next = page?.continuation?.takeIf { untilNewCard && page.items.isEmpty() } ?: break
+                result = repository.listHistory(continuation = next)
+            }
+            when (val answer = result) {
                 is ApiResult.Success -> {
-                    continuation = result.data.continuation
+                    continuation = answer.data.continuation
                     hasLoadedOnce = true
                     state.update { previous ->
-                        val watches = result.data.items.associate { it.item.contentId to it.watch }
-                        previous.copy(items = (if (reset) emptyList() else previous.items) + result.data.items.map { it.item },
+                        val watches = answer.data.items.associate { it.item.contentId to it.watch }
+                        previous.copy(items = (if (reset) emptyList() else previous.items) + answer.data.items.map { it.item },
                             historyWatches = (if (reset) emptyMap() else previous.historyWatches) + watches,
                             hasMore = continuation != null, total = null,
                             isLoading = false, isRefreshing = false, isLoadingMore = false, error = null)
                     }
                 }
                 is ApiResult.Error -> state.update {
-                    val retained = if (result.error == "identity_changed") PersonalListUiState() else it
-                    retained.copy(isLoading = false, isLoadingMore = false, isRefreshing = false, error = result.text ?: UiText.Raw(result.message))
+                    val retained = if (answer.error == "identity_changed") PersonalListUiState() else it
+                    retained.copy(isLoading = false, isLoadingMore = false, isRefreshing = false, error = answer.text ?: UiText.Raw(answer.message))
                 }
                 is ApiResult.NetworkError -> state.update {
                     it.copy(isLoading = false, isLoadingMore = false, isRefreshing = false,
-                        error = result.exception.message?.let(UiText::Raw) ?: UiText.Key(SharedString.HistoryLoadFailed))
+                        error = answer.errorText())
                 }
             }
         }

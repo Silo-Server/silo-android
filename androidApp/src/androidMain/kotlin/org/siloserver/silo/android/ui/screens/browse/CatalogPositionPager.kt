@@ -44,6 +44,8 @@ class CatalogPositionPager(
     /** Pages that have arrived, by page number. A new map each time one arrives. */
     val pages: StateFlow<Map<Int, List<BrowseItem>>> = _pages.asStateFlow()
 
+    /** Every [update] so far; a page also gets the ones made while it was being read. */
+    private var updates = emptyList<(BrowseItem) -> BrowseItem>()
     private val reads = LinkedHashMap<Int, Job>()
     /** Pages whose last read failed; skipped until the retry. */
     private val failed = mutableSetOf<Int>()
@@ -67,6 +69,9 @@ class CatalogPositionPager(
         if (position < 0) return null
         return pages[position / PAGE_SIZE]?.getOrNull(position % PAGE_SIZE)
     }
+
+    /** The positions the grid last showed. */
+    val shown: IntRange get() = visible
 
     /** Whether every page holding [positions] has arrived. */
     fun isLoaded(positions: IntRange): Boolean = pageNumbers(positions).all { it in _pages.value }
@@ -97,6 +102,12 @@ class CatalogPositionPager(
         }
     }
 
+    /** Apply [change] to every title, in pages that have arrived and in ones still being read. */
+    fun update(change: (BrowseItem) -> BrowseItem) {
+        updates = updates + change
+        _pages.update { pages -> pages.mapValues { (_, items) -> items.map(change) } }
+    }
+
     /** The grid now shows [positions]: read their pages, then the ones beside them. */
     fun show(positions: IntRange) {
         val clamped = clamp(positions)
@@ -124,7 +135,17 @@ class CatalogPositionPager(
      */
     suspend fun awaitLanding(position: Int, patienceMillis: Long) {
         prepareLanding(position)
-        val target = landing ?: return
+        awaitPages(landing ?: return, patienceMillis)
+    }
+
+    /** Show [positions] and wait up to [patienceMillis] for their titles. False when some did not arrive. */
+    suspend fun awaitShown(positions: IntRange, patienceMillis: Long): Boolean {
+        show(positions)
+        awaitPages(visible, patienceMillis)
+        return isLoaded(visible)
+    }
+
+    private suspend fun awaitPages(target: IntRange, patienceMillis: Long) {
         withTimeoutOrNull(patienceMillis) {
             settled.first {
                 cancelled || isLoaded(target) || pageNumbers(target).any { it in failed }
@@ -196,6 +217,7 @@ class CatalogPositionPager(
         // immediate dispatcher.
         lateinit var job: Job
         job = scope.launch(start = CoroutineStart.LAZY) {
+            val updatesBefore = updates.size
             val items = try {
                 read(page * PAGE_SIZE, PAGE_SIZE)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -208,7 +230,8 @@ class CatalogPositionPager(
             reads.remove(page)
             if (items != null) {
                 consecutiveFailures = 0
-                _pages.update { it + (page to items) }
+                val current = updates.drop(updatesBefore).fold(items) { updated, change -> updated.map(change) }
+                _pages.update { it + (page to current) }
             } else {
                 consecutiveFailures++
                 failed += page

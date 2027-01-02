@@ -64,11 +64,19 @@ data class VideoPlaybackStartRequest(
     val versionChosen: Boolean = false,
     /** The server binds a transfer to one v3 attempt. Never carry it to retries or the next episode. */
     val remoteAttempt: String? = null,
+    /** Another screen sent this title here: [subtitleTrackIndex] is the server's number, not a position on the title page. */
+    val namesServerSubtitle: Boolean = false,
     /**
      * Audio and subtitle the viewer picked earlier in this player session,
      * laid over the target's effective tracks when it is the same series.
      */
     val carriedTrackChoices: org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? = null,
+    /**
+     * Live TV channel playback: the tuned file and the channel's position.
+     * Channel starts never use a downloaded copy or personal resume, and
+     * write no progress.
+     */
+    val channel: ChannelPlaybackContext? = null,
     /**
      * The viewer's Play or Resume, or an autoplay of the next item. A retry, a
      * renewal, a version switch or another restart in place leaves it false.
@@ -86,4 +94,24 @@ data class VideoPlaybackStartRequest(
      */
     fun allowAlternateVersions(): Boolean? =
         if (room != null || versionChosen) false else recoveryStartParams?.allowAlternateVersions
+
+    /**
+     * Where a channel start begins: the channel's position now, or the
+     * position a renewal carries when that is behind it. Null for library
+     * playback. Read when the start request is built, so the time spent
+     * preparing does not put the viewer behind the channel. [resumeOnSchedule]
+     * is [channelResume] from before the version was chosen.
+     */
+    fun channelStartPosition(resumeOnSchedule: Double? = channelResume()): Double? = channel?.let { context ->
+        val live = context.livePositionSeconds().takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        resumeOnSchedule?.let { context.offSchedule(it).coerceIn(0.0, live) } ?: live
+    }
+
+    /** The position a channel's renewal carries, on the schedule: this start may play another version than the last. */
+    fun channelResume(): Double? =
+        channel?.let { context -> resumePositionOverride?.takeIf { it.isFinite() && it >= 0.0 }?.let(context::onSchedule) }
+
+    /** This start again on the scheduled file, after [ChannelPlaybackContext.fallBackToSchedule]. */
+    fun onScheduledFile(resumeOnSchedule: Double?): VideoPlaybackStartRequest =
+        copy(resumePositionOverride = resumeOnSchedule?.coerceAtLeast(0.0))
 }

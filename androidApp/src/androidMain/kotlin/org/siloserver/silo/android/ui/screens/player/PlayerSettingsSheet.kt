@@ -19,6 +19,7 @@ import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.settings.LetterboxExpansion
 import org.siloserver.silo.domain.player.IntroSkipMode
+import org.siloserver.silo.model.settings.PlaybackSpeedOptions
 
 /**
  * Where the settings menu currently is. [Root] is one grouped list — Picture,
@@ -87,6 +88,8 @@ fun PlayerSettingsSheet(
     onOpenSubtitleStyle: () -> Unit = {},
     onOpenSleepTimer: () -> Unit = {},
     stats: PlayerStatsSnapshot = PlayerStatsSnapshot(),
+    /** How the title reaches this device: "Direct play". */
+    playMethod: String? = null,
     onOpenPlaybackStats: () -> Unit = {},
     audioDelayMs: Int = 0,
     audioDelayEnabled: Boolean = true,
@@ -227,7 +230,7 @@ fun PlayerSettingsSheet(
                         )
                         PlayerValueRow(
                             label = stringResource(CommonR.string.player_stats_title),
-                            value = stats.summaryLabel(),
+                            value = stats.summaryLabel(playMethod),
                             onClick = { handOff(onOpenPlaybackStats) },
                             separator = true,
                         )
@@ -237,7 +240,7 @@ fun PlayerSettingsSheet(
                 SettingsRoute.Speed -> if (showPlaybackSpeed) {
                     val normalSpeed = stringResource(CommonR.string.player_settings_speedNormal)
                     ChoiceGroup(
-                        options = SPEEDS,
+                        options = PlaybackSpeedOptions.presets,
                         isSelected = { isSameSpeed(it, playbackSpeed) },
                         label = { speedLabel(it) },
                         detail = { if (it == 1.0) normalSpeed else null },
@@ -350,8 +353,6 @@ private fun <T> ChoiceGroup(
     }
 }
 
-private val SPEEDS = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
-
 private fun speedLabel(speed: Double): String = "${formatPlaybackSpeed(speed)}×"
 
 @Composable
@@ -381,11 +382,9 @@ private fun formatSleepTimerSubtitle(state: SleepTimerState): String = when (sta
 }
 
 @Composable
-private fun PlayerStatsSnapshot.summaryLabel(): String {
-    val route = backendRoute ?: backendDisplayName
+private fun PlayerStatsSnapshot.summaryLabel(playMethod: String?): String {
     val waiting = stringResource(CommonR.string.player_stats_waiting)
-    return listOfNotNull(resolution, route, bitrateBps?.let(::formatStatsBitrate))
-        .take(2)
+    return listOfNotNull(playMethod, resolution)
         .joinToString(" · ")
         .ifBlank { waiting }
 }

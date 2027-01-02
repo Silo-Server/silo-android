@@ -33,26 +33,20 @@ internal fun TvConnectionSettingsRows(
         SettingsInfoRow(
             label = stringResource(R.string.settings_connection_speed),
             value = stringResource(R.string.settings_connection_skippedMetered),
+            singleLine = false,
         )
     } else {
-        val speedSummary = connectionSpeedLabel(speed.reading, now)
         val statusMsg = speed.message?.let { connectionSpeedMessageLabel(it) }
         val budgetMsg = speed.autoBudgetKbps?.let {
             stringResource(R.string.settings_connection_budget, connectionRateLabel(it))
         }
-        val caption = listOfNotNull(statusMsg, speedSummary, budgetMsg).joinToString(" · ")
-        val valueLabel = buildString {
-            if (speed.testing) {
-                append(stringResource(R.string.settings_connection_testing))
-            } else {
-                append(speedSummary)
-                append(" · ")
-                append(stringResource(R.string.settings_connection_test))
-            }
-        }
+        val caption = listOfNotNull(statusMsg, budgetMsg).joinToString(" · ")
         SettingsValueRow(
             label = stringResource(R.string.settings_connection_speed),
-            value = valueLabel,
+            supportingText = connectionSpeedLabel(speed.reading, now),
+            value = stringResource(
+                if (speed.testing) R.string.settings_connection_testing else R.string.settings_connection_test,
+            ),
             onClick = onTestSpeed,
             caption = caption,
         )

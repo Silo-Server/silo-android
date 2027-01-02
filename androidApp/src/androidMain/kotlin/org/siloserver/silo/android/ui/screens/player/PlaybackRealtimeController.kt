@@ -3,10 +3,12 @@ package org.siloserver.silo.android.ui.screens.player
 import org.siloserver.silo.network.PlaybackRealtimeClient
 import org.siloserver.silo.network.PlaybackRealtimeEvent
 import org.siloserver.silo.playback.PlaybackAction
+import org.siloserver.silo.playback.adminTransportNotice
 import org.siloserver.silo.playback.decodeMarkersUpdate
 import org.siloserver.silo.playback.decodePlaybackSubtitleReady
 import org.siloserver.silo.playback.decodePlaybackSubtitleSyncUpdated
 import org.siloserver.silo.playback.decodePlaybackSubtitleTimingChanged
+import org.siloserver.silo.playback.decodePlaybackSubtitleTranslation
 import org.siloserver.silo.playback.decidePlaybackAction
 import org.siloserver.silo.playback.isTransport
 import kotlinx.coroutines.CancellationException
@@ -46,6 +48,7 @@ class PlaybackRealtimeController(
     fun start() {
         scope.launch {
             var backoff = BACKOFF_START_MS
+            var sessionEnded = false
             while (isActive) {
                 try {
                     client.connect(sessionId).collect { event ->
@@ -56,7 +59,7 @@ class PlaybackRealtimeController(
                             }
                             is PlaybackRealtimeEvent.Command -> handleCommand(event)
                             is PlaybackRealtimeEvent.ServerEvent -> handleServerEvent(event)
-                            is PlaybackRealtimeEvent.Closed -> { /* fall through to reconnect */ }
+                            is PlaybackRealtimeEvent.Closed -> sessionEnded = event.sessionEnded
                         }
                     }
                 } catch (e: CancellationException) {
@@ -66,6 +69,7 @@ class PlaybackRealtimeController(
                     // controller die; fall through to the backoff + reconnect.
                 }
                 // socket closed / errored; back off and retry.
+                if (sessionEnded) break
                 delay(backoff)
                 backoff = (backoff * 2).coerceAtMost(BACKOFF_MAX_MS)
             }
@@ -88,7 +92,9 @@ class PlaybackRealtimeController(
         // Send the result BEFORE applying: a Stop tears the screen down (which
         // cancels this coroutine), so applying first could drop the result.
         client.sendResult(sessionId, cmd.commandId, status)
-        if (!gated && !roomRouted) applyAction(action)
+        if (gated || roomRouted) return
+        applyAction(action)
+        adminTransportNotice(cmd, action, paused = viewModel.uiState.value.isPaused)?.let(viewModel::showRemoteNotice)
     }
 
     private fun applyAction(action: PlaybackAction) {
@@ -97,7 +103,7 @@ class PlaybackRealtimeController(
             is PlaybackAction.Unpause -> viewModel.remoteUnpause()
             is PlaybackAction.TogglePlayPause -> viewModel.remoteTogglePlayPause()
             is PlaybackAction.SeekTo -> viewModel.remoteSeek(action.positionSeconds)
-            is PlaybackAction.ShowMessage -> viewModel.remoteDisplayMessage(action.message)
+            is PlaybackAction.ShowMessage -> viewModel.showRemoteNotice(action.notice)
             is PlaybackAction.Stop -> viewModel.remoteStop(action.notice)
             is PlaybackAction.SetAudioTrack -> viewModel.remoteSelectAudio(action.index)
             is PlaybackAction.SetSubtitleTrack -> viewModel.remoteSelectSubtitle(action.index)
@@ -112,6 +118,8 @@ class PlaybackRealtimeController(
                 viewModel.applySubtitleTimingChanged(decodePlaybackSubtitleTimingChanged(event))
             "subtitle_sync_updated" ->
                 viewModel.applySubtitleSyncUpdated(decodePlaybackSubtitleSyncUpdated(event))
+            "subtitle_translation_started", "subtitle_translation_cues" ->
+                decodePlaybackSubtitleTranslation(event)?.let(viewModel::applySubtitleTranslation)
             "markers_updated" -> viewModel.applyMarkersUpdate(decodeMarkersUpdate(event))
             // chapter_thumbnail_ready: no scrubber-thumbnail UI yet → nothing to update.
             else -> { /* ignore */ }

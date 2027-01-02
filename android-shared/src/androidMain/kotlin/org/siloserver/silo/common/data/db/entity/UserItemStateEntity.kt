@@ -24,7 +24,8 @@ import androidx.room.Index
  * selection survives a re-extracted track list whose ordering changed.
  *
  * `clientUpdatedAtMs` drives last-writer-wins + resume scans; `serverUpdatedAtMs`
- * is the projection's last-known server timestamp (null until first ack).
+ * marks a position the server has: null until it was sent, then the sample's own
+ * time, and later than that once the server showed it back.
  */
 @Entity(
     tableName = "user_item_state",
@@ -53,4 +54,6 @@ data class UserItemStateEntity(
     val serverUpdatedAtMs: Long?,
     /** Timestamp of the watch/progress mutation, excluding ratings and track choices. */
     val positionUpdatedAtMs: Long? = null,
+    /** The device's time since boot when the position was saved, which a changed clock doesn't touch. Null when it isn't known. */
+    val positionElapsedMs: Long? = null,
 )

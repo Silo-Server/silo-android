@@ -84,6 +84,8 @@ import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeHeadline
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.InterFamily
+import org.siloserver.silo.common.i18n.currentInterfaceLocale
+import org.siloserver.silo.util.firstInitial
 
 // Roku AccountsScreen and ServerCard at half scale (1920x1080 px to
 // 960x540dp). The rail: rows 260 wide and 44 tall, 4 apart, a 28dp mark 8 in
@@ -248,7 +250,7 @@ fun TvChangeAccountScreen(
                             modifier = Modifier
                                 .focusRequester(railRequester(AddServerKey))
                                 .focusProperties {
-                                    shown?.let { right = paneRequester(paneEntryKey(it)) }
+                                    shown?.let { end = paneRequester(paneEntryKey(it)) }
                                 }
                                 .onFocusChanged { if (it.isFocused) focusedKey = AddServerKey },
                             onClick = viewModel::onAddServer,
@@ -263,7 +265,7 @@ fun TvChangeAccountScreen(
                             selected = group.server.id == shown?.server?.id,
                             modifier = Modifier
                                 .focusRequester(railRequester(key))
-                                .focusProperties { right = paneRequester(paneEntryKey(group)) }
+                                .focusProperties { end = paneRequester(paneEntryKey(group)) }
                                 .onFocusChanged {
                                     if (it.isFocused) {
                                         focusedKey = key
@@ -291,8 +293,8 @@ fun TvChangeAccountScreen(
                                 modifier = Modifier
                                     .focusRequester(paneRequester(key))
                                     .focusProperties {
-                                        left = railRequester(serverRailKey)
-                                        right = FocusRequester.Cancel
+                                        start = railRequester(serverRailKey)
+                                        end = FocusRequester.Cancel
                                     }
                                     .onFocusChanged { if (it.isFocused) focusedKey = key },
                                 onClick = { viewModel.onAccountChosen(card, noProfileOpen = isRoot) },
@@ -304,8 +306,8 @@ fun TvChangeAccountScreen(
                             modifier = Modifier
                                 .focusRequester(paneRequester(addKey))
                                 .focusProperties {
-                                    left = railRequester(serverRailKey)
-                                    right = FocusRequester.Cancel
+                                    start = railRequester(serverRailKey)
+                                    end = FocusRequester.Cancel
                                 }
                                 .onFocusChanged { if (it.isFocused) focusedKey = addKey },
                             onClick = { viewModel.onAddAccount(group.server.id) },
@@ -451,7 +453,7 @@ private fun AccountCardRow(
     ServerCardSurface(
         title = name,
         subtitle = count,
-        initial = name.trim().first().uppercase(),
+        initial = name.firstInitial(currentInterfaceLocale()).orEmpty(),
         onClick = onClick,
         modifier = modifier,
     ) { focused ->

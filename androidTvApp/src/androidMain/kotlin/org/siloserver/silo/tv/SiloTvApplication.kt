@@ -90,6 +90,17 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Home realtime starter init failed", it)
         }
+        // Live TV capability and events. Guarded: without it the tab appears
+        // on the next visit instead of when TV channels are turned on.
+        runCatching {
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(
+                koinApp.koin.get<org.siloserver.silo.common.livetv.LiveTvForegroundStarter>(),
+            )
+            org.siloserver.silo.common.livetv.watchDeviceClockForLiveTv(this, koinApp.koin.get())
+            org.siloserver.silo.common.livetv.watchNetworkForLiveTv(this, koinApp.koin.get())
+        }.onFailure {
+            android.util.Log.w("SiloTvApplication", "Live TV starter init failed", it)
+        }
         // The androidx.startup WorkManagerInitializer is opted out in the
         // manifest; force-initialise explicitly with TvWorkerFactory now
         // that Koin is up. runCatching guards the "already initialised"
@@ -99,6 +110,27 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
             android.util.Log.i("SiloTvApplication", "WorkManager.initialize called with TvWorkerFactory")
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "WorkManager.initialize failed (already initialised?)", it)
+        }
+        // Refresh the launcher's Watch Next row whenever playback ends. Built off
+        // the main thread, since it creates the playback session managers.
+        // Guarded: without it the hourly refresh still runs.
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        ).launch {
+            runCatching {
+                val koin = koinApp.koin
+                koin.get<org.siloserver.silo.tv.watchnext.WatchNextSeeder>().seedAfterPlayback(
+                    sessions = listOf(
+                        koin.get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>().state,
+                        koin.get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>(
+                            org.siloserver.silo.common.di.AUDIOBOOK_PLAYBACK_SESSION_LIFECYCLE_QUALIFIER,
+                        ).state,
+                    ),
+                    hasTemporaryScope = koin.get<org.siloserver.silo.network.TokenManager>()::hasTemporaryScope,
+                )
+            }.onFailure {
+                android.util.Log.w("SiloTvApplication", "Watch Next playback refresh init failed: ${it::class.simpleName}")
+            }
         }
         // Use the active server's local address at home (LocalRouteController).
         // Guarded — without it every request stays on the saved address.
@@ -208,6 +240,13 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
             ).start()
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Outbox sync starter init failed", it)
+        }
+        // Compile a sideloaded install with its Baseline Profile. Guarded:
+        // without it the system compiles during idle maintenance instead.
+        runCatching {
+            org.siloserver.silo.tv.startup.BaselineProfileCompiler(this@SiloTvApplication).register()
+        }.onFailure {
+            android.util.Log.w("SiloTvApplication", "Baseline profile compiler init failed: ${it::class.simpleName}")
         }
         // Reclaim the disk and Room rows of servers the user has removed.
         // Derived from "rows with no registry entry", so it is idempotent, also

@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import org.siloserver.silo.android.ui.components.CardStyle
 import org.siloserver.silo.android.ui.components.MediaCardActions
 import org.siloserver.silo.android.ui.components.MediaRow
+import org.siloserver.silo.android.ui.components.RowTitleAction
 import org.siloserver.silo.common.i18n.sectionTitle
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SECTION_ROW_MAX_ITEMS
@@ -39,6 +40,7 @@ import org.siloserver.silo.viewmodel.HomeDismissal
  *  ([ResolvedSection.isCollectionRow]). Such a row shows nothing without it.
  * @param activeProfileId The viewing profile, which decides whether a personal
  *  collection's card names the profile that made it.
+ * @param titleActions What a long press on the title offers.
  * @param modifier Compose modifier.
  */
 @Composable
@@ -57,11 +59,12 @@ fun HomeSectionRow(
     activeProfileId: String? = null,
     /** Off on a Movies- or Series-scoped library page; see [CollectionPosterRow]. */
     showCollectionCounts: Boolean = true,
+    titleActions: List<RowTitleAction> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     if (section.isCollectionRow) {
         if (section.collections.isNotEmpty() && onCollectionClick != null) {
-            HomeCollectionRow(section, onCollectionClick, activeProfileId, showCollectionCounts, modifier)
+            HomeCollectionRow(section, onCollectionClick, activeProfileId, showCollectionCounts, titleActions, modifier)
         }
         return
     }
@@ -89,6 +92,7 @@ fun HomeSectionRow(
         items = rowItems,
         onItemClick = onItemClick,
         onExploreAllClick = onExploreAllClick?.takeIf { section.offersExploreAll },
+        titleActions = titleActions,
         // Direct resume only where a resume point exists — the CW/next-up rows.
         onItemPlay = if (useBackdrop) onItemPlay else null,
         showProgress = showProgress,
@@ -121,6 +125,7 @@ private fun HomeCollectionRow(
     onCollectionClick: (SectionCollectionCard) -> Unit,
     activeProfileId: String?,
     showCounts: Boolean,
+    titleActions: List<RowTitleAction>,
     modifier: Modifier,
 ) {
     val ownerName = rememberCollectionOwnerName(activeProfileId)
@@ -133,5 +138,6 @@ private fun HomeCollectionRow(
         },
         modifier = modifier,
         showCounts = showCounts,
+        titleActions = titleActions,
     )
 }

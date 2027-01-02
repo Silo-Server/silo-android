@@ -18,8 +18,8 @@ import org.siloserver.silo.common.player.SleepTimerState
  * Arms the sleep timer. Mirrors iOS `SleepTimerSheet` semantics:
  *  - preset rows (15/30/45/60/90) call [onStart] and close the menu,
  *  - "Cancel timer" appears while the timer is [SleepTimerState.Active],
- *  - the preset matching [defaultMinutes] carries the check, so the user's
- *    last choice is the obvious next pick.
+ *  - while it is, the preset matching [defaultMinutes] carries the check. With
+ *    the timer off nothing is checked.
  */
 @Composable
 fun SleepTimerSheet(
@@ -58,7 +58,7 @@ fun SleepTimerSheet(
                 PRESET_MINUTES.forEachIndexed { index, minutes ->
                     PlayerCheckRow(
                         label = formatDuration(minutes * 60),
-                        selected = minutes == defaultMinutes,
+                        selected = activeState is SleepTimerState.Active && minutes == defaultMinutes,
                         onClick = {
                             onStart(minutes)
                             controller.dismiss()

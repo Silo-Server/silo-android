@@ -38,8 +38,23 @@ data class OnboardingTourUiState(
      * as selected is exactly what gets saved.
      */
     val pendingChoices: Map<String, String> = emptyMap(),
+    /** Chosen along with Always on, and saved with it. */
+    val pendingSubtitleLanguage: String? = null,
+    /** The profile's preferred subtitle language, "" for none. Null when it isn't known. */
+    val profileSubtitleLanguage: String? = null,
     val finished: Boolean = false,
-)
+) {
+    /** Always on picks by the preferred language, so without one [value] has to come with one. */
+    fun needsSubtitleLanguage(step: OnboardingStep, value: String): Boolean =
+        step.setting?.key == SUBTITLE_MODE && value == ALWAYS_ON && profileSubtitleLanguage == ""
+
+    /** Whether [step] stands on Always on without a language, such as when the server preselects it. */
+    fun lacksSubtitleLanguage(step: OnboardingStep): Boolean =
+        pendingSubtitleLanguage == null && needsSubtitleLanguage(step, pendingChoices[step.id].orEmpty())
+}
+
+private const val SUBTITLE_MODE = "subtitle_mode"
+private const val ALWAYS_ON = "always"
 
 /**
  * Drives the server-driven first-run tour. Progress and completion are saved to
@@ -117,6 +132,10 @@ class OnboardingTourViewModel(
             // two round trips in front of first render.
             val stateDeferred = async { onboardingRepository.getState(scope) }
             val flowDeferred = async { onboardingRepository.getFlow(surface = "phone", scope = scope) }
+            launch {
+                val profile = profileRepository.getActiveProfile() ?: return@launch
+                if (profile.id == scope.profileId) _uiState.update { it.copy(profileSubtitleLanguage = profile.subtitleLanguage.orEmpty()) }
+            }
             val resumeStep: String?
             when (val state = stateDeferred.await()) {
                 is ApiResult.Success -> {
@@ -290,8 +309,22 @@ class OnboardingTourViewModel(
     }
 
     /** Records a tapped option locally; nothing is written until advance. */
-    fun onSettingChosen(step: OnboardingStep, value: String) {
-        _uiState.update { it.copy(pendingChoices = it.pendingChoices + (step.id to value)) }
+    fun onSettingChosen(step: OnboardingStep, value: String) = choose(step, value, subtitleLanguage = null)
+
+    /** Always on, with the preferred subtitle [language] it needs. */
+    fun onAlwaysOnWithLanguage(step: OnboardingStep, language: String) = choose(step, ALWAYS_ON, language)
+
+    /** Counts the choices made, so a save that finishes late can't clear what a newer one still has to send. */
+    private var choices = 0
+
+    private fun choose(step: OnboardingStep, value: String, subtitleLanguage: String?) {
+        choices++
+        _uiState.update {
+            it.copy(
+                pendingChoices = it.pendingChoices + (step.id to value),
+                pendingSubtitleLanguage = if (step.setting?.key == SUBTITLE_MODE) subtitleLanguage else it.pendingSubtitleLanguage,
+            )
+        }
     }
 
     /**
@@ -308,11 +341,15 @@ class OnboardingTourViewModel(
         val request = when (spec.key) {
             "quality_preference" -> UpdateProfileRequest(qualityPreference = value)
             "subtitle_language" -> UpdateProfileRequest(subtitleLanguage = value)
-            "subtitle_mode" -> UpdateProfileRequest(subtitleMode = value)
+            SUBTITLE_MODE -> UpdateProfileRequest(
+                subtitleMode = value,
+                subtitleLanguage = _uiState.value.pendingSubtitleLanguage,
+            )
             "auto_skip_intro" -> UpdateProfileRequest(autoSkipIntro = value.toBoolean())
             "auto_skip_credits" -> UpdateProfileRequest(autoSkipCredits = value.toBoolean())
             else -> return
         }
+        val sentChoices = choices
         viewModelScope.launch {
             withContext(NonCancellable) {
                 if (!scopeCurrent(scope)) return@withContext
@@ -335,7 +372,16 @@ class OnboardingTourViewModel(
                 // what this device plays back with, and Settings re-syncs
                 // from the server later. A rejected PUT here shouldn't trap
                 // the user in a tour they can't leave.
-                if (scopeCurrent(scope)) profileRepository.updateProfile(requireNotNull(scope.profileId), request)
+                if (!scopeCurrent(scope)) return@withContext
+                val saved = profileRepository.updateActiveProfile(request) is ApiResult.Success
+                if (saved) request.subtitleLanguage?.let { language ->
+                    _uiState.update {
+                        it.copy(
+                            profileSubtitleLanguage = language,
+                            pendingSubtitleLanguage = it.pendingSubtitleLanguage.takeIf { choices != sentChoices },
+                        )
+                    }
+                }
             }
         }
     }

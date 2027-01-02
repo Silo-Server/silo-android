@@ -46,6 +46,7 @@ import org.siloserver.silo.tv.ui.focus.tvControlSemantics
 import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
 import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
+import org.siloserver.silo.tv.ui.theme.LeftToRight
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.watchtogether.WATCH_PARTY_CODE_ALPHABET
 import org.siloserver.silo.watchtogether.WATCH_PARTY_CODE_LENGTH
@@ -131,64 +132,67 @@ fun TvJoinCodeDialog(
                     color = SiloOnSurface,
                 )
 
-                // One slot per character; the next one to fill is outlined.
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    (0 until JoinCodeState.LENGTH).forEach { i ->
-                        val char = state.code.getOrNull(i)
-                        val next = i == state.code.length
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(8.dp))
-                                .border(
-                                    width = if (next) 1.5.dp else 1.dp,
-                                    color = if (next) SiloOnSurface.copy(alpha = 0.7f) else PartyChromeBorder,
-                                    shape = RoundedCornerShape(8.dp),
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = char?.toString() ?: "",
-                                fontSize = 20.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                color = SiloOnSurface,
-                            )
-                        }
-                    }
-                }
-
-                // Focusable code-alphabet grid.
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    JoinCodeKeys.chunked(KEYS_PER_ROW).forEachIndexed { rowIndex, rowKeys ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            rowKeys.forEachIndexed { colIndex, ch ->
-                                JoinCodeKey(
-                                    char = ch,
-                                    // Joining is in flight, not a dead end — the
-                                    // grid keeps its focus so the ring survives a
-                                    // failed join.
-                                    controlState = TvControlState.transient(!isBusy),
-                                    onClick = { state = state.append(ch) },
-                                    modifier = if (rowIndex == 0 && colIndex == 0) {
-                                        Modifier
-                                            .weight(1f)
-                                            .focusRequester(firstKeyFocus)
-                                    } else {
-                                        Modifier.weight(1f)
-                                    },
+                // A code and its keys read left to right in every language.
+                LeftToRight {
+                    // One slot per character; the next one to fill is outlined.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        (0 until JoinCodeState.LENGTH).forEach { i ->
+                            val char = state.code.getOrNull(i)
+                            val next = i == state.code.length
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (next) 1.5.dp else 1.dp,
+                                        color = if (next) SiloOnSurface.copy(alpha = 0.7f) else PartyChromeBorder,
+                                        shape = RoundedCornerShape(8.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = char?.toString() ?: "",
+                                    fontSize = 20.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SiloOnSurface,
                                 )
                             }
-                            // Pad the final partial row so keys keep a consistent width.
-                            repeat(KEYS_PER_ROW - rowKeys.size) {
-                                Box(modifier = Modifier.weight(1f))
+                        }
+                    }
+
+                    // Focusable code-alphabet grid.
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        JoinCodeKeys.chunked(KEYS_PER_ROW).forEachIndexed { rowIndex, rowKeys ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                rowKeys.forEachIndexed { colIndex, ch ->
+                                    JoinCodeKey(
+                                        char = ch,
+                                        // Joining is in flight, not a dead end — the
+                                        // grid keeps its focus so the ring survives a
+                                        // failed join.
+                                        controlState = TvControlState.transient(!isBusy),
+                                        onClick = { state = state.append(ch) },
+                                        modifier = if (rowIndex == 0 && colIndex == 0) {
+                                            Modifier
+                                                .weight(1f)
+                                                .focusRequester(firstKeyFocus)
+                                        } else {
+                                            Modifier.weight(1f)
+                                        },
+                                    )
+                                }
+                                // Pad the final partial row so keys keep a consistent width.
+                                repeat(KEYS_PER_ROW - rowKeys.size) {
+                                    Box(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }

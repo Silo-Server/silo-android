@@ -2,6 +2,8 @@ package org.siloserver.silo.android.ui.screens.reader
 
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.errorText
+import org.siloserver.silo.common.i18n.text
 import androidx.compose.runtime.Composable
 
 internal enum class ReaderRequestKind {
@@ -36,8 +38,13 @@ internal fun readerRequestKind(url: String, serverUrl: String): ReaderRequestKin
 
 @Composable
 internal fun readerLoadErrorMessage(throwable: Throwable): String =
-    throwable.message?.takeIf { it.isNotBlank() }?.let { stringResource(CommonR.string.reader_error_openFailedDetail, it) }
+    readerNetworkErrorMessage(throwable) ?: throwable.message?.takeIf { it.isNotBlank() }?.let { stringResource(CommonR.string.reader_error_openFailedDetail, it) }
         ?: stringResource(CommonR.string.reader_error_openFailed)
+
+/** The network or timeout text when [throwable] is a failed fetch of the book, else null. */
+@Composable
+internal fun readerNetworkErrorMessage(throwable: Throwable): String? =
+    (throwable as? ReaderNetworkException)?.error?.errorText()?.text()
 
 internal inline fun <T> readerLoadResult(block: () -> T): Result<T> =
     runCatching(block)

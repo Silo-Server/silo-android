@@ -48,6 +48,8 @@ internal data class SiloMediaTransformTag(
     val runtimeCorrections: Set<String> = emptySet(),
     /** Reserve space for the original file's HTTP reads alongside the Media3 allocator. */
     val parallelRanges: Boolean = false,
+    /** Where to fetch the attached fonts of each ASS sidecar on the item, by the sidecar's URI. */
+    val subtitleFontBundles: Map<String, String> = emptyMap(),
 )
 
 internal open class DolbyVisionTransformException(

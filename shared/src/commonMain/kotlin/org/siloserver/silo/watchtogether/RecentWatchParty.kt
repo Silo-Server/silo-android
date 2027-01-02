@@ -75,14 +75,16 @@ class RecentWatchParties(
 ) {
     private val mutex = Mutex()
 
-    suspend fun current(): RecentWatchParty? = mutex.withLock {
-        val stored = readLocked() ?: return@withLock null
-        if (nowEpochMs() - stored.party.savedAtEpochMs !in 0..lifetimeMs) {
-            storage.write(null)
-            return@withLock null
-        }
-        val current = owner() ?: return@withLock null
-        stored.party.takeIf { stored.matches(current) }
+    suspend fun current(): RecentWatchParty? {
+        val stored = mutex.withLock {
+            readLocked()?.takeIf {
+                (nowEpochMs() - it.party.savedAtEpochMs in 0..lifetimeMs).also { fresh -> if (!fresh) storage.write(null) }
+            }
+        } ?: return null
+        // Outside [mutex]: sign-out holds the login's lock while [forget] waits
+        // for [mutex], so asking for the owner inside it could stop both for good.
+        val current = owner() ?: return null
+        return stored.party.takeIf { stored.matches(current) }
     }
 
     suspend fun remember(roomId: String, code: String, title: String? = null, wasHost: Boolean) {

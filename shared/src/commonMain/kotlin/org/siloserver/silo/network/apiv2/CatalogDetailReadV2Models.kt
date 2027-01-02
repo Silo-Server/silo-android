@@ -97,6 +97,7 @@ internal data class ItemDetailReadV2(
     // (and TV starts from that preview), so dropping it showed the profile's
     // defaults instead of the series choice.
     @SerialName("effective_subtitle_language") val effectiveSubtitleLanguage: String? = null,
+    @SerialName("effective_subtitle_fallback_language") val effectiveSubtitleFallbackLanguage: String? = null,
     @SerialName("effective_subtitle_mode") val effectiveSubtitleMode: String? = null,
     @SerialName("effective_show_forced_subtitles") val effectiveShowForcedSubtitles: Boolean? = null,
     @SerialName("effective_subtitle_track_signature")
@@ -105,6 +106,7 @@ internal data class ItemDetailReadV2(
     fun toDomain() = ItemDetail(
         contentId = contentId,
         effectiveSubtitleLanguage = effectiveSubtitleLanguage,
+        effectiveSubtitleFallbackLanguage = effectiveSubtitleFallbackLanguage,
         effectiveSubtitleMode = effectiveSubtitleMode,
         effectiveShowForcedSubtitles = effectiveShowForcedSubtitles,
         effectiveSubtitleTrackSignature = effectiveSubtitleTrackSignature,
@@ -251,7 +253,9 @@ internal data class FileVersionReadV2(
     @SerialName("presentation_kind") val presentationKind: String? = null,
     @SerialName("presentation_group_key") val presentationGroupKey: String? = null,
     @SerialName("presentation_part_index") val presentationPartIndex: Int? = null,
-    @SerialName("presentation_part_total") val presentationPartTotal: Int? = null
+    @SerialName("presentation_part_total") val presentationPartTotal: Int? = null,
+    @SerialName("multi_episode_start") val multiEpisodeStart: Int = 0,
+    @SerialName("multi_episode_end") val multiEpisodeEnd: Int = 0
 ) {
     fun toDomain() = FileVersion(
         fileId = checkedIntId(fileId),
@@ -277,6 +281,8 @@ internal data class FileVersionReadV2(
         presentationGroupKey = presentationGroupKey,
         presentationPartIndex = presentationPartIndex,
         presentationPartTotal = presentationPartTotal,
+        multiEpisodeStart = multiEpisodeStart,
+        multiEpisodeEnd = multiEpisodeEnd,
     )
 }
 

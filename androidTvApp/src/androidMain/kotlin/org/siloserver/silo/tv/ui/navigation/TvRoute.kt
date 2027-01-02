@@ -1,6 +1,9 @@
 package org.siloserver.silo.tv.ui.navigation
 
+import android.os.Bundle
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.repository.SavedServerCheck
+import org.siloserver.silo.repository.ServerRecoveryReason
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -19,6 +22,22 @@ sealed class TvRoute(val route: String) {
     // --- Auth flow (no drawer) ---
     data object ServerSetup : TvRoute("server_setup")
     data object ServerList : TvRoute("server_list")
+
+    /** A saved server answers but can't be used as saved. */
+    data class ServerRecovery(val problem: SavedServerCheck.Recovery) :
+        TvRoute("server_recovery/${problem.serverId}/${problem.reason.name}") {
+        companion object {
+            const val ROUTE = "server_recovery/{server}/{reason}"
+
+            /** The page whose [ROUTE] arguments these are. */
+            fun of(arguments: Bundle?) = ServerRecovery(
+                SavedServerCheck.Recovery(
+                    serverId = arguments?.getString("server").orEmpty(),
+                    reason = ServerRecoveryReason.valueOf(arguments?.getString("reason").orEmpty()),
+                ),
+            )
+        }
+    }
 
     /**
      * Change Account (owner decision 2026-11-02): saved servers and their
@@ -91,6 +110,10 @@ sealed class TvRoute(val route: String) {
             const val ARG_REPORT_ID = "reportId"
         }
     }
+
+    // --- Live TV (no drawer, immersive) ---
+    /** The Live TV guide. Shows "not available" when this profile has no Live TV. */
+    data object LiveTv : TvRoute("live_tv")
 
     // --- Detail & player (no drawer, immersive) ---
     data class ItemDetail(
@@ -315,18 +338,23 @@ sealed class TvRoute(val route: String) {
     /**
      * A Home row's full page ([libraryId] null) or a library row's, opened
      * from the row's "Explore all" card and titled with the row's title.
+     * [isCollection] marks a row of one collection's titles.
      */
     data class SectionBrowse(
         val sectionId: String,
         val title: String,
         val libraryId: Int? = null,
         val mediaScope: String? = null,
+        val isCollection: Boolean = false,
     ) : TvRoute(
         "section/${sectionId.routeEncode()}?title=${title.routeEncode()}" +
-            "&libraryId=${libraryId?.toString().orEmpty()}&mediaScope=${mediaScope.orEmpty().routeEncode()}",
+            "&libraryId=${libraryId?.toString().orEmpty()}&mediaScope=${mediaScope.orEmpty().routeEncode()}" +
+            "&collection=$isCollection",
     ) {
         companion object {
-            const val ROUTE = "section/{sectionId}?title={title}&libraryId={libraryId}&mediaScope={mediaScope}"
+            const val ROUTE =
+                "section/{sectionId}?title={title}&libraryId={libraryId}&mediaScope={mediaScope}&collection={collection}"
+            const val ARG_COLLECTION = "collection"
             const val ARG_SECTION_ID = "sectionId"
             const val ARG_TITLE = "title"
             const val ARG_LIBRARY_ID = "libraryId"

@@ -14,9 +14,8 @@ internal val SharedString.resId: Int
     get() = when (this) {
         SharedString.NetworkError -> R.string.catalog_error_network
         SharedString.NetworkErrorPleaseCheck -> R.string.catalog_error_networkPleaseCheck
-        SharedString.NetworkErrorDetail -> R.string.catalog_error_networkDetail
-        SharedString.NetworkErrorUnknown -> R.string.catalog_error_networkUnknown
         SharedString.RequestTimeout -> R.string.catalog_error_timeout
+        SharedString.ServerErrorTryAgain -> R.string.error_internal_error
         SharedString.ServerUpdateRequired -> R.string.update_body
         SharedString.PasswordChangeRequired -> R.string.shell_error_temporaryPassword
         SharedString.PasswordChangeLead -> R.string.signIn_passwordChange_lead
@@ -34,6 +33,16 @@ internal val SharedString.resId: Int
         SharedString.PasswordNotChanged -> R.string.signIn_passwordChange_error_notChanged
         SharedString.ProfileChooseLibrary -> R.string.profiles_access_error_chooseLibrary
         SharedString.ProfileAnyRating -> R.string.profiles_access_anyRating
+        SharedString.ProfileRatingG -> R.string.newProfile_rating_g
+        SharedString.ProfileRatingPg -> R.string.newProfile_rating_pg
+        SharedString.ProfileRatingPg13 -> R.string.newProfile_rating_pg13
+        SharedString.ProfileRatingR -> R.string.newProfile_rating_r
+        SharedString.ProfileNoLimit -> R.string.profiles_edit_noLimit
+        SharedString.AllowedTitlesFailed -> R.string.web_profiles_allowedTitles_titlesFailed
+        SharedString.AllowedCollectionsFailed -> R.string.web_profiles_allowedTitles_collectionsFailed
+        SharedString.AllowedTitlesSearchFailed -> R.string.web_profiles_allowedTitles_searchFailed
+        SharedString.AllowTitleFailed -> R.string.web_profiles_allowances_setTitleFailed
+        SharedString.AllowCollectionFailed -> R.string.web_profiles_allowances_setCollectionFailed
         SharedString.ProfileCeilingAny -> R.string.profiles_access_ceilingAny
         SharedString.ProfileCeiling -> R.string.profiles_access_ceiling
         SharedString.ProfileLibrariesFailed -> R.string.newProfile_librariesFailed
@@ -42,6 +51,8 @@ internal val SharedString.resId: Int
         SharedString.PinWrong -> R.string.pin_wrong
         SharedString.PinIncorrect -> R.string.pin_error_incorrect
         SharedString.PinNetworkError -> R.string.pin_error_network
+        SharedString.CardYearRange -> R.string.shell_card_yearRange
+        SharedString.CardYearsToPresent -> R.string.shell_card_yearsToPresent
         SharedString.HomeLoadFailed -> R.string.home_error_loadFailed
         SharedString.HomeSignedOut -> R.string.home_error_signedOut
         SharedString.HomeEditorLoadFailed -> R.string.home_editor_loadFailed
@@ -51,12 +62,13 @@ internal val SharedString.resId: Int
         SharedString.CalendarSignedOut -> R.string.calendar_error_signedOut
         SharedString.BoxSetLoadFailed -> R.string.boxSets_error_loadFailed
         SharedString.CollectionsLoadFailed -> R.string.collections_error_loadCollections
+        SharedString.CollectionChangeUnconfirmed -> R.string.collections_error_unconfirmedChange
+        SharedString.CollectionPinUpdateFailed -> R.string.collections_pin_updateFailed
         SharedString.RecommendationsLoadFailed -> R.string.home_forYou_loadFailed
         SharedString.RecommendationsSignedOut -> R.string.home_forYou_signedOut
         SharedString.RowLoadFailed -> R.string.rowPage_loadFailed
         SharedString.RowSignedOut -> R.string.rowPage_signedOut
         SharedString.PersonalListLoadFailed -> R.string.personal_error_loadFailed
-        SharedString.HistoryLoadFailed -> R.string.personal_history_error_loadFailed
         SharedString.HistoryExpired -> R.string.personal_history_error_expired
         SharedString.HistoryInvalidPagination -> R.string.personal_history_error_invalidPagination
         SharedString.NotificationsRefreshFailed -> R.string.notifications_error_refresh
@@ -275,6 +287,7 @@ internal val SharedString.resId: Int
         SharedString.LanguageUnset -> R.string.settings_languageUnset
         SharedString.AudioLanguageUnset -> R.string.settingsManifest_playback_audio_language_unsetLabel
         SharedString.SubtitleLanguageUnset -> R.string.settingsManifest_playback_subtitle_language_unsetLabel
+        SharedString.SubtitleFallbackLanguageUnset -> R.string.settingsManifest_playback_subtitle_fallback_language_unsetLabel
         SharedString.MetadataLanguageUnset -> R.string.settingsManifest_catalog_metadata_language_unsetLabel
         SharedString.AppLanguageUnset -> R.string.settingsManifest_ui_app_language_unsetLabel
         SharedString.FilterDecade -> R.string.filters_decade
@@ -335,6 +348,18 @@ internal val SharedString.resId: Int
         SharedString.OverlayCancelled -> R.string.overlays_cancelled
         SharedString.OverlayUpcoming -> R.string.overlays_upcoming
         SharedString.OverlayCertifiedFresh -> R.string.overlays_certifiedFresh
+
+        SharedString.PlayerAdminPausedTitle -> R.string.player_notice_adminPausedTitle
+        SharedString.PlayerAdminPaused -> R.string.player_notice_adminPaused
+        SharedString.PlayerAdminResumedTitle -> R.string.player_notice_adminResumedTitle
+        SharedString.PlayerAdminResumed -> R.string.player_notice_adminResumed
+        SharedString.PlayerAdminSeekedTitle -> R.string.player_notice_adminSeekedTitle
+        SharedString.PlayerAdminSeeked -> R.string.player_notice_adminSeeked
+        SharedString.PlayerAdminMessageTitle -> R.string.player_notice_adminMessageTitle
+        SharedString.PlayerAdminStopped -> R.string.player_notice_adminStopped
+        SharedString.PlayerAdminEnded -> R.string.player_notice_adminEnded
+        SharedString.PlayerServerMessageTitle -> R.string.player_notice_serverMessageTitle
+        SharedString.PlayerServerMessage -> R.string.player_notice_serverMessage
     }
 
 /** The generated plurals resource for this key. */

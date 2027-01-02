@@ -78,7 +78,7 @@ Experimental on Android phone and Android TV. Turn on Settings → Experimental 
 WorkManager-backed downloads of video, audiobooks, and books to public device storage (scoped `MediaStore` on API 30+), preserving original filenames/formats so other apps can discover and open them. Metadata lives in Room, local playback/read paths work without a server session, and the app can boot straight to Downloads when launched offline. Download monitoring supports subscription-style queues and **Reclaim Watched** cleanup for completed items that have been watched/read/listened.
 
 ### 📚 Library, browse & discovery (phone + TV)
-- **Phone navigation** — Home, Libraries, For You, Calendar, and Downloads when the active profile has downloads. Video / Audio / Reading are library modes, not bottom-nav tabs.
+- **Phone navigation** — Home, Libraries, For You, Calendar, Live (when the server offers Live TV to the active profile), and Downloads when the active profile has downloads. On phones, the bar holds five tabs, so Live takes Calendar's place and Calendar moves to the profile menu; tablets and open foldables show all six. Video / Audio / Reading are library modes, not bottom-nav tabs.
 - **TV navigation** — Search, then Home, visible media-type tabs derived from server libraries (Movies/Series/Music/Audiobooks), For You, and Calendar. Requests sits in the profile menu. Reading/ebooks are intentionally excluded from TV.
 - **Home** with Continue Watching, Recently Added/Released, and server-curated recommendation rows.
 - **Browse** with genre/rating filters, sorting, and infinite-scroll grids; **collections** are browse-only in the Android clients, while collection authoring/management remains web-only.

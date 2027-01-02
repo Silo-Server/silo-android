@@ -22,6 +22,13 @@ interface CatalogCacheDao {
     """)
     suspend fun deleteSections(serverId: String, accountId: String, profileId: String, legacy: String, sized: String)
 
+    /** [key], and [key] with a screen size after its `@`. */
+    @Query("""
+        SELECT cacheKey FROM catalog_cache WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId
+        AND (cacheKey = :key OR substr(cacheKey, 1, length(:key) + 1) = :key || '@')
+    """)
+    suspend fun sizedKeys(serverId: String, accountId: String, profileId: String, key: String): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(row: CatalogCacheEntity)
 

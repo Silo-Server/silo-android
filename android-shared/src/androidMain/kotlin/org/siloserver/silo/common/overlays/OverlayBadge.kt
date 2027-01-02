@@ -4,7 +4,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.MutableFloatState
@@ -22,17 +21,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asAndroidPath
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.IntrinsicMeasurable
 import androidx.compose.ui.layout.IntrinsicMeasureScope
@@ -48,6 +44,7 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -61,6 +58,8 @@ import coil3.size.Size as CoilSize
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.uppercaseForUi
+import org.siloserver.silo.common.ui.LabelText
+import org.siloserver.silo.common.ui.plainBackground
 import org.siloserver.silo.overlays.CardOverlayPrefs
 import org.siloserver.silo.overlays.OverlayBadgePaint
 import org.siloserver.silo.overlays.OverlayColor
@@ -209,6 +208,8 @@ internal class OverlayMetrics(
                 trim = LineHeightStyle.Trim.Both,
             ),
             platformStyle = PlatformTextStyle(includeFontPadding = false),
+            // Badge text is only a few pixels tall, so letters rounded to whole pixels look unevenly spaced.
+            textMotion = TextMotion.Animated,
             shadow = shadow,
         )
 }
@@ -371,7 +372,7 @@ private fun TextBadge(
                 iconId != null -> OverlayIcon(iconId, wordmark, textColor, metrics, shadow)
             }
             if (shown != null) {
-                BasicText(
+                LabelText(
                     text = shown,
                     style = style,
                     maxLines = 1,
@@ -380,13 +381,13 @@ private fun TextBadge(
                 )
             }
             if (stackedScoreFallback) {
-                BasicText(
+                LabelText(
                     text = if (preset.uppercase) sourceMark.uppercaseForUi() else sourceMark,
                     style = style,
                     maxLines = 1,
                     softWrap = false,
                 )
-                BasicText(
+                LabelText(
                     text = if (preset.uppercase) score.uppercaseForUi() else score,
                     style = style,
                     maxLines = 1,
@@ -511,15 +512,12 @@ internal data class BadgeMeasurePolicy(
     }
 }
 
-/** A CSS `box-shadow` (spread 0) in pixels. */
-private class BoxShadow(val color: Color, val dx: Float, val dy: Float, val radius: Float)
-
 /**
  * A badge's fill, border, accent bar and box shadow. Lengths in pixels; the
  * border sits inside the box, as CSS draws it. A rail tab has square corners
  * and no border on the edge side.
  */
-private class BadgeFrame(
+private data class BadgeFrame(
     val background: Color,
     val border: Color?,
     val accentBar: Color?,
@@ -531,9 +529,14 @@ private class BadgeFrame(
     val boxShadow: BoxShadow?,
 ) {
     fun draw(scope: CacheDrawScope): DrawResult = with(scope) {
+        if (size.width <= 0f || size.height <= 0f) return onDrawBehind {}
+        val image = BoxShadowImage.shared(this@BadgeFrame to size) { image(size) }
+        onDrawBehind { image?.draw(this) }
+    }
+
+    private fun image(size: Size): BoxShadowImage? {
         val w = size.width
         val h = size.height
-        if (w <= 0f || h <= 0f) return onDrawBehind {}
         val r = min(radius ?: (h / 2f), min(w, h) / 2f)
         val left = if (rail == OverlayRail.Left) 0f else r
         val right = if (rail == OverlayRail.Right) 0f else r
@@ -577,31 +580,17 @@ private class BadgeFrame(
         } else {
             null
         }
-        // A hardware canvas draws a shadow layer under shapes only from API 28;
-        // before that it draws text shadows only. On API 24-27 badges draw no
-        // box shadow: the black shape the layer hangs off is clipped away
-        // below, so nothing else shows. Text shadows draw on every level.
-        val shadowPaint = boxShadow?.let { shadow ->
-            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.BLACK
-                setShadowLayer(max(shadow.radius, Float.MIN_VALUE), shadow.dx, shadow.dy, shadow.color.toArgb())
+        // Bare text (minimal, edge band) has no box to draw.
+        val box: (DrawScope.() -> Unit)? = if (background.alpha > 0f || ring != null) {
+            {
+                if (background.alpha > 0f) drawPath(outer, background)
+                if (ring != null && border != null) drawPath(ring, border)
+                if (bar != null && accentBar != null) drawPath(bar, accentBar)
             }
+        } else {
+            null
         }
-        val androidOuter = if (shadowPaint != null) outer.asAndroidPath() else null
-        onDrawBehind {
-            if (shadowPaint != null && androidOuter != null) {
-                // CSS draws a box shadow only outside the box.
-                drawIntoCanvas { canvas ->
-                    canvas.save()
-                    canvas.clipPath(outer, ClipOp.Difference)
-                    canvas.nativeCanvas.drawPath(androidOuter, shadowPaint)
-                    canvas.restore()
-                }
-            }
-            if (background.alpha > 0f) drawPath(outer, background)
-            if (ring != null && border != null) drawPath(ring, border)
-            if (bar != null && accentBar != null) drawPath(bar, accentBar)
-        }
+        return BoxShadowImage.of(outer, size, listOfNotNull(boxShadow), box)
     }
 }
 
@@ -620,13 +609,13 @@ private fun SourceChip(mark: String, color: OverlayColor, metrics: OverlayMetric
             letterSpacingEm = metrics.preset.letterSpacingEm,
         )
     }
-    BasicText(
+    LabelText(
         text = mark,
         style = style,
         maxLines = 1,
         softWrap = false,
         modifier = Modifier
-            .background(color.toCompose(), shape)
+            .plainBackground(color.toCompose(), shape)
             .padding(
                 horizontal = with(density) { (em * 0.35f).toDp() },
                 vertical = with(density) { (em * 0.15f).toDp() },
@@ -652,7 +641,7 @@ private fun OverlayIcon(iconId: OverlayIconId, wordmark: String?, tint: Color, m
                 letterSpacingEm = if (iconId == OverlayIconId.Atmos) ATMOS_TRACKING else 0.0,
             ).copy(lineHeight = metrics.fixedSize(size.toFloat()))
         }
-        BasicText(text = wordmark, style = style, maxLines = 1, softWrap = false)
+        LabelText(text = wordmark, style = style, maxLines = 1, softWrap = false)
     } else {
         val density = LocalDensity.current
         OverlayIconGlyph(iconId = iconId, size = with(density) { size.toDp() }, tint = tint)

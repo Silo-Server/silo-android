@@ -4,13 +4,20 @@ import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.foundation.gestures.DraggableAnchors
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.anchoredDraggable
+import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,19 +25,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -38,11 +43,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.filterNotNull
 import org.siloserver.silo.android.ui.theme.SiloBorder
 import org.siloserver.silo.android.ui.theme.SiloOnSurface
 import org.siloserver.silo.android.ui.theme.SiloSecondaryText
@@ -62,10 +73,9 @@ import org.siloserver.silo.model.request.requestPosterUrl
 /**
  * One request in a grouped list: poster, title, meta line, the stage track,
  * and a status line. The trailing slot is Open (in the library) or a
- * disclosure chevron. Swipe left or long-press to cancel while
- * the request waits for approval.
+ * disclosure chevron. While the request waits for approval, a swipe reveals a
+ * Cancel button and a long press offers the same in a menu.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MyRequestRow(
     record: MediaRequest,
@@ -74,39 +84,20 @@ internal fun MyRequestRow(
     isBusy: Boolean = false,
     onOpenInLibrary: (() -> Unit)? = null,
     onCancel: (() -> Unit)? = null,
+    /** Whether a swipe has the row's Cancel button showing; the list keeps one row open at a time. */
+    cancelRevealed: Boolean = false,
+    onCancelRevealedChange: (Boolean) -> Unit = {},
     /** Offered only on a failed request that delivered nothing; the caller confirms first. */
     onRemove: (() -> Unit)? = null,
     showDivider: Boolean = false,
 ) {
     val progress = RequestProgress.of(record)
-    val latestCancel by rememberUpdatedState(onCancel)
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) latestCancel?.invoke()
-            // The row leaves when the list re-reads; it never dismisses itself.
-            false
-        },
-    )
     var menuOpen by remember { mutableStateOf(false) }
-    SwipeToDismissBox(
-        state = dismissState,
+    SwipeToRevealCancel(
+        isOpen = cancelRevealed,
+        onOpenChange = onCancelRevealedChange,
+        onCancel = onCancel?.takeUnless { isBusy },
         modifier = modifier,
-        enableDismissFromStartToEnd = false,
-        enableDismissFromEndToStart = onCancel != null && !isBusy,
-        backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(RequestColors.Rose)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Text(stringResource(CommonR.string.requests_row_swipeCancel), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                }
-            }
-        },
     ) {
         Column(modifier = Modifier.background(SiloSurfaceContainer)) {
             if (showDivider) HorizontalDivider(modifier = Modifier.padding(start = 74.dp), color = SiloBorder.copy(alpha = 0.55f))
@@ -123,7 +114,7 @@ internal fun MyRequestRow(
                         .alpha(if (isBusy) 0.45f else 1f)
                         .combinedClickable(
                             enabled = !isBusy,
-                            onClick = onOpen,
+                            onClick = { if (cancelRevealed) onCancelRevealedChange(false) else onOpen() },
                             onLongClick = if (onCancel != null || onRemove != null) ({ menuOpen = true }) else null,
                         ),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -171,6 +162,61 @@ internal fun MyRequestRow(
                 onRemove?.let { RoseMenuItem(stringResource(CommonR.string.requests_row_removeRequest), Icons.Outlined.Delete) { menuOpen = false; it() } }
             }
         }
+    }
+}
+
+/**
+ * Swiping [content] toward its start edge uncovers a Cancel button and stops
+ * there, however far or fast the swipe. Only tapping the button cancels.
+ */
+@Composable
+private fun SwipeToRevealCancel(
+    isOpen: Boolean,
+    onOpenChange: (Boolean) -> Unit,
+    /** Null while the row can't be cancelled, which closes it and turns the swipe off. */
+    onCancel: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val canCancel = onCancel != null
+    val state = remember { AnchoredDraggableState(initialValue = false) }
+    val latestOpenChange by rememberUpdatedState(onOpenChange)
+    LaunchedEffect(state) {
+        // Reports the first value too, since a row that comes back into the list starts closed. Waits
+        // out the closing slide, so a row caught partway and let go open is reported open again.
+        snapshotFlow { state.settledValue.takeUnless { state.isAnimationRunning } }
+            .filterNotNull()
+            .collect { latestOpenChange(it) }
+    }
+    val mayStayOpen = isOpen && canCancel
+    LaunchedEffect(mayStayOpen) {
+        if (!mayStayOpen) state.animateTo(false)
+    }
+    Box(modifier) {
+        if (onCancel != null) {
+            Box(Modifier.matchParentSize().background(RequestColors.Rose), contentAlignment = Alignment.CenterEnd) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .onSizeChanged { size ->
+                            state.updateAnchors(DraggableAnchors { false at 0f; true at -size.width.toFloat() })
+                        }
+                        // Covered by the row until it is open, so a screen reader skips it.
+                        .then(if (isOpen) Modifier.clickable(role = Role.Button) { onOpenChange(false); onCancel() } else Modifier.clearAndSetSemantics {})
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Text(stringResource(CommonR.string.requests_row_swipeCancel), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+            }
+        }
+        Box(
+            Modifier
+                .offset { IntOffset(state.offset.takeUnless { it.isNaN() }?.roundToInt() ?: 0, 0) }
+                .anchoredDraggable(state, Orientation.Horizontal, enabled = canCancel),
+        ) { content() }
     }
 }
 

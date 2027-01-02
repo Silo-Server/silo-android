@@ -5,8 +5,10 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
@@ -53,6 +55,33 @@ class ProfileSwitchTeardownTest {
         )
     }
 
+    /** Whoever holds the phone at Who's Watching must not get back in without the PIN. */
+    @Test
+    fun theProfileAndItsPinProofAreGoneBeforeThePickerOpens() = runTest {
+        val tokens = TokenManagerImpl()
+        tokens.setProfileIdentity("locked", "pin-proof")
+        var atFlush: String? = null
+        val settings = object : PlayerSettingsStore by idle<PlayerSettingsStore>() {
+            override suspend fun flushPendingDeviceSettings() {
+                atFlush = tokens.getProfileId()
+            }
+        }
+        var atStop: String? = null
+        var atPicker: Pair<String?, String?>? = null
+
+        val switch = teardown(settings, tokens = tokens)
+        switch.switchProfile(
+            endPlayback = {
+                delay(1_000)
+                atStop = tokens.getProfileId()
+            },
+        ) { atPicker = runBlocking { tokens.getProfileId() to tokens.getProfileToken() } }
+
+        assertEquals("locked", atFlush, "settings are pushed as the profile they were made on")
+        assertEquals("locked", atStop, "playback ends as the profile it was playing for")
+        assertEquals(null to null, atPicker)
+    }
+
     @Test
     fun aFlushThatCannotFinishDoesNotBlockTheSwitch() = runTest {
         var left = false
@@ -70,10 +99,13 @@ class ProfileSwitchTeardownTest {
         settings: PlayerSettingsStore,
         onClear: (String) -> Unit = {},
         flushTimeoutMs: Long = 5_000,
+        tokens: TokenManagerImpl = TokenManagerImpl(),
+        profiles: ProfileRepository = ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), tokens),
     ) = ProfileSwitchTeardown(
+        profileRepository = profiles,
         playerSettingsStore = settings,
         overlayPrefsStore = recordingClear("overlays", onClear),
-        activeProfileStore = ActiveProfileStore(ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), TokenManagerImpl())),
+        activeProfileStore = ActiveProfileStore(profiles),
         cardPresentationStore = recordingClear("cards", onClear),
         seekIntervalStore = recordingClear<SeekIntervalStore>("seek", onClear),
         titleArtStore = recordingClear<TitleArtStore>("titleArt", onClear),

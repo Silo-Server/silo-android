@@ -279,7 +279,7 @@ data class ItemDetail(
     @SerialName("user_data") val userData: LeafItemUserData? = null,
     /** The profile's flags for this title; the detail page reads only [MediaItemUserState.notInterested] from it. */
     @SerialName("user_state") val userState: MediaItemUserState? = null,
-    /** The current user's personal star rating (1-5), when set. */
+    /** The current user's own rating, 1 to 10 (two per star), when set. */
     @SerialName("user_rating") val userRating: Int? = null,
     val versions: List<FileVersion> = emptyList(),
     @SerialName("playback_variants") val playbackVariants: List<PlaybackVariant> = emptyList(),
@@ -290,6 +290,7 @@ data class ItemDetail(
      * contract default. Same fields as [WatchDetail]'s.
      */
     @SerialName("effective_subtitle_language") val effectiveSubtitleLanguage: String? = null,
+    @SerialName("effective_subtitle_fallback_language") val effectiveSubtitleFallbackLanguage: String? = null,
     @SerialName("effective_subtitle_mode") val effectiveSubtitleMode: String? = null,
     @SerialName("effective_show_forced_subtitles") val effectiveShowForcedSubtitles: Boolean? = null,
     @SerialName("effective_subtitle_track_signature")
@@ -422,6 +423,9 @@ data class FileVersion(
     @SerialName("presentation_group_key") val presentationGroupKey: String? = null,
     @SerialName("presentation_part_index") val presentationPartIndex: Int? = null,
     @SerialName("presentation_part_total") val presentationPartTotal: Int? = null,
+    /** The first and last episode a file named S01E02-E03 plays ([EpisodeRange.isMultiEpisode]); 0 for a single one. */
+    @SerialName("multi_episode_start") val multiEpisodeStart: Int = 0,
+    @SerialName("multi_episode_end") val multiEpisodeEnd: Int = 0,
     @SerialName("edition_raw") val editionRaw: String? = null,
     @SerialName("edition_key") val editionKey: String? = null,
     val intro: TimeRange? = null,
@@ -492,6 +496,9 @@ data class VideoTrack(
     val bitrate: Int? = null,
     val hdr: Boolean = false,
     @SerialName("hdr_format") val hdrFormat: String? = null,
+    /** The server's class of the dynamic range: "SDR", "HDR10", "HDR10Plus", "HLG", "DOVIWithHDR10", … */
+    @SerialName("video_range_type") val videoRangeType: String? = null,
+    @SerialName("hdr10_plus") val hdr10Plus: Boolean = false,
     val profile: String? = null,
     val level: String? = null,
     @SerialName("bit_depth") val bitDepth: Int? = null,
@@ -757,6 +764,7 @@ data class WatchDetail(
     @SerialName("episode_labels") val episodeLabels: String? = null,
     @SerialName("air_date") val airDate: String? = null,
     @SerialName("effective_subtitle_language") val effectiveSubtitleLanguage: String? = null,
+    @SerialName("effective_subtitle_fallback_language") val effectiveSubtitleFallbackLanguage: String? = null,
     @SerialName("effective_subtitle_mode") val effectiveSubtitleMode: String? = null,
     @SerialName("effective_show_forced_subtitles") val effectiveShowForcedSubtitles: Boolean? = null,
     /** The subtitle track this profile last chose for the series (or movie); absent when none. */

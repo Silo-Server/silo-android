@@ -21,6 +21,8 @@ internal data class MobilePlayerRouteIntent(
     val audioTrackIndex: Int? = null,
     val subtitleTrackIndex: Int? = null,
     val resumePositionSeconds: Double? = null,
+    /** The viewer's choice between the saved copy and the stream; null when they weren't asked. */
+    val source: PlaySource? = null,
     val fileIsExplicit: Boolean = fileId != null,
     val qualityIsExplicit: Boolean = quality != null,
     val audioTrackIsExplicit: Boolean = audioTrackIndex != null,
@@ -36,6 +38,10 @@ internal data class MobilePlayerRouteTarget(
     val audioTrackIndex: Int?,
     val subtitleTrackIndex: Int?,
     val resumePositionSeconds: Double?,
+    /** Where the video is now. Null until this title has started, when the player still holds the last one's place. */
+    val positionSeconds: Double?,
+    /** Where it plays from. Null while that isn't decided. */
+    val source: PlaySource?,
 )
 
 /**
@@ -77,6 +83,7 @@ internal class MobilePlayerRouteIntentState {
         audioTrackIndex: Int?,
         subtitleTrackIndex: Int?,
         resumePositionSeconds: Double?,
+        source: PlaySource? = null,
         preserveCurrent: Boolean,
     ) {
         clearPendingTrackSelections()
@@ -88,6 +95,7 @@ internal class MobilePlayerRouteIntentState {
             audioTrackIndex = audioTrackIndex,
             subtitleTrackIndex = subtitleTrackIndex,
             resumePositionSeconds = resumePositionSeconds,
+            source = source,
         )
         versionSelection = null
     }
@@ -217,6 +225,8 @@ internal fun mobilePlayerRouteTarget(
             audioTrackIndex = intent.audioTrackIndex,
             subtitleTrackIndex = intent.subtitleTrackIndex,
             resumePositionSeconds = intent.resumePositionSeconds,
+            positionSeconds = state.position.takeUnless { state.awaitingFirstFrame },
+            source = intent.source,
         )
     }
 
@@ -234,6 +244,8 @@ internal fun mobilePlayerRouteTarget(
         audioTrackIndex = state.selectedAudioIndex.takeIf { it in state.audioTracks.indices },
         subtitleTrackIndex = catalogSubtitleOrdinal,
         resumePositionSeconds = intent.resumePositionSeconds,
+        positionSeconds = state.position,
+        source = if (state.isLocalFilePlayback()) PlaySource.Download else PlaySource.Stream,
     )
 }
 

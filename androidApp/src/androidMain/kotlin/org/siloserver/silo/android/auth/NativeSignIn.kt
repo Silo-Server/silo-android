@@ -240,6 +240,8 @@ data class PendingNativeSignIn(
      * process being killed while the browser is open. Linking requires one.
      */
     val loginSessionId: String? = null,
+    /** Its sign-in page is gone ([NativeSignInCoordinator.retireSignIn]): the redirect signs nobody in. */
+    val retired: Boolean = false,
 ) {
     override fun toString(): String =
         "PendingNativeSignIn(purpose=$purpose, serverEntryId=$serverEntryId, providerName=$providerName, <secrets redacted>)"

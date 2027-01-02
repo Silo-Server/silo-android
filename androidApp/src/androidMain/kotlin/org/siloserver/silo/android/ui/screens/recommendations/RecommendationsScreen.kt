@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.recommendations
 
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.components.ReportTabHeaderScrim
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,7 @@ import org.siloserver.silo.android.ui.screens.personal.rememberPersonalListContr
 import org.siloserver.silo.viewmodel.PersonalListUiState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.screens.home.HomeSectionRow
@@ -64,6 +66,7 @@ internal fun RecommendationsScreen(
     viewModel: RecommendationsViewModel,
 ) {
     val state by viewModel.uiState.collectAsState()
+    OnTabReselected(menu.scrollToTop)
     val sections = remember(state.sections, menu.media) {
         if (menu.media == ForYouMedia.All) state.sections else state.sections.mapNotNull { section ->
             val items = section.items.filter { menu.media.includes(it.type) }
@@ -125,6 +128,7 @@ internal fun RecommendationsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 24.dp, vertical = contentTopPadding + 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
                 Icon(
@@ -137,12 +141,14 @@ internal fun RecommendationsScreen(
                     text = state.error?.text() ?: stringResource(CommonR.string.home_forYou_loadFailed),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = stringResource(CommonR.string.home_forYou_loadFailedBody),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(20.dp))
                 Button(onClick = { viewModel.loadRecommendations() }) {
@@ -183,7 +189,13 @@ internal fun RecommendationsScreen(
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     items(sections, key = { it.id }) { section ->
-                        HomeSectionRow(section = section, onItemClick = onItemClick)
+                        HomeSectionRow(
+                            section = section,
+                            onItemClick = onItemClick,
+                            onSetWatched = viewModel::setWatched,
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onToggleWatchlist = viewModel::toggleWatchlist,
+                        )
                     }
                 }
             }

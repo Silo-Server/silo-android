@@ -10,6 +10,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -27,6 +28,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -71,15 +73,40 @@ class TvProfileSelectionManageGateTest {
         assertNull(picker.uiState.first { !it.isLoading }.deleteCandidate)
     }
 
-    private fun createProfileRepository(profiles: List<Profile>): ProfileRepository {
+    /** A return that asks who's watching ends management while the server is still checking the PIN. */
+    @Test
+    fun `a management PIN answered after the session ended unlocks nothing on TV`() = runTest {
+        val asked = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val profileRepo = createProfileRepository(
+            listOf(Profile(id = "p1", name = "Alice", isPrimary = true, hasPin = true), Profile(id = "p2", name = "Kid")),
+            onVerifyPin = { asked.complete(Unit); answer.await() },
+        )
+        val viewModel = TvProfileSelectionViewModel(profileRepository = profileRepo, consumeSkipsSingleProfile = { false })
+        viewModel.uiState.first { !it.isLoading }
+        viewModel.toggleManageMode()
+        viewModel.onPinEntered("1234")
+        asked.await()
+
+        profileRepo.householdManagement.end()
+        answer.complete(Unit)
+
+        val state = viewModel.uiState.first { !it.isVerifyingPin }
+        assertFalse(state.isManageMode)
+        assertFalse(profileRepo.householdManagement.isActive.value)
+    }
+
+    private fun createProfileRepository(profiles: List<Profile>, onVerifyPin: suspend () -> Unit = {}): ProfileRepository {
         fun responseBody() = buildString {
             append("""{"items":[""")
-            append(profiles.joinToString(",") { """{"id":"${it.id}","name":"${it.name}","is_primary":${it.isPrimary},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}""" })
+            append(profiles.joinToString(",") { """{"id":"${it.id}","name":"${it.name}","is_primary":${it.isPrimary},"has_pin":${it.hasPin},"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}""" })
             append("""]}""")
         }
-        val engine = MockEngine {
+        val engine = MockEngine { request ->
+            val verifiesPin = request.url.encodedPath.endsWith("/verify-pin")
+            if (verifiesPin) onVerifyPin()
             respond(
-                content = responseBody(),
+                content = if (verifiesPin) """{"valid":true,"profile_token":"proof","expires_at":null}""" else responseBody(),
                 status = HttpStatusCode.OK,
                 headers = headersOf(HttpHeaders.ContentType, "application/json"),
             )

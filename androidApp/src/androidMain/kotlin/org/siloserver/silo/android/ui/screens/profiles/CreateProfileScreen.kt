@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.profiles
 
+import androidx.compose.foundation.layout.Box
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,7 @@ import org.siloserver.silo.android.ui.screens.auth.AuthErrorBanner
 import org.siloserver.silo.android.ui.screens.auth.SiloButton
 import org.siloserver.silo.android.ui.screens.auth.SiloTextField
 import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.android.ui.screens.settings.SubtitleLanguageMenu
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
@@ -68,6 +70,8 @@ fun CreateProfileScreen(
     viewModel: CreateProfileViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val formScroll = rememberScrollState()
+    val errors = rememberProfileFormErrors(formScroll, state.error)
 
     LaunchedEffect(state.createSuccess) {
         if (state.createSuccess) {
@@ -105,7 +109,7 @@ fun CreateProfileScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(formScroll)
                 .imePadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp),
@@ -150,6 +154,8 @@ fun CreateProfileScreen(
                 value = state.name,
                 onValueChange = viewModel::onNameChanged,
                 label = stringResource(CommonR.string.profiles_form_name),
+                modifier = errors.nameField,
+                error = state.nameError?.text(),
             )
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -166,8 +172,12 @@ fun CreateProfileScreen(
             Spacer(modifier = Modifier.height(16.dp))
             ProfileAccessControls(
                 access = state.access,
+                advisoryAgeSupport = state.advisoryAgeSupport,
                 libraries = state.libraries,
                 onContentRatingSelected = viewModel::onContentRatingSelected,
+                onMaxAdvisoryAgeSelected = viewModel::onMaxAdvisoryAgeSelected,
+                onRequireAdvisoryAgeToggled = viewModel::onRequireAdvisoryAgeToggled,
+                onMaxPlaybackQualitySelected = viewModel::onMaxPlaybackQualitySelected,
                 onLibraryRestrictionsToggled = viewModel::onLibraryRestrictionsToggled,
                 onLibraryToggled = viewModel::onLibraryToggled,
                 onRetryLibraries = viewModel::loadLibraries,
@@ -206,19 +216,21 @@ fun CreateProfileScreen(
             Spacer(modifier = Modifier.height(24.dp))
 
             // -- Subtitle mode --
-            DropdownField(
-                label = stringResource(CommonR.string.profiles_form_subtitles),
-                selected = subtitleModeLabel(subtitleModeOption(state.subtitleMode)),
-                options = SUBTITLE_MODES,
-                optionLabel = { subtitleModeLabel(it) },
-                onSelected = viewModel::onSubtitleModeSelected,
+            SubtitleModeField(
+                mode = state.subtitleMode,
+                language = state.subtitleLanguage,
+                onModeSelected = viewModel::onSubtitleModeSelected,
+                onAlwaysOnWithLanguage = viewModel::onAlwaysOnWithLanguageSelected,
             )
 
             Spacer(modifier = Modifier.height(32.dp))
 
             SiloButton(
                 text = stringResource(CommonR.string.newProfile_create),
-                onClick = viewModel::onCreateClick,
+                onClick = {
+                    viewModel.onCreateClick()
+                    errors.reveal(viewModel.uiState.value.nameError, viewModel.uiState.value.error)
+                },
                 isLoading = state.isLoading,
             )
 
@@ -283,12 +295,12 @@ internal fun SwitchRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DropdownField(
+internal fun <T> DropdownField(
     label: String,
     selected: String,
-    options: List<String>,
-    onSelected: (String) -> Unit,
-    optionLabel: @Composable (String) -> String = { it },
+    options: List<T>,
+    onSelected: (T) -> Unit,
+    optionLabel: @Composable (T) -> String,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -333,6 +345,43 @@ internal fun DropdownField(
                 )
             }
         }
+    }
+}
+
+/**
+ * Subtitles in both forms. Choosing Always for a profile without a preferred
+ * subtitle [language] asks for one, and the form saves both.
+ */
+@Composable
+internal fun SubtitleModeField(
+    mode: String?,
+    language: String?,
+    onModeSelected: (String) -> Unit,
+    onAlwaysOnWithLanguage: (String) -> Unit,
+) {
+    var choosingLanguage by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxWidth()) {
+        DropdownField(
+            label = stringResource(CommonR.string.profiles_form_subtitles),
+            selected = subtitleModeLabel(subtitleModeOption(mode)),
+            options = SUBTITLE_MODES,
+            optionLabel = { subtitleModeLabel(it) },
+            onSelected = { if (it == "Always" && language.isNullOrBlank()) choosingLanguage = true else onModeSelected(it) },
+        )
+        SubtitleLanguageMenu(
+            expanded = choosingLanguage,
+            onDismiss = { choosingLanguage = false },
+            onChosen = onAlwaysOnWithLanguage,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
+    }
+    if (mode == "always" && language.isNullOrBlank()) {
+        Text(
+            text = stringResource(CommonR.string.settings_subtitles_chooseLanguageNote),
+            fontSize = 12.sp,
+            color = AuthColors.OnSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }
 

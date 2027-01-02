@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import org.siloserver.silo.android.ui.screens.reader.readerNetworkErrorMessage
 import org.siloserver.silo.android.ui.screens.reader.resolveReaderFile
 import org.siloserver.silo.common.ebook.ReaderDisplaySettings
 import org.siloserver.silo.common.ebook.ReaderSection
@@ -88,7 +90,7 @@ fun ReflowableReader(
                 .toggleChromeOnTap(onToggleChrome),
             contentAlignment = Alignment.Center,
         ) {
-            CircularProgressIndicator()
+            CircularProgressIndicator(color = LocalContentColor.current)
         }
         return
     }
@@ -99,7 +101,12 @@ fun ReflowableReader(
                 .toggleChromeOnTap(onToggleChrome),
             contentAlignment = Alignment.Center,
         ) {
-            Text(throwable.message ?: stringResource(CommonR.string.reader_error_openFailed), modifier = Modifier.padding(32.dp))
+            Text(
+                readerNetworkErrorMessage(throwable)
+                    ?: throwable.message
+                    ?: stringResource(CommonR.string.reader_error_openFailed),
+                modifier = Modifier.padding(32.dp),
+            )
         }
         return
     }

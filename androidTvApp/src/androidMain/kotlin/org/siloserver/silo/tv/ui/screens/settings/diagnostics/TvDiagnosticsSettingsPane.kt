@@ -125,6 +125,7 @@ internal fun TvDiagnosticsSettingsPane(
         stringResource(CommonR.string.diagnostics_disclosure_selfHosted)
     }
 
+    val captureFocus = remember { FocusRequester() }
     var viewportPx by remember { mutableIntStateOf(0) }
     val pendingOwnsFirstFocus = state.profileEligible && tvDiagnosticsPendingOwnsFirstFocus(state.pending.size)
     val captureOwnsFirstFocus = state.profileEligible && !pendingOwnsFirstFocus
@@ -236,25 +237,31 @@ internal fun TvDiagnosticsSettingsPane(
                 }
                 item {
                     SettingsGroup(title = stringResource(CommonR.string.diagnostics_section_timedCapture)) {
+                        // Start and Stop & Review are one row, so the row that was
+                        // pressed keeps focus when the capture starts or stops.
+                        val canToggle = capturing || model.canCapture
+                        SettingsActionRow(
+                            label = stringResource(
+                                if (capturing) CommonR.string.diagnostics_capture_stopReview else CommonR.string.diagnostics_capture_start,
+                            ),
+                            onClick = if (capturing) onStopTimedCapture else onStartTimedCapture,
+                            focusRequester = captureFocus,
+                            enabled = canToggle,
+                            caption = stringResource(
+                                if (capturing) CommonR.string.diagnostics_capture_runningFooterTv else CommonR.string.diagnostics_capture_startFooterTv,
+                            ),
+                            modifier = Modifier.dimWhenDisabled(canToggle),
+                        )
                         if (capturing) {
                             SettingsActionRow(
-                                label = stringResource(CommonR.string.diagnostics_capture_stopReview),
-                                onClick = onStopTimedCapture,
-                                caption = stringResource(CommonR.string.diagnostics_capture_runningFooterTv),
-                            )
-                            SettingsActionRow(
                                 label = stringResource(CommonR.string.diagnostics_capture_cancel),
-                                onClick = onCancelTimedCapture,
+                                onClick = {
+                                    // This row goes away with the capture.
+                                    captureFocus.requestFocus()
+                                    onCancelTimedCapture()
+                                },
                                 destructive = true,
                                 caption = stringResource(CommonR.string.diagnostics_capture_runningFooterTv),
-                            )
-                        } else {
-                            SettingsActionRow(
-                                label = stringResource(CommonR.string.diagnostics_capture_start),
-                                onClick = onStartTimedCapture,
-                                enabled = model.canCapture,
-                                caption = stringResource(CommonR.string.diagnostics_capture_startFooterTv),
-                                modifier = Modifier.dimWhenDisabled(model.canCapture),
                             )
                         }
                     }

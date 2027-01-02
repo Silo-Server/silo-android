@@ -132,6 +132,8 @@ fun BookDetailContent(
     onFavoriteClick: () -> Unit,
     onWatchlistClick: () -> Unit,
     onDownloadClick: (() -> Unit)? = null,
+    /** The server hasn't said yet whether this viewer may download. */
+    isDownloadLoading: Boolean = false,
     onOpenExternalClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -295,7 +297,7 @@ fun BookDetailContent(
                         when {
                             isDownloaded -> stringResource(CommonR.string.audiobook_detail_downloaded)
                             downloadProgress != null -> stringResource(CommonR.string.audiobook_detail_cancelDownload)
-                            canDownloadSelectedVersion || !LocalDetailActionsReady.current ->
+                            canDownloadSelectedVersion || isDownloadLoading || !LocalDetailActionsReady.current ->
                                 stringResource(CommonR.string.audiobook_detail_download)
                             else -> stringResource(CommonR.string.audiobook_detail_downloadUnavailable)
                         },

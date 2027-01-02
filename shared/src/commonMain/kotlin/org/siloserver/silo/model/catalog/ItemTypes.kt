@@ -22,6 +22,10 @@ fun isAudiobookItemType(type: String?): Boolean =
 fun isEpisodeItemType(type: String?): Boolean =
     normalizedItemType(type) == "episode"
 
+/** A local trailer, featurette or other extra of a movie or series. */
+fun isExtraItemType(type: String?): Boolean =
+    normalizedItemType(type) == "extra"
+
 private val tvItemTypes = setOf(
     "series",
     "season",

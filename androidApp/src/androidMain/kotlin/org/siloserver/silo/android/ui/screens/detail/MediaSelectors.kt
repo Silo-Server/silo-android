@@ -2,6 +2,7 @@ package org.siloserver.silo.android.ui.screens.detail
 
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.ui.semantics.Role
 import org.siloserver.silo.android.ui.components.SiloMenuItem
@@ -9,7 +10,6 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
-import org.siloserver.silo.model.playback.matching
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,41 +36,62 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.siloserver.silo.android.ui.theme.PillShape
+import org.siloserver.silo.android.ui.theme.SiloDetailActionControl
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.editionLabel
 import org.siloserver.silo.model.catalog.playbackEditions
 import org.siloserver.silo.model.catalog.hasEditionChoices
+import org.siloserver.silo.model.catalog.showsEdition
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.PlaybackVariant
 import org.siloserver.silo.model.catalog.SubtitleTrack
+import org.siloserver.silo.model.playback.AutoSubtitleContext
+import org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates
+import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.model.playback.isHearingImpaired
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
+import org.siloserver.silo.model.playback.resolveAutoSubtitle
+import org.siloserver.silo.model.playback.selectedCandidate
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.player.meaningfulAudioTitle
+import org.siloserver.silo.player.orderTraits
+import org.siloserver.silo.player.subtitleDisplayOrder
 import org.siloserver.silo.player.titleWithoutSdhWords
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.player.trackLanguageEnglishName
 import org.siloserver.silo.playback.autoVersion
 import org.siloserver.silo.playback.hasResumePoint
+import org.siloserver.silo.playback.orNullIfBlank
 import org.siloserver.silo.playback.selectDetailPlaybackVersion
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
+
+/** True beside Play on a landscape tablet, where each picker is a pill instead of a row in a card. */
+internal val LocalPlaybackSelectorPills = staticCompositionLocalOf { false }
 
 /**
  * One iOS-style row inside [PlaybackSelectorCard]. Icon + group label lead,
@@ -89,14 +110,18 @@ fun TrackSelectorRow(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
+    /** A shorter [value] for a pill, where there is less room; TalkBack still reads [value]. */
+    pillValue: String? = null,
     menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit)?,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val open = { expanded = true }.takeIf { menu != null }
     Box(modifier) {
-        Row(
+        if (LocalPlaybackSelectorPills.current) SelectorPill(icon, label, value, pillValue ?: value, open)
+        else Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (menu != null) Modifier.clickable(role = Role.DropdownList) { expanded = true } else Modifier)
+                .then(if (open != null) Modifier.clickable(role = Role.DropdownList, onClick = open) else Modifier)
                 .heightIn(min = 44.dp)
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -141,15 +166,63 @@ fun TrackSelectorRow(
     }
 }
 
+/** A picker beside Play, matching Apple's `PhonePlaybackSelectorPill`. [onClick] is null where there is no choice. */
+@Composable
+private fun SelectorPill(icon: ImageVector, label: String, value: String, pillValue: String, onClick: (() -> Unit)?) {
+    Row(
+        modifier = Modifier
+            .clip(PillShape)
+            .background(SiloDetailActionControl)
+            .then(if (onClick != null) Modifier.clickable(role = Role.DropdownList, onClick = onClick) else Modifier)
+            .clearAndSetSemantics { contentDescription = "$label, $value" }
+            .heightIn(min = SelectorPillHeight)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(15.dp),
+            tint = Color.White.copy(alpha = 0.72f),
+        )
+        Text(
+            text = pillValue,
+            fontSize = 14.sp,
+            color = Color.White.copy(alpha = if (onClick != null) 0.94f else 0.78f),
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (onClick != null) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = Color.White.copy(alpha = 0.5f),
+            )
+        }
+    }
+}
+
+/** Play's height, so the pills line up with it. */
+private val SelectorPillHeight = 52.dp
+
 /**
  * The common Version / Audio / Subtitles control: one 12dp rounded card with
- * shared hairline dividers, matching `PhonePlaybackSelectorRow` on iOS.
+ * shared hairline dividers, matching `PhonePlaybackSelectorRow` on iOS, or a
+ * line of pills beside Play ([LocalPlaybackSelectorPills]).
  */
 @Composable
 fun PlaybackSelectorCard(
     modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
+    content: @Composable () -> Unit,
 ) {
+    if (LocalPlaybackSelectorPills.current) {
+        SelectorPillRow(modifier, content)
+        return
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -157,12 +230,14 @@ fun PlaybackSelectorCard(
             .clip(RoundedCornerShape(12.dp))
             .background(Color.White.copy(alpha = 0.05f))
             .border(0.5.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp)),
-        content = content,
-    )
+    ) {
+        content()
+    }
 }
 
 @Composable
 fun PlaybackSelectorDivider() {
+    if (LocalPlaybackSelectorPills.current) return
     HorizontalDivider(
         modifier = Modifier.padding(start = 30.dp),
         thickness = 0.5.dp,
@@ -171,17 +246,23 @@ fun PlaybackSelectorDivider() {
 }
 
 /**
- * Loading state with the exact same three 44dp rows as [PlaybackSelectorCard].
+ * Loading state with the same 44dp rows, or pills, as [PlaybackSelectorCard]:
+ * three, or four [withEdition].
  * Keeping the complete card mounted while a newly centred episode hydrates
  * prevents the season controls and episode rail from moving vertically.
  */
 @Composable
-fun PlaybackSelectorSkeleton(modifier: Modifier = Modifier) {
-    val labelWidths = listOf(52.dp, 42.dp, 64.dp)
-    val valueWidths = listOf(128.dp, 154.dp, 48.dp)
+fun PlaybackSelectorSkeleton(modifier: Modifier = Modifier, withEdition: Boolean = false) {
+    val rows = listOfNotNull((52.dp to 96.dp).takeIf { withEdition }, 52.dp to 128.dp, 42.dp to 154.dp, 64.dp to 48.dp)
 
-    PlaybackSelectorCard(modifier = modifier) {
-        repeat(3) { index ->
+    val loading = stringResource(CommonR.string.detail_playbackOptionsLoading)
+    val pills = LocalPlaybackSelectorPills.current
+    PlaybackSelectorCard(modifier = modifier.semantics { contentDescription = loading }) {
+        if (pills) {
+            repeat(rows.size) { SelectorSkeletonShape(width = 120.dp, height = SelectorPillHeight, shape = PillShape) }
+            return@PlaybackSelectorCard
+        }
+        rows.forEachIndexed { index, (labelWidth, valueWidth) ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -191,22 +272,22 @@ fun PlaybackSelectorSkeleton(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SelectorSkeletonShape(width = 13.dp, height = 13.dp)
-                SelectorSkeletonShape(width = labelWidths[index], height = 12.dp)
+                SelectorSkeletonShape(width = labelWidth, height = 12.dp)
                 Spacer(modifier = Modifier.weight(1f))
-                SelectorSkeletonShape(width = valueWidths[index], height = 12.dp)
+                SelectorSkeletonShape(width = valueWidth, height = 12.dp)
             }
-            if (index < 2) PlaybackSelectorDivider()
+            if (index < rows.lastIndex) PlaybackSelectorDivider()
         }
     }
 }
 
 @Composable
-private fun SelectorSkeletonShape(width: Dp, height: Dp) {
+private fun SelectorSkeletonShape(width: Dp, height: Dp, shape: Shape = RoundedCornerShape(4.dp)) {
     Box(
         modifier = Modifier
             .width(width)
             .height(height)
-            .clip(RoundedCornerShape(4.dp))
+            .clip(shape)
             .background(Color.White.copy(alpha = 0.10f)),
     )
 }
@@ -223,18 +304,14 @@ fun EditionVersionSelectorRows(
 ) {
     val selectedVersion = detail.versions.getOrNull(selectedVersionIndex)
     val editions = playbackEditions(detail.versions, detail.playbackVariants)
-    val showEditions = editions.hasEditionChoices()
+    val hasChoices = editions.hasEditionChoices()
     val currentEdition = editions.firstOrNull { selectedVersion?.fileId in it.fileIds }
         ?: editions.firstOrNull()
-    val versions = if (showEditions) currentEdition?.versions.orEmpty() else detail.versions
+    val versions = if (hasChoices) currentEdition?.versions.orEmpty() else detail.versions
     val resources = localizedResources()
 
-    if (showEditions) {
-        TrackSelectorRow(
-            icon = Icons.Outlined.Layers,
-            label = stringResource(CommonR.string.detail_edition),
-            value = currentEdition?.label.orEmpty(),
-        ) { close ->
+    if (editions.showsEdition()) {
+        val editionMenu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
             editions.forEach { edition ->
                 SiloMenuItem(
                     label = edition.label,
@@ -247,6 +324,12 @@ fun EditionVersionSelectorRows(
                 )
             }
         }
+        TrackSelectorRow(
+            icon = Icons.Outlined.Layers,
+            label = stringResource(CommonR.string.detail_edition),
+            value = currentEdition?.label.orEmpty(),
+            menu = editionMenu.takeIf { hasChoices },
+        )
         PlaybackSelectorDivider()
     }
     val versionMenu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
@@ -276,6 +359,7 @@ fun EditionVersionSelectorRows(
         icon = Icons.Outlined.VideoLibrary,
         label = stringResource(CommonR.string.detail_version),
         value = formatVersionValueLabel(resources, selectedVersion, isAutoVersion),
+        pillValue = formatVersionPillValue(selectedVersion),
         menu = versionMenu.takeIf { versions.size > 1 },
     )
 }
@@ -287,6 +371,7 @@ fun AudioSelectorRow(
     tracks: List<AudioTrack>,
     selectedIndex: Int?,
     onSelect: (Int?) -> Unit,
+    pillValue: String? = null,
 ) {
     val resources = localizedResources()
     val menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
@@ -315,6 +400,7 @@ fun AudioSelectorRow(
         icon = Icons.AutoMirrored.Outlined.VolumeUp,
         label = stringResource(CommonR.string.detail_audio),
         value = value,
+        pillValue = pillValue,
         menu = menu.takeIf { tracks.size > 1 },
     )
 }
@@ -325,13 +411,20 @@ fun SubtitleSelectorRow(
     value: String,
     tracks: List<SubtitleTrack>,
     selectedIndex: Int?,
+    /** The profile's subtitle language, whose tracks lead the list; null when it has none. */
+    preferredLanguage: String?,
     onSelect: (Int?) -> Unit,
 ) {
     val resources = localizedResources()
+    val languageLocale = LocaleFormat.interfaceLocale()
+    // Rows move, but each keeps its place in [tracks]: that is what is selected.
+    val order = remember(tracks, preferredLanguage, languageLocale) {
+        subtitleDisplayOrder(tracks.map(SubtitleTrack::orderTraits), preferredLanguage, languageLocale)
+    }
     val menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
         SiloMenuItem(
             label = stringResource(CommonR.string.detail_auto),
-            detail = stringResource(CommonR.string.detail_picker_fileDefaultTrack),
+            detail = stringResource(CommonR.string.detail_autoSubtitles),
             checked = selectedIndex == null,
             onClick = {
                 close()
@@ -347,7 +440,8 @@ fun SubtitleSelectorRow(
                 onSelect(-1)
             },
         )
-        tracks.forEachIndexed { index, track ->
+        order.forEach { index ->
+            val track = tracks[index]
             // A track the server has no way to show stays listed, disabled.
             val unplayable = track.isUnplayableSubtitle()
             SiloMenuItem(
@@ -447,54 +541,93 @@ fun formatAudioValueLabel(
     selectedIndex: Int?,
     effectiveIndex: Int? = null,
 ): String {
-    if (tracks.isEmpty()) return resources.getString(CommonR.string.detail_unknown)
-    val resolved = selectedIndex?.takeIf { it in tracks.indices }
-        ?: effectiveIndex?.takeIf { it in tracks.indices }
-        ?: tracks.indexOfFirst { it.isDefault }.takeIf { it >= 0 }
-        ?: 0
-    val label = formatAudioLabel(resources, tracks[resolved])
+    val track = resolvedAudioTrack(tracks, selectedIndex, effectiveIndex)
+        ?: return resources.getString(CommonR.string.detail_unknown)
+    val label = formatAudioLabel(resources, track)
     return if (selectedIndex == null) resources.getString(CommonR.string.detail_autoWithValue, label) else label
 }
 
+private fun resolvedAudioTrack(tracks: List<AudioTrack>, selectedIndex: Int?, effectiveIndex: Int?): AudioTrack? =
+    selectedIndex?.let(tracks::getOrNull)
+        ?: effectiveIndex?.let(tracks::getOrNull)
+        ?: tracks.firstOrNull { it.isDefault }
+        ?: tracks.firstOrNull()
+
 /**
- * Selector value for the Subtitles row.
- *
- * [selectedIndex] null = Auto. The player's real subtitle resolver
- * (preferred-language / audio-match / forced / SDH rules in
- * `resolveMobileAutoSubtitleSelection`) decides the concrete track at playback,
- * and it needs profile prefs + the selected audio track that the detail page
- * doesn't have — so a multi-track Auto stays a bare "Auto" (previewing a
- * fabricated track could contradict what actually plays). When Auto can only
- * land on one track (a lone track), we DO know the result, so we show it in the
- * tvOS-style "Auto - <track>" form for consistency with the Video/Audio rows
- * (Jim 2026-07-09). -1 = Off.
+ * The audio pill's value: language and channels ("English 5.1"), as on Apple.
+ * Where another track reads the same, this one's title comes first
+ * ("Commentary · English Stereo"), as a short pill cuts off the end. Null when
+ * the track says none of these.
+ */
+fun formatAudioPillValue(
+    resources: Resources,
+    tracks: List<AudioTrack>,
+    selectedIndex: Int?,
+    effectiveIndex: Int? = null,
+): String? {
+    fun AudioTrack.compact() =
+        listOfNotNull(trackLanguageName(language), formatCompactAudioLayout(resources, this)).joinToString(" ")
+    val track = resolvedAudioTrack(tracks, selectedIndex, effectiveIndex) ?: return null
+    val value = track.compact()
+    val title = audioTitle(track).takeIf { tracks.count { it.compact() == value } > 1 }
+    return listOfNotNull(title, value.ifEmpty { null }).joinToString(" \u00B7 ").ifEmpty { null }
+}
+
+/** The version pill's value: resolution and dynamic range ("4K HDR10"), as on Apple. Null when the file says neither. */
+private fun formatVersionPillValue(version: FileVersion?): String? = version?.let {
+    listOfNotNull(formatResolutionLabel(it.resolution), formatHdrLabel(it)).joinToString(" ").ifEmpty { null }
+}
+
+/**
+ * What Auto subtitles resolve from for [detail], read as
+ * `MobileVideoPlaybackStarter` reads it when playback starts: the server's
+ * effective choice for the item, a remembered series choice included, then
+ * [profile]'s own preferences. Null while the profile is needed and unknown, or
+ * while the audio language is: with no pick and no answer from the server, such
+ * as right after Audio goes back to Auto, playback uses settings not read here.
+ */
+internal fun subtitleAutoContext(
+    detail: ItemDetail,
+    version: FileVersion?,
+    selectedAudioIndex: Int?,
+    profile: Profile?,
+): AutoSubtitleContext? {
+    // Empty is the viewer's own None, which the profile's language must not replace.
+    val language = detail.effectiveSubtitleLanguage
+    val mode = detail.effectiveSubtitleMode.orNullIfBlank()
+    val showForced = detail.effectiveShowForcedSubtitles
+    if (profile == null && (language == null || mode == null || showForced == null)) return null
+    val audioTracks = version?.audioTracks.orEmpty()
+    val audio = (selectedAudioIndex ?: version?.effectiveAudioTrackIndex)?.let(audioTracks::getOrNull)
+    if (audio == null && audioTracks.distinctBy { it.language }.size > 1) return null
+    return AutoSubtitleContext(
+        preferredLanguage = (language ?: profile?.subtitleLanguage).orNullIfBlank(),
+        mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
+        showForced = showForced ?: profile?.showForcedSubtitles ?: true,
+        audioLanguage = (audio ?: audioTracks.firstOrNull())?.language,
+        trackSignature = detail.effectiveSubtitleTrackSignature,
+        fallbackLanguage = detail.effectiveSubtitleFallbackLanguage.orNullIfBlank(),
+    )
+}
+
+/**
+ * Selector value for the Subtitles row. [selectedIndex] is a place in
+ * [tracks], -1 for Off, or null for Auto, which names what the player's own
+ * resolver ([resolveAutoSubtitle]) picks: "Auto - English" or "Auto - Off".
+ * Without [autoContext] the pick is unknown, so it stays a bare "Auto".
  */
 fun formatSubtitleValueLabel(
     resources: Resources,
     tracks: List<SubtitleTrack>,
     selectedIndex: Int?,
-    seriesSignature: org.siloserver.silo.model.playback.SubtitleTrackSignature? = null,
-    seriesOff: Boolean = false,
+    autoContext: AutoSubtitleContext?,
 ): String {
     if (selectedIndex == null) {
-        // A remembered series choice is what Auto plays, so it can be named:
-        // the track its signature finds in this file, or Off.
-        if (seriesOff) {
-            return resources.getString(CommonR.string.detail_autoWithValue, resources.getString(CommonR.string.detail_off))
-        }
-        seriesSignature?.let { signature ->
-            val candidates = org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates(tracks)
-            candidates.matching(signature)
-                ?.let(candidates::indexOf)
-                ?.let {
-                    return resources.getString(
-                        CommonR.string.detail_autoWithValue,
-                        formatSubtitleLabel(resources, tracks[it]),
-                    )
-                }
-        }
-        val single = tracks.singleOrNull() ?: return resources.getString(CommonR.string.detail_auto)
-        return resources.getString(CommonR.string.detail_autoWithValue, formatSubtitleLabel(resources, single))
+        autoContext ?: return resources.getString(CommonR.string.detail_auto)
+        val picked = resolveAutoSubtitle(catalogAutoSubtitleCandidates(tracks), autoContext).selectedCandidate()
+        val track = picked?.let { tracks[combinedSubtitleSelectionIndexes(tracks).indexOf(it.selectionIndex)] }
+        // A null track is labelled "Off".
+        return resources.getString(CommonR.string.detail_autoWithValue, formatSubtitleLabel(resources, track))
     }
     if (selectedIndex == -1) return resources.getString(CommonR.string.detail_off)
     // A stale explicit index (the track list shrank under the selection) still
@@ -531,11 +664,14 @@ fun formatSubtitleLabel(resources: Resources, track: SubtitleTrack?): String {
     return parts.joinToString(" \u00B7 ").ifBlank { resources.getString(CommonR.string.detail_trackFallback) }
 }
 
-/** An audio track's language, then what its title adds ([meaningfulAudioTitle]). Null when neither says anything. */
+/** An audio track's language, then what its title adds ([audioTitle]). Null when neither says anything. */
 private fun audioHeadline(track: AudioTrack): String? = listOfNotNull(
     trackLanguageName(track.language),
-    meaningfulAudioTitle(track.title, track.language, LocaleFormat.interfaceLocale()),
+    audioTitle(track),
 ).joinToString(" \u00B7 ").ifEmpty { null }
+
+private fun audioTitle(track: AudioTrack): String? =
+    meaningfulAudioTitle(track.title, track.language, LocaleFormat.interfaceLocale())
 
 private fun trackLanguageCode(language: String?): String? =
     language?.trim()?.takeUnless { it.isEmpty() || it.equals("und", ignoreCase = true) }
@@ -589,16 +725,18 @@ private fun formatVersionSubtitle(resources: Resources, version: FileVersion): S
     val parts = mutableListOf<String>()
     version.codecVideo?.let { parts.add(resources.getString(CommonR.string.detail_versionVideoCodec, it.uppercase())) }
     version.codecAudio?.let { parts.add(resources.getString(CommonR.string.detail_versionAudioCodec, it.uppercase())) }
-    if (version.fileSize > 0) {
-        val sizeMB = version.fileSize / (1024.0 * 1024.0)
-        val sizeStr = if (sizeMB >= 1024) {
-            resources.getString(CommonR.string.detail_sizeGb, String.format(LocaleFormat.locale(), "%.1f", sizeMB / 1024.0))
-        } else {
-            resources.getString(CommonR.string.detail_sizeMb, String.format(LocaleFormat.locale(), "%.0f", sizeMB))
-        }
-        parts.add(sizeStr)
-    }
+    formatFileSize(resources, version.fileSize)?.let(parts::add)
     return parts.joinToString(" \u00B7 ")
+}
+
+internal fun formatFileSize(resources: Resources, bytes: Long): String? {
+    if (bytes <= 0) return null
+    val sizeMB = bytes / (1024.0 * 1024.0)
+    return if (sizeMB >= 1024) {
+        resources.getString(CommonR.string.detail_sizeGb, String.format(LocaleFormat.locale(), "%.1f", sizeMB / 1024.0))
+    } else {
+        resources.getString(CommonR.string.detail_sizeMb, String.format(LocaleFormat.locale(), "%.0f", sizeMB))
+    }
 }
 
 private fun formatResolutionLabel(raw: String?): String? {
@@ -613,7 +751,7 @@ private fun formatResolutionLabel(raw: String?): String? {
     }
 }
 
-private fun formatVideoCodecLabel(raw: String?): String? {
+internal fun formatVideoCodecLabel(raw: String?): String? {
     val value = raw?.trim()?.lowercase() ?: return null
     return when {
         value.contains("hevc") || value.contains("h265") -> "HEVC"
@@ -623,7 +761,7 @@ private fun formatVideoCodecLabel(raw: String?): String? {
     }
 }
 
-private fun formatAudioCodecLabel(raw: String?): String? {
+internal fun formatAudioCodecLabel(raw: String?): String? {
     val value = raw?.trim()?.lowercase() ?: return null
     return when {
         value.contains("truehd") -> "TrueHD"
@@ -670,7 +808,7 @@ private fun formatPrimaryAudioSummary(resources: Resources, version: FileVersion
     }
 }
 
-private fun formatCompactAudioLayout(resources: Resources, track: AudioTrack): String? {
+internal fun formatCompactAudioLayout(resources: Resources, track: AudioTrack): String? {
     val layout = track.channelLayout?.trim()
     val lowered = layout?.lowercase()
     return when {

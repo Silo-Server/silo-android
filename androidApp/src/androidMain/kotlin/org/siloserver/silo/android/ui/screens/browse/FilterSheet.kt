@@ -427,7 +427,7 @@ private fun SectionLabel(text: String) {
 // iOS phone FilterView chip palette: selected = inverted onSurface bg with
 // background-colored text; unselected = surfaceElevated bg with secondary text.
 @Composable
-private fun filterSheetChipColors(selected: Boolean) = FilterChipDefaults.filterChipColors(
+internal fun filterSheetChipColors(selected: Boolean) = FilterChipDefaults.filterChipColors(
     selectedContainerColor = MaterialTheme.colorScheme.onSurface,
     selectedLabelColor = MaterialTheme.colorScheme.background,
     containerColor = org.siloserver.silo.android.ui.theme.SiloSurfaceElevated,

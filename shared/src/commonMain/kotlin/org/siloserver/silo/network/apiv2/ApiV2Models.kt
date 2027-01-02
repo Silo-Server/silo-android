@@ -99,6 +99,8 @@ data class ProfileV2(
     @SerialName("is_child") val isChild: Boolean = false,
     @SerialName("is_primary") val isPrimary: Boolean = false,
     @SerialName("max_content_rating") val maxContentRating: String = "",
+    @SerialName("max_advisory_age") val maxAdvisoryAge: Int? = null,
+    @SerialName("require_advisory_age") val requireAdvisoryAge: Boolean = false,
     @SerialName("quality_preference") val qualityPreference: QualityPreference = QualityPreference("auto"),
     val language: String = "",
     @SerialName("preferred_metadata_language") val preferredMetadataLanguage: String = "",
@@ -147,6 +149,10 @@ data class ProfileUpdate(
     val pin: Patch<String> = Patch.Omit,
     val isChild: Patch<Boolean> = Patch.Omit,
     val maxContentRating: Patch<String> = Patch.Omit,
+    /** Send it only to a server that reports `max_advisory_age_supported`. */
+    val maxAdvisoryAge: Patch<Int> = Patch.Omit,
+    /** Not clearable; send it only to a server that reports `require_advisory_age_supported`. */
+    val requireAdvisoryAge: Patch<Boolean> = Patch.Omit,
     val qualityPreference: Patch<QualityPreference> = Patch.Omit,
     val language: Patch<String> = Patch.Omit,
     val preferredMetadataLanguage: Patch<String> = Patch.Omit,
@@ -179,6 +185,8 @@ data class ProfileUpdate(
         put("pin", pin, str)
         put("is_child", isChild, bool)
         put("max_content_rating", maxContentRating, str)
+        put("max_advisory_age", maxAdvisoryAge) { JsonPrimitive(it) }
+        put("require_advisory_age", requireAdvisoryAge, bool)
         put("quality_preference", qualityPreference) { JsonPrimitive(it.wire) }
         put("language", language, str)
         put("preferred_metadata_language", preferredMetadataLanguage, str)

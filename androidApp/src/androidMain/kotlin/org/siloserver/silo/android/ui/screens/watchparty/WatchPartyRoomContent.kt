@@ -177,14 +177,24 @@ internal fun rememberWatchPartyStagedTitle(room: RoomSnapshot?, suggestions: Lis
     // state decides whether spoiler protection still hides it.
     LaunchedEffect(stagedId, libraryId, room?.phase) {
         val id = stagedId ?: return@LaunchedEffect
-        when (val result = catalog.getItemDetail(id, libraryId)) {
-            is ApiResult.Success -> detail = result.data
-            is ApiResult.Error -> unavailable = result.code == 403 || result.code == 404
+        when (val result = catalog.getItemDetail(id, libraryId, fresh = true)) {
+            is ApiResult.Success -> {
+                detail = result.data
+                unavailable = false
+            }
+            is ApiResult.Error -> if (result.code == 403 || result.code == 404) {
+                detail = null
+                unavailable = true
+            }
             is ApiResult.NetworkError -> Unit
         }
+        // The cached copy stands in for a failed read, but must not undo a refusal.
+        if (detail == null && !unavailable) detail = catalog.getCachedItemDetail(id, libraryId)
     }
     stagedId ?: return null
-    val preview = handoff.preview(stagedId) ?: suggestions.firstOrNull { it.contentId == stagedId }?.toPartyItem()
+    // A refused title shows nothing of what this device or the room knew about it.
+    val preview = if (unavailable) null
+    else handoff.preview(stagedId) ?: suggestions.firstOrNull { it.contentId == stagedId }?.toPartyItem()
     val loaded = detail
     if (loaded == null) {
         return WatchPartyStagedTitle(
@@ -257,6 +267,8 @@ internal fun WatchPartyRoomContent(
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
     extraBanner: (@Composable () -> Unit)? = null,
+    /** The player under this panel reached the end of the title. */
+    playbackEnded: Boolean = false,
 ) {
     val lobby = room.confirmedLobby
     val voteLobby = lobby && room.selectionMode == RoomSelectionMode.Vote
@@ -278,7 +290,7 @@ internal fun WatchPartyRoomContent(
         leader?.let { WatchPartySpoilers.of(it).hidesPoster(spoilerPrefs) } ?: false
     }
 
-    val primary = watchPartyPrimaryAction(room, features, suggestions, unavailable)
+    val primary = watchPartyPrimaryAction(room, features, suggestions, unavailable, playbackEnded)
     val secondary = watchPartySecondaryAction(room, primary)
     val hint = watchPartyLobbyHint(room, suggestions)?.text()
     val lobbyBanner = watchPartyLobbyBanner(room, unavailable, reconnecting = showReconnect)
@@ -318,6 +330,13 @@ internal fun WatchPartyRoomContent(
                 text = stringResource(CommonR.string.watchParty_button_changeTitle),
                 kind = WatchPartyButtonKind.Secondary,
                 enabled = eligibility.canStage,
+                onClick = actions::chooseTitle,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            WatchPartySecondaryAction.ChooseSomethingElse -> WatchPartyButton(
+                text = stringResource(CommonR.string.watchParty_button_chooseSomethingElse),
+                kind = WatchPartyButtonKind.Secondary,
+                enabled = connected && eligibility.canReplace,
                 onClick = actions::chooseTitle,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -610,6 +629,13 @@ private fun PrimaryButton(
             text = stringResource(CommonR.string.watchParty_button_returnToPlayback),
             icon = Icons.Filled.PlayArrow,
             onClick = actions::returnToPlayback,
+            modifier = full,
+        )
+        WatchPartyPrimaryAction.ReturnToLobby -> WatchPartyButton(
+            text = stringResource(CommonR.string.watchParty_button_returnToLobby),
+            icon = Icons.AutoMirrored.Filled.Undo,
+            enabled = eligibility.canStop,
+            onClick = actions::returnEveryoneToLobby,
             modifier = full,
         )
         WatchPartyPrimaryAction.None -> Unit

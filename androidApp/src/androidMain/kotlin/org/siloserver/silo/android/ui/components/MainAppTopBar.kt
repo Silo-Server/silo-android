@@ -40,8 +40,6 @@ fun MainAppTopBar(
     onRequestsClick: (() -> Unit)? = null,
     onWatchPartyClick: (() -> Unit)?,
     onSettingsClick: () -> Unit,
-    onSwitchProfileClick: () -> Unit,
-    onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
     sectionMenu: (@Composable () -> Unit)? = null,
     leadingContent: @Composable () -> Unit = {
@@ -86,8 +84,6 @@ fun MainAppTopBar(
                 onRequestsClick = onRequestsClick,
                 onWatchPartyClick = onWatchPartyClick,
                 onSettingsClick = onSettingsClick,
-                onSwitchProfileClick = onSwitchProfileClick,
-                onChangeAccountClick = onChangeAccountClick,
                 onSignOutClick = onSignOutClick,
             )
         }

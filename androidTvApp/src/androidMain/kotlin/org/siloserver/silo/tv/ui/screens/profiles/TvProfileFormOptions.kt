@@ -6,9 +6,6 @@ package org.siloserver.silo.tv.ui.screens.profiles
  * the androidApp package is not on the TV classpath.
  */
 
-/** Available content ratings, ordered from least to most restrictive. */
-val TV_CONTENT_RATINGS = listOf("G", "PG", "PG-13", "R", "NC-17")
-
 /** Available quality preferences. "Auto" maps to a null preference. */
 val TV_QUALITY_OPTIONS = listOf("Auto", "4K", "1080p", "720p", "480p")
 

@@ -1179,6 +1179,8 @@ class FileDiagnosticsBundleBuilder : DiagnosticsBundleBuilder {
             "file_not_found",
             "plan_invalidated",
             "item_count",
+            // The tail of playback.subtitle_fallback_language.
+            "subtitle_fallback_language",
         )
         val OBFUSCATED_STACK_FRAME = Regex(
             """(?m)^([ \t]*at[ \t]+)([A-Za-z_$][A-Za-z0-9_$]*(?:\.(?:[A-Za-z_$][A-Za-z0-9_$]*|<init>|<clinit>))+)(?=\()""",
@@ -1314,9 +1316,9 @@ class FileDiagnosticsBundleBuilder : DiagnosticsBundleBuilder {
             "catalog.metadata_language", "playback.audio_language", "playback.auto_play_next",
             "playback.auto_play_next_preview", "playback.auto_skip_credits", "playback.auto_skip_intro",
             "playback.auto_skip_recap", "playback.buffering_quality_mode", "playback.intro_skip_mode",
-            "playback.max_bitrate_kbps", "playback.next_up_prompt_seconds",
+            "playback.max_bitrate_kbps", "playback.next_up_enabled", "playback.next_up_prompt_seconds",
             "playback.preferred_quality", "playback.show_forced_subtitles", "playback.subtitle_appearance",
-            "playback.subtitle_language", "playback.subtitle_mode", "player.audio_sync_ms",
+            "playback.subtitle_language", "playback.subtitle_fallback_language", "playback.subtitle_mode", "player.audio_sync_ms",
             "player.dolby_vision_enabled", "player.dv_profile7_hdr10_fallback", "player.hdr_enabled",
             "player.match_frame_rate", "player.orientation_mode", "player.playback_speed",
             "player.seek_cache_enabled", "player.sleep_timer_default_minutes", "player.subtitle_sync_ms",

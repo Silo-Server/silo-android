@@ -328,7 +328,14 @@ class ConnectionSpeedSettingsModel(
             var shown = message
             while (true) {
                 val leftMs = -ends.elapsedNow().inWholeMilliseconds
-                val next = if (leftMs > 0) ConnectionSpeedMessage.TryAgainIn(((leftMs + 999) / 1_000).toInt()) else null
+                val seconds = ((leftMs + 999) / 1_000).toInt()
+                val next = when {
+                    leftMs <= 0 -> null
+                    // The flow drops an equal value and keeps the old instance,
+                    // which the check below would take for another answer.
+                    seconds == shown.seconds -> shown
+                    else -> ConnectionSpeedMessage.TryAgainIn(seconds)
+                }
                 if (local.value.message !== shown) return@launch
                 local.update { it.copy(message = next) }
                 if (next == null) return@launch

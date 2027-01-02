@@ -19,9 +19,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.tv.ui.theme.Spacing
+import org.siloserver.silo.tv.ui.theme.inLayout
 
 internal val LocalTvSettingsPaneFocus = staticCompositionLocalOf { TvSettingsPaneFocus() }
 
@@ -64,11 +66,15 @@ internal fun TvSettingsPaneList(
 }
 
 /**
- * Makes Right on a category do what Select does. A plain focus move can't:
- * its target may have scrolled out of the pane's list.
+ * Makes Right on a category (Left in a mirrored layout) do what Select does. A
+ * plain focus move can't: its target may have scrolled out of the pane's list.
  */
-internal fun Modifier.entersSettingsPane(onEnter: () -> Unit): Modifier = onPreviewKeyEvent { event ->
-    val enters = event.key == Key.DirectionRight && event.type == KeyEventType.KeyDown
-    if (enters) onEnter()
-    enters
+@Composable
+internal fun Modifier.entersSettingsPane(onEnter: () -> Unit): Modifier {
+    val layoutDirection = LocalLayoutDirection.current
+    return onPreviewKeyEvent { event ->
+        val enters = event.key.inLayout(layoutDirection) == Key.DirectionRight && event.type == KeyEventType.KeyDown
+        if (enters) onEnter()
+        enters
+    }
 }

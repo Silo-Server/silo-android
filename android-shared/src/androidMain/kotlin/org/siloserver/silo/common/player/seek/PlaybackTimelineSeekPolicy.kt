@@ -208,6 +208,10 @@ fun PlaybackTimeline.decideSeek(
     )
 }
 
+/** Whether a stream with this timeline can start at [targetSourceSeconds] without asking the server for another. */
+fun PlaybackTimeline.reaches(targetSourceSeconds: Double): Boolean =
+    decideSeek(targetSourceSeconds) is PlaybackSeekDecision.NativeSeek
+
 private data class SourceSeekWindow(
     val startSeconds: Double?,
     val endSeconds: Double?,

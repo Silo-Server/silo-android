@@ -66,8 +66,9 @@ private enum class AiMode { Subtitles, Audio }
  * mode tabs (From subtitles / From audio, per availability), source picker,
  * target language dropdown, transcription quota line, and in-sheet job
  * progress with Cancel. Submission goes through PlayerViewModel.startAiJob
- * with start_position = current playhead; completion auto-selects the result
- * track (jobJustCompleted) and dismisses.
+ * with start_position = current playhead. The sheet closes once the job runs, so
+ * its first lines can be seen; opened again it shows the job's progress, and
+ * completion (completedJobs) dismisses it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -118,8 +119,14 @@ fun AiTranslateSheet(
     // generated track is visible, rather than dropping onto bare player controls.
     val controller = rememberPlayerMenuController(onDismiss)
     val back = onBack?.let { parent -> { controller.dismiss(then = parent) } }
-    LaunchedEffect(tools.jobJustCompleted) {
-        if (tools.jobJustCompleted) (back ?: { controller.dismiss() })()
+    var submitted by remember { mutableStateOf(false) }
+    val jobRunning = tools.activeJob != null
+    LaunchedEffect(jobRunning) {
+        if (jobRunning && submitted) controller.dismiss()
+    }
+    val completedBefore = remember { tools.completedJobs }
+    LaunchedEffect(tools.completedJobs) {
+        if (tools.completedJobs != completedBefore) (back ?: { controller.dismiss() })()
     }
 
     PlayerMenu(controller = controller, tabletopPaneHeight = tabletopPaneHeight, compact = true) {
@@ -248,6 +255,7 @@ fun AiTranslateSheet(
 
                     Button(
                         onClick = {
+                            submitted = true
                             if (mode == AiMode.Audio) {
                                 val audio = audioTracks.getOrNull(audioPos) ?: return@Button
                                 val kind = if (canTranslateTranscript) {

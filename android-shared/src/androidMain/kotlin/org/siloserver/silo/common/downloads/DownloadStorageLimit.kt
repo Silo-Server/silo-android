@@ -17,6 +17,10 @@ class DownloadStorageLimit(context: Context) {
     companion object {
         private val waitingIds = MutableStateFlow(emptySet<String>())
         val waiting = waitingIds.asStateFlow()
+
+        /** Episodes that don't fit under their series' own limit; [SeriesMonitors] decides which. */
+        internal val waitingForSeries = MutableStateFlow(emptySet<String>())
+
         internal fun markWaiting(id: String, blocked: Boolean) {
             waitingIds.update { if (blocked) it + id else it - id }
         }

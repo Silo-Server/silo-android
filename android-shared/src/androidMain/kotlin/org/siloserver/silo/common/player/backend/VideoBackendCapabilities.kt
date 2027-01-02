@@ -6,7 +6,6 @@ data class VideoBackendCapabilities(
     val backendKind: VideoPlaybackBackendKind,
     val route: PlaybackRoute,
     val subtitleRendering: SubtitleRendering,
-    val supportsHardContainers: Boolean,
     val displayName: String,
 ) {
     companion object {
@@ -16,7 +15,6 @@ data class VideoBackendCapabilities(
             backendKind = VideoPlaybackBackendKind.Media3,
             route = route,
             subtitleRendering = SubtitleRendering.Media3Text,
-            supportsHardContainers = false,
             displayName = "SiloPlayer",
         )
     }

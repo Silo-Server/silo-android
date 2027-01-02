@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.player
 
+import android.os.Handler
 import androidx.media3.common.Player
 
 /**
@@ -22,22 +23,63 @@ import androidx.media3.common.Player
  * the same title (another version, quality or track) is told apart too. The
  * stop runs on the player directly for the same reason: a controller command
  * is delivered later and could land on a mount made in between.
+ *
+ * With [clearsLater] the player stops now and is emptied a moment after
+ * ([clearAfterStop]).
  */
-fun stopSessionPlayerOnScreenExit(player: Player?, ownMountInstanceId: Long?): Boolean {
-    if (player == null) return false
-    val current = player.currentMediaItem
-    val owned = ownsSessionPlayerOnExit(
-        ownMountInstanceId = ownMountInstanceId,
-        sessionHoldsItem = current != null,
-        sessionMountInstanceId = current?.siloMountInstanceId(),
-    )
-    if (!owned) return false
+fun stopSessionPlayerOnScreenExit(player: Player?, ownMountInstanceId: Long?, clearsLater: Boolean = false): Boolean {
+    if (player == null || !player.isOwnedByScreen(ownMountInstanceId)) return false
     runCatching {
         player.pause()
+        player.stop()
+        if (!clearsLater) player.clearMediaItems()
+    }
+    if (clearsLater) player.clearAfterStop()
+    return true
+}
+
+/**
+ * Empties the session player a moment after a video screen stopped it. On
+ * hearing of the stop, Android 11's Bluetooth service reads the session's
+ * queue twice, and crashes when it is gone the second time. A Bluetooth remote
+ * then does nothing for about five seconds.
+ *
+ * Only the item that is on the player now goes. Another screen may have
+ * mounted its own meanwhile, or the same title again.
+ */
+fun Player.clearAfterStop() {
+    val stopped = currentSiloMountInstanceId() ?: return
+    Handler(applicationLooper).postDelayed({
+        if (currentSiloMountInstanceId() == stopped) runCatching { clearMediaItems() }
+    }, CLEAR_AFTER_STOP_MS)
+}
+
+internal const val CLEAR_AFTER_STOP_MS = 500L
+
+/**
+ * Stops and clears [player] for a screen that stays and shows that playback
+ * failed, sparing another screen's mount in the same way. Stopping alone keeps
+ * the item queued, and Play on a headset or the system's controls would
+ * prepare it again and play it behind the error.
+ *
+ * The exit's pause is left out: a Watch Party would take it for the viewer's
+ * own and pause everybody.
+ */
+fun clearFailedSessionStream(player: Player?, ownMountInstanceId: Long?): Boolean {
+    if (player == null || !player.isOwnedByScreen(ownMountInstanceId)) return false
+    runCatching {
         player.stop()
         player.clearMediaItems()
     }
     return true
+}
+
+private fun Player.isOwnedByScreen(ownMountInstanceId: Long?): Boolean = currentMediaItem.let { current ->
+    ownsSessionPlayerOnExit(
+        ownMountInstanceId = ownMountInstanceId,
+        sessionHoldsItem = current != null,
+        sessionMountInstanceId = current?.siloMountInstanceId(),
+    )
 }
 
 /**
@@ -51,3 +93,13 @@ internal fun ownsSessionPlayerOnExit(
     sessionHoldsItem: Boolean,
     sessionMountInstanceId: Long?,
 ): Boolean = !sessionHoldsItem || (sessionMountInstanceId != null && sessionMountInstanceId == ownMountInstanceId)
+
+/**
+ * Whether the session player is on the stream this screen mounted, playing its
+ * title [contentId]. Only then does the player's clock tell the screen where its
+ * viewer is. The title counts because a recreated screen's backend starts from
+ * whichever mount it finds, which can be another screen's.
+ */
+fun Player.holdsOwnStream(ownMountInstanceId: Long?, contentId: String): Boolean =
+    ownMountInstanceId != null && currentSiloMountInstanceId() == ownMountInstanceId &&
+        currentMediaItem?.mediaId == contentId

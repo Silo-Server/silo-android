@@ -163,6 +163,17 @@ const val CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM = "client_dv8_base_layer_fallb
 const val DECISION_REASON_CLIENT_DV8_BASE_LAYER = "client_dv8_base_layer"
 
 /**
+ * The AV1 counterpart of [CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM]: a
+ * single-layer Dolby Vision Profile 10 stream is read by an ordinary AV1
+ * decoder. Neither claim covers the other profile. Servers that do not know
+ * the claim ignore it.
+ */
+const val CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM = "client_dv10_base_layer_fallback_v1"
+
+/** Server decision reason for a plan that used [CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM]. */
+const val DECISION_REASON_CLIENT_DV10_BASE_LAYER = "client_dv10_base_layer"
+
+/**
  * How a capability list was obtained. The server validates strictly against
  * [CAPABILITY_EVIDENCE_EXACT] and only grants audio passthrough at that tier;
  * weaker tiers exist so a platform that cannot enumerate decoders does not have
@@ -628,6 +639,7 @@ data class PlaybackSourceDescriptorV3(
     /** The source file's bitrate; 0 when the server did not report it. */
     @SerialName("bitrate_kbps") val bitrateKbps: Int = 0,
     @SerialName("dynamic_range") val dynamicRange: String? = null,
+    @SerialName("dolby_vision_profile") val dolbyVisionProfile: Int? = null,
     @SerialName("audio_codec") val audioCodec: String? = null,
     @SerialName("letterbox_top_fraction") val letterboxTopFraction: Double = 0.0,
     @SerialName("letterbox_bottom_fraction") val letterboxBottomFraction: Double = 0.0,
@@ -796,9 +808,10 @@ data class PlaybackSubtitleInventoryItemV3(
     val unplayable: Boolean = false,
     val url: String? = null,
     /**
-     * Not read on Android yet. A font bundle is media (Silo rule 4): whoever
-     * reads this fetches it as the player fetches [url], so on a Direct-only
-     * device only over Silo Direct or the Local route its stream is on (rule 5).
+     * The fonts attached to the video, for drawing this ASS track from [url].
+     * A font bundle is media (Silo rule 4), so the player fetches it as it
+     * fetches [url]: on a Direct-only device only over Silo Direct or the
+     * Local route its stream is on (rule 5).
      */
     @SerialName("font_bundle_url") val fontBundleUrl: String? = null,
     /**
@@ -927,6 +940,13 @@ data class PlaybackStartRequestV3(
      * keeps the server default for solo playback.
      */
     @SerialName("allow_alternate_versions") val allowAlternateVersions: Boolean? = null,
+    /**
+     * [PLAYBACK_ORIGIN_TV] for a play started from a tuned Live TV channel;
+     * null omits the field, which the server reads as `library`. The server
+     * refuses `tv` without [ProgressPersistenceV3.CLIENT], so a channel play
+     * never writes a resume point or profile history.
+     */
+    val origin: String? = null,
     @SerialName("watch_party_preparation") val watchPartyPreparation: WatchPartyPreparation? = null,
     /** Set only by [withMediaTransport], at encode; absent otherwise. */
     @SerialName("media_transport") val mediaTransport: String? = null,
@@ -938,6 +958,8 @@ data class PlaybackStartRequestV3(
      */
     @Transient val watchParty: Boolean = false,
 )
+
+const val PLAYBACK_ORIGIN_TV = "tv"
 
 @Serializable
 data class PlaybackFailureV3(
@@ -1538,8 +1560,8 @@ fun PlaybackPlanV3.activeOriginalHttpClaims(): List<String> =
     activeOriginalHttpClaimsFor(delivery, decisionReason)
 
 private fun activeOriginalHttpClaimsFor(delivery: PlaybackDelivery, decisionReason: String?): List<String> =
-    if (delivery == PlaybackDelivery.ORIGINAL_HTTP && decisionReason == DECISION_REASON_CLIENT_DV8_BASE_LAYER) {
-        listOf(CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM)
-    } else {
-        emptyList()
+    when (decisionReason.takeIf { delivery == PlaybackDelivery.ORIGINAL_HTTP }) {
+        DECISION_REASON_CLIENT_DV8_BASE_LAYER -> listOf(CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM)
+        DECISION_REASON_CLIENT_DV10_BASE_LAYER -> listOf(CLIENT_DV10_BASE_LAYER_FALLBACK_V1_CLAIM)
+        else -> emptyList()
     }

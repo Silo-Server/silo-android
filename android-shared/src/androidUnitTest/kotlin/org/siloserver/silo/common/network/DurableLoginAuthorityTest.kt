@@ -130,7 +130,7 @@ class DurableLoginAuthorityTest {
         val first = assertNotNull(tokens.snapshotDurableLoginAuthority())
         tokens.replaceAccountSession(b, null, "b", "s", 3600, "p", "pt")
         assertNotEquals(first.loginId, tokens.snapshotDurableLoginAuthority()?.loginId)
-        registry.switchTo(a)
+        registry.switchTo(a, keepsProfile = true)
         assertEquals(first.loginId, tokens.snapshotDurableLoginAuthority()?.loginId)
         tokens.beginTemporaryScope(TemporaryAuthScope("overlay", a, "https://a.example.invalid", "o", "or", "p", "pt", Long.MAX_VALUE))
         assertNull(tokens.snapshotDurableLoginAuthority())
