@@ -206,6 +206,7 @@ fun TvLiveTvGuideScreen(
     // The remote is to go to the list that Clear opens, unless the viewer goes on meanwhile.
     var clearing by remember { mutableStateOf(false) }
     val retryFocus = remember { TvFocusClaim() }
+    val failed = if (state.view == GuideView.FullGuide) state.guide == null && state.failed else state.onNow == null && state.onNowFailed
     val options = channelFilters(state.lineup)
     LaunchedEffect(query, denied) {
         if (denied) return@LaunchedEffect
@@ -324,7 +325,9 @@ fun TvLiveTvGuideScreen(
                 if (event.type == KeyEventType.KeyDown) {
                     accessFocus.onNavigation()
                     focusOwed = false
-                    if (clearing) entry = 0
+                    // Who goes on elsewhere is not fetched back. Select on Retry goes on to the list.
+                    val moves = event.key != Key.DirectionCenter && event.key != Key.Enter && event.key != Key.NumPadEnter
+                    if (headerFocused || (if (failed) moves else clearing)) entry = 0
                     clearing = false
                 }
                 false
@@ -475,13 +478,8 @@ fun TvLiveTvGuideScreen(
                             }
                             val guide = state.guide
                             val onNow = state.onNow
-                            val failed = if (fullGuide) guide == null && state.failed else onNow == null && state.onNowFailed
-                            LaunchedEffect(entry, failed, focusBlocked) {
-                                if (entry > 0 && failed && !focusBlocked) {
-                                    entry = 0
-                                    retryFocus.claim()
-                                }
-                            }
+                            // The remote still goes to the list when a retry brings it.
+                            LaunchedEffect(failed, focusBlocked) { if (entry > 0 && failed && !focusBlocked) retryFocus.claim() }
                             when {
                                 state.view == GuideView.OnNow && onNow == null && state.onNowFailed -> TvErrorScreen(
                                     message = stringResource(CommonR.string.tv_onNow_loadFailed),
@@ -494,7 +492,7 @@ fun TvLiveTvGuideScreen(
                                 state.view == GuideView.OnNow && onNow != null && onNow.total == 0 -> {
                                     EmptyGuideMessage(state.filter, state.search, state.onNowPartial)
                                     // No card to stand on: what narrows the list is the way out.
-                                    LaunchedEffect(onNow, focusBlocked, entry) {
+                                    LaunchedEffect(onNow, state.onNowLoading, focusBlocked, entry) {
                                         if (!focusBlocked && (!screenHasFocus || focusOwed || entry > 0) && !state.onNowLoading) {
                                             entry = 0
                                             if (filtered) clearFocus.claim() else filterFocus.claim()

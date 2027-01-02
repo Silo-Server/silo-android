@@ -307,6 +307,26 @@ class TvLiveTvGuideScreenTest {
     }
 
     @Test
+    fun aFailedReadLeadsToRetryAndFromThereToTheChannels() {
+        for (view in GuideView.entries) {
+            api.fails = false
+            open(view)
+            viewModel!!.setFilter(GuideFilter.Favorites)
+            settle()
+            goBack()
+            press(Key.DirectionRight, times = if (view == GuideView.OnNow) 1 else 2)
+            assertOn("Clear")
+            api.fails = true
+            press(Key.DirectionCenter)
+            rule.onNodeWithText("Retry").assertIsFocused()
+            api.fails = false
+            press(Key.DirectionCenter)
+            settle()
+            assertOn("Chan0.")
+        }
+    }
+
+    @Test
     fun theRemoteGoesAlongWhenTheGuideJumpsToAChannel() {
         for (view in GuideView.entries) {
             open(view)
@@ -751,6 +771,9 @@ class TvLiveTvGuideScreenTest {
         var lookupGate: CompletableDeferred<Unit>? = null
         val guides = mutableListOf<TvGuideQuery>()
 
+        /** Every list answer is an error. */
+        var fails = false
+
         /** A search finds nothing, and the server is still looking. */
         var searching = false
         var mark: (TvProgram) -> TvProgram = { it }
@@ -768,6 +791,7 @@ class TvLiveTvGuideScreenTest {
         }
 
         override suspend fun guide(query: TvGuideQuery): ApiResult<TvGuidePage> {
+            if (fails) return ApiResult.Error(500, "internal", "")
             guides += query
             val count = countOf(query.favoritesOnly, query.search)
             val offset = query.around?.let { (it.drop(1).toInt() - query.limit / 2).coerceAtLeast(0) } ?: query.offset
@@ -796,6 +820,7 @@ class TvLiveTvGuideScreenTest {
         }
 
         override suspend fun onNow(query: TvOnNowQuery): ApiResult<TvOnNowPage> {
+            if (fails) return ApiResult.Error(500, "internal", "")
             val count = countOf(query.favoritesOnly, query.search)
             val offset = query.around?.let { (it.drop(1).toInt() - query.limit / 2).coerceAtLeast(0) } ?: query.offset
             val items = (offset until minOf(offset + query.limit, count)).map {

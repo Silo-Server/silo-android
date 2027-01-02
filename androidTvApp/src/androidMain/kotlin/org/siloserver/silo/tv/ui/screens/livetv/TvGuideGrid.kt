@@ -951,7 +951,9 @@ private fun String.surelyFits(room: Float, density: Density): Boolean {
             ' ' -> .3
             'm', 'w' -> 1.0
             in 'a'..'z' -> .68
-            else -> 1.1
+            in '!'..'\u024F' -> 1.1
+            // Inter does not draw most others, and how wide they are depends on the device.
+            else -> 2.0
         }
     }
     return most * with(density) { CellTitle.fontSize.toPx() } <= room
