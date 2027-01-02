@@ -57,7 +57,8 @@ fun LiveFilterMenu(
     onCollections: (() -> Unit)? = null,
     onHideCollection: (() -> Unit)? = null,
     onExpandedChange: (Boolean) -> Unit = {},
-    compact: Boolean = false,
+    /** What opens the menu, in place of the usual button. */
+    trigger: (@Composable (open: () -> Unit) -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val label = stringResource(R.string.tv_guide_filterLabel)
@@ -65,9 +66,8 @@ fun LiveFilterMenu(
         open = value
         onExpandedChange(value)
     }
-    LiveAction(
-        selected.title, modifier, selected.icon, tv, showLabel = true, showChevron = true, compact = compact,
-    ) { setOpen(true) }
+    if (trigger != null) trigger { setOpen(true) }
+    else LiveAction(selected.title, modifier, selected.icon, tv, showLabel = true, showChevron = true) { setOpen(true) }
     if (!open) return
     Dialog(onDismissRequest = { setOpen(false) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val shape = RoundedCornerShape(18.dp)

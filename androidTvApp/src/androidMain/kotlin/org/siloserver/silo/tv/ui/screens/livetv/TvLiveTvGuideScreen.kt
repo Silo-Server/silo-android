@@ -1,7 +1,10 @@
 package org.siloserver.silo.tv.ui.screens.livetv
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,17 +16,21 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material.icons.rounded.GridView
-import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material.icons.outlined.CalendarViewMonth
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -38,26 +45,38 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.center
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
@@ -68,17 +87,18 @@ import org.siloserver.silo.common.livetv.FollowList
 import org.siloserver.silo.common.livetv.LiveAction
 import org.siloserver.silo.common.livetv.LiveFilterMenu
 import org.siloserver.silo.common.livetv.LiveSearch
-import org.siloserver.silo.common.livetv.LiveText
+import org.siloserver.silo.common.livetv.LiveTvChannelColors
 import org.siloserver.silo.common.livetv.LiveTvChannelTile
 import org.siloserver.silo.common.livetv.LiveTvFormat
-import org.siloserver.silo.common.livetv.MarkedTitle
 import org.siloserver.silo.common.livetv.channelFilters
 import org.siloserver.silo.common.livetv.rememberLiveTvFormat
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.livetv.GuideHero
 import org.siloserver.silo.livetv.GuideView
+import org.siloserver.silo.livetv.TvChannelColor
 import org.siloserver.silo.livetv.find
 import org.siloserver.silo.livetv.guideHero
+import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.shell.TvLiveNavigation
 import org.siloserver.silo.tv.ui.shell.TvRootDestination
@@ -88,7 +108,11 @@ import org.siloserver.silo.tv.ui.theme.DarkBackground
 import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
+import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.TvSkyline
+import org.siloserver.silo.tv.ui.theme.appleTvText
+import org.siloserver.silo.tv.ui.theme.fromLayoutStart
+import org.siloserver.silo.tv.ui.theme.tvTextGrowth
 import org.siloserver.silo.viewmodel.GuideFilter
 import org.siloserver.silo.viewmodel.GuideNotice
 import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
@@ -313,7 +337,7 @@ fun TvLiveTvGuideScreen(
                 isFocusSuppressed = false,
                 focusRequest = headerRequest,
             )
-            Column(Modifier.fillMaxSize().padding(horizontal = TvSkyline.safeAreaX)) {
+            Column(Modifier.fillMaxSize()) {
                 val hero = remember(state.guide, gridFocus.row, gridFocus.place, nowMs / 60_000) {
                     guideHero(state.guide?.get(gridFocus.row), gridFocus.place.timeAt(nowMs))
                 }
@@ -337,7 +361,7 @@ fun TvLiveTvGuideScreen(
                         }
                         true
                     },
-                    modifier = Modifier.onFocusChanged {
+                    modifier = Modifier.padding(horizontal = GuideMargin).onFocusChanged {
                         controlsFocused = it.hasFocus
                         if (!it.hasFocus) returnsToList = false
                     }.onPreviewKeyEvent { event ->
@@ -346,21 +370,25 @@ fun TvLiveTvGuideScreen(
                         false
                     },
                 ) {
+                    val scope = options.firstOrNull { it.filter == state.filter } ?: options.first()
                     LiveFilterMenu(
                         choices = options,
-                        selected = options.firstOrNull { it.filter == state.filter } ?: options.first(),
+                        selected = scope,
                         tv = true,
                         onChoose = { viewModel.setFilter(it.filter) },
-                        modifier = filterFocus.modifier.widthIn(max = 280.dp),
                         onCollections = if (state.lineup.allCollections.isEmpty()) null else ({ collectionsOpen = true }),
                         onHideCollection = if (state.filter is GuideFilter.Collection) viewModel::hideSelectedCollection else null,
                         onExpandedChange = { filtersOpen = it },
-                        compact = true,
+                        trigger = { open ->
+                            GuideAction(
+                                scope.title, if (scope.filter == GuideFilter.Favorites) Icons.Rounded.Star else Icons.Rounded.FilterList,
+                                selected = scope.filter != GuideFilter.All, filterFocus.modifier.widthIn(max = 280.dp), showChevron = true, onClick = open,
+                            )
+                        },
                     )
-                    LiveAction(
-                        stringResource(CommonR.string.nav_search),
+                    GuideAction(
+                        stringResource(CommonR.string.nav_search), Icons.Rounded.Search, selected = searching,
                         searchFocus.modifier.focusProperties { end = FocusRequester.Cancel },
-                        Icons.Rounded.Search, tv = true, showLabel = true, selected = searching, compact = true,
                     ) {
                         if (searching) cancelSearch() else {
                             entry = 0
@@ -371,7 +399,7 @@ fun TvLiveTvGuideScreen(
                 }
                 if (searching && !denied) {
                     Box(
-                        searchField.modifier.fillMaxWidth().padding(top = 8.dp).onPreviewKeyEvent { event ->
+                        searchField.modifier.fillMaxWidth().padding(horizontal = GuideMargin).padding(top = 8.dp).onPreviewKeyEvent { event ->
                             if (event.key != Key.DirectionUp) return@onPreviewKeyEvent false
                             if (event.type == KeyEventType.KeyDown) toControls()
                             true
@@ -389,13 +417,17 @@ fun TvLiveTvGuideScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(if (fullGuide) 4.dp else 12.dp))
+                Spacer(Modifier.height(if (fullGuide) 8.dp else 16.dp))
                 if (fullGuide) ProgramPreview(hero, format, nowMs, state.incomplete)
                 fun clearResults() {
                     if (state.search.isNotBlank()) cancelSearch() else viewModel.setFilter(GuideFilter.All)
                 }
+                // The hours go on to the edge of the screen, like the rows at its foot.
+                val toEdge = fullGuide && (state.guide?.total ?: 0) > 0
                 Box(
-                    Modifier.fillMaxSize().onFocusChanged {
+                    Modifier.fillMaxSize().then(
+                        if (toEdge) Modifier.padding(start = GuideMargin) else Modifier.padding(horizontal = TvSkyline.safeAreaX),
+                    ).onFocusChanged {
                         if (listHasFocus && !it.hasFocus && !hasRows) focusOwed = true
                         listHasFocus = it.hasFocus
                     },
@@ -474,6 +506,7 @@ fun TvLiveTvGuideScreen(
                                     },
                                     onWatch = { channel -> onWatchChannel(channel.id) },
                                     onDetails = viewModel::select,
+                                    overrun = GuideMargin,
                                 )
                             }
                         }
@@ -561,7 +594,7 @@ private fun GuideControls(
 ) {
     val label = stringResource(CommonR.string.tv_view_label)
     Row(
-        modifier.fillMaxWidth().padding(top = 12.dp).onPreviewKeyEvent { event ->
+        modifier.fillMaxWidth().padding(top = 8.dp).onPreviewKeyEvent { event ->
             when (event.key) {
                 Key.DirectionUp -> {
                     if (event.type == KeyEventType.KeyDown) onUp()
@@ -572,22 +605,21 @@ private fun GuideControls(
             }
         }.focusGroup(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         Row(
-            Modifier.semantics { contentDescription = label },
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.semantics { contentDescription = label }.background(Color.White.copy(alpha = .08f), CircleShape),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             val views = listOf(
-                Triple(GuideView.FullGuide, CommonR.string.tv_view_fullGuide, Icons.Rounded.TableChart),
-                Triple(GuideView.OnNow, CommonR.string.tv_view_onNow, Icons.Rounded.GridView),
+                Triple(GuideView.FullGuide, CommonR.string.tv_view_fullGuide, Icons.Outlined.CalendarViewMonth),
+                Triple(GuideView.OnNow, CommonR.string.tv_view_onNow, Icons.Outlined.GridView),
             )
             views.forEachIndexed { index, (choice, name, icon) ->
-                LiveAction(
-                    stringResource(name),
+                GuideAction(
+                    stringResource(name), icon, selected = choice == view,
                     (if (choice == view) viewFocus.modifier else Modifier)
                         .focusProperties { if (index == 0) start = FocusRequester.Cancel },
-                    icon, tv = true, showLabel = true, selected = choice == view, compact = true,
                 ) { onView(choice) }
             }
         }
@@ -595,70 +627,174 @@ private fun GuideControls(
     }
 }
 
+/** One of the controls above the guide. */
+@Composable
+private fun GuideAction(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    showChevron: Boolean = false,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val growth by animateFloatAsState(if (focused) 1.05f else 1f, spring(), label = "focus")
+    val tint = if (focused) Color.Black else Color.White.copy(alpha = if (selected) 1f else .75f)
+    Row(
+        modifier.onFocusChanged { focused = it.isFocused }
+            .graphicsLayer {
+                scaleX = growth
+                scaleY = growth
+            }
+            .background(if (focused) Color.White else Color.White.copy(alpha = if (selected) .22f else .08f), CircleShape)
+            // Focus already turns it white, which a highlight would gray.
+            .clickable(null, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
+            .heightIn(min = 28.dp).padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(icon, null, Modifier.size(18.dp), tint)
+        Text(
+            label, Modifier.weight(1f, fill = false), tint, fontSize = appleTvText(26), fontWeight = FontWeight.SemiBold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, style = GuideText.fromLayoutStart(),
+        )
+        if (showChevron) Icon(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp), tint)
+    }
+}
+
+/** The sides of the guide and what stands above it. They line up with Apple TV's. */
+private val GuideMargin = Spacing.safeArea
+private val PreviewHeight = 98.dp
+
 @Composable
 private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, incomplete: Boolean) {
     // Keep the ruler stationary as the remote moves between gaps and programs.
-    val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
+    val scale = tvTextGrowth().coerceAtMost(1.7f)
     Row(
-        Modifier.fillMaxWidth().height(112.dp * scale),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        Modifier.padding(horizontal = GuideMargin).padding(bottom = 6.dp).fillMaxWidth().height(PreviewHeight * scale),
+        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        verticalAlignment = Alignment.Top,
     ) {
         if (hero == null) return@Row
         val cell = hero.cell
         val program = cell.program
         val summary = cell.summary
         val named = program != null || cell.shortPrograms > 0
+        val kind = program?.programKind
+        val kindName = kind?.let { stringResource(it.label) }
+        // The type has a label of its own beside them, and is not said twice.
         val facts = if (program == null) "" else
-            (listOfNotNull(format.episodeLine(program)) + format.summaryFacts(summary, program)).joinToString(" · ")
+            (listOfNotNull(format.episodeLine(program)) + format.summaryFacts(summary, program))
+                .filterNot { it.equals(kindName, ignoreCase = true) }.joinToString(" · ")
         val next = hero.next
         // Hours that could not be read are drawn as empty time, so the preview says that some were not.
         val detail = if (incomplete) stringResource(CommonR.string.tv_guide_incomplete) else
             summary?.overview?.takeIf(String::isNotBlank) ?: program?.description?.takeIf(String::isNotBlank)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (named && nowMs in cell.startMs until cell.endMs) {
-                    LiveText(stringResource(CommonR.string.tv_guide_onNow).displayUppercase(), Modifier.background(Color(0xFFC92139), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 1.dp), size = 14, bold = true)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                if (named && nowMs in cell.startMs until cell.endMs) PreviewText(
+                    stringResource(CommonR.string.tv_guide_onNow).displayUppercase(), 20,
+                    Modifier.background(GuideRed, CircleShape).padding(horizontal = 6.dp, vertical = 1.5.dp), weight = FontWeight.Bold,
+                )
+                LiveTvChannelTile(hero.channel, 20.dp, guide = true)
+                PreviewText(
+                    LiveTvFormat.channelName(hero.channel), 24, Modifier.weight(1f, fill = false), alpha = .8f, weight = FontWeight.SemiBold,
+                )
+                if (hero.channel.cannotPlay) PreviewText(
+                    stringResource(CommonR.string.tv_live_unplayable), 23,
+                    Modifier.background(Color.White.copy(alpha = .22f), CircleShape).padding(horizontal = 6.dp, vertical = 1.dp),
+                    weight = FontWeight.SemiBold,
+                )
+                if (named) {
+                    val range = format.programBounds(cell).let { (start, end) -> format.zonedTimeRange(start, end) }
+                    val day = format.day(cell.startMs).takeUnless { format.sameDay(cell.startMs, nowMs) }
+                    PreviewText(listOfNotNull(day, range).joinToString(" · "), 24, alpha = .8f)
+                } else if (format.showsZoneLine) {
+                    PreviewText(stringResource(CommonR.string.tv_guide_zoneNamed, format.zoneName()), 24, alpha = .6f)
                 }
-                LiveTvChannelTile(hero.channel, 17.dp)
-                val range = listOfNotNull(
-                    format.day(cell.startMs).takeUnless { format.sameDay(cell.startMs, nowMs) },
-                    format.programRange(cell).takeIf { named },
-                ).joinToString(" · ")
-                Row(Modifier.weight(1f)) {
-                    LiveText(LiveTvFormat.channelName(hero.channel), Modifier.weight(1f, fill = false), color = SiloSecondaryText, size = 14)
-                    if (range.isNotEmpty()) LiveText(" · " + range, color = SiloSecondaryText, size = 14)
-                }
-                val zone = if (scale > 1.2f) format.zoneName()
-                    else stringResource(CommonR.string.tv_guide_zoneNamed, format.zoneName())
-                LiveText(zone,
-                    Modifier.widthIn(max = 224.dp), color = SiloSecondaryText, size = 14)
             }
-            MarkedTitle(program?.mark(onAir = nowMs in cell.startMs until cell.endMs), color = SiloOnSurface, size = 13) { modifier ->
-                Text(format.cellTitle(cell), modifier,
-                    color = if (cell.noListing) SiloSecondaryText else SiloOnSurface, fontSize = 20.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold,
-                    maxLines = if (facts.isBlank()) 2 else 1, overflow = TextOverflow.Ellipsis)
+            val titleColor = Color.White.copy(alpha = if (cell.noListing) .6f else 1f)
+            Marked(program?.mark(onAir = nowMs in cell.startMs until cell.endMs), titleColor) { modifier ->
+                Text(format.cellTitle(cell), modifier, color = titleColor, fontSize = appleTvText(44), lineHeight = appleTvText(52),
+                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, style = GuideText.fromLayoutStart())
             }
-            if (facts.isNotEmpty()) LiveText(facts, color = SiloSecondaryText, size = 14)
-            if (detail != null) LiveText(detail, color = SiloSecondaryText, size = 14)
+            if (kind != null || facts.isNotEmpty()) Row(
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                if (kind != null) TvKindLabel(kind, GuideText.copy(Color.White.copy(alpha = .75f), appleTvText(24)))
+                if (facts.isNotEmpty()) PreviewText(facts, 24, alpha = .75f)
+            }
+            if (detail != null) PreviewText(detail, 23, alpha = .7f, maxLines = if (next == null) 2 else 1)
             // Found by a program that comes on later: say which and when.
             val match = format.upcomingMatch(hero.channel, nowMs)
-            if (hero.channel.cannotPlay) LiveText(stringResource(CommonR.string.tv_live_unplayable), color = SiloOnSurface, size = 14, bold = true)
-            else if (match != null) LiveText(match, color = SiloOnSurface, size = 14, bold = true)
-            else if (next != null) LiveText(
-                stringResource(CommonR.string.tv_player_next, format.time(next.startMs) + " · " + next.program?.title.orEmpty()),
-                color = SiloOnSurface, size = 14,
+            if (match != null) PreviewText(match, 22, weight = FontWeight.Bold)
+            else if (next != null) PreviewText(
+                listOf(stringResource(CommonR.string.tv_onNow_upNext), format.time(next.startMs), next.program?.title.orEmpty()).joinToString(" · "),
+                22, alpha = .7f,
             )
         }
-        val art = summary?.backdropUrl?.takeIf(String::isNotBlank) ?: program?.imageUrl
-        Box(Modifier.width(154.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(9.dp))
-            .background(DarkSurfaceElevated), contentAlignment = Alignment.Center) {
-            LiveTvChannelTile(hero.channel, 44.dp)
-            if (!art.isNullOrBlank()) ThumbhashImage(
-                url = art, thumbhash = summary?.backdropThumbhash, contentDescription = null, modifier = Modifier.fillMaxSize(),
+        PreviewPicture(
+            hero.channel, summary?.backdropUrl?.takeIf(String::isNotBlank) ?: program?.imageUrl?.takeIf(String::isNotBlank),
+            summary?.backdropThumbhash,
+        )
+    }
+}
+
+@Composable
+private fun PreviewText(
+    text: String, points: Int, modifier: Modifier = Modifier, alpha: Float = 1f, weight: FontWeight = FontWeight.Normal, maxLines: Int = 1,
+) = Text(
+    text, modifier, color = Color.White.copy(alpha = alpha), fontSize = appleTvText(points), lineHeight = appleTvText(points * 6 / 5), fontWeight = weight,
+    maxLines = maxLines, overflow = TextOverflow.Ellipsis, style = GuideText.fromLayoutStart(),
+)
+
+/** The program's picture, or its channel's mark on the channel's color while there is none. */
+@Composable
+private fun PreviewPicture(channel: TvChannel, url: String?, thumbhash: String?) {
+    // A held arrow loads no picture on its way.
+    var rested by remember { mutableStateOf(url) }
+    LaunchedEffect(url) {
+        delay(180)
+        rested = url
+    }
+    val color = TvChannelColor.of(channel.color) ?: TvChannelColor.Slate
+    Box(
+        Modifier.height(PreviewHeight).aspectRatio(16f / 9f).clip(RoundedCornerShape(11.dp)).drawWithCache {
+            val fill = LiveTvChannelColors.tile(color)
+            val back = Brush.linearGradient(listOf(fill.copy(alpha = .72f), fill.copy(alpha = .12f)))
+            val signal = LiveTvChannelColors.accent(color).copy(alpha = .12f)
+            // The shadow of the tile.
+            val radius = 48.dp.toPx()
+            val under = size.center + Offset(0f, 7.5.dp.toPx())
+            val shadow = Brush.radialGradient(
+                0f to Color.Black.copy(alpha = .3f), .4f to Color.Black.copy(alpha = .22f), 1f to Color.Transparent, center = under, radius = radius,
             )
-        }
+            onDrawBehind {
+                drawRect(back)
+                drawSignal(signal)
+                drawCircle(shadow, radius, under)
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        LiveTvChannelTile(channel, 45.dp, guide = true)
+        if (url != null && rested == url) ThumbhashImage(
+            url = url, thumbhash = thumbhash, contentDescription = null, modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/** Three waves that go out to the right, much larger than the picture: Apple TV's sign of a broadcast. */
+private fun DrawScope.drawSignal(color: Color) {
+    val height = size.height
+    val from = Offset(height * .58f, height / 2)
+    listOf(.493f to 41f, .866f to 60f, 1.236f to 60f).forEach { (part, angle) ->
+        val radius = height * part
+        drawArc(
+            color, -angle, angle * 2, useCenter = false, topLeft = from - Offset(radius, radius), size = Size(radius * 2, radius * 2),
+            style = Stroke(height * .168f, cap = StrokeCap.Round),
+        )
     }
 }
 

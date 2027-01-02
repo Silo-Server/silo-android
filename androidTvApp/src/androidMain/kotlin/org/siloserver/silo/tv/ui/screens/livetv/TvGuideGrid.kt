@@ -4,11 +4,10 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.runtime.Composable
@@ -50,11 +48,16 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
@@ -75,14 +78,22 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.zIndex
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
@@ -93,16 +104,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.livetv.GuideGlide
-import org.siloserver.silo.common.livetv.LivePlaceholder
 import org.siloserver.silo.common.livetv.LiveTvChannelColors
 import org.siloserver.silo.common.livetv.LiveTvChannelTile
 import org.siloserver.silo.common.livetv.LiveTvFormat
-import org.siloserver.silo.common.livetv.MarkedTitle
 import org.siloserver.silo.common.livetv.detailCell
 import org.siloserver.silo.common.livetv.glideToTop
 import org.siloserver.silo.common.livetv.prepareGlide
 import org.siloserver.silo.common.livetv.rowsOnScreen
+import org.siloserver.silo.common.livetv.text
 import org.siloserver.silo.livetv.GUIDE_SHIFT_MS
 import org.siloserver.silo.livetv.GUIDE_STEP_MS
 import org.siloserver.silo.livetv.GuideBlock
@@ -114,32 +125,41 @@ import org.siloserver.silo.livetv.guideBlocks
 import org.siloserver.silo.livetv.guideGlideLimit
 import org.siloserver.silo.livetv.guideNowViewStart
 import org.siloserver.silo.livetv.step
+import org.siloserver.silo.model.livetv.ProgramMark
 import org.siloserver.silo.model.livetv.TvChannel
-import org.siloserver.silo.tv.ui.theme.DarkBackground
-import org.siloserver.silo.tv.ui.theme.DarkOutline
-import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
-import org.siloserver.silo.tv.ui.theme.FocusedContainer
-import org.siloserver.silo.tv.ui.theme.FocusedContent
-import org.siloserver.silo.tv.ui.theme.SelectedContainer
+import org.siloserver.silo.tv.ui.theme.InterFamily
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
-import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
+import org.siloserver.silo.tv.ui.theme.appleTvText
+import org.siloserver.silo.tv.ui.theme.fromLayoutStart
 import org.siloserver.silo.tv.ui.theme.inLayout
+import org.siloserver.silo.tv.ui.theme.tvTextGrowth
 
-// One minute of the guide on a TV: half an hour is 150 dp, so the grid shows
-// about two and a half hours beside the channel column.
-private val MinuteWidth = 5.dp
+// The sizes are half of those of Apple TV's guide, whose screen is 1920 points wide and not 960 dp.
+
+// One minute of the guide on a TV: half an hour is 135 dp, so the grid shows
+// more than two and a half hours beside the channel column.
+private val MinuteWidth = 4.5.dp
 
 // Programs shorter than this are too narrow to read or to stop on one by one.
 private const val MIN_BLOCK_MS = 5 * 60_000L
-private val ChannelColumnWidth = 184.dp
+private val ChannelColumnWidth = 170.dp
+private val ChannelGap = 5.dp
 
-// This much of a cell must be in view for its program's mark to stand beside its title and leave the title room.
-private val MarkMinWidth = 180.dp
+// Around each cell: a program stands 3 dp from the next one, and 5 dp from the row below.
+private val CellGapX = 1.5.dp
+private val CellGapY = 2.5.dp
+private val CellCorner = 6.dp
+private val LabelInset = 7.dp
 
 // A slice narrower than this has no room for a word of its title.
-private val LabelMinWidth = 64.dp
-private val RulerHeight = 40.dp
-private val BaseRowHeight = 45.dp
+private val LabelMinWidth = 55.dp
+private val RulerHeight = 22.dp
+private val RulerGap = 4.dp
+private val TickInset = 5.dp
+private val BaseRowHeight = 42.dp
+
+/** How much a cell with focus grows, as a part of its size. */
+private const val FOCUS_GROWTH = .015f
 
 /**
  * Where the remote is in the grid: a row, and in it a time or the channel
@@ -234,18 +254,25 @@ internal fun TvGuideGrid(
     onStartedOver: () -> Unit,
     onWatch: (TvChannel) -> Unit,
     onDetails: (TvChannel, GuideCell) -> Unit,
+    /** The grid is drawn this much farther than the remote goes, to the edge of the screen. */
+    overrun: Dp,
 ) {
     val density = LocalDensity.current
+    val growth = tvTextGrowth()
     val layoutDirection = LocalLayoutDirection.current
     val pxPerMs = with(density) { MinuteWidth.toPx() } / 60_000f
-    val rowHeight = BaseRowHeight * density.fontScale.coerceIn(1f, 1.6f)
+    val rowHeight = BaseRowHeight * growth.coerceAtMost(1.6f)
     val rowPx = with(density) { rowHeight.toPx() }
-    val channelWidth = ChannelColumnWidth * density.fontScale.coerceIn(1f, 1.5f)
+    val channelWidth = ChannelColumnWidth * growth.coerceAtMost(1.5f)
+    val rulerHeight = RulerHeight * growth
+    val measurer = rememberTextMeasurer(cacheSize = 64)
     val row = focus.row.coerceIn(0, (guide.total - 1).coerceAtLeast(0))
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val viewportPx = with(density) { (maxWidth - channelWidth).toPx() }.coerceAtLeast(1f)
+        val viewportPx = with(density) { (maxWidth - channelWidth - overrun).toPx() }.coerceAtLeast(1f)
+        val drawnPx = viewportPx + with(density) { overrun.toPx() }
         val viewMs = (viewportPx / pxPerMs).toLong()
+        val drawnMs = (drawnPx / pxPerMs).toLong()
         val viewStartMs = focus.place.viewStartAt(nowMs)
 
         val strip = remember { StripPlace(viewStartMs) }
@@ -349,23 +376,33 @@ internal fun TvGuideGrid(
         val channelColumnPx = with(density) { channelWidth.toPx() }
         Column(
             Modifier.fillMaxSize().drawWithContent {
-                // The now-line passes behind the programs and shows between them, so it never crosses a title.
+                // The now-line passes behind the programs, which let it through, so it never crosses a title.
                 val x = channelColumnPx + (nowMs - edgeMs()) * pxPerMs
                 val shown = x in channelColumnPx..size.width
                 val lineX = if (layoutDirection == LayoutDirection.Rtl) size.width - x else x
-                val top = RulerHeight.toPx()
+                val rulerPx = rulerHeight.toPx()
+                val top = rulerPx + RulerGap.toPx()
                 if (shown) {
                     val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()
                     val bottom = minOf(size.height, top + (last?.let { it.offset + it.size } ?: 0))
-                    drawLine(Color(0xD9FF4556), Offset(lineX, top), Offset(lineX, bottom), strokeWidth = 2.dp.toPx())
+                    drawLine(GuideRed.copy(alpha = .85f), Offset(lineX, top), Offset(lineX, bottom), strokeWidth = 1.5.dp.toPx())
                 }
                 drawContent()
-                if (shown) drawCircle(Color(0xFFFF4556), 4.dp.toPx(), Offset(lineX, top - 4.dp.toPx()))
+                if (shown) {
+                    val mark = Size(15.dp.toPx(), 3.5.dp.toPx())
+                    val rtl = layoutDirection == LayoutDirection.Rtl
+                    clipRect(left = if (rtl) 0f else channelColumnPx, right = if (rtl) size.width - channelColumnPx else size.width) {
+                        drawRoundRect(
+                            GuideRed, Offset(lineX - mark.width / 2, rulerPx - mark.height), mark, CornerRadius(mark.height / 2),
+                        )
+                    }
+                }
             },
         ) {
-            Ruler(edgeMs, viewMs, pxPerMs, nowMs, format, channelWidth)
+            Ruler(edgeMs, drawnMs, pxPerMs, nowMs, format, channelWidth, rulerHeight)
+            Spacer(Modifier.height(RulerGap))
             // Only a wait long enough to notice is shown.
-            val shade by animateFloatAsState(if (waiting) .5f else 1f, tween(200, delayMillis = if (waiting) 200 else 0), label = "waiting")
+            val shade by animateFloatAsState(if (waiting) .6f else 1f, tween(200, delayMillis = if (waiting) 200 else 0), label = "waiting")
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = shade }.then(claim.modifier).onKeyEvent(::onKey).focusable(),
@@ -376,8 +413,7 @@ internal fun TvGuideGrid(
                     val shown = guide[index]
                     val here = claim.focused && index == row
                     Row(
-                        Modifier.fillMaxWidth().height(rowHeight).padding(vertical = 2.dp)
-                            .alpha(if (shown?.channel?.cannotPlay == true && !here) .55f else 1f),
+                        Modifier.fillMaxWidth().height(rowHeight),
                     ) {
                         if (shown == null) {
                             LoadingRow(here, channelWidth)
@@ -393,9 +429,11 @@ internal fun TvGuideGrid(
                             focusedMs = if (here && !focus.onChannel) focus.place.timeAt(nowMs) else null,
                             pxPerMs = pxPerMs,
                             strip = strip,
-                            viewportPx = viewportPx,
+                            viewMs = viewMs,
+                            drawnPx = drawnPx,
                             nowMs = nowMs,
                             format = format,
+                            measurer = measurer,
                             onSelect = { block -> act(shown, block) },
                             onDetails = { block -> onDetails(shown.channel, block.detailCell(nowMs)) },
                         )
@@ -437,6 +475,7 @@ private fun Ruler(
     nowMs: Long,
     format: LiveTvFormat,
     channelWidth: Dp,
+    height: Dp,
 ) {
     val ticks by remember(edgeMs, viewMs) {
         derivedStateOf {
@@ -446,24 +485,34 @@ private fun Ruler(
     }
     // The first label in full view carries the day while the viewer browses another one.
     val firstShown by remember(edgeMs) { derivedStateOf { (edgeMs() + GUIDE_STEP_MS - 1).floorDiv(GUIDE_STEP_MS) * GUIDE_STEP_MS } }
-    Row(modifier = Modifier.fillMaxWidth().height(RulerHeight)) {
+    Row(modifier = Modifier.fillMaxWidth().height(height)) {
         Spacer(Modifier.width(channelWidth))
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
             val labelLimit = constraints.maxWidth.toFloat()
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             ticks.forEach { tick ->
                 key(tick) {
                     val day = !format.sameDay(tick, tick - GUIDE_STEP_MS) || tick == firstShown && !format.sameDay(nowMs, tick)
-                    Text(
-                        text = if (day) format.day(tick) + " · " + format.time(tick) else format.time(tick),
-                        fontSize = 14.sp,
-                        color = SiloSecondaryText,
-                        maxLines = 1,
-                        modifier = Modifier.drawWithContent {
-                            val left = (tick - edgeMs()) * pxPerMs
-                            if (left >= -1f && left + size.width <= labelLimit) drawContent()
-                        }
-                            .offset { IntOffset(((tick - edgeMs()) * pxPerMs).roundToInt(), 0) }.padding(start = 8.dp, top = 7.dp),
-                    )
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
+                        modifier = Modifier.fillMaxHeight().offset { IntOffset(((tick - edgeMs()) * pxPerMs).roundToInt(), 0) }
+                            .drawWithContent {
+                                val left = (tick - edgeMs()) * pxPerMs
+                                if (left >= -1f) drawRect(TickLine, Offset(if (rtl) size.width - .5.dp.toPx() else 0f, 0f), Size(.5.dp.toPx(), size.height))
+                                // Never a part of a time, such as "PM" alone.
+                                if (left >= -TickInset.toPx() && left + size.width <= labelLimit) drawContent()
+                            },
+                    ) {
+                        Text(
+                            text = if (day) format.day(tick) + " " + format.time(tick) else format.time(tick),
+                            fontSize = appleTvText(24),
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = .75f),
+                            maxLines = 1,
+                            style = GuideText.fromLayoutStart(),
+                            modifier = Modifier.padding(start = TickInset),
+                        )
+                    }
                 }
             }
         }
@@ -480,12 +529,25 @@ private fun LoadingRow(focused: Boolean, channelWidth: Dp) {
             if (focused) this.focused = true
         },
     ) {
-        LivePlaceholder(Modifier.width(channelWidth).fillMaxHeight().padding(end = 6.dp))
-        Box(Modifier.weight(1f).fillMaxHeight()) {
-            LivePlaceholder(Modifier.fillMaxSize())
-            if (focused) Box(Modifier.fillMaxSize().border(2.dp, Color.White, RoundedCornerShape(8.dp)))
-        }
+        GuidePlaceholder(Modifier.width(channelWidth).padding(end = ChannelGap), if (focused) .3f else .06f)
+        GuidePlaceholder(Modifier.weight(1f), if (focused) .2f else .06f)
     }
+}
+
+/** Stands where cells will be. */
+@Composable
+private fun GuidePlaceholder(modifier: Modifier, alpha: Float) = Spacer(
+    modifier.fillMaxHeight().padding(vertical = CellGapY).drawBehind { drawCell(Color.White.copy(alpha = alpha)) },
+)
+
+/** A cell's fill, without the [cut] at its start. One with focus is a little larger, which only its fill shows. */
+private fun DrawScope.drawCell(color: Color, focused: Boolean = false, cut: Float = 0f) {
+    val width = size.width - cut
+    val x = if (focused) width * FOCUS_GROWTH / 2 else 0f
+    val y = if (focused) size.height * FOCUS_GROWTH / 2 else 0f
+    drawRoundRect(
+        color, Offset(-x + if (layoutDirection == LayoutDirection.Rtl) 0f else cut, -y), Size(width + 2 * x, size.height + 2 * y), CornerRadius(CellCorner.toPx()),
+    )
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -497,13 +559,12 @@ private fun ChannelHeader(
     val spoken = listOfNotNull(
         format.channelSpoken(channel), unplayable.takeIf { channel.cannotPlay },
     ).joinToString(", ")
-    val color = if (focused) FocusedContent else SiloOnSurface
+    val color = if (focused) Color.Black else SiloOnSurface
     Row(
         modifier = modifier
             .fillMaxHeight()
-            .padding(end = 6.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (focused) FocusedContainer else Color.Transparent)
+            .padding(end = ChannelGap).padding(vertical = CellGapY)
+            .drawBehind { if (focused) drawCell(Color.White, focused = true) }
             .clearAndSetSemantics {
                 contentDescription = spoken
                 heading()
@@ -511,21 +572,25 @@ private fun ChannelHeader(
                 if (focused) this.focused = true
                 onClick { onWatch(); true }
             }
-            .padding(horizontal = 8.dp),
+            // The preview says why once the row has focus.
+            .then(if (channel.cannotPlay && !focused) Modifier.alpha(.45f) else Modifier)
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        LiveTvChannelTile(channel, size = 28.dp, modifier = Modifier.padding(end = 8.dp))
-        Column(Modifier.weight(1f)) {
-            val above = if (channel.cannotPlay) unplayable else channel.number?.takeIf { it.isNotBlank() }
-            if (above != null) Text(
-                above, fontSize = 14.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = color.copy(alpha = .78f),
+        LiveTvChannelTile(channel, size = 30.dp, guide = true)
+        Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            val number = channel.number?.takeIf { it.isNotBlank() }
+            if (number != null) Text(
+                number, fontSize = appleTvText(23), lineHeight = appleTvText(27), fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, color = color.copy(alpha = if (focused) .7f else .6f), style = GuideText.fromLayoutStart(),
             )
             Text(
-                channel.name, fontSize = 14.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold, color = color,
-                maxLines = if (above == null) 2 else 1, overflow = TextOverflow.Ellipsis,
+                channel.name, fontSize = appleTvText(26), lineHeight = appleTvText(31), fontWeight = FontWeight.SemiBold, color = color,
+                maxLines = if (number == null) 2 else 1, overflow = TextOverflow.Ellipsis, style = GuideText.fromLayoutStart(),
             )
         }
-        if (channel.favorite) Icon(Icons.Rounded.Star, null, Modifier.size(14.dp), tint = if (focused) Color(0xFF885400) else Color(0xFFFBBF24))
+        if (channel.favorite) Icon(Icons.Rounded.Star, null, Modifier.size(13.dp), tint = if (focused) Color.Black else Color(0xFFFFD60A))
     }
 }
 
@@ -551,6 +616,14 @@ private class StripPlace(startMs: Long) {
     /** How far that was when the slide began: what it passes is laid out too. */
     var fromPx by mutableFloatStateOf(0f)
         private set
+
+    /**
+     * How much of a program from [startMs] is left out of its cell. The view of what is on now begins with the half
+     * hour, [nowViewMs], and so do the cells of what began before it. In any other view, and where a slide passes that
+     * time, they go on past the edge.
+     */
+    fun cutPx(startMs: Long, nowViewMs: Long, pxPerMs: Float): Float =
+        if (startMs < nowViewMs && laidOutMs == nowViewMs && fromPx <= 0f) (nowViewMs - startMs) * pxPerMs else 0f
 
     /** The rows are laid out where a glide ends, and drawn where it begins: no farther than the hours read reach. */
     fun prepareGlide(startMs: Long, viewMs: Long, pxPerMs: Float) {
@@ -584,14 +657,16 @@ private fun RowScope.BlockStrip(
     focusedMs: Long?,
     pxPerMs: Float,
     strip: StripPlace,
-    viewportPx: Float,
+    /** How much of the row the remote uses, and how much is drawn. */
+    viewMs: Long,
+    drawnPx: Float,
     nowMs: Long,
     format: LiveTvFormat,
+    measurer: TextMeasurer,
     onSelect: (GuideBlock) -> Unit,
     onDetails: (GuideBlock) -> Unit,
 ) {
     val blocks = remember(row.cells) { guideBlocks(row.cells, MIN_BLOCK_MS) }
-    val viewMs = (viewportPx / pxPerMs).toLong()
     val visible by remember(blocks, viewMs, strip) {
         derivedStateOf {
             val at = strip.composedMs
@@ -607,13 +682,14 @@ private fun RowScope.BlockStrip(
     ) {
         // Hours that are still being read, before or after those held. The remote can be there already.
         val unreadFocus = focusedMs != null && focusedMs !in row.startMs until row.endMs
-        val unread by remember(row.startMs, row.endMs, viewMs, pxPerMs, strip) {
+        val drawnMs = (drawnPx / pxPerMs).toLong()
+        val unread by remember(row.startMs, row.endMs, drawnMs, pxPerMs, strip) {
             derivedStateOf {
                 val slidMs = (strip.fromPx / pxPerMs).toLong()
-                strip.laidOutMs - maxOf(slidMs, 0) < row.startMs || strip.laidOutMs - minOf(slidMs, 0) + viewMs > row.endMs
+                strip.laidOutMs - maxOf(slidMs, 0) < row.startMs || strip.laidOutMs - minOf(slidMs, 0) + drawnMs > row.endMs
             }
         }
-        if (unread) Box(
+        if (unread) GuidePlaceholder(
             Modifier.fillMaxSize().layout { measurable, constraints ->
                 // As wide as what the slide passes, not only what it ends on.
                 val first = minOf(-strip.fromPx, 0f).roundToInt()
@@ -623,21 +699,20 @@ private fun RowScope.BlockStrip(
                 val (left, right) = if (from < last) from to last else first to to
                 val span = measurable.measure(Constraints.fixed((right - left).coerceAtLeast(0), constraints.maxHeight))
                 layout(constraints.maxWidth, constraints.maxHeight) { span.placeRelative(left, 0) }
-            },
-        ) {
-            LivePlaceholder(Modifier.fillMaxSize().padding(horizontal = 1.dp))
-            if (unreadFocus) Box(Modifier.fillMaxSize().border(2.dp, Color.White, RoundedCornerShape(8.dp)))
-        }
+            }.padding(horizontal = CellGapX),
+            if (unreadFocus) .2f else .06f,
+        )
         visible.forEach { index ->
             val block = blocks.getOrNull(index) ?: return@forEach
             key(block.key) {
                 GuideBlockCell(
                     channel = row.channel,
+                    measurer = measurer,
                     block = block,
                     focused = focusedMs != null && focusedMs in block.startMs until block.endMs,
                     pxPerMs = pxPerMs,
                     strip = strip,
-                    viewportPx = viewportPx,
+                    drawnPx = drawnPx,
                     nowMs = nowMs,
                     format = format,
                     onSelect = { onSelect(block) },
@@ -653,11 +728,12 @@ private fun RowScope.BlockStrip(
 @Composable
 private fun GuideBlockCell(
     channel: TvChannel,
+    measurer: TextMeasurer,
     block: GuideBlock,
     focused: Boolean,
     pxPerMs: Float,
     strip: StripPlace,
-    viewportPx: Float,
+    drawnPx: Float,
     nowMs: Long,
     format: LiveTvFormat,
     onSelect: () -> Unit,
@@ -667,43 +743,60 @@ private fun GuideBlockCell(
     val widthPx = (block.endMs - block.startMs) * pxPerMs
     val width = with(density) { widthPx.toDp() }
     val onNow = nowMs in block.startMs until block.endMs
+    fun cutPx() = strip.cutPx(block.startMs, guideNowViewStart(nowMs), pxPerMs)
     val description = format.cellDescription(channel, block, nowMs)
     val details = stringResource(CommonR.string.tv_menu_details)
-    val shape = RoundedCornerShape(8.dp)
-    val markPx = with(density) { (MarkMinWidth * fontScale.coerceAtLeast(1f)).toPx() }
-    val marked by remember(block, pxPerMs, viewportPx, strip, markPx) {
+    val program = block.single?.program
+    val title = remember(block, format) { format.blockTitle(block) }
+    val line = remember(block, format) { program?.let(format::episodeLine) }
+    val mark = program?.mark(onNow)
+    val markName = mark?.let { markName(it) }
+    // Few programs have a mark. Its room is measured for those in view, once.
+    val markRoom = remember(measurer, title, line, markName, density) { lazy(LazyThreadSafetyMode.NONE) { measurer.markRoom(title, line, markName.orEmpty(), density) } }
+    val markPlace by remember(block, pxPerMs, drawnPx, strip, markRoom) {
         derivedStateOf {
             val left = (block.startMs - strip.laidOutMs) * pxPerMs
-            minOf(left + widthPx, viewportPx) - maxOf(left, 0f) >= markPx
+            val inView = minOf(left + widthPx, drawnPx) - maxOf(left, 0f)
+            if (markName == null || inView < with(density) { LabelMinWidth.toPx() }) null
+            else markRoom.value.placeIn(minOf(left + widthPx - maxOf(left, 0f), drawnPx) - with(density) { ((LabelInset + CellGapX) * 2).toPx() })
         }
     }
+    // What a program is colors its cell, as in the web guide.
+    val accent = remember(program) { program?.programKind?.let { LiveTvChannelColors.accent(it.color) } }
+    val fill = when {
+        block.empty -> Color.White.copy(alpha = .04f)
+        accent != null -> accent.copy(alpha = if (onNow) .4f else .17f)
+        else -> Color.White.copy(alpha = if (onNow) .2f else .1f)
+    }
     val color = when {
-        focused -> FocusedContent
-        block.empty -> SiloSecondaryText
-        else -> SiloOnSurface
+        focused -> Color.Black
+        block.single?.noListing == true -> Color.White.copy(alpha = .6f)
+        else -> Color.White
     }
     Box(
         modifier = Modifier
+            .zIndex(if (focused) 1f else 0f)
             .offset { IntOffset(((block.startMs - strip.laidOutMs) * pxPerMs).roundToInt(), 0) }
             // A program can be wider than the screen: its width is
             // its length, not what the row has room for.
             .wrapContentWidth(Alignment.Start, unbounded = true)
             .width(width)
             .fillMaxHeight()
-            .padding(horizontal = 1.dp)
-            .clip(shape)
-            // The now-line passes behind a program, not through its title.
-            .background(if (block.empty) Color.Transparent else DarkBackground)
-            .background(
-                when {
-                    focused -> FocusedContainer
-                    block.empty -> Color.Transparent
-                    onNow -> SelectedContainer
-                    else -> DarkSurfaceElevated
-                },
-            )
-            // What is on now carries its channel's color.
-            .border(1.dp, if (onNow && !block.empty) LiveTvChannelColors.accent(channel).copy(alpha = 0.7f) else DarkOutline, shape)
+            .padding(CellGapX, CellGapY)
+            // Plain shapes: a border, a clip or a layer for each cell would be felt in every step.
+            .drawBehind {
+                val cut = cutPx()
+                if (cut >= size.width) return@drawBehind
+                drawCell(if (focused) Color.White else fill, focused, cut)
+                if (accent != null && !focused) {
+                    val bar = Size(2.dp.toPx(), 22.dp.toPx())
+                    val inset = 2.5.dp.toPx()
+                    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - cut - inset - bar.width else cut + inset
+                    drawRoundRect(
+                        accent.copy(alpha = if (onNow) .95f else .6f), Offset(x, (size.height - bar.height) / 2), bar, CornerRadius(bar.width / 2),
+                    )
+                }
+            }
             .clearAndSetSemantics {
                 contentDescription = description
                 role = Role.Button
@@ -718,23 +811,25 @@ private fun GuideBlockCell(
                 // Measure the label only in the visible slice. Never leave a
                 // suffix behind when the preceding program scrolls away.
                 .layout { measurable, constraints ->
-                    val view = viewportPx.roundToInt()
-                    val start = ((block.startMs - strip.laidOutMs) * pxPerMs).roundToInt()
-                    val inset = (-start).coerceIn(0, constraints.maxWidth)
+                    val view = drawnPx.roundToInt()
+                    val start = ((block.startMs - strip.laidOutMs) * pxPerMs).roundToInt() + CellGapX.roundToPx()
+                    val edge = if (cutPx() > 0f) CellGapX.roundToPx() else 0
+                    val inset = (edge - start).coerceIn(0, constraints.maxWidth)
                     val end = (view - start).coerceIn(inset, constraints.maxWidth)
                     val readable = end - inset >= LabelMinWidth.roundToPx()
                     // The slide begins with the program here. A title that could be read there fades on the way out.
                     val drawnStart = start + strip.fromPx
-                    val wasInView = minOf(drawnStart + constraints.maxWidth, viewportPx) - maxOf(drawnStart, 0f)
+                    val wasInView = minOf(drawnStart + constraints.maxWidth, drawnPx) - maxOf(drawnStart, 0f)
                     val leaves = !readable && wasInView >= LabelMinWidth.toPx()
-                    val room = if (readable) end - inset else minOf(constraints.maxWidth, view)
+                    // A title runs on past the end of the screen like its cell, and is not broken there.
+                    val room = minOf(if (readable) constraints.maxWidth - inset else constraints.maxWidth, view)
                     val label = if (readable || leaves) measurable.measure(constraints.copy(minWidth = 0, maxWidth = room)) else null
                     layout(constraints.maxWidth, constraints.maxHeight) {
-                        if (readable && start >= 0 && drawnStart >= 0) label?.placeRelative(0, 0)
+                        if (readable && start >= edge && drawnStart >= edge) label?.placeRelative(0, 0)
                         // The title stays at the edge of the screen while its program slides past it.
                         else label?.placeRelativeWithLayer(0, 0) {
                             val slidePx = strip.slidePx
-                            val atEdge = (-start - slidePx).coerceIn(0f, constraints.maxWidth.toFloat())
+                            val atEdge = (edge - start - slidePx).coerceIn(0f, constraints.maxWidth.toFloat())
                             translationX = if (layoutDirection == LayoutDirection.Rtl) -atEdge else atEdge
                             if (leaves) alpha = (abs(slidePx) / LabelMinWidth.toPx()).coerceAtMost(1f)
                         }
@@ -743,20 +838,91 @@ private fun GuideBlockCell(
                 .fillMaxHeight(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MarkedTitle(
-                block.single?.program?.mark(onNow).takeIf { marked }, Modifier.padding(horizontal = 10.dp), color, size = 12,
-            ) { modifier ->
-                Text(
-                    format.blockTitle(block),
-                    modifier = modifier,
-                    fontSize = 14.sp,
-                    lineHeight = 17.sp,
-                    fontWeight = if (block.empty) FontWeight.Normal else FontWeight.SemiBold,
-                    color = color,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Column(Modifier.padding(horizontal = LabelInset), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Marked(mark.takeIf { markPlace == MarkPlace.Title }, color) { modifier ->
+                    Text(
+                        title,
+                        modifier = modifier,
+                        style = CellTitle.fromLayoutStart(),
+                        color = color,
+                        maxLines = if (line == null) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (line != null) Marked(mark.takeIf { markPlace == MarkPlace.Line }, color) { modifier ->
+                    Text(line, modifier, color.copy(alpha = .75f), style = CellLine.fromLayoutStart(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
+    }
+}
+
+/** The guide's text. Inter is a little wider than the font of Apple TV, and is set closer to match. */
+internal val GuideText = TextStyle(fontFamily = InterFamily, letterSpacing = (-.02).em, textDirection = TextDirection.Content)
+private val CellTitle = GuideText.copy(fontSize = appleTvText(26), lineHeight = appleTvText(31), fontWeight = FontWeight.SemiBold)
+private val CellLine = GuideText.copy(fontSize = appleTvText(23), lineHeight = appleTvText(27))
+private val MarkText = GuideText.copy(fontSize = appleTvText(18), fontWeight = FontWeight.Bold)
+private val TickLine = Color.White.copy(alpha = .16f)
+
+/** The red of Apple TV's guide. */
+internal val GuideRed = Color(0xFFFF4245)
+
+private enum class MarkPlace { Title, Line }
+
+/** The least room the mark of a program takes after its title, and after its episode. */
+private data class MarkRoom(val title: Float, val line: Float?) {
+    fun placeIn(room: Float): MarkPlace? = when {
+        title <= room -> MarkPlace.Title
+        line != null && line <= room -> MarkPlace.Line
+        else -> null
+    }
+}
+
+/**
+ * The title wraps to make room for the mark as long as two lines still hold all of it. Above an episode it keeps to
+ * one line, and the mark goes down to the episode, of which it leaves the start.
+ */
+private fun TextMeasurer.markRoom(title: String, line: String?, mark: String, density: Density): MarkRoom {
+    fun measured(text: String, style: TextStyle) = measure(text, style, maxLines = 1, softWrap = false, density = density)
+    val badge = measured(mark, MarkText).size.width + with(density) { 12.dp.toPx() }
+    val whole = measured(title, CellTitle)
+    val width = whole.size.width.toFloat()
+    if (line != null) {
+        return MarkRoom(width + badge, minOf(measured(line, CellLine).size.width.toFloat(), with(density) { 60.dp.toPx() }) + badge)
+    }
+    // Where each space is in the one line says how long both lines are when it breaks there.
+    val start = whole.getHorizontalPosition(0, usePrimaryDirection = true)
+    val broken = title.indices.filter { title[it] == ' ' }.minOfOrNull { space ->
+        val before = abs(whole.getHorizontalPosition(space, usePrimaryDirection = true) - start)
+        maxOf(before, width - before)
+    }
+    return MarkRoom((broken ?: width) + badge, null)
+}
+
+@Composable
+private fun markName(mark: ProgramMark): String = stringResource(mark.text).displayUppercase()
+
+/** [text] with a program's mark after it, in the text's own [color] but for a live broadcast. */
+@Composable
+internal fun Marked(mark: ProgramMark?, color: Color, text: @Composable RowScope.(Modifier) -> Unit) {
+    if (mark == null) return Row { text(Modifier) }
+    val name = stringResource(mark.text)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        text(Modifier.weight(1f, fill = false).alignByBaseline())
+        val live = mark == ProgramMark.Live
+        Text(
+            markName(mark), color = if (live) Color.White else color, style = MarkText, maxLines = 1,
+            modifier = Modifier.alignByBaseline().clearAndSetSemantics { this.text = AnnotatedString(name) }
+                .drawBehind {
+                    val corner = CornerRadius(4.dp.toPx())
+                    if (live) return@drawBehind drawRoundRect(GuideRed, cornerRadius = corner)
+                    val stroke = .5.dp.toPx()
+                    drawRoundRect(
+                        color.copy(alpha = color.alpha / 2), Offset(stroke / 2, stroke / 2), Size(size.width - stroke, size.height - stroke),
+                        corner, Stroke(stroke),
+                    )
+                }
+                .padding(horizontal = 4.dp, vertical = .5.dp),
+        )
     }
 }
