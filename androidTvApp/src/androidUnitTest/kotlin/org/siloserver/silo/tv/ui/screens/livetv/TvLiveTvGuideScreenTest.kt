@@ -271,6 +271,42 @@ class TvLiveTvGuideScreenTest {
     }
 
     @Test
+    fun clearLeadsToTheFirstChannelUnlessTheViewerGoesOn() {
+        for (view in GuideView.entries) {
+            api.favorites = 3
+            open(view)
+            viewModel!!.setFilter(GuideFilter.Favorites)
+            settle()
+            goBack()
+            press(Key.DirectionRight, times = if (view == GuideView.OnNow) 1 else 2)
+            assertOn("Clear")
+            val rows = CompletableDeferred<Unit>()
+            api.gate = rows
+            press(Key.DirectionCenter)
+            press(Key.DirectionUp)
+            assertOn("Live")
+            rows.complete(Unit)
+            api.gate = null
+            settle()
+            assertOn("Live")
+
+            // A search that finds nothing within an empty list: Clear takes the one, then the other.
+            api.favorites = 0
+            viewModel!!.setFilter(GuideFilter.Favorites)
+            viewModel!!.search("nothing")
+            settle()
+            press(Key.DirectionDown)
+            press(Key.DirectionRight, times = if (view == GuideView.OnNow) 1 else 2)
+            assertOn("Clear search")
+            press(Key.DirectionCenter)
+            assertOn("Clear")
+            press(Key.DirectionCenter)
+            assertOn("Chan0.")
+            assertEquals(GuideFilter.All, viewModel!!.state.value.filter)
+        }
+    }
+
+    @Test
     fun theRemoteGoesAlongWhenTheGuideJumpsToAChannel() {
         for (view in GuideView.entries) {
             open(view)

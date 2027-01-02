@@ -382,12 +382,13 @@ class LiveTvGuideViewModel(
         openLists()
     }
 
-    /** Empties the search and keeps the filter, or without a search shows every channel. The list starts at its top, at Now. */
+    /** Empties the search and keeps the filter, or without a search shows every channel. The list starts at its top. */
     fun clearSearchOrFilter() {
         beforeSearch = null
-        _state.update { if (it.search.isEmpty()) it.copy(filter = GuideFilter.All) else it.copy(search = "") }
-        openLists()
-        showNow()
+        // The grid's hours can be those of another day: its next rows are read for Now.
+        val start = guideNowViewStart(serverNow())
+        moveHours(start, start + gridSpanMs)
+        if (_state.value.search.isEmpty()) setFilter(GuideFilter.All) else search("")
     }
 
     /** What the grid's cells are tinted by, remembered for the profile. */

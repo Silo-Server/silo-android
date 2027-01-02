@@ -203,6 +203,9 @@ fun TvLiveTvGuideScreen(
     // Back from the player with a search open, the viewer returns to its results and not to the field.
     val searchedBefore = remember { searching }
     var entry by remember { mutableIntStateOf(1) }
+    // The remote is to go to the list that Clear opens, unless the viewer goes on meanwhile.
+    var clearing by remember { mutableStateOf(false) }
+    val retryFocus = remember { TvFocusClaim() }
     val options = channelFilters(state.lineup)
     LaunchedEffect(query, denied) {
         if (denied) return@LaunchedEffect
@@ -270,6 +273,7 @@ fun TvLiveTvGuideScreen(
         // The button can be gone before the channels are there.
         focusScope.launch { viewFocus.claim() }
         entry++
+        clearing = true
     }
 
     // Now is an explicit ask: the grid returns to the current time, and so does the remote.
@@ -320,6 +324,8 @@ fun TvLiveTvGuideScreen(
                 if (event.type == KeyEventType.KeyDown) {
                     accessFocus.onNavigation()
                     focusOwed = false
+                    if (clearing) entry = 0
+                    clearing = false
                 }
                 false
             }
@@ -391,11 +397,6 @@ fun TvLiveTvGuideScreen(
                         stringResource(if (state.search.isEmpty()) CommonR.string.filters_clear else CommonR.string.settings_search_clear),
                         Icons.Rounded.Close, selected = false, clearFocus.modifier, onClick = ::clear,
                     )
-                    val colors = mapOf(
-                        GuideColor.Type to CommonR.string.web_tv_guide_colorBy_type,
-                        GuideColor.Channel to CommonR.string.web_tv_guide_colorBy_channel,
-                        GuideColor.None to CommonR.string.web_tv_guide_colorBy_none,
-                    )
                     LiveFilterMenu(
                         choices = options,
                         selected = scope,
@@ -404,10 +405,12 @@ fun TvLiveTvGuideScreen(
                         onCollections = if (state.lineup.allCollections.isEmpty()) null else ({ collectionsOpen = true }),
                         onHideCollection = if (state.filter is GuideFilter.Collection) viewModel::hideSelectedCollection else null,
                         onExpandedChange = { filtersOpen = it },
-                        setting = LiveFilterSetting(
-                            stringResource(CommonR.string.web_tv_guide_colorBy_label), colors.values.map { stringResource(it) },
-                            selected = colors.keys.indexOf(state.color),
-                        ) { viewModel.setColor(colors.keys.elementAt(it)) },
+                        setting = {
+                            LiveFilterSetting(
+                                stringResource(CommonR.string.web_tv_guide_colorBy_label), GuideColor.entries.map { stringResource(it.label) },
+                                selected = state.color.ordinal,
+                            ) { viewModel.setColor(GuideColor.entries[it]) }
+                        },
                         trigger = { open ->
                             GuideAction(
                                 scope.title, if (scope.filter == GuideFilter.Favorites) Icons.Rounded.Star else Icons.Rounded.FilterList,
@@ -472,10 +475,18 @@ fun TvLiveTvGuideScreen(
                             }
                             val guide = state.guide
                             val onNow = state.onNow
+                            val failed = if (fullGuide) guide == null && state.failed else onNow == null && state.onNowFailed
+                            LaunchedEffect(entry, failed, focusBlocked) {
+                                if (entry > 0 && failed && !focusBlocked) {
+                                    entry = 0
+                                    retryFocus.claim()
+                                }
+                            }
                             when {
                                 state.view == GuideView.OnNow && onNow == null && state.onNowFailed -> TvErrorScreen(
                                     message = stringResource(CommonR.string.tv_onNow_loadFailed),
                                     onRetry = viewModel::reload,
+                                    modifier = retryFocus.modifier,
                                 )
                                 state.view == GuideView.OnNow && onNow == null -> {
                                     GuideLoading(stringResource(CommonR.string.tv_onNow_loading))
@@ -483,8 +494,9 @@ fun TvLiveTvGuideScreen(
                                 state.view == GuideView.OnNow && onNow != null && onNow.total == 0 -> {
                                     EmptyGuideMessage(state.filter, state.search, state.onNowPartial)
                                     // No card to stand on: what narrows the list is the way out.
-                                    LaunchedEffect(onNow, focusBlocked) {
-                                        if (!focusBlocked && (!screenHasFocus || focusOwed) && !state.onNowLoading) {
+                                    LaunchedEffect(onNow, focusBlocked, entry) {
+                                        if (!focusBlocked && (!screenHasFocus || focusOwed || entry > 0) && !state.onNowLoading) {
+                                            entry = 0
                                             if (filtered) clearFocus.claim() else filterFocus.claim()
                                             focusOwed = false
                                         }
@@ -510,6 +522,7 @@ fun TvLiveTvGuideScreen(
                                 guide == null && state.failed -> TvErrorScreen(
                                     message = stringResource(CommonR.string.tv_guide_loadFailed),
                                     onRetry = viewModel::reload,
+                                    modifier = retryFocus.modifier,
                                 )
                                 guide == null -> {
                                     GuideLoading(stringResource(CommonR.string.tv_guide_loading))
@@ -653,6 +666,13 @@ private fun GuideControls(
         filters()
     }
 }
+
+private val GuideColor.label: Int
+    get() = when (this) {
+        GuideColor.Type -> CommonR.string.web_tv_guide_colorBy_type
+        GuideColor.Channel -> CommonR.string.web_tv_guide_colorBy_channel
+        GuideColor.None -> CommonR.string.web_tv_guide_colorBy_none
+    }
 
 /** One of the controls above the guide. */
 @Composable

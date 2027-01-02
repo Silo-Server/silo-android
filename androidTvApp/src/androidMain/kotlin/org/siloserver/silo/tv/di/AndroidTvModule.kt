@@ -745,14 +745,11 @@ val androidTvModule = module {
         )
     }
     viewModel {
-        val registry = get<org.siloserver.silo.network.ServerRegistry>()
         org.siloserver.silo.viewmodel.LiveTvGuideViewModel(
             store = get(),
             catalog = get(),
             viewPreference = org.siloserver.silo.common.livetv.DeviceGuideViewPreference(androidContext()),
-            colorPreference = org.siloserver.silo.common.livetv.DeviceGuideColorPreference(androidContext()) {
-                registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } }
-            },
+            colorPreference = org.siloserver.silo.common.livetv.DeviceGuideColorPreference(androidContext(), get<org.siloserver.silo.network.ServerRegistry>()::profileOwner),
         )
     }
     viewModel {
@@ -763,8 +760,7 @@ val androidTvModule = module {
         )
     }
     viewModel {
-        val registry = get<org.siloserver.silo.network.ServerRegistry>()
-        val owner = { registry.activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } } }
+        val owner = get<org.siloserver.silo.network.ServerRegistry>()::profileOwner
         org.siloserver.silo.tv.ui.screens.livetv.TvPlayerRows(
             store = get(),
             recentIds = org.siloserver.silo.common.livetv.DeviceRecentChannels(androidContext(), owner),
@@ -864,3 +860,6 @@ val androidTvModule = module {
     viewModel { TvDiagnosticsViewModel(get()) }
 }
 
+/** Names the server and the profile signed in, for what this device keeps for each. */
+private fun org.siloserver.silo.network.ServerRegistry.profileOwner(): String? =
+    activeEntry.value?.let { entry -> entry.profileId?.let { "${entry.id}|$it" } }

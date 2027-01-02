@@ -64,7 +64,8 @@ fun LiveFilterMenu(
     onExpandedChange: (Boolean) -> Unit = {},
     /** What opens the menu, in place of the usual button. */
     trigger: (@Composable (open: () -> Unit) -> Unit)? = null,
-    setting: LiveFilterSetting? = null,
+    /** For a TV. */
+    setting: (@Composable () -> LiveFilterSetting)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val label = stringResource(R.string.tv_guide_filterLabel)
@@ -86,7 +87,7 @@ fun LiveFilterMenu(
         MenuPanel(label, if (tv) 328.dp else 344.dp, if (tv) 424.dp else 520.dp) {
             if (setting != null) {
                 FilterDivider()
-                SettingRow(setting, tv)
+                SettingRow(setting())
             }
             if (choices.size > SEARCHED_MENU_SIZE) {
                 LiveSearch(query, { query = it }, tv, onCancel = null, takeFocus = false, onDown = results::requestFocus)
@@ -142,16 +143,16 @@ private fun MenuPanel(title: String, width: Dp, maxHeight: Dp, content: @Composa
 }
 
 @Composable
-private fun SettingRow(setting: LiveFilterSetting, tv: Boolean) {
+private fun SettingRow(setting: LiveFilterSetting) {
     var open by remember { mutableStateOf(false) }
-    FilterRow(setting.title, null, tv, value = setting.choices[setting.selected]) { open = true }
+    FilterRow(setting.title, null, tv = true, value = setting.choices[setting.selected]) { open = true }
     if (open) Dialog(onDismissRequest = { open = false }) {
         val current = remember { FocusRequester() }
-        MenuPanel(setting.title, if (tv) 260.dp else 300.dp, 424.dp) {
+        MenuPanel(setting.title, 260.dp, 424.dp) {
             FilterDivider()
             setting.choices.forEachIndexed { index, choice ->
                 FilterRow(
-                    choice, null, tv,
+                    choice, null, tv = true,
                     modifier = if (index == setting.selected) Modifier.focusRequester(current) else Modifier,
                     checked = index == setting.selected,
                 ) {
@@ -160,7 +161,7 @@ private fun SettingRow(setting: LiveFilterSetting, tv: Boolean) {
                 }
             }
         }
-        if (tv) LaunchedEffect(Unit) { current.requestFocus() }
+        LaunchedEffect(Unit) { current.requestFocus() }
     }
 }
 

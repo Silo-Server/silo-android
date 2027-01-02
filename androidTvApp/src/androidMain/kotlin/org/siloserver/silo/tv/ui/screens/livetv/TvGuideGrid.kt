@@ -98,6 +98,7 @@ import androidx.compose.ui.zIndex
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import java.text.BreakIterator
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -148,6 +149,10 @@ private val MinuteWidth = 4.5.dp
 private const val MIN_BLOCK_MS = 5 * 60_000L
 private val ChannelColumnWidth = 170.dp
 private val ChannelGap = 5.dp
+private val HeaderInset = 4.dp
+private val HeaderGap = 6.dp
+private val HeaderTile = 30.dp
+private val HeaderStar = 13.dp
 
 // Around each cell: a program stands 3 dp from the next one, and 5 dp from the row below.
 private val CellGapX = 1.5.dp
@@ -573,8 +578,8 @@ private fun ChannelHeader(
     val color = if (focused) Color.Black else SiloOnSurface
     val density = LocalDensity.current
     val name = remember(measurer, channel.name, channel.favorite, width, density) {
-        // Beside the tile and the star.
-        val room = with(density) { (width - ChannelGap - 44.dp - if (channel.favorite) 19.dp else 0.dp).toPx() }
+        val beside = HeaderInset * 2 + HeaderTile + HeaderGap + if (channel.favorite) HeaderStar + HeaderGap else 0.dp
+        val room = with(density) { (width - ChannelGap - beside).toPx() }
         CellTitle.shrunk(measurer.scaleFor(channel.name, room, .82f, density))
     }
     Row(
@@ -591,11 +596,11 @@ private fun ChannelHeader(
             }
             // The preview says why once the row has focus.
             .then(if (channel.cannotPlay && !focused) Modifier.alpha(.45f) else Modifier)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = HeaderInset),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(HeaderGap),
     ) {
-        LiveTvChannelTile(channel, size = 30.dp, guide = true)
+        LiveTvChannelTile(channel, size = HeaderTile, guide = true)
         Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             val number = channel.number?.takeIf { it.isNotBlank() }
             if (number != null) Text(
@@ -607,7 +612,7 @@ private fun ChannelHeader(
                 maxLines = if (number == null) 2 else 1, overflow = TextOverflow.Ellipsis, style = name.fromLayoutStart(),
             )
         }
-        if (channel.favorite) Icon(Icons.Rounded.Star, null, Modifier.size(13.dp), tint = if (focused) Color.Black else Color(0xFFFFD60A))
+        if (channel.favorite) Icon(Icons.Rounded.Star, null, Modifier.size(HeaderStar), tint = if (focused) Color.Black else Color(0xFFFFD60A))
     }
 }
 
@@ -774,15 +779,14 @@ private fun GuideBlockCell(
     val markName = mark?.let { markName(it) }
     // Measured once, for those in view.
     val measured = remember(measurer, title, line, markName, density) { lazy(LazyThreadSafetyMode.NONE) { measurer.cellText(title, line, markName, density) } }
-    val fit by remember(title, pxPerMs, drawnPx, strip, measured) {
+    val fit by remember(block, pxPerMs, drawnPx, strip, measured) {
         derivedStateOf {
             val left = (block.startMs - strip.laidOutMs) * pxPerMs
             val inView = minOf(left + widthPx, drawnPx) - maxOf(left, 0f)
             val room = minOf(left + widthPx - maxOf(left, 0f), drawnPx) - with(density) { ((LabelInset + CellGapX) * 2).toPx() }
             when {
                 inView < with(density) { LabelMinWidth.toPx() } -> CellFit.Whole
-                // No letter is wider than the text is high: most titles need no measuring at all.
-                markName == null && title.length * with(density) { CellTitle.fontSize.toPx() } <= room -> CellFit.Whole
+                markName == null && title.surelyFits(room, density) -> CellFit.Whole
                 else -> measured.value.fitting(room)
             }
         }
@@ -940,21 +944,37 @@ private fun scaleTo(room: Float, width: Float, least: Float): Float =
 
 private fun TextStyle.shrunk(scale: Float): TextStyle = if (scale == 1f) this else copy(fontSize = fontSize * scale, lineHeight = lineHeight * scale)
 
+/** Whether a title fits on one line even if its letters are as wide as they come. Most do, and need no measuring. */
+private fun String.surelyFits(room: Float, density: Density): Boolean {
+    val most = sumOf { letter ->
+        when (letter) {
+            ' ' -> .3
+            'm', 'w' -> 1.0
+            in 'a'..'z' -> .68
+            else -> 1.1
+        }
+    }
+    return most * with(density) { CellTitle.fontSize.toPx() } <= room
+}
+
 private fun TextMeasurer.oneLine(text: String, style: TextStyle, density: Density) =
     measure(text, style, maxLines = 1, softWrap = false, density = density)
 
 private fun TextMeasurer.scaleFor(text: String, room: Float, least: Float, density: Density): Float =
-    if (text.length * with(density) { CellTitle.fontSize.toPx() } <= room) 1f
+    if (text.surelyFits(room, density)) 1f
     else scaleTo(room, oneLine(text, CellTitle, density).size.width.toFloat(), least)
 
 private fun TextMeasurer.cellText(title: String, line: String?, mark: String?, density: Density): CellText {
     val whole = oneLine(title, CellTitle, density)
     val width = whole.size.width.toFloat()
-    // Where each space is in the one line says how long both lines are when it breaks there.
-    val start = whole.getHorizontalPosition(0, usePrimaryDirection = true)
-    val broken = title.indices.filter { title[it] == ' ' }.minOfOrNull { space ->
-        val before = abs(whole.getHorizontalPosition(space, usePrimaryDirection = true) - start)
-        maxOf(before, width - before)
+    // Where a line can end in the one line says how long both lines are when it breaks there. Above an episode it can't.
+    val broken = if (line != null) null else with(BreakIterator.getLineInstance()) {
+        setText(title)
+        val start = whole.getHorizontalPosition(0, usePrimaryDirection = true)
+        fun before(offset: Int) = abs(whole.getHorizontalPosition(offset, usePrimaryDirection = true) - start)
+        generateSequence { next() }.takeWhile { it != BreakIterator.DONE && it < title.length }
+            // The space a line ends with takes no room.
+            .minOfOrNull { at -> maxOf(before(title.substring(0, at).trimEnd().length), width - before(at)) }
     }
     return CellText(
         width, broken ?: width,
