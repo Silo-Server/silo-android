@@ -756,6 +756,8 @@ class SiloPlayerFactory(
         SurroundPassthroughMode.Automatic -> false
         // DTS Express has no core, and Media3 sends it as DTS-HD.
         SurroundPassthroughMode.DtsCore -> mimeType == MimeTypes.AUDIO_DTS_EXPRESS
+        // Every DTS type, DTS:X included, starts with the plain one.
+        SurroundPassthroughMode.DolbyOnly -> mimeType?.startsWith(MimeTypes.AUDIO_DTS) == true
         // PCM is what the decoder hands back, so it always passes.
         SurroundPassthroughMode.Off -> mimeType != MimeTypes.AUDIO_RAW
     }

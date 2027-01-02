@@ -24,6 +24,7 @@ class SurroundPassthroughLimitTest {
         }
         assertEquals(listOf("ac3", "dts", "dts_hd", "truehd"), codecs(SurroundPassthroughMode.Automatic))
         assertEquals(listOf("ac3", "dts", "truehd"), codecs(SurroundPassthroughMode.DtsCore))
+        assertEquals(listOf("ac3", "truehd"), codecs(SurroundPassthroughMode.DolbyOnly))
         assertEquals(emptyList(), codecs(SurroundPassthroughMode.Off))
     }
 }

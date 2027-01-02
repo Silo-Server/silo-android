@@ -8,6 +8,9 @@ enum class SurroundPassthroughMode(val value: String) {
     /** The same, but DTS-HD goes out as its standard DTS core. */
     DtsCore("dts_core"),
 
+    /** The Dolby formats only. The server can then convert DTS to Dolby 5.1; otherwise Silo decodes it. */
+    DolbyOnly("dolby_only"),
+
     /** Nothing: Silo decodes every format it can and sends PCM. */
     Off("off"),
     ;

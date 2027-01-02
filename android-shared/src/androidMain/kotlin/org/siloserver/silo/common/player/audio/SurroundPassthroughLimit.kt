@@ -34,9 +34,12 @@ class SurroundPassthroughLimit {
 internal fun AudioPassthroughCapabilities.limitedTo(mode: SurroundPassthroughMode): AudioPassthroughCapabilities =
     when (mode) {
         SurroundPassthroughMode.Automatic -> this
-        SurroundPassthroughMode.DtsCore -> copy(
-            passthroughCodecs = passthroughCodecs - "dts_hd",
-            entries = entries.filterNot { it.codec == "dts_hd" },
-        )
+        SurroundPassthroughMode.DtsCore -> without("dts_hd")
+        SurroundPassthroughMode.DolbyOnly -> without("dts", "dts_hd")
         SurroundPassthroughMode.Off -> copy(passthroughCodecs = emptyList(), entries = emptyList())
     }
+
+private fun AudioPassthroughCapabilities.without(vararg codecs: String): AudioPassthroughCapabilities = copy(
+    passthroughCodecs = passthroughCodecs.filterNot { it in codecs },
+    entries = entries.filterNot { it.codec in codecs },
+)

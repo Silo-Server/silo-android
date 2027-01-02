@@ -1951,6 +1951,7 @@ private fun TvPlaybackAdvancedPane(
 private fun surroundPassthroughLabel(mode: SurroundPassthroughMode): Int = when (mode) {
     SurroundPassthroughMode.Automatic -> CommonR.string.settings_audio_surroundAutomatic
     SurroundPassthroughMode.DtsCore -> CommonR.string.settings_audio_surroundDtsCore
+    SurroundPassthroughMode.DolbyOnly -> CommonR.string.settings_audio_surroundDolby
     SurroundPassthroughMode.Off -> CommonR.string.settings_off
 }
 
@@ -1958,6 +1959,7 @@ private fun surroundPassthroughLabel(mode: SurroundPassthroughMode): Int = when 
 private fun surroundPassthroughDetail(mode: SurroundPassthroughMode): Int = when (mode) {
     SurroundPassthroughMode.Automatic -> CommonR.string.settings_audio_surroundAutomaticDetail
     SurroundPassthroughMode.DtsCore -> CommonR.string.settings_audio_surroundDtsCoreDetail
+    SurroundPassthroughMode.DolbyOnly -> CommonR.string.settings_audio_surroundDolbyDetail
     SurroundPassthroughMode.Off -> CommonR.string.settings_audio_surroundOffDetail
 }
 
