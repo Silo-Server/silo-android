@@ -817,6 +817,26 @@ class LiveTvGuideViewModelTest {
     }
 
     @Test
+    fun detailsOpenedBeforeThePreviewReadsAskForTheLiveProgramOnce() = guide(
+        server = { it.api.capability = ApiResult.Success(TvCapabilities("available", true, programDetails = true)) },
+    ) { rig ->
+        rig.store.refreshCapability()
+        val live = tvChannel("1").copy(mode = "live")
+        rig.api.programAnswer = { ApiResult.Success(org.siloserver.silo.livetv.program(it).copy(description = "About $it")) }
+        rig.viewModel.previewOf(live, cell("a"))
+        advanceTimeBy(100)
+        rig.viewModel.select(live, cell("a"))
+        advanceTimeBy(1_000)
+        // Without an artwork size: a live program has no library artwork.
+        assertEquals(listOf("program a"), rig.programReads())
+        rig.viewModel.clearSelection()
+        rig.viewModel.previewOf(live, cell("a"))
+        assertEquals("About a", rig.viewModel.preview.value?.description)
+        advanceTimeBy(1_000)
+        assertEquals(1, rig.programReads().size)
+    }
+
+    @Test
     fun anOlderServerIsAskedForNoArtworkSizeAndAMissingLibraryItemIsSaid() = guide { rig ->
         rig.viewModel.select(tvChannel("1"), cell("s", "m", TvProgramSummary(mediaItemId = "m")))
         // The library item is read over the mocked client, off the test's clock.

@@ -266,7 +266,7 @@ internal fun TvProgramDetailPanel(
                 if (backdrop != null && !backdropFailed) {
                     ThumbhashImage(
                         url = backdrop,
-                        thumbhash = selection.item?.backdropThumbhash,
+                        thumbhash = selection.item?.backdropThumbhash ?: selection.cell.summary?.backdropThumbhash,
                         contentDescription = null,
                         onError = { backdropFailed = true },
                         modifier = Modifier.width(144.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)),

@@ -481,6 +481,8 @@ class LiveTvGuideViewModel(
     /** Opens the details of [cell] on [channel]. */
     fun select(channel: TvChannel, cell: GuideCell) {
         detailJob?.cancel()
+        // The details read the program themselves. The preview asks again when they close.
+        previewJob?.cancel()
         val program = cell.program
         val nowMs = serverNow()
         // A run of short programs names none of them. While it is on, what is playing is read by itself.
@@ -506,7 +508,8 @@ class LiveTvGuideViewModel(
             val itemId = program.mediaItemId?.takeIf { it.isNotBlank() }
             // An older server tells what a scheduled program is about only as the catalog item it plays.
             val early = itemId?.takeUnless { store.programDetails }?.let { async { catalogItem(it) } }
-            val full = (store.program(program.id, backdropWidth) as? ApiResult.Success)?.data
+            // The width sizes a scheduled program's artwork. A live one has none to size.
+            val full = (store.program(program.id, backdropWidth.takeUnless { live }) as? ApiResult.Success)?.data
             if (live && full != null) hold(full)
             val item = when {
                 live -> null

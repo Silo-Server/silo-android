@@ -391,7 +391,7 @@ fun TvLiveTvGuideScreen(
                     }
                 }
                 Spacer(Modifier.height(if (fullGuide) 4.dp else 12.dp))
-                if (fullGuide) ProgramPreview(hero, format, nowMs, state.incomplete, viewModel)
+                if (fullGuide) ProgramPreview(hero, format, nowMs, state.incomplete, detailsOpen = state.selection != null, viewModel)
                 fun clearResults() {
                     if (state.search.isNotBlank()) cancelSearch() else viewModel.setFilter(GuideFilter.All)
                 }
@@ -597,8 +597,18 @@ private fun GuideControls(
 }
 
 @Composable
-private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, incomplete: Boolean, viewModel: LiveTvGuideViewModel) {
-    LaunchedEffect(hero?.channel?.id, hero?.cell?.program?.id) { if (hero != null) viewModel.previewOf(hero.channel, hero.cell) }
+private fun ProgramPreview(
+    hero: GuideHero?,
+    format: LiveTvFormat,
+    nowMs: Long,
+    incomplete: Boolean,
+    /** The details read the same program, and the preview has it from them once they close. */
+    detailsOpen: Boolean,
+    viewModel: LiveTvGuideViewModel,
+) {
+    LaunchedEffect(hero?.channel?.id, hero?.cell?.program?.id, detailsOpen) {
+        if (hero != null && !detailsOpen) viewModel.previewOf(hero.channel, hero.cell)
+    }
     val read by viewModel.preview.collectAsState()
     // Keep the ruler stationary as the remote moves between gaps and programs.
     val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
