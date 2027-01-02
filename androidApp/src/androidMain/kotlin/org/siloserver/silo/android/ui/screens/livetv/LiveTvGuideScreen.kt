@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -123,7 +122,6 @@ import org.siloserver.silo.common.livetv.glideToTop
 import org.siloserver.silo.common.livetv.prepareGlide
 import org.siloserver.silo.common.livetv.rememberLiveTvFormat
 import org.siloserver.silo.common.livetv.rowsOnScreen
-import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.livetv.GUIDE_STEP_MS
 import org.siloserver.silo.livetv.GuideBlock
 import org.siloserver.silo.livetv.GuideCell
@@ -146,10 +144,7 @@ import org.siloserver.silo.viewmodel.LiveTvGuideViewModel
 private const val MIN_BLOCK_MS = 5 * 60_000L
 private val ChannelColumnWidth = 116.dp
 
-// A cell at least this wide shows its program's picture beside its title.
-private val ThumbnailMinCellWidth = 188.dp
-
-// This much of a cell must be in view for its program's mark to stand beside the title, with a picture or without.
+// This much of a cell must be in view for its program's mark to stand beside the title.
 private val MarkMinCellWidth = 230.sp
 private val BaseRowHeight = 66.dp
 
@@ -820,22 +815,16 @@ private fun RowScope.BlockStrip(
                     val description = format.cellDescription(channel, block, nowMs)
                     val selected = onNow && playingId == channel.id
                     val tunes = onNow && (!unavailable || channel.mode == "live")
-                    // A picture where the cell is wide enough to keep its text beside it.
-                    val artWidth = with(density) { (ThumbnailMinCellWidth * fontScale.coerceAtLeast(1f)).toPx() }
                     val wrapWidth = with(density) { 80.sp.toPx() }
                     val markWidth = with(density) { MarkMinCellWidth.toPx() }
                     val marked by remember(block.startMs, edgeMs, pxPerMs, widthPx, markWidth, viewportPx) {
                         derivedStateOf { startPx().let { minOf(it + widthPx, viewportPx) - maxOf(it, 0f) } >= markWidth }
                     }
-                    val space by remember(block.startMs, edgeMs, pxPerMs, widthPx, artWidth, wrapWidth, viewportPx) {
+                    val space by remember(block.startMs, edgeMs, pxPerMs, widthPx, wrapWidth, viewportPx) {
                         derivedStateOf {
                             val left = startPx()
                             val visiblePx = minOf(left + widthPx, viewportPx) - maxOf(left, 0f)
-                            when {
-                                visiblePx >= artWidth -> BlockSpace.Artwork
-                                visiblePx >= wrapWidth -> BlockSpace.Title
-                                else -> BlockSpace.Compact
-                            }
+                            if (visiblePx >= wrapWidth) BlockSpace.Title else BlockSpace.Compact
                         }
                     }
                     Box(
@@ -902,7 +891,7 @@ private fun RowScope.BlockStrip(
 
 private const val MATCH_LEAD_MS = 10 * 60_000L
 
-private enum class BlockSpace { Compact, Title, Artwork }
+private enum class BlockSpace { Compact, Title }
 
 @Composable
 private fun BlockText(
@@ -931,20 +920,6 @@ private fun BlockText(
             .clearAndSetSemantics { },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val summary = block.single?.summary
-        val backdrop = summary?.backdropUrl?.takeIf { it.isNotBlank() }
-        val art = backdrop ?: block.single?.program?.imageUrl?.takeIf { it.isNotBlank() }
-        // A picture that is gone gives its room back to the title.
-        var failed by remember(art) { mutableStateOf(false) }
-        if (space == BlockSpace.Artwork && art != null && !failed && LocalDensity.current.fontScale <= 1.2f) {
-            ThumbhashImage(
-                url = art,
-                thumbhash = summary?.backdropThumbhash?.takeIf { backdrop != null },
-                contentDescription = null,
-                onError = { failed = true },
-                modifier = Modifier.padding(start = 5.dp).fillMaxHeight(0.82f).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)),
-            )
-        }
         Column(
             modifier = Modifier.padding(horizontal = 8.dp),
             verticalArrangement = Arrangement.Center,
