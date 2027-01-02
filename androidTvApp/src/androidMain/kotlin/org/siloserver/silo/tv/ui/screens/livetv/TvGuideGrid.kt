@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -104,7 +103,6 @@ import org.siloserver.silo.common.livetv.detailCell
 import org.siloserver.silo.common.livetv.glideToTop
 import org.siloserver.silo.common.livetv.prepareGlide
 import org.siloserver.silo.common.livetv.rowsOnScreen
-import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.livetv.GUIDE_SHIFT_MS
 import org.siloserver.silo.livetv.GUIDE_STEP_MS
 import org.siloserver.silo.livetv.GuideBlock
@@ -135,10 +133,7 @@ private val MinuteWidth = 5.dp
 private const val MIN_BLOCK_MS = 5 * 60_000L
 private val ChannelColumnWidth = 184.dp
 
-// This much of a cell must be in view for its program's picture to stand beside its title.
-private val ThumbnailMinWidth = 270.dp
-
-// This much must be in view for a program's mark to stand beside its title and leave the title room.
+// This much of a cell must be in view for its program's mark to stand beside its title and leave the title room.
 private val MarkMinWidth = 180.dp
 
 // A slice narrower than this has no room for a word of its title.
@@ -675,16 +670,6 @@ private fun GuideBlockCell(
     val description = format.cellDescription(channel, block, nowMs)
     val details = stringResource(CommonR.string.tv_menu_details)
     val shape = RoundedCornerShape(8.dp)
-    val art = block.single?.let { it.summary?.backdropUrl?.takeIf(String::isNotBlank) ?: it.program?.imageUrl?.takeIf(String::isNotBlank) }
-    // A picture that is gone gives its room back to the title.
-    var artFailed by remember(art) { mutableStateOf(false) }
-    val artPx = with(density) { ThumbnailMinWidth.toPx() }
-    val showsArt by remember(block, pxPerMs, viewportPx, strip, artPx) {
-        derivedStateOf {
-            val left = (block.startMs - strip.laidOutMs) * pxPerMs
-            minOf(left + widthPx, viewportPx) - maxOf(left, 0f) >= artPx
-        }
-    }
     val markPx = with(density) { (MarkMinWidth * fontScale.coerceAtLeast(1f)).toPx() }
     val marked by remember(block, pxPerMs, viewportPx, strip, markPx) {
         derivedStateOf {
@@ -758,13 +743,6 @@ private fun GuideBlockCell(
                 .fillMaxHeight(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (art != null && !artFailed && showsArt) ThumbhashImage(
-                url = art,
-                thumbhash = block.single?.summary?.backdropThumbhash,
-                contentDescription = null,
-                onError = { artFailed = true },
-                modifier = Modifier.padding(start = 5.dp).fillMaxHeight(0.84f).aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp)),
-            )
             MarkedTitle(
                 block.single?.program?.mark(onNow).takeIf { marked }, Modifier.padding(horizontal = 10.dp), color, size = 12,
             ) { modifier ->
