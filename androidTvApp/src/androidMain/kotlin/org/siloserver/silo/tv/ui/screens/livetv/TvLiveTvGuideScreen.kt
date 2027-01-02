@@ -781,6 +781,8 @@ private fun PreviewPicture(channel: TvChannel, url: String?, thumbhash: String?)
         LiveTvChannelTile(channel, 45.dp, guide = true)
         if (url != null && rested == url) ThumbhashImage(
             url = url, thumbhash = thumbhash, contentDescription = null, modifier = Modifier.fillMaxSize(),
+            // The mark stays while the picture is on its way, and when it can't be loaded.
+            transparent = true,
         )
     }
 }
