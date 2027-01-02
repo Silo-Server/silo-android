@@ -2,6 +2,8 @@ package org.siloserver.silo.tv.ui.screens.livetv
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.foundation.layout.ColumnScope
@@ -36,14 +40,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -64,10 +84,14 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.LiveTvChannelTile
 import org.siloserver.silo.common.livetv.MarkedTitle
 import org.siloserver.silo.common.livetv.LiveTvFormat
+import org.siloserver.silo.common.livetv.ProgramCredits
+import org.siloserver.silo.common.livetv.ProgramStarRating
+import org.siloserver.silo.common.livetv.overview
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.livetv.TvLineup
 import org.siloserver.silo.model.livetv.TvCollection
@@ -163,6 +187,56 @@ internal fun TvPanelRow(
 }
 
 /**
+ * The text of a panel, above its buttons. Text too long for the room is faded where it goes on, and can be
+ * entered from the buttons: Up and Down then scroll it, and Down leads back from its end.
+ */
+@Composable
+private fun TvPanelText(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val step = with(LocalDensity.current) { 96.dp.toPx() }
+    var focused by remember { mutableStateOf(false) }
+    Column(
+        modifier = modifier
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                val by = when (event.key) {
+                    Key.DirectionDown -> step
+                    Key.DirectionUp -> -step
+                    else -> return@onPreviewKeyEvent false
+                }
+                val goesOn = if (by > 0) scroll.canScrollForward else scroll.canScrollBackward
+                if (goesOn && event.type == KeyEventType.KeyDown) scope.launch { scroll.animateScrollBy(by) }
+                goesOn
+            }
+            .focusable(enabled = scroll.maxValue in 1 until Int.MAX_VALUE)
+            .drawBehind {
+                // Into the panel's own margin, so the text keeps its place.
+                val margin = 10.dp.toPx()
+                if (focused) drawRoundRect(
+                    SubtleSurface, Offset(-margin, -margin), Size(size.width + 2 * margin, size.height + 2 * margin), CornerRadius(margin),
+                )
+            }
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val edge = 28.dp.toPx()
+                if (scroll.canScrollForward) drawRect(
+                    Brush.verticalGradient(listOf(Color.Black, Color.Transparent), size.height - edge, size.height),
+                    topLeft = Offset(0f, size.height - edge), blendMode = BlendMode.DstIn,
+                )
+                if (scroll.canScrollBackward) drawRect(
+                    Brush.verticalGradient(listOf(Color.Transparent, Color.Black), 0f, edge),
+                    size = Size(size.width, edge), blendMode = BlendMode.DstIn,
+                )
+            }
+            .verticalScroll(scroll),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content,
+    )
+}
+
+/**
  * A program's details on a TV: what it is and when, from the guide and from
  * the catalog item its slot plays, with Watch, the channel's favorite toggle
  * and the way to the same title in the library.
@@ -183,10 +257,7 @@ internal fun TvProgramDetailPanel(
     val watchFocus = remember { TvFocusClaim() }
     LaunchedEffect(Unit) { watchFocus.claim() }
     TvSidePanel(title = stringResource(CommonR.string.tv_menu_details), onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier.weight(1f, fill = false).clipToBounds(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        TvPanelText(Modifier.weight(1f, fill = false)) {
             val backdrop = selection.item?.backdropUrl?.takeIf { it.isNotBlank() }
                 ?: selection.cell.summary?.backdropUrl?.takeIf { it.isNotBlank() } ?: program?.imageUrl
             // Artwork that cannot be loaded leaves no empty frame behind.
@@ -224,16 +295,14 @@ internal fun TvProgramDetailPanel(
                         format.day(selection.cell.startMs).takeIf { !format.sameDay(selection.cell.startMs, nowMs) },
                         format.programRange(selection.cell),
                         format.zoneName().takeIf { format.showsZoneLine },
+                        stringResource(CommonR.string.tv_detail_repeat).takeIf { program?.isRepeat == true },
                     ).joinToString(" · "),
                     fontSize = 14.sp,
                     color = SiloSecondaryText,
                 )
-                val facts = listOfNotNull(
-                    selection.item?.genres?.firstOrNull() ?: program?.categories?.firstOrNull(),
-                    (selection.item?.year?.takeIf { it > 0 } ?: program?.year)?.takeIf { it > 0 }?.toString(),
-                    selection.item?.contentRating ?: program?.rating,
-                ).joinToString(" · ")
-                if (facts.isNotBlank()) Text(facts, fontSize = 14.sp, color = SiloSecondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val facts = format.detailFacts(selection).joinToString(" · ")
+                if (facts.isNotEmpty()) Text(facts, fontSize = 14.sp, color = SiloSecondaryText, lineHeight = 19.sp)
+                program?.starRating?.takeIf { it.isNotBlank() }?.let { ProgramStarRating(it, SiloSecondaryText, size = 14) }
             }
             if (next != null) Text(stringResource(CommonR.string.tv_player_next, next),
                 fontSize = 14.sp, color = SiloOnSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -252,12 +321,11 @@ internal fun TvProgramDetailPanel(
                     color = SiloSecondaryText,
                 )
                 selection.itemFailed -> Text(stringResource(CommonR.string.tv_detail_loadFailed), fontSize = 14.sp, color = SiloSecondaryText)
-                else -> (selection.item?.overview?.takeIf { it.isNotBlank() } ?: program?.description?.takeIf { it.isNotBlank() })?.let { overview ->
-                    Text(overview, fontSize = 14.sp, color = SiloOnSurface, maxLines = 6, overflow = TextOverflow.Ellipsis, lineHeight = 19.sp)
-                }
+                else -> selection.overview?.let { Text(it, fontSize = 14.sp, color = SiloOnSurface, lineHeight = 19.sp) }
             }
+            ProgramCredits(program?.credits.orEmpty(), color = SiloOnSurface, quiet = SiloSecondaryText, size = 14)
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(8.dp))
         TvPanelRow(
             // An earlier or later program cannot be watched itself: the row
             // opens what the channel shows now.
@@ -272,7 +340,7 @@ internal fun TvProgramDetailPanel(
             icon = if (favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
             onClick = onToggleFavorite,
         )
-        selection.item?.contentId?.let { contentId ->
+        selection.libraryId?.let { contentId ->
             TvPanelRow(
                 title = stringResource(CommonR.string.tv_detail_openInLibrary),
                 icon = Icons.Rounded.VideoLibrary,

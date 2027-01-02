@@ -1,5 +1,8 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.model.livetv.TvProgramSummary
+import org.siloserver.silo.model.livetv.TvGuideCell
+import kotlinx.coroutines.flow.first
 import androidx.lifecycle.ViewModelStore
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -755,5 +758,73 @@ class LiveTvGuideViewModelTest {
             assertEquals(300, rig.state.onNow?.total)
             assertEquals(emptyList(), rig.state.onNow!!.items.map { it.channel.id }.filterNot { it.startsWith("favorite") })
         }
+    }
+
+    private fun cell(id: String, mediaItemId: String? = null, summary: TvProgramSummary? = null): GuideCell {
+        val program = org.siloserver.silo.livetv.program(id, mediaItemId = mediaItemId)
+        return GuideCell(id, T0, T0 + MINUTE, TvGuideCell(program.startAt, program.endAt, TvGuideCell.STATUS_PROGRAM, program), summary)
+    }
+
+    private fun Rig.programReads() = api.calls.filter { it.startsWith("program ") }
+
+    @Test
+    fun thePreviewReadsOnlyTheLiveProgramTheRemoteRestsOnAndOnlyOnce() = guide { rig ->
+        val live = tvChannel("1").copy(mode = "live")
+        rig.api.programAnswer = { ApiResult.Success(org.siloserver.silo.livetv.program(it).copy(description = "About $it")) }
+        for (id in listOf("a", "b", "c", "d")) {
+            rig.viewModel.previewOf(live, cell(id))
+            advanceTimeBy(300)
+        }
+        assertEquals(emptyList(), rig.programReads())
+        advanceTimeBy(200)
+        assertEquals(listOf("program d"), rig.programReads())
+        assertEquals("About d", rig.viewModel.preview.value?.description)
+        // Going back to it, and opening its details, ask for nothing.
+        rig.viewModel.previewOf(live, cell("a"))
+        rig.viewModel.previewOf(live, cell("d"))
+        advanceTimeBy(1_000)
+        rig.viewModel.select(live, cell("d"))
+        runCurrent()
+        assertEquals("About d", rig.state.selection?.cell?.program?.description)
+        assertEquals(false, rig.state.selection?.itemLoading)
+        assertEquals(listOf("program d"), rig.programReads())
+        // What was read grows old.
+        rig.sleptMs += 11 * MINUTE
+        rig.viewModel.previewOf(live, cell("d"))
+        advanceTimeBy(1_000)
+        assertEquals(2, rig.programReads().size)
+        // The guide already describes a scheduled program.
+        rig.viewModel.previewOf(tvChannel("2"), cell("s", "m", TvProgramSummary(overview = "Plot")))
+        advanceTimeBy(1_000)
+        assertEquals(2, rig.programReads().size)
+    }
+
+    @Test
+    fun aScheduledProgramThatComesWithItsSummaryNeedsNoLibraryItem() = guide(
+        server = { it.api.capability = ApiResult.Success(TvCapabilities("available", true, programDetails = true)) },
+    ) { rig ->
+        rig.store.refreshCapability()
+        rig.api.programAnswer = {
+            ApiResult.Success(org.siloserver.silo.livetv.program(it, mediaItemId = "m").copy(description = "Plot", summary = TvProgramSummary(mediaItemId = "m")))
+        }
+        rig.viewModel.select(tvChannel("1"), cell("s", "m"))
+        runCurrent()
+        val open = rig.state.selection
+        assertEquals("Plot", open?.cell?.program?.description)
+        assertEquals("m", open?.libraryId)
+        assertEquals(false to false, open?.itemLoading to open?.itemFailed)
+        assertEquals(listOf("program s 640"), rig.programReads())
+    }
+
+    @Test
+    fun anOlderServerIsAskedForNoArtworkSizeAndAMissingLibraryItemIsSaid() = guide { rig ->
+        rig.viewModel.select(tvChannel("1"), cell("s", "m", TvProgramSummary(mediaItemId = "m")))
+        // The library item is read over the mocked client, off the test's clock.
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) { rig.viewModel.state.first { it.selection?.itemLoading == false } }
+        }
+        assertEquals(true, rig.state.selection?.itemFailed)
+        assertNull(rig.state.selection?.libraryId)
+        assertEquals(listOf("program s"), rig.programReads())
     }
 }

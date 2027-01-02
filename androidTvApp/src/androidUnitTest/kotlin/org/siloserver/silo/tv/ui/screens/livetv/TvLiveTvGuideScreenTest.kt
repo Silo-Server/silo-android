@@ -776,7 +776,7 @@ class TvLiveTvGuideScreenTest {
         override suspend fun groups() = ApiResult.Success(TvGroupList(emptyList(), revision))
         override suspend fun channel(channelId: String) = missing
         override suspend fun collections(includeHidden: Boolean) = ApiResult.Success(TvCollectionList(emptyList(), revision))
-        override suspend fun program(programId: String) = missing
+        override suspend fun program(programId: String, backdropWidth: Int?) = missing
         override suspend fun tune(channelId: String) = ApiResult.Success(
             TvTune(
                 "on_air", serverTime = iso(serverMs), lineupRevision = revision, fileId = "7", mediaItemId = "film", slotEndAt = iso(filmEnd),

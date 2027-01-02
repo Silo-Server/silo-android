@@ -741,4 +741,32 @@ class LiveTvV2Test {
             c.close()
         }
     }
+
+    @Test
+    fun aProgramReadByItselfSaysWhoIsInItAndAnOlderServerLeavesThatOut() = runTest {
+        val asked = mutableListOf<String>()
+        val c = client {
+            asked += it.url.encodedQuery
+            if (it.url.encodedPath.endsWith("/old")) json("""{"id":"old","title":"Old","description":"A plot."}""") else json(
+                """{"id":"new","title":"New","star_rating":"7.5/10","air_date":"2008-01-20","is_repeat":true,
+                "credits":[{"role":"actor","name":"Ann Actor","character":"Captain Rowe"},{"role":"later_role","name":"Someone"}],
+                "summary":{"media_item_id":"m","type":"episode","title":"Pilot","genres":["Drama"],"runtime":52}}""",
+            )
+        }
+        try {
+            val api = LiveTvV2Api(c, tokens, ApiV2Gate.Unrestricted)
+            val full = (api.program("new", backdropWidth = 640) as ApiResult.Success).data
+            assertEquals("7.5/10" to "2008-01-20", full.starRating to full.airDate)
+            assertEquals("Captain Rowe", full.credits.first().character)
+            assertTrue(full.isRepeat)
+            assertEquals(52, full.summary?.runtime)
+            val old = (api.program("old") as ApiResult.Success).data
+            assertEquals("A plot.", old.description)
+            assertTrue(old.credits.isEmpty())
+            assertNull(old.summary)
+            assertEquals(listOf("backdrop_width=640", ""), asked)
+        } finally {
+            c.close()
+        }
+    }
 }

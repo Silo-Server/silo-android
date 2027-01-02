@@ -3,6 +3,8 @@ package org.siloserver.silo.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +28,7 @@ import org.siloserver.silo.livetv.ListWindow
 import org.siloserver.silo.livetv.LiveTvStore
 import org.siloserver.silo.livetv.OnNowEntry
 import org.siloserver.silo.livetv.OnNowList
+import org.siloserver.silo.livetv.OnNowProgram
 import org.siloserver.silo.livetv.TvLineup
 import org.siloserver.silo.livetv.TvUtcOffsets
 import org.siloserver.silo.livetv.find
@@ -33,6 +36,7 @@ import org.siloserver.silo.livetv.guideHoursFor
 import org.siloserver.silo.livetv.guideNowViewStart
 import org.siloserver.silo.livetv.guideWindowStart
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.livetv.TvCapabilities
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.livetv.TvCollection
 import org.siloserver.silo.model.livetv.TvGuideCell
@@ -63,15 +67,29 @@ fun GuideFilter.asListFilter(search: String = "", kind: TvProgramKind? = null): 
     kind = kind,
 )
 
+/** How long the remote stays on a program before its description is read. Steady steps are about 300 ms apart. */
+private const val PREVIEW_REST_MS = 400L
+
+/** A description read this long ago is read again: guides change, and picture addresses expire. */
+private const val DESCRIBED_FOR_MS = 10 * 60_000L
+private const val MAX_DESCRIBED = 50
+
 /** The program (or stretch of unavailable time) whose details are open. */
 data class GuideSelection(
     val channel: TvChannel,
     val cell: GuideCell,
-    /** The catalog item the slot plays: description and artwork. Null until read, or for unavailable time. */
+    /**
+     * The catalog item the slot plays: description and artwork. Null until read, for unavailable time,
+     * and where the program itself came with its summary.
+     */
     val item: ItemDetail? = null,
     val itemLoading: Boolean = false,
     val itemFailed: Boolean = false,
-)
+) {
+    /** The title in the library, once it is known that the profile can open it. */
+    val libraryId: String?
+        get() = item?.contentId ?: cell.summary?.mediaItemId?.takeIf { it.isNotBlank() && !itemLoading && !itemFailed }
+}
 
 /** One-shot messages the guide shows briefly. */
 sealed interface GuideNotice {
@@ -147,6 +165,20 @@ class LiveTvGuideViewModel(
     val state: StateFlow<GuideUiState> = _state.asStateFlow()
 
     private var detailJob: Job? = null
+
+    private val _preview = MutableStateFlow<TvProgram?>(null)
+
+    /**
+     * The live program the grid's preview was last read for ([previewOf]), with what the guide leaves out.
+     * Apart from [state], so that a description arriving draws the preview again and not the grid.
+     */
+    val preview: StateFlow<TvProgram?> = _preview.asStateFlow()
+    private var previewJob: Job? = null
+
+    /** Live programs read for the preview, the oldest first, so going back over them asks for nothing. */
+    private val described = LinkedHashMap<String, DescribedProgram>()
+
+    private class DescribedProgram(val program: TvProgram, val readAtMs: Long, val owner: Int)
 
     /** The guide is on screen. While it is not, nothing is read; [resumed] reads once. */
     private var onScreen = true
@@ -388,14 +420,7 @@ class LiveTvGuideViewModel(
 
     private fun OnNowEntry.cell(nowMs: Long): GuideCell {
         val onAir = now
-        return if (onAir != null) {
-            GuideCell(
-                key = "program:${onAir.program.id}",
-                startMs = onAir.startMs,
-                endMs = onAir.endMs,
-                cell = TvGuideCell(onAir.program.startAt, onAir.program.endAt, TvGuideCell.STATUS_PROGRAM, onAir.program),
-            )
-        } else {
+        return if (onAir != null) onAir.cell() else {
             val endMs = changesAtMs?.takeIf { it > nowMs } ?: (nowMs + GUIDE_SHIFT_MS)
             GuideCell(
                 key = "now:$nowMs",
@@ -411,6 +436,48 @@ class LiveTvGuideViewModel(
         }
     }
 
+    private fun OnNowProgram.cell() = GuideCell(
+        key = "program:${program.id}",
+        startMs = startMs,
+        endMs = endMs,
+        cell = TvGuideCell(program.startAt, program.endAt, TvGuideCell.STATUS_PROGRAM, program),
+        summary = summary,
+    )
+
+    /** Opens the details of [program], which the player shows on [channel]. */
+    fun select(channel: TvChannel, program: OnNowProgram) = select(channel, program.cell())
+
+    /**
+     * The grid's preview rests on [cell]. A live program's description is not in the guide, so it is read
+     * once the viewer stays: a program passed on the way is never asked for.
+     */
+    fun previewOf(channel: TvChannel, cell: GuideCell) {
+        previewJob?.cancel()
+        val program = cell.program ?: return
+        if (channel.mode != TvCapabilities.MODE_LIVE || cell.summary != null) return
+        val held = held(program.id)
+        if (held != null) {
+            _preview.value = held
+            return
+        }
+        previewJob = viewModelScope.launch {
+            delay(PREVIEW_REST_MS)
+            (store.program(program.id) as? ApiResult.Success)?.data?.let {
+                hold(it)
+                _preview.value = it
+            }
+        }
+    }
+
+    private fun held(programId: String): TvProgram? = described[programId]
+        ?.takeIf { it.owner == store.profileGeneration && now() - it.readAtMs in 0 until DESCRIBED_FOR_MS }?.program
+
+    private fun hold(program: TvProgram) {
+        described.remove(program.id)
+        described[program.id] = DescribedProgram(program, now(), store.profileGeneration)
+        if (described.size > MAX_DESCRIBED) described.remove(described.keys.first())
+    }
+
     /** Opens the details of [cell] on [channel]. */
     fun select(channel: TvChannel, cell: GuideCell) {
         detailJob?.cancel()
@@ -418,8 +485,12 @@ class LiveTvGuideViewModel(
         val nowMs = serverNow()
         // A run of short programs names none of them. While it is on, what is playing is read by itself.
         val readsNow = cell.shortPrograms > 0 && nowMs >= cell.startMs && nowMs < cell.endMs
+        val live = channel.mode == TvCapabilities.MODE_LIVE && program?.mediaItemId == null
+        val held = program?.takeIf { live }?.let { held(it.id) }
+        val shown = if (held == null) cell else cell.copy(cell = cell.cell.copy(program = held))
         _state.update {
-            it.copy(selection = GuideSelection(channel, cell, itemLoading = program != null || readsNow)).refreshingSelection()
+            it.copy(selection = GuideSelection(channel, shown, itemLoading = held == null && (program != null || readsNow)))
+                .refreshingSelection()
         }
         if (readsNow) {
             detailJob = viewModelScope.launch {
@@ -430,31 +501,39 @@ class LiveTvGuideViewModel(
             }
             return
         }
-        if (program == null) return
+        if (program == null || held != null) return
         detailJob = viewModelScope.launch {
-            if (channel.mode == "live" && program.mediaItemId == null) {
-                val answer = store.program(program.id)
-                _state.update { current ->
-                    val open = current.selection?.takeIf { it.cell.key == cell.key && it.channel.id == channel.id }
-                        ?: return@update current
-                    val full = (answer as? ApiResult.Success)?.data ?: program
-                    val updated = cell.copy(cell = cell.cell.copy(program = full))
-                    current.copy(selection = open.copy(cell = updated, itemLoading = false))
+            val itemId = program.mediaItemId?.takeIf { it.isNotBlank() }
+            // An older server tells what a scheduled program is about only as the catalog item it plays.
+            val early = itemId?.takeUnless { store.programDetails }?.let { async { catalogItem(it) } }
+            val full = (store.program(program.id, backdropWidth) as? ApiResult.Success)?.data
+            if (live && full != null) hold(full)
+            val item = when {
+                live -> null
+                full?.summary != null -> {
+                    early?.cancel()
+                    null
                 }
-                return@launch
+                early != null -> early.await()
+                else -> (itemId ?: full?.mediaItemId)?.let { catalogItem(it) }
             }
-            // A scheduled slot stores no description or artwork: they come
-            // from the catalog item it plays, as this profile sees it.
-            val contentId = program.mediaItemId?.takeIf { it.isNotBlank() }
-                ?: (store.program(program.id) as? ApiResult.Success)?.data?.mediaItemId
-            val item = contentId?.let { (catalog.getItemDetailForPrefetch(it) as? ApiResult.Success)?.data }
             _state.update { state ->
-                val selection = state.selection?.takeIf { it.cell.key == cell.key && it.channel.id == channel.id }
+                val open = state.selection?.takeIf { it.cell.key == cell.key && it.channel.id == channel.id }
                     ?: return@update state
-                state.copy(selection = selection.copy(item = item, itemLoading = false, itemFailed = item == null))
+                state.copy(
+                    selection = open.copy(
+                        cell = cell.copy(cell = cell.cell.copy(program = full ?: program), summary = full?.summary ?: cell.summary),
+                        item = item,
+                        itemLoading = false,
+                        itemFailed = !live && item == null && full?.summary == null,
+                    ),
+                )
             }
         }
     }
+
+    private suspend fun catalogItem(id: String): ItemDetail? =
+        (catalog.getItemDetailForPrefetch(id) as? ApiResult.Success)?.data
 
     fun clearSelection() {
         detailJob?.cancel()

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -390,7 +391,7 @@ fun TvLiveTvGuideScreen(
                     }
                 }
                 Spacer(Modifier.height(if (fullGuide) 4.dp else 12.dp))
-                if (fullGuide) ProgramPreview(hero, format, nowMs, state.incomplete)
+                if (fullGuide) ProgramPreview(hero, format, nowMs, state.incomplete, viewModel)
                 fun clearResults() {
                     if (state.search.isNotBlank()) cancelSearch() else viewModel.setFilter(GuideFilter.All)
                 }
@@ -596,7 +597,9 @@ private fun GuideControls(
 }
 
 @Composable
-private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, incomplete: Boolean) {
+private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, incomplete: Boolean, viewModel: LiveTvGuideViewModel) {
+    LaunchedEffect(hero?.channel?.id, hero?.cell?.program?.id) { if (hero != null) viewModel.previewOf(hero.channel, hero.cell) }
+    val read by viewModel.preview.collectAsState()
     // Keep the ruler stationary as the remote moves between gaps and programs.
     val scale = LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
     Row(
@@ -606,7 +609,7 @@ private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, 
     ) {
         if (hero == null) return@Row
         val cell = hero.cell
-        val program = cell.program
+        val program = cell.program?.let { listed -> read?.takeIf { it.id == listed.id } ?: listed }
         val summary = cell.summary
         val named = program != null || cell.shortPrograms > 0
         val facts = if (program == null) "" else
@@ -615,7 +618,8 @@ private fun ProgramPreview(hero: GuideHero?, format: LiveTvFormat, nowMs: Long, 
         // Hours that could not be read are drawn as empty time, so the preview says that some were not.
         val detail = if (incomplete) stringResource(CommonR.string.tv_guide_incomplete) else
             summary?.overview?.takeIf(String::isNotBlank) ?: program?.description?.takeIf(String::isNotBlank)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        // As tall as its usual lines, so that the title stays where it is when a description arrives.
+        Column(Modifier.weight(1f).heightIn(min = 87.dp * scale), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (named && nowMs in cell.startMs until cell.endMs) {
                     LiveText(stringResource(CommonR.string.tv_guide_onNow).displayUppercase(), Modifier.background(Color(0xFFC92139), RoundedCornerShape(6.dp))
