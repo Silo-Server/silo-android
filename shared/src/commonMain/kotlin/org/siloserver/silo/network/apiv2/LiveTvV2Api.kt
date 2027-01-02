@@ -42,7 +42,8 @@ interface LiveTvApi {
     suspend fun collections(includeHidden: Boolean): ApiResult<TvCollectionList>
     suspend fun guide(query: TvGuideQuery): ApiResult<TvGuidePage>
     suspend fun onNow(query: TvOnNowQuery): ApiResult<TvOnNowPage>
-    suspend fun program(programId: String): ApiResult<TvProgram>
+    /** [backdropWidth] only for a server with [TvCapabilities.programDetails]. */
+    suspend fun program(programId: String, backdropWidth: Int? = null): ApiResult<TvProgram>
     suspend fun tune(channelId: String): ApiResult<TvTune>
     suspend fun setFavorite(channelId: String, favorite: Boolean): ApiResult<Unit>
     suspend fun setCollectionHidden(collectionId: String, hidden: Boolean): ApiResult<Unit>
@@ -156,8 +157,10 @@ class LiveTvV2Api(
         }
     }
 
-    override suspend fun program(programId: String): ApiResult<TvProgram> =
-        exchange(HttpMethod.Get, "/api/v2/tv/programs/${programId.encodeURLPathPart()}", HttpStatusCode.OK)
+    override suspend fun program(programId: String, backdropWidth: Int?): ApiResult<TvProgram> =
+        exchange(HttpMethod.Get, "/api/v2/tv/programs/${programId.encodeURLPathPart()}", HttpStatusCode.OK) {
+            backdropWidth?.let { parameter("backdrop_width", it) }
+        }
 
     /** Starts nothing and changes nothing, so asking twice is safe. */
     override suspend fun tune(channelId: String): ApiResult<TvTune> =

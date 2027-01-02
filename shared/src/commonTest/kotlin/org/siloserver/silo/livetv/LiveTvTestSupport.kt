@@ -159,7 +159,9 @@ internal class FakeLiveTvApi : LiveTvApi {
         calls += "on-now"
         return (if (offline) noNetwork else onNowAnswer(query)).also { onNowGate?.await() }
     }
-    override suspend fun program(programId: String): ApiResult<TvProgram> = programAnswer(programId).also { calls += "program $programId" }
+    override suspend fun program(programId: String, backdropWidth: Int?): ApiResult<TvProgram> = programAnswer(programId).also {
+        calls += "program $programId" + backdropWidth?.let { " $it" }.orEmpty()
+    }
     override suspend fun tune(channelId: String): ApiResult<TvTune> = tuneAnswer(channelId).also { calls += "tune $channelId" }
     override suspend fun setFavorite(channelId: String, favorite: Boolean): ApiResult<Unit> {
         calls += "favorite $channelId $favorite"

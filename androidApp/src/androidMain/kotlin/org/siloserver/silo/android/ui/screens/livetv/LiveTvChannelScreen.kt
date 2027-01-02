@@ -51,6 +51,7 @@ import org.siloserver.silo.common.livetv.ReportScheduledPause
 import org.siloserver.silo.common.livetv.ScheduledChannelWaiting
 import org.siloserver.silo.common.livetv.StreamStatus
 import org.siloserver.silo.common.livetv.TrackPlayback
+import org.siloserver.silo.common.livetv.rememberLiveTvFormat
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
 import org.siloserver.silo.common.player.video.ChannelPlaybackContext
 import org.siloserver.silo.common.settings.PlayerSettingsStore
@@ -340,6 +341,39 @@ fun LiveTvDestination(
         },
         scheduledVideo = { format -> ScheduledPicture(viewer, scheduled, format) },
         pictureInPicture = remember(smallWindow, smallWindowEnabled) { LivePictureInPicture(smallWindow, smallWindowEnabled) },
+        onDetails = { channel, program -> guide.select(channel, program) },
+    )
+    PlayerProgramDetails(viewer, guide, smallWindow, onOpenInLibrary)
+}
+
+/** The guide's details over the full player. Over the list, also with the small player, the guide opens them itself. */
+@Composable
+private fun PlayerProgramDetails(
+    viewer: LiveViewer,
+    guide: LiveTvGuideViewModel,
+    smallWindow: SiloPictureInPictureCoordinator,
+    onOpenInLibrary: (String) -> Unit,
+) {
+    val inWindow by smallWindow.isInPictureInPictureMode.collectAsState()
+    val inPlayer = viewer.channel != null && !viewer.docked
+    // Another channel, or none, ends what was open for the one before.
+    DisposableEffect(viewer.channel?.id, inPlayer) { onDispose { if (inPlayer) guide.clearSelection() } }
+    if (!inPlayer || inWindow) return
+    val state by guide.state.collectAsState()
+    val selection = state.selection ?: return
+    LiveTvProgramSheet(
+        selection = selection,
+        state = state,
+        format = rememberLiveTvFormat(state.chosenTimeZone, state.utcOffsets),
+        nowMs = rememberServerNow(state.clockOffsetMs),
+        onDismiss = guide::clearSelection,
+        onWatch = null,
+        onToggleFavorite = { guide.toggleFavorite(selection.channel) },
+        onOpenInLibrary = { contentId ->
+            guide.clearSelection()
+            viewer.minimize(guide)
+            onOpenInLibrary(contentId)
+        },
     )
 }
 

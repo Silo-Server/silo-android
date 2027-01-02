@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.livetv
 
+import org.siloserver.silo.viewmodel.GuideSelection
+import org.siloserver.silo.model.livetv.TvCredit
 import androidx.test.core.app.ApplicationProvider
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -175,5 +177,33 @@ class LiveTvFormatTest {
         val f = format("UTC", "Europe/Berlin", offsets("2026-10-24T22:00:00Z" to 7200, back to 3600))
         val (from, to) = f.zonedTimeRange(ms(back) - 30 * 60_000, ms(back) + 30 * 60_000).plain().split(" – ")
         assertTrue(from.startsWith("2:30 AM ") && to.startsWith("2:30 AM ") && from != to, "$from, $to")
+    }
+
+    @Test
+    fun theDetailsDateAnEpisodeByItsAirDateAndALiveProgramThatIsNoMovieOnlyByYear() {
+        val f = format("UTC", null)
+        val base = program("2026-01-02T18:00:00Z", "2026-01-02T19:00:00Z").copy(categories = listOf("Drama", "drama", " ", "Crime"), year = 1995)
+        fun facts(program: TvProgram, mode: String = "live", summary: TvProgramSummary? = null) = f.detailFacts(
+            GuideSelection(TvChannel("1", "One", mode = mode), GuideCell("p", 0, 1, TvGuideCell("", "", TvGuideCell.STATUS_PROGRAM, program), summary)),
+        ).joinToString(" · ")
+        assertEquals("Drama · Crime · Aired Jan 20, 2008", facts(base.copy(airDate = "2008-01-20")))
+        val released = base.copy(releaseDate = "1995-06-30", rating = "PG")
+        assertEquals("Drama · Crime · 1995 · PG", facts(released))
+        assertEquals("Drama · Crime · Jun 30, 1995 · PG", facts(released.copy(kind = "movie")))
+        assertEquals("Mystery · Jun 30, 1995 · R · 1h 30m", facts(released, "scheduled", TvProgramSummary(genres = listOf("Mystery"), contentRating = "R", runtime = 90)))
+        // A date that is none falls back to the year, and a bare program says nothing.
+        assertEquals("Drama · Crime · 1995", facts(base.copy(airDate = "soon")))
+        assertEquals("", facts(program("", "")))
+    }
+
+    @Test
+    fun creditsNameEachKnownRoleOnceInTheOrderTheyCome() {
+        val lines = creditLines(
+            listOf(
+                TvCredit("director", "Dee"), TvCredit("actor", "Ann", "Captain Rowe"), TvCredit("later_role", "X"),
+                TvCredit("actor", "Bo"), TvCredit("actor", "Bo"), TvCredit("guest", " "),
+            ),
+        )
+        assertEquals(listOf(listOf("Dee"), listOf("Ann", "Bo")), lines.map { line -> line.people.map { it.name } })
     }
 }

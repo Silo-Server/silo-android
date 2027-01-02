@@ -26,6 +26,8 @@ data class TvCapabilities(
     @SerialName("live_stall_reports") val liveStallReports: Boolean = false,
     /** The extra seconds of buffer the administrator chose for everyone, where viewers can choose their own. */
     @SerialName("live_buffer_default_seconds") val liveBufferDefaultSeconds: Int? = null,
+    /** A program read by itself says the same of a scheduled program as of a live one, and takes artwork sizes. */
+    @SerialName("program_details") val programDetails: Boolean = false,
 ) {
     /** TV channels are on and the acting profile may use them. */
     val isAvailable: Boolean get() = state == STATE_AVAILABLE && allowed
@@ -158,6 +160,17 @@ data class TvProgram(
     val listing: String? = null,
     /** What the program is, as the server names it; read through [programKind]. */
     val kind: String? = null,
+    // The rest is only on the program read, and an older server leaves most of it out.
+    /** "7.5/10", "3.5/5" or a bare number up to 10, to show as it is. */
+    @SerialName("star_rating") val starRating: String? = null,
+    val credits: List<TvCredit> = emptyList(),
+    /** The day an episode first aired; only with a full date. */
+    @SerialName("air_date") val airDate: String? = null,
+    /** The day something that is no episode came out. Never together with [airDate]. */
+    @SerialName("release_date") val releaseDate: String? = null,
+    @SerialName("is_repeat") val isRepeat: Boolean = false,
+    /** What the library shows of a scheduled program, where the profile may see it. */
+    val summary: TvProgramSummary? = null,
 ) {
     val hasListing: Boolean get() = listing != LISTING_NONE
 
@@ -176,6 +189,15 @@ data class TvProgram(
         const val LISTING_NONE = "none"
     }
 }
+
+/** Someone the guide or the library credits on a program. */
+@Serializable
+data class TvCredit(
+    val role: String = "",
+    val name: String = "",
+    /** Whom an actor plays. */
+    val character: String? = null,
+)
 
 enum class ProgramMark { Live, Premiere, New }
 

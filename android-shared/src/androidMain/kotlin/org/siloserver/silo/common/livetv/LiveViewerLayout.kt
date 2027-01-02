@@ -296,6 +296,8 @@ fun LiveViewerLayout(
     bindTransport: @Composable ((KeyEvent) -> Boolean) -> Unit = {},
     onClosePlayer: () -> Unit = viewer::close,
     onOpenGuide: () -> Unit = { viewer.showGuide(guide) },
+    /** Opens the details of the program on. Null on a TV, whose own controls have Info. */
+    onDetails: ((TvChannel, OnNowProgram) -> Unit)? = null,
     pictureInPicture: LivePictureInPicture? = null,
     /** Height of the app's own bar at the bottom. The small player rests above it. */
     bottomBar: Dp = 0.dp,
@@ -931,9 +933,18 @@ fun LiveViewerLayout(
                                 }
                                 if (program != null) StationProgress(station, program, now)
                             }
-                            if (awayFromLive) {
-                                LiveAction(stringResource(R.string.tv_player_goLive), onClick = { goLive() })
-                            } else if (atLive) LiveText(stringResource(R.string.tv_player_live), color = Color(0xFFFF6775), bold = true)
+                            val ends: @Composable () -> Unit = {
+                                if (awayFromLive) {
+                                    LiveAction(stringResource(R.string.tv_player_goLive), onClick = { goLive() })
+                                } else if (atLive) LiveText(stringResource(R.string.tv_player_live), color = Color(0xFFFF6775), bold = true)
+                                if (onDetails != null && program != null) LiveAction(
+                                    stringResource(R.string.tv_menu_details), icon = Icons.Rounded.Info,
+                                ) { onDetails(station, program) }
+                            }
+                            // Side by side, large text would leave the title no room.
+                            if (narrowInline && LocalDensity.current.fontScale > 1.3f) {
+                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) { ends() }
+                            } else ends()
                         }
                     }
                     if (inline) Box(Modifier.weight(1f)) {

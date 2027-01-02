@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -42,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -50,10 +53,14 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.livetv.LiveTvFormat
 import org.siloserver.silo.common.livetv.MarkedTitle
+import org.siloserver.silo.common.livetv.ProgramCredits
+import org.siloserver.silo.common.livetv.ProgramStarRating
+import org.siloserver.silo.common.livetv.overview
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.livetv.TvLineup
 import org.siloserver.silo.model.livetv.TvCollection
@@ -76,7 +83,8 @@ internal fun LiveTvProgramSheet(
     format: LiveTvFormat,
     nowMs: Long,
     onDismiss: () -> Unit,
-    onWatch: () -> Unit,
+    /** Null in the player, where the program is on already. */
+    onWatch: (() -> Unit)?,
     onToggleFavorite: () -> Unit,
     onOpenInLibrary: (contentId: String) -> Unit,
 ) {
@@ -119,6 +127,7 @@ internal fun LiveTvProgramSheet(
             val backdrop = selection.item?.backdropUrl?.takeIf { it.isNotBlank() }
                 ?: summary?.backdropUrl?.takeIf { it.isNotBlank() }
                 ?: program?.imageUrl
+            val sideways = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 480.dp
             // Artwork that cannot be loaded leaves no empty frame behind.
             var backdropFailed by remember(backdrop) { mutableStateOf(false) }
             if (backdrop != null && !backdropFailed) {
@@ -127,7 +136,9 @@ internal fun LiveTvProgramSheet(
                     thumbhash = selection.item?.backdropThumbhash ?: summary?.backdropThumbhash,
                     contentDescription = null,
                     onError = { backdropFailed = true },
-                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)),
+                    // On a phone held sideways a picture as wide as the sheet would leave no room for the title.
+                    modifier = Modifier.widthIn(max = if (sideways) 220.dp else Dp.Unspecified).fillMaxWidth()
+                        .aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)),
                 )
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -143,8 +154,11 @@ internal fun LiveTvProgramSheet(
                     Text(it, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (program != null || selection.cell.shortPrograms > 0) {
-                    val facts = program?.let { format.summaryFacts(summary, it) }.orEmpty() + listOfNotNull(format.runtime(summary?.runtime))
+                    val facts = format.detailFacts(selection.copy(cell = selection.cell.copy(summary = summary)))
                     if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+                    program?.starRating?.takeIf { it.isNotBlank() }?.let {
+                        ProgramStarRating(it, MaterialTheme.colorScheme.onSurface, size = 14)
+                    }
                     if (onNow) {
                         Text(
                             text = stringResource(CommonR.string.tv_view_onNow),
@@ -161,6 +175,7 @@ internal fun LiveTvProgramSheet(
                             format.day(start).takeUnless { onNow && format.sameDay(start, nowMs) },
                             format.timeRange(start, end),
                             format.timeLeft(end, nowMs).takeIf { onNow },
+                            stringResource(CommonR.string.tv_detail_repeat).takeIf { program?.isRepeat == true },
                         ).joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -196,7 +211,7 @@ internal fun LiveTvProgramSheet(
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
-            Button(onClick = onWatch, modifier = Modifier.fillMaxWidth()) {
+            if (onWatch != null) Button(onClick = onWatch, modifier = Modifier.fillMaxWidth()) {
                 if (program != null) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.size(8.dp))
@@ -213,15 +228,19 @@ internal fun LiveTvProgramSheet(
                 Spacer(modifier = Modifier.size(8.dp))
                 Text(stringResource(if (favorite) CommonR.string.tv_menu_removeFavorite else CommonR.string.tv_menu_addFavorite))
             }
-            selection.item?.contentId?.let { contentId ->
+            selection.libraryId?.let { contentId ->
                 TextButton(onClick = { onOpenInLibrary(contentId) }, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(CommonR.string.tv_detail_openInLibrary))
                 }
             }
-            val overview = selection.item?.overview?.takeIf { it.isNotBlank() }
-                ?: summary?.overview?.takeIf { it.isNotBlank() }
-                ?: program?.description?.takeIf { it.isNotBlank() }
+            val overview = selection.overview ?: summary?.overview?.takeIf { it.isNotBlank() }
             if (overview != null) Text(overview, style = MaterialTheme.typography.bodyMedium)
+            ProgramCredits(
+                program?.credits.orEmpty(),
+                color = MaterialTheme.colorScheme.onSurface,
+                quiet = MaterialTheme.colorScheme.onSurfaceVariant,
+                size = 14,
+            )
             upcoming?.let {
                 Text(stringResource(CommonR.string.tv_onNow_upNext), style = MaterialTheme.typography.titleSmall)
                 Text(it, style = MaterialTheme.typography.bodyMedium)

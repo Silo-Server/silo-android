@@ -348,7 +348,7 @@ class TvChannelListScreenTest {
         override suspend fun channel(channelId: String) = missing
         override suspend fun collections(includeHidden: Boolean) = ApiResult.Success(TvCollectionList(collections, "rev"))
         override suspend fun guide(query: TvGuideQuery): ApiResult<TvGuidePage> = missing
-        override suspend fun program(programId: String): ApiResult<TvProgram> = missing
+        override suspend fun program(programId: String, backdropWidth: Int?): ApiResult<TvProgram> = missing
         override suspend fun tune(channelId: String): ApiResult<TvTune> = missing
         override suspend fun setFavorite(channelId: String, favorite: Boolean) = ApiResult.Success(Unit)
         override suspend fun setCollectionHidden(collectionId: String, hidden: Boolean) = ApiResult.Success(Unit)

@@ -12,12 +12,16 @@ import org.siloserver.silo.livetv.GuideCell
 import org.siloserver.silo.livetv.OnNowEntry
 import org.siloserver.silo.livetv.OnNowProgram
 import org.siloserver.silo.livetv.TvUtcOffsets
+import org.siloserver.silo.model.livetv.TvCapabilities
 import org.siloserver.silo.model.livetv.TvChannel
 import org.siloserver.silo.model.livetv.TvProgram
+import org.siloserver.silo.model.livetv.TvProgramKind
 import org.siloserver.silo.model.livetv.TvProgramSummary
 import org.siloserver.silo.model.livetv.TvSearchMatch
 import org.siloserver.silo.util.parseRfc3339ToEpochMillis
+import org.siloserver.silo.viewmodel.GuideSelection
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -46,6 +50,7 @@ class LiveTvFormat(
 ) {
     private val time = LocaleFormat.dateFormatter("jmm", "h:mm a", locale)
     private val day = LocaleFormat.dateFormatter("EEEMMMd", "EEE, MMM d", locale)
+    private val calendarDay = LocaleFormat.dateFormatter("yMMMd", "MMM d, yyyy", locale)
 
     /** Where [ms] is shown: at the server's offset for it, else by the device's rules for the zone. */
     fun zoneAt(ms: Long): ZoneId = chosenZoneId?.let { offsets.offsetSecondsAt(ms) }
@@ -184,9 +189,38 @@ class LiveTvFormat(
 
     fun summaryFacts(summary: TvProgramSummary?, program: TvProgram): List<String> = listOfNotNull(
         summary?.genres?.firstOrNull { it.isNotBlank() } ?: program.categories.firstOrNull { it.isNotBlank() },
-        (summary?.year?.takeIf { it > 0 } ?: program.year)?.takeIf { it > 0 }?.toString(),
+        // Only a program read by itself has a date. In a list this is its year.
+        programDate(summary, program, live = summary == null),
         summary?.contentRating?.takeIf { it.isNotBlank() } ?: program.rating?.takeIf { it.isNotBlank() },
     )
+
+    /** Everything the details say of the program in short: all its genres, its date, rating and length. */
+    fun detailFacts(selection: GuideSelection): List<String> {
+        val program = selection.cell.program ?: return emptyList()
+        val item = selection.item
+        val summary = selection.cell.summary
+        val genres = listOf(item?.genres, summary?.genres, program.categories).firstNotNullOfOrNull { names ->
+            names?.filter { it.isNotBlank() }?.distinctBy { it.lowercase() }?.takeIf { it.isNotEmpty() }
+        }
+        return genres.orEmpty() + listOfNotNull(
+            programDate(summary, program, live = selection.channel.mode == TvCapabilities.MODE_LIVE)
+                ?: item?.year?.takeIf { it > 0 }?.toString(),
+            listOf(item?.contentRating, summary?.contentRating, program.rating).firstOrNull { !it.isNullOrBlank() },
+            runtime(item?.runtime?.takeIf { it > 0 } ?: summary?.runtime),
+        )
+    }
+
+    /**
+     * "Aired Jan 20, 2008" for an episode with its full date, a movie's release date, else the year. What a
+     * guide dates on anything else [live] can be when it was made, so only the year of that is shown.
+     */
+    private fun programDate(summary: TvProgramSummary?, program: TvProgram, live: Boolean): String? {
+        program.airDate?.let(::calendarDate)?.let { return resources.getString(R.string.detail_missing_aired, it) }
+        if (!live || program.programKind == TvProgramKind.Movie) program.releaseDate?.let(::calendarDate)?.let { return it }
+        return (summary?.year?.takeIf { it > 0 } ?: program.year)?.takeIf { it > 0 }?.toString()
+    }
+
+    private fun calendarDate(date: String): String? = runCatching { LocalDate.parse(date).format(calendarDay) }.getOrNull()
 
     /** "2:18 AM  Beyond Tomorrow": when the next program starts and what it is; says so when nothing follows. */
     fun upNext(next: OnNowProgram?): String =

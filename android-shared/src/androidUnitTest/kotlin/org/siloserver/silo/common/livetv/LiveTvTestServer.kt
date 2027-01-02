@@ -33,7 +33,7 @@ internal class LiveTvTestServer : LiveTvApi {
     override suspend fun collections(includeHidden: Boolean) = ApiResult.Success(TvCollectionList(emptyList(), "rev"))
     override suspend fun guide(query: TvGuideQuery): ApiResult<TvGuidePage> = gone
     override suspend fun onNow(query: org.siloserver.silo.model.livetv.TvOnNowQuery): ApiResult<org.siloserver.silo.model.livetv.TvOnNowPage> = gone
-    override suspend fun program(programId: String): ApiResult<TvProgram> = gone
+    override suspend fun program(programId: String, backdropWidth: Int?): ApiResult<TvProgram> = gone
     var tuneAnswer: (String) -> ApiResult<TvTune> = { gone }
     override suspend fun tune(channelId: String) = tuneAnswer(channelId)
     override suspend fun setFavorite(channelId: String, favorite: Boolean): ApiResult<Unit> = gone

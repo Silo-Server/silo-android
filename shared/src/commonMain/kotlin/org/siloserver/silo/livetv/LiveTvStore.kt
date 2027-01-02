@@ -110,6 +110,10 @@ class LiveTvStore(
     /** False once the server says it has scheduled channels only. */
     val liveChannels: StateFlow<Boolean> = _liveChannels.asStateFlow()
 
+    /** The server describes a scheduled program by itself ([TvCapabilities.programDetails]). */
+    internal var programDetails = false
+        private set
+
     private val _homeRowsAvailable = MutableStateFlow(false)
     val homeRowsAvailable: StateFlow<Boolean> = _homeRowsAvailable.asStateFlow()
     /** A return from the guide may reuse rows only during one uninterrupted grant. */
@@ -277,6 +281,7 @@ class LiveTvStore(
         _available.value = false
         _liveBufferDefault.value = null
         _liveChannels.value = true
+        programDetails = false
         setHomeRowsAvailable(false)
         _knownUnavailable.value = false
         _lineup.value = TvLineup()
@@ -297,6 +302,7 @@ class LiveTvStore(
                 setAvailable(answer.data.isAvailable)
                 _liveBufferDefault.value = answer.data.offeredLiveBuffer
                 _liveChannels.value = TvCapabilities.MODE_LIVE in answer.data.supportedModes
+                programDetails = answer.data.programDetails
                 setHomeRowsAvailable(answer.data.isAvailable && answer.data.homeRows)
             }
             // The server answered: one without TV channels has no such route.
@@ -637,8 +643,9 @@ class LiveTvStore(
     suspend fun channelRow(channelId: String, startMs: Long, endMs: Long): ApiResult<ListAnswer<GuideRow>> =
         guide(GuideRequest(startMs, endMs, channelId = channelId))
 
-    /** A program with `media_item_id`, the catalog item its slot plays. */
-    suspend fun program(programId: String): ApiResult<TvProgram> = guarded { api.program(programId) }
+    /** A program with all that is known of it, and `media_item_id`, the catalog item its slot plays. */
+    suspend fun program(programId: String, backdropWidth: Int? = null): ApiResult<TvProgram> =
+        guarded { api.program(programId, backdropWidth.takeIf { programDetails }) }
 
     /** One channel by id, also one the profile hid from its lists. */
     suspend fun channel(channelId: String): ApiResult<TvChannel> = guarded { api.channel(channelId) }
